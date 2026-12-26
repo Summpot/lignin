@@ -1,0 +1,449 @@
+//! Spec 10 Gate #8 (Tier B Sandbox, Static Fuel Instrumentation, wasm32 Language Pack & JsHookBridge)
+//! & Gate #9 (Multithreaded Cycle SCC, Polymorphic Recursive Functor & ExternalDrift Cancel Stress)
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use lignin_base::{BoundaryId, DeclId, LanguageId};
+use lignin_db::{
+    LanguageBundle, RootKind, Workspace, condense_sccs, materialize_green,
+    resolve_scc_interfaces,
+};
+use lignin_lang_go::GoLanguage;
+use lignin_ql::{
+    Atom, CoreRule, DatalogEngine, EngineDiagnostic, FactTuple, FactValue, FunctorCall, Term,
+};
+use lignin_sem::{
+    CfgSyntaxKinds, HookResolution, LocalSemanticView, MemberResolutionHook, ScopeGraph,
+    ScopeLanguageConfig, StaticSemanticLanguage, TableDrivenSemanticDriver, TypeTerm,
+};
+use lignin_std::StaticSyntaxAdapter;
+use lignin_wasm::{
+    BridgedMemberHook, FuelInstrumentConfig, JsHookBridge, SandboxConfig, WasmHostSession,
+    WasmtimeSandbox, compute_tier_b_plugin_digest, inspect_wasm_language_pack,
+    instrument_wasm_fuel, run_instrumented_without_engine_fuel, verify_plugin_sha256,
+};
+use sha2::{Digest, Sha256};
+use smallvec::smallvec;
+use wasm_encoder::{
+    BlockType, CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction,
+    MemorySection, MemoryType, Module, TypeSection, ValType,
+};
+
+fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
+    let mut m = Module::new();
+    let mut types = TypeSection::new();
+    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
+    m.section(&types);
+
+    let mut funcs = FunctionSection::new();
+    funcs.function(0);
+    m.section(&funcs);
+
+    if kind == "oob" {
+        let mut mems = MemorySection::new();
+        mems.memory(MemoryType {
+            minimum: 1,
+            maximum: Some(1),
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        m.section(&mems);
+    }
+
+    let mut exports = ExportSection::new();
+    exports.export("resolve_member", ExportKind::Func, 0);
+    m.section(&exports);
+
+    let mut code = CodeSection::new();
+    let mut f = Function::new([]);
+    match kind {
+        "benign" => {
+            f.instruction(&Instruction::I32Const(42));
+            f.instruction(&Instruction::End);
+        }
+        "infinite" => {
+            f.instruction(&Instruction::Loop(BlockType::Empty));
+            f.instruction(&Instruction::Br(0));
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::End);
+        }
+        "oob" => {
+            f.instruction(&Instruction::I32Const(0x100000));
+            f.instruction(&Instruction::I32Load(wasm_encoder::MemArg {
+                offset: 0,
+                align: 2,
+                target: wasm_encoder::MemArgTarget::Memory(0),
+                ordering: None,
+            }));
+            f.instruction(&Instruction::End);
+        }
+        _ => unreachable!(),
+    }
+    code.function(&f);
+    m.section(&code);
+    m.finish()
+}
+
+#[test]
+fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
+    let benign = build_resolve_member_wasm("benign");
+    let infinite = build_resolve_member_wasm("infinite");
+    let oob = build_resolve_member_wasm("oob");
+
+    // SHA-256 pinning & cache key digest penetration
+    let mut h = Sha256::new();
+    h.update(&benign);
+    let expected_hex = format!("{:x}", h.finalize());
+    assert!(verify_plugin_sha256(&benign, &expected_hex).is_ok());
+    assert!(verify_plugin_sha256(&infinite, &expected_hex).is_err());
+    assert_ne!(
+        compute_tier_b_plugin_digest(&[&benign]),
+        compute_tier_b_plugin_digest(&[&infinite])
+    );
+
+    let sandbox = WasmtimeSandbox::new(SandboxConfig {
+        fuel_budget: 20_000,
+        max_memory_bytes: 1024 * 1024,
+    })
+    .unwrap();
+    let sg = ScopeGraph::new();
+    let cfg = ScopeLanguageConfig::go();
+    let view = LocalSemanticView {
+        graph: &sg,
+        cfg: &cfg,
+    };
+
+    // Benign plugin succeeds
+    let h_ok = sandbox.load_member_hook("ok", &benign, None).unwrap();
+    assert_eq!(
+        h_ok.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo"),
+        HookResolution::Resolved(vec![DeclId(42)])
+    );
+
+    // Infinite loop traps via engine Fuel cleanly and rapidly
+    let h_inf = sandbox.load_member_hook("inf", &infinite, None).unwrap();
+    let t0 = Instant::now();
+    let res_inf = h_inf.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        matches!(res_inf, HookResolution::PluginFault(_)),
+        "expected PluginFault for infinite loop, got {res_inf:?}"
+    );
+    assert!(
+        elapsed_ms < 50.0,
+        "fuel fuse took too long: {elapsed_ms:.2} ms"
+    );
+
+    // OOB memory access traps cleanly without crashing host
+    let h_oob = sandbox.load_member_hook("oob", &oob, None).unwrap();
+    let res_oob = h_oob.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
+    assert!(matches!(res_oob, HookResolution::PluginFault(_)));
+}
+
+#[test]
+fn gate8_static_fuel_instrumentation_traps_without_engine_fuel() {
+    let benign = build_resolve_member_wasm("benign");
+    let infinite = build_resolve_member_wasm("infinite");
+
+    // trusted_uninstrumented skips instrumentation verbatim
+    let raw = instrument_wasm_fuel(
+        &benign,
+        FuelInstrumentConfig {
+            fuel_budget: 10,
+            trusted_uninstrumented: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(raw, benign);
+
+    // Instrumented benign still returns 42
+    let inst_ok = instrument_wasm_fuel(
+        &benign,
+        FuelInstrumentConfig {
+            fuel_budget: 100,
+            trusted_uninstrumented: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        run_instrumented_without_engine_fuel(&inst_ok, "resolve_member"),
+        Ok(42)
+    );
+
+    // Instrumented infinite loop traps with engine Fuel DISABLED!
+    let inst_inf = instrument_wasm_fuel(
+        &infinite,
+        FuelInstrumentConfig {
+            fuel_budget: 2_000,
+            trusted_uninstrumented: false,
+        },
+    )
+    .unwrap();
+    let t0 = Instant::now();
+    let res = run_instrumented_without_engine_fuel(&inst_inf, "resolve_member");
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        res.is_err(),
+        "statically instrumented infinite loop must trap without engine fuel"
+    );
+    assert!(
+        elapsed_ms < 50.0,
+        "static fuel trap took too long: {elapsed_ms:.2} ms"
+    );
+}
+
+struct MockJsBridge {
+    should_trap: bool,
+}
+
+impl JsHookBridge for MockJsBridge {
+    fn invoke_member_hook(
+        &self,
+        _plugin_name: &str,
+        _recv_digest: &[u8; 16],
+        member_name: &str,
+    ) -> Result<Option<Vec<u32>>, String> {
+        if self.should_trap {
+            Err("unreachable (static fuel exhausted)".into())
+        } else if member_name == "Open" {
+            Ok(Some(vec![77]))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn invoke_type_hook(
+        &self,
+        _plugin_name: &str,
+        term_bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, String> {
+        Ok(Some(term_bytes.to_vec()))
+    }
+}
+
+#[test]
+fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
+    let lig_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("grammars/lig/lig.lig");
+    let tmp_wasm = std::env::temp_dir().join("lignin_gate8_lig.wasm");
+    lignin_codegen::compile_codegen_wasm_to_file(&lig_path, &tmp_wasm).unwrap();
+    let wasm_bytes = std::fs::read(&tmp_wasm).unwrap();
+    let _ = std::fs::remove_file(&tmp_wasm);
+
+    let info = inspect_wasm_language_pack(&wasm_bytes).unwrap();
+    assert!(info.has_lgsm_sem_tables);
+    assert!(!info.exported_functions.is_empty());
+
+    let mut host = WasmHostSession::new();
+    assert!(host.typeshed_stubs.contains_key("builtins.pyi"));
+    assert!(host.typeshed_stubs.contains_key("os.pyi"));
+    assert!(host.typeshed_stubs.contains_key("io.pyi"));
+    host.register_language_pack("lig", &wasm_bytes).unwrap();
+
+    let sg = ScopeGraph::new();
+    let cfg = ScopeLanguageConfig::python();
+    let view = LocalSemanticView {
+        graph: &sg,
+        cfg: &cfg,
+    };
+
+    let ok_hook = BridgedMemberHook {
+        plugin_name: "js_ok".into(),
+        bridge: MockJsBridge { should_trap: false },
+    };
+    assert_eq!(
+        ok_hook.resolve_member(&view, &TypeTerm::Dynamic, &[], "Open"),
+        HookResolution::Resolved(vec![DeclId(77)])
+    );
+
+    let trap_hook = BridgedMemberHook {
+        plugin_name: "js_trap".into(),
+        bridge: MockJsBridge { should_trap: true },
+    };
+    assert!(matches!(
+        trap_hook.resolve_member(&view, &TypeTerm::Dynamic, &[], "Open"),
+        HookResolution::PluginFault(_)
+    ));
+}
+
+#[test]
+fn gate9_multithreaded_15_node_cycle_scc_determinism() {
+    use lignin_base::{Digest32, UnitId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut edges: BTreeMap<UnitId, BTreeSet<UnitId>> = BTreeMap::new();
+    for i in 0..15u32 {
+        let mut s = BTreeSet::new();
+        s.insert(UnitId((i + 1) % 15));
+        edges.insert(UnitId(i), s);
+    }
+
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8u32)
+            .map(|shift| {
+                let edges_ref = &edges;
+                scope.spawn(move || {
+                    let units: Vec<UnitId> =
+                        (0..15u32).map(|i| UnitId((i + shift) % 15)).collect();
+                    let sccs = condense_sccs(&units, edges_ref);
+                    assert_eq!(sccs.len(), 1);
+                    let res = resolve_scc_interfaces(&sccs[0], |u, prev| {
+                        let mut h = Sha256::new();
+                        h.update(u.0.to_le_bytes());
+                        let next_u = UnitId((u.0 + 1) % 15);
+                        h.update(prev[&next_u].0);
+                        let out = h.finalize();
+                        let mut d = [0u8; 32];
+                        d.copy_from_slice(&out);
+                        Digest32(d)
+                    });
+                    (sccs[0].clone(), res.interface_digest)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    for pair in results.windows(2) {
+        assert_eq!(pair[0], pair[1]);
+    }
+}
+
+#[test]
+fn gate9_polymorphic_recursive_functor_canonical_order_and_recovery() {
+    let make_eng = || {
+        let mut eng = DatalogEngine::new();
+        eng.max_functor_new_terms_per_scc_eval = 5;
+        eng.register_functor(
+            "wrap",
+            Arc::new(|args| match args.first() {
+                Some(FactValue::Int(n)) if *n < 100 => Some(FactValue::Int(n + 1)),
+                _ => None,
+            }),
+        );
+        eng.set_canonical_key_fn(Arc::new(|v| match v {
+            FactValue::Int(n) => (*n).to_be_bytes().to_vec(),
+            _ => vec![],
+        }));
+        eng.add_rule(CoreRule::new(
+            Atom {
+                predicate: "flow".into(),
+                terms: vec![Term::Var("?t".into())],
+            },
+            vec![Atom {
+                predicate: "seed".into(),
+                terms: vec![Term::Var("?t".into())],
+            }],
+            vec![],
+        ));
+        let mut rec = CoreRule::new(
+            Atom {
+                predicate: "flow".into(),
+                terms: vec![Term::Var("?next".into())],
+            },
+            vec![
+                Atom {
+                    predicate: "flow".into(),
+                    terms: vec![Term::Var("?cur".into())],
+                },
+                Atom {
+                    predicate: "active_cycle".into(),
+                    terms: vec![Term::Const(FactValue::Int(1))],
+                },
+            ],
+            vec![],
+        );
+        rec.functors.push(FunctorCall {
+            name: "wrap".into(),
+            args: vec![Term::Var("?cur".into())],
+            out_var: "?next".into(),
+        });
+        eng.add_rule(rec);
+        eng
+    };
+
+    let mut e1 = make_eng();
+    let mut e2 = make_eng();
+    for x in [1i64, 2, 3] {
+        e1.insert_edb("seed", FactTuple(smallvec![FactValue::Int(x)]));
+    }
+    for x in [3i64, 1, 2] {
+        e2.insert_edb("seed", FactTuple(smallvec![FactValue::Int(x)]));
+    }
+    e1.insert_edb("active_cycle", FactTuple(smallvec![FactValue::Int(1)]));
+    e2.insert_edb("active_cycle", FactTuple(smallvec![FactValue::Int(1)]));
+    e1.evaluate_all().unwrap();
+    e2.evaluate_all().unwrap();
+
+    assert_eq!(e1.relation("flow"), e2.relation("flow"));
+    assert!(e1.scc_state("flow").unwrap().was_budget_exceeded);
+    assert!(matches!(
+        e1.diagnostics.first(),
+        Some(EngineDiagnostic::TypeFlowBudgetExceeded { limit: 5, .. })
+    ));
+
+    // Removing the bad cycle edge triggers clean recompute because was_budget_exceeded == true
+    e1.apply_delta(
+        &[],
+        &[(
+            "active_cycle".into(),
+            FactTuple(smallvec![FactValue::Int(1)]),
+        )],
+    )
+    .unwrap();
+    assert!(e1.scc_state("flow").unwrap().last_fallback_used);
+    assert!(!e1.scc_state("flow").unwrap().was_budget_exceeded);
+    assert_eq!(e1.relation("flow").len(), 3);
+}
+
+#[test]
+fn gate9_multithreaded_external_drift_cancel_retry() {
+    let tmp = std::env::temp_dir().join("lignin_gate9_drift_stress.go");
+    for round in 0..10u32 {
+        let initial = format!("package p\nfunc r{round}() {{\n\ta := {round}\n}}\n");
+        let mutated = format!("package p\nfunc r{round}() {{\n\ta := {}\n}}\n", round + 1000);
+        std::fs::write(&tmp, &initial).unwrap();
+
+        let mut ws = Workspace::new();
+        ws.register_language(LanguageBundle {
+            language_id: LanguageId(2),
+            syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
+            semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
+                *GoLanguage::sem_fact_tables(),
+                GoLanguage::scope_config().clone(),
+            ))),
+            facts: Some(Arc::new(lignin_lang_go::fact_projector())),
+            cfg_kinds: CfgSyntaxKinds::default(),
+        });
+        let fid = ws.add_disk_file(&tmp, RootKind::Workspace, LanguageId(2)).unwrap();
+        let snap0 = ws.snapshot();
+        let bid = *snap0.boundary_ids_for_file(fid).first().unwrap_or(&BoundaryId::ROOT);
+        let handle = snap0
+            .boundary_block_input(fid, bid)
+            .unwrap()
+            .subtree(&snap0.db)
+            .clone();
+        drop(snap0);
+        ws.evict_file_to_warm(fid, true);
+        std::fs::write(&tmp, &mutated).unwrap();
+
+        let snap_old = ws.snapshot();
+        let res = lignin_db::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+            materialize_green(&snap_old.db, &handle)
+        }));
+        drop(snap_old);
+        assert!(res.is_err(), "round {round} must cancel on ExternalDrift");
+
+        // Retry at new revision succeeds with exact mutated source
+        let fid2 = ws.add_disk_file(&tmp, RootKind::Workspace, LanguageId(2)).unwrap();
+        assert_eq!(ws.snapshot().vfs.text(fid2).as_deref(), Some(mutated.as_str()));
+    }
+    let _ = std::fs::remove_file(&tmp);
+}

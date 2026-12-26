@@ -10,11 +10,16 @@ members = [
     "crates/lignin-grammar-lower",
     "crates/lignin-schema-emit",
     "crates/lignin-lir-rust",
+    "crates/lignin-lir-cranelift",
+    "crates/lignin-lir-wasm",
     "crates/lignin-bootstrap-stage0",
     "crates/lignin-lang-lig",
+    "crates/lignin-lang-python",
+    "crates/lignin-lang-go",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-cli",
+    "crates/lignin-wasm",
     "xtask",
 ]
 
@@ -35,7 +40,19 @@ sha2 = "0.10"
 thiserror = "2.0"
 arc-swap = "1.9"
 redb = "4.3"
+rkyv = { version = "0.8", features = ["alloc"] }
+salsa = "0.29"
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
 clap = { version = "4.5", features = ["derive"] }
+cranelift-codegen = "0.139"
+cranelift-frontend = "0.139"
+cranelift-jit = "0.139"
+cranelift-module = "0.139"
+wasm-encoder = "0.264"
+wasmparser = "0.264"
+wasmtime = "52"
+criterion = "0.8"
 
 lignin-base = { path = "crates/lignin-base", default-features = false }
 lignin-syntax = { path = "crates/lignin-syntax" }
@@ -46,12 +63,27 @@ lignin-grammar-ir = { path = "crates/lignin-grammar-ir" }
 lignin-grammar-lower = { path = "crates/lignin-grammar-lower" }
 lignin-schema-emit = { path = "crates/lignin-schema-emit" }
 lignin-lir-rust = { path = "crates/lignin-lir-rust" }
+lignin-lir-cranelift = { path = "crates/lignin-lir-cranelift" }
+lignin-lir-wasm = { path = "crates/lignin-lir-wasm" }
 lignin-bootstrap-stage0 = { path = "crates/lignin-bootstrap-stage0" }
 lignin-lang-lig = { path = "crates/lignin-lang-lig" }
+lignin-lang-python = { path = "crates/lignin-lang-python" }
+lignin-lang-go = { path = "crates/lignin-lang-go" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
+lignin-wasm = { path = "crates/lignin-wasm" }
 
 [profile.dev.package.lignin-lang-lig]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-python]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-go]
 debug = 0
 opt-level = 2
 overflow-checks = false

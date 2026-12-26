@@ -69,8 +69,12 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         L::grammar_digest()
     }
 
-    fn parse_file(&self, source: &str, _reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
-        L::parse_file(source, None)
+    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
+        let converted = reuse.map(|r| BoundaryReuseCtx::<L> {
+            prev_tree: std::sync::Arc::clone(&r.prev_tree),
+            _marker: PhantomData,
+        });
+        L::parse_file(source, converted.as_ref())
     }
 
     fn parse_boundary(

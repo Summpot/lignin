@@ -125,6 +125,7 @@ static DFA_ASCII: [[u16; 128]; 35] = [
 
 fn is_trivia_kind(kind: u16) -> Option<TriviaKind> {
     match kind {
+        0x0FFC => Some(TriviaKind::Demoted),
         1 => Some(TriviaKind::Space),
         2 => Some(TriviaKind::LineComment),
         _ => None,
@@ -144,29 +145,31 @@ fn is_dynamic_token(kind: u16) -> bool {
 }
 
 fn try_lex_delimited(bytes: &[u8], pos: usize) -> Option<(u16, usize)> {
-    let pfx: &[u8] = &[35, 114, 120];
-    if bytes[pos..].starts_with(pfx) {
-        let mut i = pos + pfx.len();
-        let mut hashes = 0usize;
-        while i < bytes.len() && bytes[i] == 35 {
-            hashes += 1;
-            i += 1;
-        }
-        if hashes > 0 && i < bytes.len() && bytes[i] == 34 {
-            i += 1;
-            while i < bytes.len() {
-                i = simd::scan_until_byte(bytes, i, 34);
-                if i >= bytes.len() { break; }
-                let mut h = 0usize;
-                let mut j = i + 1;
-                while j < bytes.len() && bytes[j] == 35 && h < hashes {
-                    h += 1;
-                    j += 1;
-                }
-                if h == hashes {
-                    return Some((6, j));
-                }
+    {
+        let pfx: &[u8] = &[35, 114, 120];
+        if bytes[pos..].starts_with(pfx) {
+            let mut i = pos + pfx.len();
+            let mut hashes = 0usize;
+            while i < bytes.len() && bytes[i] == 35 {
+                hashes += 1;
                 i += 1;
+            }
+            if hashes >= 1 && i < bytes.len() && bytes[i] == 34 {
+                i += 1;
+                while i < bytes.len() {
+                    i = simd::scan_until_byte(bytes, i, 34);
+                    if i >= bytes.len() { break; }
+                    let mut h = 0usize;
+                    let mut j = i + 1;
+                    while j < bytes.len() && bytes[j] == 35 && h < hashes {
+                        h += 1;
+                        j += 1;
+                    }
+                    if h == hashes {
+                        return Some((6, j));
+                    }
+                    i += 1;
+                }
             }
         }
     }
@@ -174,7 +177,7 @@ fn try_lex_delimited(bytes: &[u8], pos: usize) -> Option<(u16, usize)> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct LexTok { kind: u16, offset: u32, len: u32 }
+struct LexTok { kind: u16, offset: u32, len: u32, is_virtual: bool, before_trivia: bool, threshold_col_8: u32 }
 
 struct LexState {
     bytes: Vec<u8>,
@@ -182,18 +185,20 @@ struct LexState {
     pos: usize,
     rt: HostRuntime,
     diags: Vec<Diagnostic>,
+    boundary_stack: Vec<u32>,
+    boundary_occ: u64,
 }
 
 impl LexState {
     fn new(source: &str) -> Self {
         let bytes = source.as_bytes().to_vec();
-        let mut tokens = Vec::with_capacity(bytes.len() / 4 + 4);
+        let mut raw_tokens = Vec::with_capacity(bytes.len() / 4 + 4);
         let mut diags = Vec::new();
         let mut pos = 0usize;
         let len = bytes.len();
         while pos < len {
             if let Some((kind, end)) = try_lex_delimited(&bytes, pos) {
-                tokens.push(LexTok { kind, offset: pos as u32, len: (end - pos) as u32 });
+                raw_tokens.push(LexTok { kind, offset: pos as u32, len: (end - pos) as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX });
                 pos = end;
                 continue;
             }
@@ -214,7 +219,7 @@ impl LexState {
                 }
             }
             if last_acc != 0 && last_end > pos {
-                tokens.push(LexTok { kind: last_acc, offset: pos as u32, len: (last_end - pos) as u32 });
+                raw_tokens.push(LexTok { kind: last_acc, offset: pos as u32, len: (last_end - pos) as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX });
                 pos = last_end;
             } else {
                 let step = if bytes[pos] < 128 { 1 } else {
@@ -222,11 +227,12 @@ impl LexState {
                     s.chars().next().map_or(1, |c| c.len_utf8())
                 };
                 diags.push(Diagnostic::error(DiagnosticCode::LEX_ERROR, "unexpected character", TextRange::new(TextSize(pos as u32), TextSize((pos + step) as u32))));
-                tokens.push(LexTok { kind: 0x0FFD, offset: pos as u32, len: step as u32 });
+                raw_tokens.push(LexTok { kind: 0x0FFD, offset: pos as u32, len: step as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX });
                 pos += step;
             }
         }
-        Self { bytes, tokens, pos: 0, rt: HostRuntime::new(0, 0), diags }
+        let tokens = raw_tokens;
+        Self { bytes, tokens, pos: 0, rt: HostRuntime::new(0, 0), diags, boundary_stack: Vec::new(), boundary_occ: 0 }
     }
 
     fn flush_trivia(&mut self) {
@@ -255,6 +261,38 @@ impl LexState {
         0
     }
 
+    fn peek_text_eq(&mut self, offset: usize, expected: &str) -> bool {
+        let mut idx = self.pos;
+        let mut seen = 0usize;
+        while idx < self.tokens.len() {
+            let t = self.tokens[idx];
+            if is_trivia_kind(t.kind).is_none() {
+                if seen == offset {
+                    let s = t.offset as usize;
+                    let e = (t.offset + t.len) as usize;
+                    return &self.bytes[s..e] == expected.as_bytes();
+                }
+                seen += 1;
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    fn enter_boundary(&mut self, rule_id: u16) {
+        let occ = self.boundary_occ;
+        self.boundary_occ += 1;
+        let bid = BoundaryId::compute(BoundaryId::ROOT, rule_id, &occ.to_le_bytes(), occ as u32);
+        let mid = self.rt.enter_boundary(bid, lignin_base::RuleId(rule_id), true, false);
+        self.boundary_stack.push(mid);
+    }
+
+    fn exit_boundary(&mut self) {
+        if let Some(mid) = self.boundary_stack.pop() {
+            self.rt.exit_boundary(mid);
+        }
+    }
+
     fn bump(&mut self, expected: Option<u16>, required: bool) {
         self.flush_trivia();
         if self.pos >= self.tokens.len() {
@@ -279,8 +317,12 @@ impl LexState {
                 return;
             }
         }
-        let dyn_text = is_dynamic_token(t.kind) || t.kind == 0x0FFD;
-        self.rt.push_token(t.kind, t.offset, t.len, dyn_text);
+        if t.is_virtual {
+            self.rt.push_virtual_token(t.kind, t.before_trivia, t.threshold_col_8);
+        } else {
+            let dyn_text = is_dynamic_token(t.kind) || t.kind == 0x0FFD;
+            self.rt.push_token(t.kind, t.offset, t.len, dyn_text);
+        }
         self.pos += 1;
     }
 }
@@ -292,31 +334,7 @@ fn parse_source_file(st: &mut LexState) {
     'blk_0: loop {
         let _prev_pos = st.pos;
         match st.peek_kind(0) {
-            3 => {
-                parse_s_expr(st);
-            }
-            5 => {
-                parse_s_expr(st);
-            }
-            6 => {
-                parse_s_expr(st);
-            }
-            7 => {
-                parse_s_expr(st);
-            }
-            8 => {
-                parse_s_expr(st);
-            }
-            9 => {
-                parse_s_expr(st);
-            }
-            10 => {
-                parse_s_expr(st);
-            }
-            11 => {
-                parse_s_expr(st);
-            }
-            12 => {
+            3 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 => {
                 parse_s_expr(st);
             }
             _ => {
@@ -335,41 +353,17 @@ fn parse_list(st: &mut LexState) {
     st.rt.start_node(513, false, 0);
     st.bump(Some(3), true);
     st.rt.start_node(517, true, 0);
-    'blk_0: loop {
+    'blk_1: loop {
         let _prev_pos = st.pos;
         match st.peek_kind(0) {
-            3 => {
-                parse_s_expr(st);
-            }
-            5 => {
-                parse_s_expr(st);
-            }
-            6 => {
-                parse_s_expr(st);
-            }
-            7 => {
-                parse_s_expr(st);
-            }
-            8 => {
-                parse_s_expr(st);
-            }
-            9 => {
-                parse_s_expr(st);
-            }
-            10 => {
-                parse_s_expr(st);
-            }
-            11 => {
-                parse_s_expr(st);
-            }
-            12 => {
+            3 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 => {
                 parse_s_expr(st);
             }
             _ => {
-                break 'blk_0;
+                break 'blk_1;
             }
         }
-        if st.pos == _prev_pos { break 'blk_0; }
+        if st.pos == _prev_pos { break 'blk_1; }
     }
     st.rt.finish_node();
     st.bump(Some(4), true);
@@ -383,28 +377,7 @@ fn parse_s_expr(st: &mut LexState) {
         3 => {
             parse_list(st);
         }
-        5 => {
-            parse_atom(st);
-        }
-        6 => {
-            parse_atom(st);
-        }
-        7 => {
-            parse_atom(st);
-        }
-        8 => {
-            parse_atom(st);
-        }
-        9 => {
-            parse_atom(st);
-        }
-        10 => {
-            parse_atom(st);
-        }
-        11 => {
-            parse_atom(st);
-        }
-        12 => {
+        5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 => {
             parse_atom(st);
         }
         _ => {
@@ -451,6 +424,17 @@ fn parse_atom(st: &mut LexState) {
 pub fn parse_file(source: &str) -> LigninFileTree {
     let mut st = LexState::new(source);
     parse_source_file(&mut st);
+    if let Some(trap) = st.rt.trap {
+        let code = match trap {
+            lignin_syntax::TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
+            lignin_syntax::TrapCode::StackOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
+            lignin_syntax::TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
+            lignin_syntax::TrapCode::None => DiagnosticCode::PARSE_ERROR,
+        };
+        st.diags.push(Diagnostic::error(code, "parser trap triggered", TextRange::empty(TextSize(st.pos as u32))));
+    }
+    let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);
+    if had_root_finish { st.rt.events.pop(); }
     st.flush_trivia();
     // 若仍有未消费的尾部异常 Token，收入 Bogus 节点保证 100% 无损
     if st.pos < st.tokens.len() {
@@ -466,6 +450,17 @@ pub fn parse_file(source: &str) -> LigninFileTree {
             st.pos += 1;
         }
         st.rt.finish_node();
+    }
+    if had_root_finish { st.rt.finish_node(); }
+    if !st.rt.boundary_metas.is_empty() {
+        let dv = TreeSink::build_dual_view(source, &st.rt.events, &st.rt.boundary_metas, TreeSinkConfig::simple(static_token_text));
+        return LigninFileTree {
+            live_root: dv.live_root,
+            erased_skeleton: dv.erased_skeleton,
+            skeleton_ast_ids: dv.skeleton_ast_ids,
+            boundaries: dv.boundaries,
+            diagnostics: st.diags.into(),
+        };
     }
     let built = TreeSink::build(source, &st.rt.events, TreeSinkConfig::simple(static_token_text));
     let ast_ids = Arc::new(built.ast_ids);

@@ -1,34 +1,37 @@
-//! Workspace / WorkspaceSnapshot / DatalogBridge / LanguageBundle（规格 06 §2, §4）
+//! Workspace / SyntaxIngestionLayer / WorkspaceSnapshot / DatalogBridge / DatalogSession（规格 06 §1–4）
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use lignin_base::{
-    BoundaryId, CanonicalAstId, CanonicalPredicateKey, FileId, LanguageId, LineCol, LineIndex,
+    BoundaryId, CanonicalAstId, CanonicalPredicateKey, Digest32, FileId, LanguageId, LineCol,
+    LineIndex, NodeId, SessionAstId, TextRange,
 };
 use lignin_ql::{
-    BoundaryInternTable, FactProjector, FactTuple, RevisionToken, SessionAgnosticFactSlice,
+    BoundaryInternTable, CanonicalPredicateSet, DatalogEngine, DirtySliceBatch, FactTuple,
+    IncrementalFactSource, RematerializeError, RevisionToken, SessionAgnosticFactSlice,
 };
-use lignin_sem::SemanticDriver;
-use lignin_std::SyntaxDriver;
-use lignin_syntax::LigninFileTree;
+use lignin_syntax::{DecodedSlot, GreenArena, GreenSubtree, LigninFileTree, LocalAstIdMap};
+use salsa::{Durability, Setter};
 
-use crate::handle::EvictableGreenHandle;
+use crate::cache::{DiskCache, L1BoundaryMeta, L1CoreKey, L1FileHeader};
+use crate::db::{
+    BoundaryBlockInput, DbSharedState, FileSkeletonInput, LanguageBundle, LigninDatabase,
+    RawImportSpec, SkeletonBoundaryMeta, body_scope_graph_query, boundary_edb_facts_query,
+    materialize_green, module_interface_query,
+};
+use crate::handle::{EvictableAstIdMapHandle, EvictableGreenHandle};
 use crate::vfs::{RootKind, Vfs, VfsPath, VfsSnapshot};
-
-#[derive(Clone)]
-pub struct LanguageBundle {
-    pub language_id: LanguageId,
-    pub syntax: Arc<dyn SyntaxDriver>,
-    pub semantic: Option<Arc<dyn SemanticDriver>>,
-    pub facts: Option<Arc<dyn FactProjector>>,
-}
 
 /// 零拷贝 Pull↔Push 桥接器（按块 Arc::ptr_eq 短路 + 临时打包 O(k) 归并 Diff）
 #[derive(Default)]
 pub struct DatalogBridge {
     pub interns: BoundaryInternTable,
-    applied: BTreeMap<(FileId, BoundaryId, CanonicalPredicateKey), (RevisionToken, Arc<SessionAgnosticFactSlice>)>,
+    applied: BTreeMap<
+        (FileId, BoundaryId, CanonicalPredicateKey),
+        (RevisionToken, Arc<SessionAgnosticFactSlice>),
+    >,
 }
 
 impl DatalogBridge {
@@ -85,6 +88,59 @@ impl DatalogBridge {
     }
 }
 
+/// 独立 Datalog 会话（多会话可共享同一 Salsa 实例）
+pub struct DatalogSession {
+    pub bridge: DatalogBridge,
+    pub engine: DatalogEngine,
+    pub last_revision: RevisionToken,
+}
+
+impl Default for DatalogSession {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DatalogSession {
+    pub fn new() -> Self {
+        Self {
+            bridge: DatalogBridge::new(),
+            engine: DatalogEngine::new(),
+            last_revision: RevisionToken(0),
+        }
+    }
+
+    pub fn sync_from_snapshot(
+        &mut self,
+        snap: &WorkspaceSnapshot,
+        pred_names: &BTreeMap<CanonicalPredicateKey, String>,
+        active_preds: &CanonicalPredicateSet,
+    ) -> Result<(), lignin_ql::DatalogError> {
+        let batch = snap.pull_dirty_slices(self.last_revision, active_preds);
+        let mut added_all = Vec::new();
+        let mut removed_all = Vec::new();
+        for (fid, bid, slice) in batch.slices {
+            if let Some(pname) = pred_names.get(&slice.predicate)
+                && let Some((add, rem)) =
+                    self.bridge
+                        .sync_slice(batch.revision, fid, bid, slice.predicate, slice)
+            {
+                for t in add {
+                    added_all.push((pname.clone(), t));
+                }
+                for t in rem {
+                    removed_all.push((pname.clone(), t));
+                }
+            }
+        }
+        self.last_revision = batch.revision;
+        if !added_all.is_empty() || !removed_all.is_empty() {
+            self.engine.apply_delta(&added_all, &removed_all)?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedSpan {
     pub file: FileId,
@@ -92,11 +148,61 @@ pub struct ResolvedSpan {
     pub line_col: LineCol,
 }
 
+fn byte_offset_of_node(
+    arena: &GreenArena,
+    root: NodeId,
+    target: NodeId,
+    static_text: fn(u16) -> Option<&'static str>,
+) -> Option<u32> {
+    fn walk(
+        arena: &GreenArena,
+        nid: NodeId,
+        target: NodeId,
+        offset: &mut u32,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Option<u32> {
+        if nid == target {
+            return Some(*offset);
+        }
+        for slot in arena.node_slots(nid) {
+            match slot.decode() {
+                DecodedSlot::LocalNode(c) => {
+                    if let Some(found) = walk(arena, NodeId(c), target, offset, static_text) {
+                        return Some(found);
+                    }
+                }
+                DecodedSlot::External(ext_idx) => {
+                    let ext = &arena.externals[ext_idx as usize];
+                    *offset += ext.arena.nodes[ext.node.0 as usize].text_len;
+                }
+                DecodedSlot::LocalToken(tok_idx) => {
+                    let (lead, trail) = arena.split_token_trivia(tok_idx);
+                    for i in lead {
+                        *offset += arena.trivia_str(i).len() as u32;
+                    }
+                    *offset += arena.token_str(tok_idx, static_text).len() as u32;
+                    for i in trail {
+                        *offset += arena.trivia_str(i).len() as u32;
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    let mut off = 0u32;
+    walk(arena, root, target, &mut off, static_text)
+}
+
 #[derive(Clone)]
 pub struct WorkspaceSnapshot {
     pub vfs: VfsSnapshot,
+    pub db: LigninDatabase,
+    pub revision: RevisionToken,
     trees: Arc<BTreeMap<FileId, LigninFileTree>>,
     skeletons: Arc<BTreeMap<FileId, EvictableGreenHandle>>,
+    file_skeleton_inputs: Arc<BTreeMap<FileId, FileSkeletonInput>>,
+    boundary_block_inputs: Arc<BTreeMap<(FileId, BoundaryId), BoundaryBlockInput>>,
 }
 
 impl WorkspaceSnapshot {
@@ -108,19 +214,99 @@ impl WorkspaceSnapshot {
         self.skeletons.get(&file_id)
     }
 
-    /// 展现层延迟坐标解析
+    pub fn file_skeleton_input(&self, file_id: FileId) -> Option<FileSkeletonInput> {
+        self.file_skeleton_inputs.get(&file_id).copied()
+    }
+
+    pub fn boundary_block_input(
+        &self,
+        file_id: FileId,
+        boundary_id: BoundaryId,
+    ) -> Option<BoundaryBlockInput> {
+        self.boundary_block_inputs
+            .get(&(file_id, boundary_id))
+            .copied()
+    }
+
+    pub fn boundary_ids_for_file(&self, file_id: FileId) -> Vec<BoundaryId> {
+        self.boundary_block_inputs
+            .keys()
+            .filter(|(f, _)| *f == file_id)
+            .map(|(_, b)| *b)
+            .collect()
+    }
+
+    pub fn module_interface(
+        &self,
+        file_id: FileId,
+    ) -> Option<Arc<lignin_sem::RawModuleInterface>> {
+        let input = self.file_skeleton_input(file_id)?;
+        Some(module_interface_query(&self.db, input).clone())
+    }
+
+    pub fn body_scope_graph(
+        &self,
+        file_id: FileId,
+        boundary_id: BoundaryId,
+    ) -> Option<crate::handle::EvictableBodySemHandle<lignin_sem::BodyScopeGraph>> {
+        let input = self.boundary_block_input(file_id, boundary_id)?;
+        Some(body_scope_graph_query(&self.db, input).clone())
+    }
+
+    /// 展现层延迟坐标解析：精确计算 `cid.local` 的 UTF-8 字节偏移并转为 `LineCol`
     pub fn resolve_spans(&self, ids: &[CanonicalAstId]) -> Vec<ResolvedSpan> {
         let mut out = Vec::with_capacity(ids.len());
+        let no_static = |_: u16| -> Option<&'static str> { None };
         for cid in ids {
             let Some(entry) = self.vfs.entry(cid.file) else {
                 continue;
             };
+            let byte_off = if let Some(tree) = self.trees.get(&cid.file) {
+                if cid.boundary == BoundaryId::ROOT {
+                    let ast_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
+                    ast_ids
+                        .local_to_node
+                        .get(cid.local.0 as usize)
+                        .and_then(|&nid| {
+                            byte_offset_of_node(&tree.live_root.arena, tree.live_root.node, nid, no_static)
+                        })
+                        .unwrap_or(0)
+                } else if let Some(be) = tree
+                    .boundaries
+                    .entries
+                    .iter()
+                    .find(|e| e.id == cid.boundary)
+                {
+                    let local_off = be
+                        .ast_ids
+                        .local_to_node
+                        .get(cid.local.0 as usize)
+                        .and_then(|&nid| {
+                            byte_offset_of_node(&be.subtree.arena, be.subtree.node, nid, no_static)
+                        })
+                        .unwrap_or(0);
+                    be.tight_range.start.0 + local_off
+                } else {
+                    0
+                }
+            } else if let Some(blk) = self.boundary_block_input(cid.file, cid.boundary) {
+                let sub = materialize_green(&self.db, blk.subtree(&self.db));
+                let ast_ids = LocalAstIdMap::build(cid.boundary, &sub);
+                ast_ids
+                    .local_to_node
+                    .get(cid.local.0 as usize)
+                    .and_then(|&nid| byte_offset_of_node(&sub.arena, sub.node, nid, no_static))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+
             let line_col = entry
                 .text
                 .as_deref()
                 .map(|t| {
                     let idx = LineIndex::new(t);
-                    idx.line_col_utf8(lignin_base::TextSize(0))
+                    idx.line_col_utf8(lignin_base::TextSize(byte_off.min(t.len() as u32)))
                 })
                 .unwrap_or_default();
             out.push(ResolvedSpan {
@@ -133,22 +319,167 @@ impl WorkspaceSnapshot {
     }
 }
 
-#[derive(Default)]
+impl IncrementalFactSource for WorkspaceSnapshot {
+    fn pull_dirty_slices(
+        &self,
+        _since_rev: RevisionToken,
+        active_preds: &CanonicalPredicateSet,
+    ) -> DirtySliceBatch {
+        let mut slices = Vec::new();
+        for (&(fid, bid), &block_in) in self.boundary_block_inputs.iter() {
+            for &pk in active_preds.0.iter() {
+                let slice = boundary_edb_facts_query(&self.db, block_in, pk).clone();
+                if !slice.rows.is_empty() {
+                    slices.push((fid, bid, slice));
+                }
+            }
+        }
+        DirtySliceBatch {
+            revision: self.revision,
+            slices,
+        }
+    }
+
+    fn resolve_canonical_id(&self, id: SessionAstId) -> CanonicalAstId {
+        CanonicalAstId::new(
+            FileId(id.boundary_intern().0),
+            BoundaryId::ROOT,
+            id.local_index(),
+        )
+    }
+
+    fn materialize_boundary(
+        &self,
+        file: FileId,
+        boundary: BoundaryId,
+    ) -> Result<GreenSubtree, RematerializeError> {
+        let Some(blk) = self.boundary_block_input(file, boundary) else {
+            return Err(RematerializeError::IoError(
+                format!("unknown boundary {file:?}/{boundary:?}").into(),
+            ));
+        };
+        let handle = blk.subtree(&self.db);
+        if let Some(t) = handle.load() {
+            return Ok((*t).clone());
+        }
+        let res = salsa::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+            materialize_green(&self.db, handle)
+        }));
+        res.map_err(|_| RematerializeError::ExternalDrift { file })
+    }
+}
+
+/// 批量原子事务上下文（规格 06 §4.1）
+pub struct WorkspaceTransaction<'a> {
+    ws: &'a mut Workspace,
+    pending: Vec<(VfsPath, RootKind, LanguageId, String)>,
+}
+
+impl<'a> WorkspaceTransaction<'a> {
+    pub fn set_file(
+        &mut self,
+        path: VfsPath,
+        root_kind: RootKind,
+        language_id: LanguageId,
+        content: impl Into<String>,
+    ) {
+        self.pending.push((path, root_kind, language_id, content.into()));
+    }
+
+    pub fn commit(self) -> Vec<FileId> {
+        let mut ids = Vec::with_capacity(self.pending.len());
+        for (path, rk, lang, content) in self.pending {
+            let fid = self.ws.add_file_inner(path, None, rk, lang, &content, false);
+            ids.push(fid);
+        }
+        self.ws.revision += 1;
+        self.ws.shared.vfs.store(Arc::new(self.ws.vfs.snapshot()));
+        ids
+    }
+}
+
 pub struct Workspace {
     vfs: Vfs,
+    shared: Arc<DbSharedState>,
+    db: LigninDatabase,
     languages: BTreeMap<LanguageId, LanguageBundle>,
     trees: BTreeMap<FileId, LigninFileTree>,
+    file_langs: BTreeMap<FileId, LanguageId>,
     skeletons: BTreeMap<FileId, EvictableGreenHandle>,
+    file_skeleton_inputs: BTreeMap<FileId, FileSkeletonInput>,
+    boundary_block_inputs: BTreeMap<(FileId, BoundaryId), BoundaryBlockInput>,
+    disk_cache: Option<Arc<DiskCache>>,
     revision: u64,
+    /// 可观测计数器：用于验证防火墙 1（函数体内编辑零写入 `FileSkeletonInput`）
+    pub skeleton_write_count: usize,
+    pub block_write_counts: BTreeMap<(FileId, BoundaryId), usize>,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Workspace {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_lru_budget(64 * 1024 * 1024)
+    }
+
+    pub fn with_lru_budget(budget_bytes: usize) -> Self {
+        let vfs = Vfs::new();
+        let shared = Arc::new(DbSharedState::new(vfs.snapshot(), budget_bytes));
+        let db = LigninDatabase::new(shared.clone());
+        Self {
+            vfs,
+            shared,
+            db,
+            languages: BTreeMap::new(),
+            trees: BTreeMap::new(),
+            file_langs: BTreeMap::new(),
+            skeletons: BTreeMap::new(),
+            file_skeleton_inputs: BTreeMap::new(),
+            boundary_block_inputs: BTreeMap::new(),
+            disk_cache: None,
+            revision: 0,
+            skeleton_write_count: 0,
+            block_write_counts: BTreeMap::new(),
+        }
+    }
+
+    pub fn attach_disk_cache(&mut self, cache: Arc<DiskCache>) {
+        self.disk_cache = Some(cache);
     }
 
     pub fn register_language(&mut self, bundle: LanguageBundle) {
-        self.languages.insert(bundle.language_id, bundle);
+        self.languages.insert(bundle.language_id, bundle.clone());
+        self.shared
+            .languages
+            .write()
+            .insert(bundle.language_id, bundle);
+    }
+
+    pub fn shared(&self) -> &Arc<DbSharedState> {
+        &self.shared
+    }
+
+    pub fn db(&self) -> &LigninDatabase {
+        &self.db
+    }
+
+    pub fn parse_count(&self) -> usize {
+        self.shared.parse_count()
+    }
+
+    pub fn reset_parse_count(&self) {
+        self.shared.reset_parse_count();
+    }
+
+    fn durability_for(root_kind: RootKind) -> Durability {
+        match root_kind {
+            RootKind::Stdlib | RootKind::Library => Durability::HIGH,
+            RootKind::Workspace | RootKind::Generated => Durability::LOW,
+        }
     }
 
     pub fn add_file(
@@ -158,26 +489,394 @@ impl Workspace {
         language_id: LanguageId,
         content: &str,
     ) -> FileId {
+        let fid = self.add_file_inner(path, None, root_kind, language_id, content, true);
+        self.revision += 1;
+        fid
+    }
+
+    pub fn add_disk_file(
+        &mut self,
+        os_path: &std::path::Path,
+        root_kind: RootKind,
+        language_id: LanguageId,
+    ) -> std::io::Result<FileId> {
+        let canon = std::fs::canonicalize(os_path)?;
+        let content = std::fs::read_to_string(&canon)?;
+        let vpath = VfsPath::from_os_path(&canon);
+        let fid = self.add_file_inner(vpath, Some(canon), root_kind, language_id, &content, true);
+        self.revision += 1;
+        Ok(fid)
+    }
+
+    /// CI 热启动水合：命中 `DiskCache` 的 `L1CoreKey` 时跳过 `parse_file`（`parse_count == 0`），直接构造预驱逐态 Salsa Inputs
+    pub fn add_file_hydrated(
+        &mut self,
+        path: VfsPath,
+        root_kind: RootKind,
+        language_id: LanguageId,
+        content: &str,
+        grammar_digest: Digest32,
+        lignin_version: u32,
+    ) -> (FileId, bool) {
         let fid = self.vfs.set_file_str(path, root_kind, content);
+        self.file_langs.insert(fid, language_id);
+        let content_hash = self.vfs.snapshot().entry(fid).unwrap().content_hash;
+        let l1_key = L1CoreKey {
+            lignin_version,
+            grammar_digest,
+            syntax_target_hash: 0,
+            file_content_hash: content_hash,
+        };
+        if let Some(ref cache) = self.disk_cache
+            && let Ok(Some(hdr)) = cache.get_l1_header(l1_key)
+        {
+            let dur = Self::durability_for(root_kind);
+            let sk_dig = lignin_base::StructuralDigest128(hdr.skeleton_digest);
+            let sk_handle = EvictableGreenHandle::new_evicted(fid, BoundaryId::ROOT, sk_dig);
+            let sk_ids = EvictableAstIdMapHandle::new_evicted(fid, BoundaryId::ROOT, sk_dig);
+            self.shared.registry.register(&sk_handle);
+            self.shared.registry.register_ast_ids(&sk_ids);
+
+            let metas: Arc<[SkeletonBoundaryMeta]> = hdr
+                .boundaries
+                .iter()
+                .map(|b| SkeletonBoundaryMeta {
+                    boundary_id: b.id(),
+                    has_self_attr_write: b.has_self_attr_write,
+                })
+                .collect();
+            let sk_in = FileSkeletonInput::builder(
+                fid,
+                language_id,
+                sk_handle.clone(),
+                metas,
+                sk_ids,
+                Arc::from([]),
+            )
+            .durability(dur)
+            .new(&self.db);
+            self.file_skeleton_inputs.insert(fid, sk_in);
+            self.skeletons.insert(fid, sk_handle);
+
+            for bm in &hdr.boundaries {
+                let bid = bm.id();
+                let bdig = bm.structural_digest();
+                let bh = EvictableGreenHandle::new_evicted(fid, bid, bdig);
+                let bids = EvictableAstIdMapHandle::new_evicted(fid, bid, bdig);
+                self.shared.registry.register(&bh);
+                self.shared.registry.register_ast_ids(&bids);
+                let local_imports: Arc<[RawImportSpec]> = bm
+                    .local_imports
+                    .iter()
+                    .map(|s| RawImportSpec {
+                        specifier: s.clone().into_boxed_str(),
+                        relative_level: 0,
+                    })
+                    .collect();
+                let bin = BoundaryBlockInput::builder(fid, bid, language_id, bh, bids, local_imports)
+                    .durability(dur)
+                    .new(&self.db);
+                self.boundary_block_inputs.insert((fid, bid), bin);
+            }
+
+            self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
+            self.revision += 1;
+            return (fid, true);
+        }
+
+        // 未命中磁盘缓存：正常解析并写入 L1FileHeader 供下次热启动复用
+        let fid = self.add_file_inner(
+            self.vfs.snapshot().entry(fid).unwrap().path.clone(),
+            None,
+            root_kind,
+            language_id,
+            content,
+            true,
+        );
+        if let Some(ref cache) = self.disk_cache
+            && let Some(tree) = self.trees.get(&fid)
+        {
+            let boundaries = tree
+                .boundaries
+                .entries
+                .iter()
+                .map(|be| {
+                    L1BoundaryMeta::new(
+                        be.id,
+                        be.rule_id,
+                        be.subtree.arena.structural_digest,
+                        be.has_self_attr_write,
+                    )
+                })
+                .collect();
+            let hdr = L1FileHeader {
+                skeleton_digest: tree.erased_skeleton.arena.structural_digest.0,
+                boundaries,
+            };
+            let _ = cache.put_l1_header(l1_key, &hdr);
+        }
+        self.revision += 1;
+        (fid, false)
+    }
+
+    fn add_file_inner(
+        &mut self,
+        path: VfsPath,
+        os_path: Option<std::path::PathBuf>,
+        root_kind: RootKind,
+        language_id: LanguageId,
+        content: &str,
+        update_shared_vfs: bool,
+    ) -> FileId {
+        let fid =
+            self.vfs
+                .set_file_bytes_with_os_path(path, os_path, root_kind, content.as_bytes());
+        self.file_langs.insert(fid, language_id);
+        if update_shared_vfs {
+            self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
+        }
+
         if let Some(bundle) = self.languages.get(&language_id) {
+            self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
             let tree = bundle.syntax.parse_file(content, None);
+            let dur = Self::durability_for(root_kind);
+
             let sk_handle = EvictableGreenHandle::new_resident(
                 fid,
                 BoundaryId::ROOT,
                 tree.erased_skeleton.clone(),
             );
-            self.trees.insert(fid, tree);
+            let sk_ids_map = LocalAstIdMap::build(BoundaryId::ROOT, &tree.erased_skeleton);
+            let sk_ids_handle = EvictableAstIdMapHandle::new_resident(
+                fid,
+                BoundaryId::ROOT,
+                tree.erased_skeleton.arena.structural_digest,
+                sk_ids_map,
+            );
+            self.shared.registry.register(&sk_handle);
+            self.shared.registry.register_ast_ids(&sk_ids_handle);
+            let sk_approx = tree.erased_skeleton.arena.nodes.len() * 12
+                + tree.erased_skeleton.arena.token_text.len();
+            self.shared
+                .lru
+                .record((fid, BoundaryId::ROOT, 0), Arc::new(sk_handle.clone()), sk_approx);
+
+            let metas: Arc<[SkeletonBoundaryMeta]> = tree
+                .boundaries
+                .entries
+                .iter()
+                .map(|be| SkeletonBoundaryMeta {
+                    boundary_id: be.id,
+                    has_self_attr_write: be.has_self_attr_write,
+                })
+                .collect();
+
+            if let Some(&existing) = self.file_skeleton_inputs.get(&fid) {
+                existing.set_erased_skeleton(&mut self.db).to(sk_handle.clone());
+                existing.set_boundary_metas(&mut self.db).to(metas);
+                existing.set_skeleton_ast_ids(&mut self.db).to(sk_ids_handle);
+            } else {
+                let sk_in = FileSkeletonInput::builder(
+                    fid,
+                    language_id,
+                    sk_handle.clone(),
+                    metas,
+                    sk_ids_handle,
+                    Arc::from([]),
+                )
+                .durability(dur)
+                .new(&self.db);
+                self.file_skeleton_inputs.insert(fid, sk_in);
+            }
+            self.skeleton_write_count += 1;
             self.skeletons.insert(fid, sk_handle);
+
+            // 注册各 @boundary 块级输入
+            for be in tree.boundaries.entries.iter() {
+                let bh = EvictableGreenHandle::new_resident(fid, be.id, be.subtree.clone());
+                let bih = EvictableAstIdMapHandle::new_resident(
+                    fid,
+                    be.id,
+                    be.subtree.arena.structural_digest,
+                    (*be.ast_ids).clone(),
+                );
+                self.shared.registry.register(&bh);
+                self.shared.registry.register_ast_ids(&bih);
+                let b_approx = be.subtree.arena.nodes.len() * 12 + 32;
+                self.shared
+                    .lru
+                    .record((fid, be.id, 0), Arc::new(bh.clone()), b_approx);
+
+                if let Some(&existing_blk) = self.boundary_block_inputs.get(&(fid, be.id)) {
+                    existing_blk.set_subtree(&mut self.db).to(bh);
+                    existing_blk.set_ast_ids(&mut self.db).to(bih);
+                } else {
+                    let blk_in = BoundaryBlockInput::builder(
+                        fid,
+                        be.id,
+                        language_id,
+                        bh,
+                        bih,
+                        Arc::from([]),
+                    )
+                    .durability(dur)
+                    .new(&self.db);
+                    self.boundary_block_inputs.insert((fid, be.id), blk_in);
+                }
+                *self.block_write_counts.entry((fid, be.id)).or_insert(0) += 1;
+            }
+
+            // 如果文件没有边界，为 ROOT 建一个默认块供按需查询统一访问
+            if tree.boundaries.entries.is_empty() {
+                let root_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
+                let bh = EvictableGreenHandle::new_resident(
+                    fid,
+                    BoundaryId::ROOT,
+                    tree.live_root.clone(),
+                );
+                let bih = EvictableAstIdMapHandle::new_resident(
+                    fid,
+                    BoundaryId::ROOT,
+                    tree.live_root.arena.structural_digest,
+                    root_ids,
+                );
+                let blk_in = BoundaryBlockInput::builder(
+                    fid,
+                    BoundaryId::ROOT,
+                    language_id,
+                    bh,
+                    bih,
+                    Arc::from([]),
+                )
+                .durability(dur)
+                .new(&self.db);
+                self.boundary_block_inputs.insert((fid, BoundaryId::ROOT), blk_in);
+            }
+
+            self.trees.insert(fid, tree);
+        }
+        fid
+    }
+
+    /// 增量文本编辑入口（`SyntaxIngestionLayer`）：
+    /// 命中单一 `@boundary` 且骨架摘要/边界清单不变时仅写入该 `BoundaryBlockInput`，
+    /// 对 `FileSkeletonInput` 与其余块零写入（防火墙 1）！
+    pub fn edit_file(&mut self, file_id: FileId, range: TextRange, replacement: &str) {
+        let Some(entry) = self.vfs.snapshot().entry(file_id).cloned() else {
+            return;
+        };
+        let Some(old_text) = entry.text.as_deref() else {
+            return;
+        };
+        let start = (range.start.0 as usize).min(old_text.len());
+        let end = (range.end.0 as usize).min(old_text.len()).max(start);
+        let mut new_text = String::with_capacity(old_text.len() - (end - start) + replacement.len());
+        new_text.push_str(&old_text[..start]);
+        new_text.push_str(replacement);
+        new_text.push_str(&old_text[end..]);
+
+        self.vfs
+            .set_file_bytes_with_os_path(entry.path.clone(), entry.os_path, entry.root_kind, new_text.as_bytes());
+        self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
+
+        let Some(&lang_id) = self.file_langs.get(&file_id) else {
+            self.revision += 1;
+            return;
+        };
+        let Some(bundle) = self.languages.get(&lang_id).cloned() else {
+            self.revision += 1;
+            return;
+        };
+
+        self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
+        let new_tree = bundle.syntax.parse_file(&new_text, None);
+
+        let same_skeleton = self.trees.get(&file_id).is_some_and(|old_tree| {
+            old_tree.erased_skeleton.arena.structural_digest
+                == new_tree.erased_skeleton.arena.structural_digest
+                && old_tree.boundaries.entries.len() == new_tree.boundaries.entries.len()
+                && old_tree
+                    .boundaries
+                    .entries
+                    .iter()
+                    .zip(new_tree.boundaries.entries.iter())
+                    .all(|(a, b)| a.id == b.id && a.has_self_attr_write == b.has_self_attr_write)
+        });
+
+        if same_skeleton {
+            // 防火墙 1：零写入 FileSkeletonInput，仅更新摘要发生变化的 BoundaryBlockInput
+            let old_tree = self.trees.get(&file_id).unwrap();
+            for (old_be, new_be) in old_tree
+                .boundaries
+                .entries
+                .iter()
+                .zip(new_tree.boundaries.entries.iter())
+            {
+                if old_be.subtree.arena.structural_digest
+                    != new_be.subtree.arena.structural_digest
+                    || old_be.subtree.text(|_| None) != new_be.subtree.text(|_| None)
+                {
+                    let bh = EvictableGreenHandle::new_resident(
+                        file_id,
+                        new_be.id,
+                        new_be.subtree.clone(),
+                    );
+                    let bih = EvictableAstIdMapHandle::new_resident(
+                        file_id,
+                        new_be.id,
+                        new_be.subtree.arena.structural_digest,
+                        (*new_be.ast_ids).clone(),
+                    );
+                    self.shared.registry.register(&bh);
+                    self.shared.registry.register_ast_ids(&bih);
+                    if let Some(&blk_in) = self.boundary_block_inputs.get(&(file_id, new_be.id)) {
+                        blk_in.set_subtree(&mut self.db).to(bh);
+                        blk_in.set_ast_ids(&mut self.db).to(bih);
+                        *self
+                            .block_write_counts
+                            .entry((file_id, new_be.id))
+                            .or_insert(0) += 1;
+                    }
+                }
+            }
+            self.trees.insert(file_id, new_tree);
+        } else {
+            self.add_file_inner(entry.path, None, entry.root_kind, lang_id, &new_text, true);
         }
         self.revision += 1;
-        fid
+    }
+
+    /// 驱逐指定文件的 Hot 文本、Live Tree 与全部已登记的 LRU 句柄（模拟 Warm/Cold 状态）
+    pub fn evict_file_to_warm(&mut self, file_id: FileId, also_evict_text: bool) {
+        self.trees.remove(&file_id);
+        self.shared.lru.evict_all();
+        if also_evict_text {
+            self.vfs.evict_text(file_id);
+            self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
+        }
+    }
+
+    pub fn transaction<F>(&mut self, f: F) -> Vec<FileId>
+    where
+        F: FnOnce(&mut WorkspaceTransaction<'_>),
+    {
+        let mut tx = WorkspaceTransaction {
+            ws: self,
+            pending: Vec::new(),
+        };
+        f(&mut tx);
+        tx.commit()
     }
 
     pub fn snapshot(&self) -> WorkspaceSnapshot {
         WorkspaceSnapshot {
             vfs: self.vfs.snapshot(),
+            db: self.db.clone(),
+            revision: RevisionToken(self.revision),
             trees: Arc::new(self.trees.clone()),
             skeletons: Arc::new(self.skeletons.clone()),
+            file_skeleton_inputs: Arc::new(self.file_skeleton_inputs.clone()),
+            boundary_block_inputs: Arc::new(self.boundary_block_inputs.clone()),
         }
     }
 

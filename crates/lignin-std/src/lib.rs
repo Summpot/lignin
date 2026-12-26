@@ -11,5 +11,11 @@ pub use ast::{
 };
 pub use driver::{StaticSyntaxAdapter, StaticSyntaxLanguage, SyntaxDriver};
 pub use error::{SyntaxError, SyntaxResult};
-pub use filter::{IndentFrame, TriviaFlags, visual_cols_dual};
-pub use sem_table::{StaticScopeRule, StaticSemFactTables, StaticTraitImpl, StaticTypingRule};
+pub use filter::{
+    FilterOutput, FilterToken, GoAutoSemiFilter, IndentFrame, PythonIndentFilter, TriviaFlags,
+    visual_cols_dual,
+};
+pub use sem_table::{
+    StaticScopeAction, StaticScopeRule, StaticSemFactTables, StaticTraitImpl, StaticTraitMethod,
+    StaticTypingAction, StaticTypingRule,
+};

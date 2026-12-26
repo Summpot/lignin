@@ -1,12 +1,22 @@
-//! redb 分片 KV 双层可重定位持久化缓存 `.lignin-cache/`（规格 06 §3.4）
+//! redb 分片 KV + rkyv 双层可重定位持久化缓存 `.lignin-cache/`（规格 06 §3.4）
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use lignin_base::{BoundaryId, CanonicalPredicateKey, Digest32, RuleId, StructuralDigest128};
+use lignin_base::{
+    BoundaryId, CanonicalAstId, CanonicalPredicateKey, ConcurrentInterner, DeclId, Digest32,
+    LocalNodeIndex, RuleId, StructuralDigest128,
+};
+use lignin_ql::{SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue};
+use lignin_sem::{TypeInterner, TypeTerm, WrapperKind};
+use parking_lot::Mutex;
 use redb::{Database, ReadableDatabase, TableDefinition};
+use rkyv::{Archive, Deserialize, Serialize};
+use smallvec::SmallVec;
 
 use crate::project::CanonicalUnitKey;
-use crate::vfs::VfsPath;
+use crate::vfs::{VfsPath, VfsSnapshot};
 
 const L1_CORE_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l1_core");
 const L1_SLICE_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l1_slice");
@@ -30,66 +40,9 @@ impl L1CoreKey {
         out[44..76].copy_from_slice(&self.file_content_hash.0);
         out
     }
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct L1BoundaryMeta {
-    pub boundary_id: BoundaryId,
-    pub rule_id: RuleId,
-    pub digest: StructuralDigest128,
-    pub has_self_attr_write: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct L1FileHeader {
-    pub skeleton_digest: StructuralDigest128,
-    pub boundaries: Box<[L1BoundaryMeta]>,
-}
-
-impl L1FileHeader {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut buf = Vec::with_capacity(20 + self.boundaries.len() * 27);
-        buf.extend_from_slice(&self.skeleton_digest.0);
-        buf.extend_from_slice(&(self.boundaries.len() as u32).to_le_bytes());
-        for b in self.boundaries.iter() {
-            buf.extend_from_slice(&b.boundary_id.0.to_le_bytes());
-            buf.extend_from_slice(&b.rule_id.0.to_le_bytes());
-            buf.extend_from_slice(&b.digest.0);
-            buf.push(b.has_self_attr_write as u8);
-        }
-        buf
-    }
-
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 20 {
-            return None;
-        }
-        let mut sk = [0u8; 16];
-        sk.copy_from_slice(&bytes[0..16]);
-        let count = u32::from_le_bytes(bytes[16..20].try_into().ok()?) as usize;
-        let mut off = 20;
-        let mut boundaries = Vec::with_capacity(count);
-        for _ in 0..count {
-            if off + 27 > bytes.len() {
-                return None;
-            }
-            let bid = BoundaryId(u64::from_le_bytes(bytes[off..off + 8].try_into().ok()?));
-            let rid = RuleId(u16::from_le_bytes(bytes[off + 8..off + 10].try_into().ok()?));
-            let mut dig = [0u8; 16];
-            dig.copy_from_slice(&bytes[off + 10..off + 26]);
-            let has_write = bytes[off + 26] != 0;
-            off += 27;
-            boundaries.push(L1BoundaryMeta {
-                boundary_id: bid,
-                rule_id: rid,
-                digest: StructuralDigest128(dig),
-                has_self_attr_write: has_write,
-            });
-        }
-        Some(Self {
-            skeleton_digest: StructuralDigest128(sk),
-            boundaries: boundaries.into_boxed_slice(),
-        })
+    pub fn hash32(self) -> Digest32 {
+        Digest32(*blake3::hash(&self.to_bytes()).as_bytes())
     }
 }
 
@@ -97,6 +50,19 @@ impl L1FileHeader {
 pub struct L1FactSliceKey {
     pub l1_core_hash: Digest32,
     pub predicate_key: CanonicalPredicateKey,
+}
+
+impl L1FactSliceKey {
+    pub fn to_bytes(self) -> [u8; 40] {
+        let mut out = [0u8; 40];
+        out[0..32].copy_from_slice(&self.l1_core_hash.0);
+        out[32..40].copy_from_slice(&self.predicate_key.0.to_le_bytes());
+        out
+    }
+
+    pub fn pack_key(self) -> [u8; 32] {
+        *blake3::hash(&self.to_bytes()).as_bytes()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -107,6 +73,19 @@ pub struct L2SccInterfaceKey {
     pub scc_unit_layout_hash: u64,
     pub scc_macro_context_hash: Digest32,
     pub external_upstream_interface_hash: Digest32,
+}
+
+impl L2SccInterfaceKey {
+    pub fn to_bytes(self) -> [u8; 140] {
+        let mut out = [0u8; 140];
+        out[0..4].copy_from_slice(&self.lignin_version.to_le_bytes());
+        out[4..36].copy_from_slice(&self.scc_members_l1_merkle.0);
+        out[36..68].copy_from_slice(&self.tier_b_plugin_digest.0);
+        out[68..76].copy_from_slice(&self.scc_unit_layout_hash.to_le_bytes());
+        out[76..108].copy_from_slice(&self.scc_macro_context_hash.0);
+        out[108..140].copy_from_slice(&self.external_upstream_interface_hash.0);
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -120,52 +99,525 @@ pub struct L2BodyFactsKey {
     pub predicate_key: CanonicalPredicateKey,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileFactSlicePack {
-    pub transitive_sccs: Box<[(CanonicalUnitKey, Digest32)]>,
-    pub blocks: Box<[BlockFactSliceEntry]>,
+impl L2BodyFactsKey {
+    pub fn to_bytes(self) -> [u8; 176] {
+        let mut out = [0u8; 176];
+        out[0..32].copy_from_slice(&self.file_l1_core_hash.0);
+        out[32..64].copy_from_slice(&self.own_scc_interface_hash.0);
+        out[64..96].copy_from_slice(&self.body_imported_interfaces_hash.0);
+        out[96..104].copy_from_slice(&self.unit_layout_hash.to_le_bytes());
+        out[104..136].copy_from_slice(&self.tier_b_plugin_digest.0);
+        out[136..168].copy_from_slice(&self.macro_context_hash.0);
+        out[168..176].copy_from_slice(&self.predicate_key.0.to_le_bytes());
+        out
+    }
+
+    pub fn pack_key(self) -> [u8; 32] {
+        *blake3::hash(&self.to_bytes()).as_bytes()
+    }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockFactSliceEntry {
-    pub boundary_id: BoundaryId,
-    /// 本块实际依赖的 transitive_sccs 下标（防止 A -> B -> C 传递投毒且保持同文件无关块零失效）
-    pub dep_scc_indices: Box<[u16]>,
-    pub payload: Box<[u8]>,
+// ---------------------------------------------------------------------------
+// rkyv 可归档 wire 格式与全维可重定位信封（规格 06 §3.4.3）
+// ---------------------------------------------------------------------------
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct L1BoundaryMeta {
+    pub boundary_id: u64,
+    pub rule_id: u16,
+    pub digest: [u8; 16],
+    pub has_self_attr_write: bool,
+    pub local_imports: Vec<String>,
 }
 
-impl FileFactSlicePack {
-    /// 逐块传递依赖校验：仅校验本块 dep_scc_indices 指向的 SCC 摘要
-    pub fn validate_block<F>(&self, boundary_id: BoundaryId, mut current_scc_hash: F) -> bool
-    where
-        F: FnMut(&CanonicalUnitKey) -> Option<Digest32>,
-    {
-        let Some(entry) = self.blocks.iter().find(|b| b.boundary_id == boundary_id) else {
-            return false;
-        };
-        for &idx in entry.dep_scc_indices.iter() {
-            let Some((unit_key, expected)) = self.transitive_sccs.get(idx as usize) else {
-                return false;
-            };
-            if current_scc_hash(unit_key).as_ref() != Some(expected) {
-                return false;
-            }
+impl L1BoundaryMeta {
+    pub fn new(
+        boundary_id: BoundaryId,
+        rule_id: RuleId,
+        digest: StructuralDigest128,
+        has_self_attr_write: bool,
+    ) -> Self {
+        Self {
+            boundary_id: boundary_id.0,
+            rule_id: rule_id.0,
+            digest: digest.0,
+            has_self_attr_write,
+            local_imports: Vec::new(),
         }
-        true
+    }
+
+    pub fn id(&self) -> BoundaryId {
+        BoundaryId(self.boundary_id)
+    }
+
+    pub fn structural_digest(&self) -> StructuralDigest128 {
+        StructuralDigest128(self.digest)
+    }
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct L1FileHeader {
+    pub skeleton_digest: [u8; 16],
+    pub boundaries: Vec<L1BoundaryMeta>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SerializedAstId {
+    pub local_file: u32,
+    pub boundary: u64,
+    pub local: u32,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum SerializedFactValue {
+    LocalNode(u32),
+    CanonicalAst(SerializedAstId),
+    Sym(u32),
+    Type(u32),
+    Int(i64),
+    Str(u32),
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SerializedFactSlice {
+    pub predicate: u64,
+    pub rows: Vec<Vec<SerializedFactValue>>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct BlockFactSliceEntry {
+    pub boundary_id: u64,
+    /// 本块实际依赖的 `transitive_sccs` 下标（防止 A -> B -> C 传递投毒且保持同文件无关块零失效）
+    pub dep_scc_indices: Vec<u16>,
+    pub slice: SerializedFactSlice,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct FileFactSlicePack {
+    pub transitive_sccs: Vec<(String, [u8; 32])>,
+    pub blocks: Vec<BlockFactSliceEntry>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct SerializedSccInterface {
+    pub key_units: Vec<String>,
+    pub iterations: u32,
+    pub converged: bool,
+    pub interface_digest: [u8; 32],
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum SerializedTypeTerm {
+    Dynamic,
+    TypeParam(u32),
+    Nominal { type_decl: u32, args: Vec<u32> },
+    Wrapper { kind: u8, inner: u32 },
+    Callable { params: Vec<u32>, ret: u32 },
+    Union(Vec<u32>),
+}
+
+impl SerializedTypeTerm {
+    pub fn intern_from_type_term(t: &TypeTerm, arena: &mut Vec<SerializedTypeTerm>) -> u32 {
+        let node = match t {
+            TypeTerm::Dynamic => Self::Dynamic,
+            TypeTerm::TypeParam(d) => Self::TypeParam(d.0),
+            TypeTerm::Nominal { type_decl, args } => Self::Nominal {
+                type_decl: type_decl.0,
+                args: args
+                    .iter()
+                    .map(|a| Self::intern_from_type_term(a, arena))
+                    .collect(),
+            },
+            TypeTerm::Wrapper { kind, inner } => Self::Wrapper {
+                kind: match kind {
+                    WrapperKind::Ptr => 0,
+                    WrapperKind::Ref => 1,
+                    WrapperKind::Optional => 2,
+                },
+                inner: Self::intern_from_type_term(inner, arena),
+            },
+            TypeTerm::Callable { params, ret } => Self::Callable {
+                params: params
+                    .iter()
+                    .map(|p| Self::intern_from_type_term(p, arena))
+                    .collect(),
+                ret: Self::intern_from_type_term(ret, arena),
+            },
+            TypeTerm::Union(elems) => Self::Union(
+                elems
+                    .iter()
+                    .map(|e| Self::intern_from_type_term(e, arena))
+                    .collect(),
+            ),
+        };
+        let idx = arena.len() as u32;
+        arena.push(node);
+        idx
+    }
+
+    pub fn decode_from_arena(idx: u32, arena: &[SerializedTypeTerm]) -> TypeTerm {
+        let Some(node) = arena.get(idx as usize) else {
+            return TypeTerm::Dynamic;
+        };
+        match node {
+            Self::Dynamic => TypeTerm::Dynamic,
+            Self::TypeParam(d) => TypeTerm::TypeParam(DeclId(*d)),
+            Self::Nominal { type_decl, args } => TypeTerm::Nominal {
+                type_decl: DeclId(*type_decl),
+                args: args
+                    .iter()
+                    .map(|&a| Self::decode_from_arena(a, arena))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            },
+            Self::Wrapper { kind, inner } => TypeTerm::Wrapper {
+                kind: match kind {
+                    0 => WrapperKind::Ptr,
+                    1 => WrapperKind::Ref,
+                    _ => WrapperKind::Optional,
+                },
+                inner: Box::new(Self::decode_from_arena(*inner, arena)),
+            },
+            Self::Callable { params, ret } => TypeTerm::Callable {
+                params: params
+                    .iter()
+                    .map(|&p| Self::decode_from_arena(p, arena))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+                ret: Box::new(Self::decode_from_arena(*ret, arena)),
+            },
+            Self::Union(elems) => TypeTerm::Union(
+                elems
+                    .iter()
+                    .map(|&e| Self::decode_from_arena(e, arena))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ),
+        }
     }
 }
 
 /// 全维可重定位落盘信封（规格 06 §3.4.3）
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct CachedArtifactEnvelope<T> {
-    pub local_files: Box<[VfsPath]>,
-    pub local_units: Box<[CanonicalUnitKey]>,
-    pub local_strings: Box<[Box<str>]>,
+    pub local_files: Vec<String>,
+    pub local_units: Vec<String>,
+    pub local_strings: Vec<String>,
+    pub local_type_terms: Vec<SerializedTypeTerm>,
     pub payload: T,
+}
+
+/// 水合后的文件级事实切片包（块按 `BoundaryId` 升序排列，支持 O(log B) 查找）
+#[derive(Clone, Debug)]
+pub struct HydratedFileFactPack {
+    pub transitive_sccs: Box<[(CanonicalUnitKey, Digest32)]>,
+    pub blocks: Box<[(BoundaryId, Box<[u16]>, Arc<SessionAgnosticFactSlice>)]>,
+}
+
+impl HydratedFileFactPack {
+    /// 逐块传递依赖校验：仅校验本块 `dep_scc_indices` 指向的 SCC 摘要并定位切片
+    pub fn get_validated_block<F>(
+        &self,
+        boundary_id: BoundaryId,
+        mut current_scc_hash: F,
+    ) -> Option<Arc<SessionAgnosticFactSlice>>
+    where
+        F: FnMut(&CanonicalUnitKey) -> Option<Digest32>,
+    {
+        let idx = self
+            .blocks
+            .binary_search_by_key(&boundary_id, |(bid, _, _)| *bid)
+            .ok()?;
+        let (_, dep_indices, slice) = &self.blocks[idx];
+        for &si in dep_indices.iter() {
+            let (unit_key, expected) = self.transitive_sccs.get(si as usize)?;
+            if current_scc_hash(unit_key).as_ref() != Some(expected) {
+                return None;
+            }
+        }
+        Some(slice.clone())
+    }
+
+    pub fn validate_block<F>(&self, boundary_id: BoundaryId, current_scc_hash: F) -> bool
+    where
+        F: FnMut(&CanonicalUnitKey) -> Option<Digest32>,
+    {
+        self.get_validated_block(boundary_id, current_scc_hash)
+            .is_some()
+    }
+}
+
+/// 将内存会话无关切片打包为可跨进程重定位的 `CachedArtifactEnvelope<FileFactSlicePack>`
+pub fn pack_fact_slice_envelope(
+    vfs: &VfsSnapshot,
+    interner: &ConcurrentInterner,
+    type_interner: &TypeInterner,
+    transitive_sccs: &[(CanonicalUnitKey, Digest32)],
+    blocks: &[(BoundaryId, Vec<u16>, Arc<SessionAgnosticFactSlice>)],
+) -> CachedArtifactEnvelope<FileFactSlicePack> {
+    let mut file_map: BTreeMap<String, u32> = BTreeMap::new();
+    let mut local_files: Vec<String> = Vec::new();
+    let mut str_map: BTreeMap<String, u32> = BTreeMap::new();
+    let mut local_strings: Vec<String> = Vec::new();
+    let mut type_map: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut local_type_terms: Vec<SerializedTypeTerm> = Vec::new();
+
+    let mut intern_file = |fid: lignin_base::FileId| -> u32 {
+        let p = vfs
+            .entry(fid)
+            .map(|e| e.path.as_str().to_string())
+            .unwrap_or_default();
+        if let Some(&i) = file_map.get(&p) {
+            i
+        } else {
+            let i = local_files.len() as u32;
+            local_files.push(p.clone());
+            file_map.insert(p, i);
+            i
+        }
+    };
+    let mut intern_str = |s: &str| -> u32 {
+        if let Some(&i) = str_map.get(s) {
+            i
+        } else {
+            let i = local_strings.len() as u32;
+            local_strings.push(s.to_string());
+            str_map.insert(s.to_string(), i);
+            i
+        }
+    };
+    let mut intern_type = |tid: lignin_base::TypeTermId| -> u32 {
+        if let Some(&i) = type_map.get(&tid.0) {
+            i
+        } else {
+            let term = type_interner.term(tid).unwrap_or(&TypeTerm::Dynamic);
+            let i = SerializedTypeTerm::intern_from_type_term(term, &mut local_type_terms);
+            type_map.insert(tid.0, i);
+            i
+        }
+    };
+
+    let mut ser_blocks: Vec<BlockFactSliceEntry> = Vec::with_capacity(blocks.len());
+    for (bid, deps, slice) in blocks {
+        let mut rows = Vec::with_capacity(slice.rows.len());
+        for row in slice.rows.iter() {
+            let mut vals = Vec::with_capacity(row.0.len());
+            for v in row.0.iter() {
+                vals.push(match v {
+                    SessionAgnosticValue::LocalNode(ln) => SerializedFactValue::LocalNode(ln.0),
+                    SessionAgnosticValue::CanonicalAst(cid) => {
+                        SerializedFactValue::CanonicalAst(SerializedAstId {
+                            local_file: intern_file(cid.file),
+                            boundary: cid.boundary.0,
+                            local: cid.local.0,
+                        })
+                    }
+                    SessionAgnosticValue::Sym(sym) => {
+                        let resolved = interner.resolve(*sym);
+                        SerializedFactValue::Sym(intern_str(&resolved))
+                    }
+                    SessionAgnosticValue::Type(tid) => {
+                        SerializedFactValue::Type(intern_type(*tid))
+                    }
+                    SessionAgnosticValue::Int(i) => SerializedFactValue::Int(*i),
+                    SessionAgnosticValue::Str(s) => SerializedFactValue::Str(intern_str(s)),
+                });
+            }
+            rows.push(vals);
+        }
+        ser_blocks.push(BlockFactSliceEntry {
+            boundary_id: bid.0,
+            dep_scc_indices: deps.clone(),
+            slice: SerializedFactSlice {
+                predicate: slice.predicate.0,
+                rows,
+            },
+        });
+    }
+    ser_blocks.sort_by_key(|b| b.boundary_id);
+
+    let local_units: Vec<String> = transitive_sccs.iter().map(|(u, _)| u.0.to_string()).collect();
+    let ser_sccs = transitive_sccs
+        .iter()
+        .map(|(u, d)| (u.0.to_string(), d.0))
+        .collect();
+
+    CachedArtifactEnvelope {
+        local_files,
+        local_units,
+        local_strings,
+        local_type_terms,
+        payload: FileFactSlicePack {
+            transitive_sccs: ser_sccs,
+            blocks: ser_blocks,
+        },
+    }
+}
+
+/// Single-Pass Relocate（规格 06 §3.4.3）：将落盘信封单遍重定位到当前进程的 `Vfs`、`Interner`、`TypeInterner`
+pub fn relocate_fact_slice_envelope(
+    env: &CachedArtifactEnvelope<FileFactSlicePack>,
+    vfs: &VfsSnapshot,
+    interner: &ConcurrentInterner,
+    type_interner: &mut TypeInterner,
+) -> Option<HydratedFileFactPack> {
+    // 1. 映射 local_files -> 当前 Vfs FileId（任一路径缺失立即判定未命中）
+    let mut file_remap = Vec::with_capacity(env.local_files.len());
+    for p in &env.local_files {
+        let fid = vfs.file_id(&VfsPath::new(p))?;
+        file_remap.push(fid);
+    }
+    // 2. 批量驻留 local_strings -> 当前 SymbolId / Box<str>
+    let mut sym_remap = Vec::with_capacity(env.local_strings.len());
+    let mut str_remap: Vec<Box<str>> = Vec::with_capacity(env.local_strings.len());
+    for s in &env.local_strings {
+        sym_remap.push(interner.intern(s));
+        str_remap.push(s.clone().into_boxed_str());
+    }
+    // 3. 批量驻留 local_type_terms -> 当前 TypeTermId
+    let mut type_remap = Vec::with_capacity(env.local_type_terms.len());
+    for i in 0..env.local_type_terms.len() as u32 {
+        type_remap.push(type_interner.intern(SerializedTypeTerm::decode_from_arena(
+            i,
+            &env.local_type_terms,
+        )));
+    }
+
+    // 4. 单遍线性扫描重定位全部块级事实切片
+    let transitive_sccs: Box<[(CanonicalUnitKey, Digest32)]> = env
+        .payload
+        .transitive_sccs
+        .iter()
+        .map(|(u, d)| (CanonicalUnitKey(u.clone().into_boxed_str()), Digest32(*d)))
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+
+    let mut blocks = Vec::with_capacity(env.payload.blocks.len());
+    for entry in &env.payload.blocks {
+        let mut rows = Vec::with_capacity(entry.slice.rows.len());
+        for row in &entry.slice.rows {
+            let mut vals = SmallVec::with_capacity(row.len());
+            for v in row {
+                let relocated = match v {
+                    SerializedFactValue::LocalNode(ln) => {
+                        SessionAgnosticValue::LocalNode(LocalNodeIndex(*ln))
+                    }
+                    SerializedFactValue::CanonicalAst(sast) => {
+                        let &fid = file_remap.get(sast.local_file as usize)?;
+                        SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                            fid,
+                            BoundaryId(sast.boundary),
+                            LocalNodeIndex(sast.local),
+                        ))
+                    }
+                    SerializedFactValue::Sym(si) => {
+                        let &sym = sym_remap.get(*si as usize)?;
+                        SessionAgnosticValue::Sym(sym)
+                    }
+                    SerializedFactValue::Type(ti) => {
+                        let &tid = type_remap.get(*ti as usize)?;
+                        SessionAgnosticValue::Type(tid)
+                    }
+                    SerializedFactValue::Int(i) => SessionAgnosticValue::Int(*i),
+                    SerializedFactValue::Str(si) => {
+                        let s = str_remap.get(*si as usize)?;
+                        SessionAgnosticValue::Str(s.clone())
+                    }
+                };
+                vals.push(relocated);
+            }
+            rows.push(SessionAgnosticRow(vals));
+        }
+        blocks.push((
+            BoundaryId(entry.boundary_id),
+            entry.dep_scc_indices.clone().into_boxed_slice(),
+            Arc::new(SessionAgnosticFactSlice {
+                predicate: CanonicalPredicateKey(entry.slice.predicate),
+                rows: rows.into_boxed_slice(),
+            }),
+        ));
+    }
+    blocks.sort_by_key(|(bid, _, _)| *bid);
+
+    Some(HydratedFileFactPack {
+        transitive_sccs,
+        blocks: blocks.into_boxed_slice(),
+    })
+}
+
+/// LRU 控容的已重定位文件事实包缓存（同文件首块仅重定位一次，其余块 O(log B) 读取）
+pub struct HydratedPackCache {
+    max_entries: usize,
+    inner: Mutex<HydratedPackState>,
+}
+
+struct HydratedPackState {
+    clock: u64,
+    map: BTreeMap<[u8; 32], (u64, Arc<HydratedFileFactPack>)>,
+}
+
+impl Default for HydratedPackCache {
+    fn default() -> Self {
+        Self::new(256)
+    }
+}
+
+impl HydratedPackCache {
+    pub fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries: max_entries.max(1),
+            inner: Mutex::new(HydratedPackState {
+                clock: 0,
+                map: BTreeMap::new(),
+            }),
+        }
+    }
+
+    pub fn get(&self, pack_key: &[u8; 32]) -> Option<Arc<HydratedFileFactPack>> {
+        let mut st = self.inner.lock();
+        st.clock += 1;
+        let seq = st.clock;
+        if let Some((last, pack)) = st.map.get_mut(pack_key) {
+            *last = seq;
+            return Some(pack.clone());
+        }
+        None
+    }
+
+    pub fn insert(&self, pack_key: [u8; 32], pack: Arc<HydratedFileFactPack>) {
+        let mut st = self.inner.lock();
+        st.clock += 1;
+        let seq = st.clock;
+        st.map.insert(pack_key, (seq, pack));
+        while st.map.len() > self.max_entries {
+            let victim = st
+                .map
+                .iter()
+                .min_by_key(|(_, (last, _))| *last)
+                .map(|(&k, _)| k);
+            if let Some(vk) = victim {
+                st.map.remove(&vk);
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 pub struct DiskCache {
     db: Database,
+}
+
+fn decode_rkyv<T>(bytes: &[u8]) -> Option<T>
+where
+    T: Archive,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<
+            rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>,
+        > + Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+{
+    let mut aligned = rkyv::util::AlignedVec::<16>::new();
+    aligned.extend_from_slice(bytes);
+    rkyv::from_bytes::<T, rkyv::rancor::Error>(&aligned).ok()
 }
 
 impl DiskCache {
@@ -187,7 +639,7 @@ impl DiskCache {
 
     pub fn put_l1_header(&self, key: L1CoreKey, header: &L1FileHeader) -> Result<(), redb::Error> {
         let kb = key.to_bytes();
-        let vb = header.encode();
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header).expect("rkyv encode L1FileHeader");
         let txn = self.db.begin_write()?;
         {
             let mut tbl = txn.open_table(L1_CORE_TABLE)?;
@@ -201,19 +653,97 @@ impl DiskCache {
         let kb = key.to_bytes();
         let txn = self.db.begin_read()?;
         let tbl = txn.open_table(L1_CORE_TABLE)?;
-        Ok(tbl
-            .get(kb.as_slice())?
-            .and_then(|g| L1FileHeader::decode(g.value())))
+        Ok(tbl.get(kb.as_slice())?.and_then(|g| decode_rkyv(g.value())))
+    }
+
+    pub fn put_l1_fact_pack(
+        &self,
+        key: L1FactSliceKey,
+        env: &CachedArtifactEnvelope<FileFactSlicePack>,
+    ) -> Result<(), redb::Error> {
+        let kb = key.to_bytes();
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode L1 fact pack");
+        let txn = self.db.begin_write()?;
+        {
+            let mut tbl = txn.open_table(L1_SLICE_TABLE)?;
+            tbl.insert(kb.as_slice(), vb.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    pub fn get_l1_fact_pack(
+        &self,
+        key: L1FactSliceKey,
+    ) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, redb::Error> {
+        let kb = key.to_bytes();
+        let txn = self.db.begin_read()?;
+        let tbl = txn.open_table(L1_SLICE_TABLE)?;
+        Ok(tbl.get(kb.as_slice())?.and_then(|g| decode_rkyv(g.value())))
+    }
+
+    pub fn put_l2_scc_interface(
+        &self,
+        key: L2SccInterfaceKey,
+        iface: &SerializedSccInterface,
+    ) -> Result<(), redb::Error> {
+        let kb = key.to_bytes();
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(iface).expect("rkyv encode L2 SCC iface");
+        let txn = self.db.begin_write()?;
+        {
+            let mut tbl = txn.open_table(L2_SCC_TABLE)?;
+            tbl.insert(kb.as_slice(), vb.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    pub fn get_l2_scc_interface(
+        &self,
+        key: L2SccInterfaceKey,
+    ) -> Result<Option<SerializedSccInterface>, redb::Error> {
+        let kb = key.to_bytes();
+        let txn = self.db.begin_read()?;
+        let tbl = txn.open_table(L2_SCC_TABLE)?;
+        Ok(tbl.get(kb.as_slice())?.and_then(|g| decode_rkyv(g.value())))
+    }
+
+    pub fn put_l2_body_fact_pack(
+        &self,
+        key: L2BodyFactsKey,
+        env: &CachedArtifactEnvelope<FileFactSlicePack>,
+    ) -> Result<(), redb::Error> {
+        let kb = key.to_bytes();
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode L2 body pack");
+        let txn = self.db.begin_write()?;
+        {
+            let mut tbl = txn.open_table(L2_BODY_TABLE)?;
+            tbl.insert(kb.as_slice(), vb.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    pub fn get_l2_body_fact_pack(
+        &self,
+        key: L2BodyFactsKey,
+    ) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, redb::Error> {
+        let kb = key.to_bytes();
+        let txn = self.db.begin_read()?;
+        let tbl = txn.open_table(L2_BODY_TABLE)?;
+        Ok(tbl.get(kb.as_slice())?.and_then(|g| decode_rkyv(g.value())))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vfs::{RootKind, Vfs};
+    use smallvec::smallvec;
 
     #[test]
-    fn redb_l1_header_roundtrip_and_transitive_invalidation() {
-        let dir = std::env::temp_dir().join("lignin_test_cache");
+    fn redb_rkyv_all_four_tables_and_relocation() {
+        let dir = std::env::temp_dir().join("lignin_test_cache_rkyv");
         let path = dir.join("cache.redb");
         let _ = std::fs::remove_file(&path);
         let cache = DiskCache::open(&path).unwrap();
@@ -225,39 +755,90 @@ mod tests {
             file_content_hash: Digest32([2; 32]),
         };
         let hdr = L1FileHeader {
-            skeleton_digest: StructuralDigest128([3; 16]),
-            boundaries: Box::new([L1BoundaryMeta {
-                boundary_id: BoundaryId(42),
-                rule_id: RuleId(7),
-                digest: StructuralDigest128([4; 16]),
-                has_self_attr_write: false,
-            }]),
+            skeleton_digest: [3; 16],
+            boundaries: vec![L1BoundaryMeta::new(
+                BoundaryId(42),
+                RuleId(7),
+                StructuralDigest128([4; 16]),
+                false,
+            )],
         };
         cache.put_l1_header(key, &hdr).unwrap();
-        let got = cache.get_l1_header(key).unwrap();
-        assert_eq!(got, Some(hdr));
+        assert_eq!(cache.get_l1_header(key).unwrap(), Some(hdr));
 
-        // Block 1 depends on C; Block 2 does NOT depend on C
+        // Relocate across two workspaces with reversed FileId order
+        let mut vfs1 = Vfs::new();
+        let fa1 = vfs1.set_file_str(VfsPath::new("a.go"), RootKind::Workspace, "package a");
+        let _fb1 = vfs1.set_file_str(VfsPath::new("b.go"), RootKind::Workspace, "package b");
+        let snap1 = vfs1.snapshot();
+        let interner1 = ConcurrentInterner::new();
+        let sym1 = interner1.intern("hello");
+        let mut types1 = TypeInterner::new();
+
         let unit_c = CanonicalUnitKey("pkg.c".into());
         let old_c = Digest32([9; 32]);
         let new_c = Digest32([10; 32]);
-        let pack = FileFactSlicePack {
-            transitive_sccs: Box::new([(unit_c.clone(), old_c)]),
-            blocks: Box::new([
-                BlockFactSliceEntry {
-                    boundary_id: BoundaryId(1),
-                    dep_scc_indices: Box::new([0]),
-                    payload: Box::new([]),
-                },
-                BlockFactSliceEntry {
-                    boundary_id: BoundaryId(2),
-                    dep_scc_indices: Box::new([]),
-                    payload: Box::new([]),
-                },
-            ]),
+        let pred = CanonicalPredicateKey::compute("std", "node_kind", 2, 1);
+        let slice_b1 = Arc::new(SessionAgnosticFactSlice {
+            predicate: pred,
+            rows: Box::new([SessionAgnosticRow(smallvec![
+                SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                    fa1,
+                    BoundaryId(1),
+                    LocalNodeIndex(5),
+                )),
+                SessionAgnosticValue::Sym(sym1),
+            ])]),
+        });
+        let slice_b2 = Arc::new(SessionAgnosticFactSlice {
+            predicate: pred,
+            rows: Box::new([]),
+        });
+        let env = pack_fact_slice_envelope(
+            &snap1,
+            &interner1,
+            &types1,
+            &[(unit_c.clone(), old_c)],
+            &[
+                (BoundaryId(1), vec![0], slice_b1),
+                (BoundaryId(2), vec![], slice_b2),
+            ],
+        );
+        let l2_key = L2BodyFactsKey {
+            file_l1_core_hash: key.hash32(),
+            own_scc_interface_hash: Digest32([0; 32]),
+            body_imported_interfaces_hash: Digest32([0; 32]),
+            unit_layout_hash: 0,
+            tier_b_plugin_digest: Digest32([0; 32]),
+            macro_context_hash: Digest32([0; 32]),
+            predicate_key: pred,
         };
-        assert!(!pack.validate_block(BoundaryId(1), |u| (u == &unit_c).then_some(new_c)));
-        assert!(pack.validate_block(BoundaryId(2), |u| (u == &unit_c).then_some(new_c)));
+        cache.put_l2_body_fact_pack(l2_key, &env).unwrap();
+
+        let got_env = cache.get_l2_body_fact_pack(l2_key).unwrap().unwrap();
+        let mut vfs2 = Vfs::new();
+        let _fb2 = vfs2.set_file_str(VfsPath::new("b.go"), RootKind::Workspace, "package b");
+        let fa2 = vfs2.set_file_str(VfsPath::new("a.go"), RootKind::Workspace, "package a");
+        assert_ne!(fa1, fa2);
+        let snap2 = vfs2.snapshot();
+        let interner2 = ConcurrentInterner::new();
+        let _dummy = interner2.intern("other");
+        let relocated = relocate_fact_slice_envelope(&got_env, &snap2, &interner2, &mut types1).unwrap();
+
+        // Block 1 invalidated when C changes; Block 2 unaffected!
+        assert!(!relocated.validate_block(BoundaryId(1), |u| (u == &unit_c).then_some(new_c)));
+        assert!(relocated.validate_block(BoundaryId(2), |u| (u == &unit_c).then_some(new_c)));
+        let valid_b1 = relocated
+            .get_validated_block(BoundaryId(1), |u| (u == &unit_c).then_some(old_c))
+            .unwrap();
+        match &valid_b1.rows[0].0[0] {
+            SessionAgnosticValue::CanonicalAst(cid) => assert_eq!(cid.file, fa2),
+            other => panic!("unexpected value: {other:?}"),
+        }
+        match &valid_b1.rows[0].0[1] {
+            SessionAgnosticValue::Sym(s) => assert_eq!(interner2.resolve(*s).as_ref(), "hello"),
+            other => panic!("unexpected value: {other:?}"),
+        }
 
         drop(cache);
         let _ = std::fs::remove_dir_all(&dir);

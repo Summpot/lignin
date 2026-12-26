@@ -1,3 +1,6 @@
+mod bench_report;
+mod verify_lir;
+
 use std::path::{Path, PathBuf};
 
 use lignin_lang_lig::ast::static_token_text;
@@ -32,9 +35,15 @@ fn main() {
             println!("Stage 0 generated into {}", out_dir.display());
         }
         "codegen" => {
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &generated_dir)
-                .expect("codegen failed");
-            println!("Codegen updated {}", generated_dir.display());
+            for (gpath, gdir) in [
+                ("grammars/lig/lig.lig", "crates/lignin-lang-lig/src/generated"),
+                ("grammars/python/python.lig", "crates/lignin-lang-python/src/generated"),
+                ("grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
+            ] {
+                lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &root.join(gdir))
+                    .unwrap_or_else(|e| panic!("codegen failed for {gpath}: {e}"));
+                println!("Codegen updated {gdir}");
+            }
         }
         "verify-fixpoint" => {
             let s0_dir = root.join("target/bootstrap/stage0");
@@ -120,13 +129,43 @@ fn main() {
                 println!("Full-syntax parity (Stage 0 == Stage 1): OK");
             }
 
+            // Verify acyclic feature-gated builds (Spec 07 §3.2)
+            let check_all = std::process::Command::new("cargo")
+                .args(["check", "--workspace", "--all-features"])
+                .current_dir(&root)
+                .status()
+                .expect("run cargo check --all-features");
+            if !check_all.success() {
+                eprintln!("cargo check --workspace --all-features failed");
+                ok = false;
+            }
+            for pkg in ["lignin-lang-lig", "lignin-lang-python", "lignin-lang-go"] {
+                let check_no_def = std::process::Command::new("cargo")
+                    .args(["check", "-p", pkg, "--no-default-features"])
+                    .current_dir(&root)
+                    .status()
+                    .expect("run cargo check --no-default-features");
+                if !check_no_def.success() {
+                    eprintln!("cargo check -p {pkg} --no-default-features failed");
+                    ok = false;
+                }
+            }
+
             if !ok {
                 std::process::exit(1);
             }
-            println!("Fixpoint verification PASSED (Stage 0 == Stage 1 == Stage 2 == src/generated/, 0 diagnostics, 100% lossless).");
+            println!("Fixpoint verification PASSED (Stage 0 == Stage 1 == Stage 2 == src/generated/, 0 diagnostics, 100% lossless, feature gates OK).");
+        }
+        "verify-lir" => {
+            if !verify_lir::run_verify_lir(&grammar_path) {
+                std::process::exit(1);
+            }
+        }
+        "bench-report" => {
+            bench_report::run_bench_report();
         }
         other => {
-            eprintln!("unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint");
+            eprintln!("unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | bench-report");
             std::process::exit(1);
         }
     }

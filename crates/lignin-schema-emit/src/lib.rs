@@ -1,8 +1,9 @@
 //! 确定性纯 Schema 强类型 AST 视图与静态 SemFactTables 发射器（规格 07 §1.1）
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use lignin_grammar_ir::{CompiledGrammarIr, FieldCardinality};
+use lignin_grammar_ir::{CompiledGrammarIr, CompiledNodeSchema, FieldCardinality};
 
 pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let mut out = String::with_capacity(4096);
@@ -15,7 +16,8 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out);
     let _ = writeln!(out, "use lignin_std::{{AstList, AstNode, RawSyntaxKind, SyntaxError, SyntaxResult}};");
     let _ = writeln!(out, "use lignin_syntax::{{SyntaxNode, SyntaxToken}};");
-    let _ = writeln!(out, "use crate::LigLanguage;");
+    let lang_struct = format!("{}Language", to_pascal_case(&compiled.language_name));
+    let _ = writeln!(out, "use crate::{lang_struct};");
     let _ = writeln!(out);
 
     // SyntaxKind enum
@@ -90,6 +92,41 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             }
             let _ = writeln!(out, "}}");
             let _ = writeln!(out);
+            let _ = writeln!(out, "impl AstNode for {sname} {{");
+            let _ = writeln!(out, "    type Lang = {lang_struct};");
+            let _ = writeln!(out, "    fn can_cast(kind: SyntaxKind) -> bool {{");
+            let _ = writeln!(out, "        matches!(kind, SyntaxKind::{}", to_pascal_case(sname));
+            for v in &s.variants {
+                let _ = writeln!(out, "            | SyntaxKind::{}", to_pascal_case(v));
+            }
+            let _ = writeln!(out, "        )");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "    fn cast(node: SyntaxNode) -> Option<Self> {{");
+            let _ = writeln!(out, "        let kind = SyntaxKind::from_raw(node.kind());");
+            for v in &s.variants {
+                let is_tok = compiled.tokens.iter().any(|t| &t.name == v);
+                let vname = to_pascal_case(v);
+                if !is_tok {
+                    let _ = writeln!(out, "        if kind == SyntaxKind::{vname} {{ return {v}::cast(node).map(Self::{vname}); }}");
+                }
+            }
+            let _ = writeln!(out, "        None");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "    fn syntax(&self) -> &SyntaxNode {{");
+            let _ = writeln!(out, "        match self {{");
+            for v in &s.variants {
+                let is_tok = compiled.tokens.iter().any(|t| &t.name == v);
+                let vname = to_pascal_case(v);
+                if is_tok {
+                    let _ = writeln!(out, "            Self::{vname}(t) => t.parent(),");
+                } else {
+                    let _ = writeln!(out, "            Self::{vname}(n) => n.syntax(),");
+                }
+            }
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "    }}");
+            let _ = writeln!(out, "}}");
+            let _ = writeln!(out);
         } else {
             let _ = writeln!(out, "#[derive(Clone, Debug)]");
             let _ = writeln!(out, "pub struct {sname}(SyntaxNode);");
@@ -108,7 +145,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             let _ = writeln!(out, "}}");
             let _ = writeln!(out);
             let _ = writeln!(out, "impl AstNode for {sname} {{");
-            let _ = writeln!(out, "    type Lang = LigLanguage;");
+            let _ = writeln!(out, "    type Lang = {lang_struct};");
             let _ = writeln!(out, "    fn can_cast(kind: SyntaxKind) -> bool {{ kind == SyntaxKind::{} }}", to_pascal_case(sname));
             let _ = writeln!(out, "    fn cast(node: SyntaxNode) -> Option<Self> {{");
             let _ = writeln!(out, "        if Self::can_cast(SyntaxKind::from_raw(node.kind())) {{ Some(Self(node)) }} else {{ None }}");
@@ -177,19 +214,46 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "use lignin_std::{{StaticScopeRule, StaticSemFactTables, StaticTraitImpl, StaticTypingRule}};"
+        "use lignin_std::{{StaticScopeAction, StaticScopeRule, StaticSemFactTables, StaticTraitImpl, StaticTraitMethod, StaticTypingAction, StaticTypingRule}};"
     );
     let _ = writeln!(out);
 
+    let schema_by_name: BTreeMap<&str, &CompiledNodeSchema> = compiled
+        .node_schemas
+        .iter()
+        .map(|s| (s.name.as_str(), s))
+        .collect();
+
     let _ = writeln!(out, "pub static TRAIT_IMPLS: &[StaticTraitImpl] = &[");
     for ti in &compiled.sem_tables.trait_impls {
+        let schema = schema_by_name.get(ti.node_name.as_str()).copied();
         let _ = writeln!(out, "    StaticTraitImpl {{");
         let _ = writeln!(out, "        trait_name: {:?},", ti.trait_name);
         let _ = writeln!(out, "        node_name: {:?},", ti.node_name);
         let _ = writeln!(out, "        node_kind: {},", ti.node_kind);
         let _ = writeln!(out, "        methods: &[");
         for (mn, mb) in &ti.methods {
-            let _ = writeln!(out, "            ({mn:?}, {mb:?}),");
+            let slot_idx: Option<u16> = mb
+                .trim()
+                .strip_prefix("(. self ")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .map(str::trim)
+                .and_then(|field_name| {
+                    schema.and_then(|s| {
+                        s.fields
+                            .iter()
+                            .find(|f| f.name == field_name || f.rust_name == field_name)
+                            .and_then(|f| u16::try_from(f.slot_index).ok())
+                    })
+                });
+            let slot_lit = match slot_idx {
+                Some(idx) => format!("Some({idx})"),
+                None => "None".to_string(),
+            };
+            let _ = writeln!(
+                out,
+                "            StaticTraitMethod {{ name: {mn:?}, slot_index: {slot_lit}, expr: {mb:?} }},"
+            );
         }
         let _ = writeln!(out, "        ],");
         let _ = writeln!(out, "    }},");
@@ -198,20 +262,20 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out);
 
     let _ = writeln!(out, "pub static SCOPE_RULES: &[StaticScopeRule] = &[");
-    for (name, kind) in &compiled.sem_tables.scope_rules {
+    for (name, desc) in &compiled.sem_tables.scope_rules {
         let _ = writeln!(
             out,
-            "    StaticScopeRule {{ name: {name:?}, kind: {kind:?} }},"
+            "    StaticScopeRule {{ name: {name:?}, node_kind: 0, action: StaticScopeAction::Raw {{ desc: {desc:?} }} }},"
         );
     }
     let _ = writeln!(out, "];");
     let _ = writeln!(out);
 
     let _ = writeln!(out, "pub static TYPING_RULES: &[StaticTypingRule] = &[");
-    for (name, kind) in &compiled.sem_tables.typing_rules {
+    for (name, desc) in &compiled.sem_tables.typing_rules {
         let _ = writeln!(
             out,
-            "    StaticTypingRule {{ name: {name:?}, kind: {kind:?} }},"
+            "    StaticTypingRule {{ name: {name:?}, node_kind: 0, action: StaticTypingAction::Raw {{ desc: {desc:?} }} }},"
         );
     }
     let _ = writeln!(out, "];");

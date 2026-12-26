@@ -18,6 +18,24 @@ pub struct SyntaxNode {
     parent: Option<Arc<RedParent>>,
 }
 
+impl PartialEq for SyntaxNode {
+    fn eq(&self, other: &Self) -> bool {
+        self.green.arena.structural_digest == other.green.arena.structural_digest
+            && self.green.node == other.green.node
+            && self.offset == other.offset
+    }
+}
+
+impl Eq for SyntaxNode {}
+
+impl core::hash::Hash for SyntaxNode {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.green.arena.structural_digest.hash(state);
+        self.green.node.hash(state);
+        self.offset.hash(state);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SyntaxToken {
     green: GreenSubtree,

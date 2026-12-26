@@ -76,6 +76,27 @@ impl StaticSyntaxLanguage for LigLanguage {
     }
 }
 
+#[cfg(feature = "sem")]
+impl lignin_sem::StaticSemanticLanguage for LigLanguage {
+    fn sem_fact_tables() -> &'static lignin_std::StaticSemFactTables {
+        &sem_tables::SEM_FACT_TABLES
+    }
+
+    fn scope_config() -> &'static lignin_sem::ScopeLanguageConfig {
+        static CFG: std::sync::OnceLock<lignin_sem::ScopeLanguageConfig> =
+            std::sync::OnceLock::new();
+        CFG.get_or_init(lignin_sem::ScopeLanguageConfig::lig)
+    }
+}
+
+#[cfg(feature = "ql")]
+pub fn fact_projector() -> lignin_ql::TableDrivenFactProjector {
+    lignin_ql::TableDrivenFactProjector::new(
+        std::sync::Arc::new(sem_tables::SEM_FACT_TABLES),
+        Some(ast::static_token_text),
+    )
+}
+
 pub fn parse_lig(source: &str) -> LigninFileTree {
     generated::parser_lir::parse_file(source)
 }

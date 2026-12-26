@@ -184,13 +184,17 @@ impl<'a> Reader<'a> {
         let start = self.pos;
         self.pos += 1; // opening '"'
         let mut out = String::new();
+        let mut seg_start = self.pos;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
-            self.pos += 1;
             if b == b'"' {
+                out.push_str(&self.src[seg_start..self.pos]);
+                self.pos += 1;
                 return Ok(out);
             }
             if b == b'\\' {
+                out.push_str(&self.src[seg_start..self.pos]);
+                self.pos += 1;
                 let esc = *self
                     .bytes
                     .get(self.pos)
@@ -202,10 +206,18 @@ impl<'a> Reader<'a> {
                     b't' => out.push('\t'),
                     b'\\' => out.push('\\'),
                     b'"' => out.push('"'),
-                    other => out.push(other as char),
+                    other if other < 128 => out.push(other as char),
+                    _ => {
+                        let rest = &self.src[self.pos - 1..];
+                        if let Some(ch) = rest.chars().next() {
+                            out.push(ch);
+                            self.pos += ch.len_utf8() - 1;
+                        }
+                    }
                 }
+                seg_start = self.pos;
             } else {
-                out.push(b as char);
+                self.pos += 1;
             }
         }
         Err(format!("unclosed string at byte {start}"))
@@ -228,8 +240,11 @@ impl<'a> Reader<'a> {
             while self.pos < self.bytes.len() {
                 let b = self.bytes[self.pos];
                 if b == b'\\' {
-                    self.pos += 2;
-                    continue;
+                    if self.pos + 1 < self.bytes.len() {
+                        self.pos += 2;
+                        continue;
+                    }
+                    return Err(format!("unterminated escape in regex at byte {start}"));
                 }
                 if b == b'"' {
                     let body = self.src[body_start..self.pos].to_string();
@@ -282,4 +297,31 @@ pub fn compile_stage0_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), St
     std::fs::write(out_dir.join("parser_lir.rs"), parser_rs).map_err(|e| e.to_string())?;
     std::fs::write(out_dir.join("sem_tables.rs"), sem_rs).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_utf8_strings_and_escapes() {
+        let forms = read_sexprs(r#"("你好世界\n🎉" "a\"b\\c")"#).unwrap();
+        let list = forms[0].as_list().unwrap();
+        assert_eq!(list[0].as_string(), Some("你好世界\n🎉"));
+        assert_eq!(list[1].as_string(), Some("a\"b\\c"));
+    }
+
+    #[test]
+    fn reads_counted_delimited_regex() {
+        let forms = read_sexprs(r###"(#rx#"r(#*)""# #rx##""$1"## #rx"\"ok\"")"###).unwrap();
+        let list = forms[0].as_list().unwrap();
+        assert_eq!(list[0].as_regex(), Some(r#"r(#*)""#));
+        assert_eq!(list[1].as_regex(), Some(r#""$1"#));
+        assert_eq!(list[2].as_regex(), Some(r#"\"ok\""#));
+    }
+
+    #[test]
+    fn rejects_trailing_backslash_in_regex() {
+        assert!(read_sexprs(r#"#rx"abc\"#).is_err());
+    }
 }

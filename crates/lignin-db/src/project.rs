@@ -1,14 +1,84 @@
-//! Workspace 项目发现与外部依赖解析协议（纯 Rust，零默认子进程，规格 08 §2–3）
+//! Workspace 项目发现、lignin.toml 配置与外部依赖解析协议（纯 Rust，零默认子进程，规格 08 §1.3–3）
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use lignin_base::{FileId, LanguageId, SymbolId, UnitId};
+use serde::Deserialize;
 
 use crate::vfs::{RootKind, VfsPath, VfsSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanonicalUnitKey(pub Box<str>);
+
+/// `lignin.toml` 显式覆盖配置（规格 08 §1.3）
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LigninConfig {
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub ignore: Vec<String>,
+    #[serde(default)]
+    pub go: GoConfig,
+    #[serde(default)]
+    pub python: PythonConfig,
+    #[serde(default)]
+    pub plugins: Vec<PluginConfig>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct GoConfig {
+    pub goos: Option<String>,
+    pub goarch: Option<String>,
+    pub cgo: Option<bool>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PythonConfig {
+    pub venv: Option<String>,
+    #[serde(default)]
+    pub extra_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PluginConfig {
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub sha256: Option<String>,
+}
+
+impl LigninConfig {
+    pub fn from_toml(src: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(src)
+    }
+
+    pub fn to_target_profile(&self) -> TargetProfile {
+        TargetProfile {
+            goos: self
+                .go
+                .goos
+                .clone()
+                .unwrap_or_else(|| std::env::consts::OS.to_string())
+                .into_boxed_str(),
+            goarch: self
+                .go
+                .goarch
+                .clone()
+                .unwrap_or_else(|| std::env::consts::ARCH.to_string())
+                .into_boxed_str(),
+            cgo: self.go.cgo.unwrap_or(true),
+            tags: self
+                .go
+                .tags
+                .iter()
+                .map(|t| t.clone().into_boxed_str())
+                .collect(),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TargetProfile {
@@ -52,8 +122,14 @@ pub struct CompilationUnit {
     pub root_kind: RootKind,
     pub canonical_name: CanonicalUnitKey,
     pub files: Arc<[FileId]>,
+    /// Go 白盒测试叠加文件（`*_test.go` 且同包名）：可见包私有符号，但不污染公开导出表
+    pub test_overlay_files: Arc<[FileId]>,
     pub visibility_boundary: Option<VfsPath>,
     pub unit_layout_hash: u64,
+    /// Python 常规包从 `__init__.py` 静态提取的 `__all__`
+    pub public_all: Option<Arc<[Box<str>]>>,
+    /// 是否为 PEP 420 命名空间包
+    pub is_namespace_pkg: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -98,19 +174,27 @@ pub enum ImportResolution {
 pub struct WorkspaceLayout {
     pub units: BTreeMap<UnitId, CompilationUnit>,
     pub by_name: BTreeMap<CanonicalUnitKey, UnitId>,
+    /// 4-tier PEP 561 stub 映射: 同级 `.pyi` / `*-stubs` / `Stdlib` Typeshed
     pub stub_by_name: BTreeMap<CanonicalUnitKey, UnitId>,
+    pub third_party_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
+    pub stdlib_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
     pub target_profile: TargetProfile,
 }
 
 impl WorkspaceLayout {
     pub fn resolve_import(&self, req: &ImportRequest) -> ImportResolution {
-        // Go `internal/` 可见性守卫（规格 08 §3.1）
-        if let Some(internal_pos) = req.specifier.find("/internal/") {
-            let allowed_prefix = &req.specifier[..internal_pos];
-            if let Some(origin_unit) = self.units.get(&req.origin_unit)
-                && !origin_unit.canonical_name.0.starts_with(allowed_prefix)
-            {
-                return ImportResolution::Unresolved(UnresolvedReason::InternalPackageDenied);
+        // Go `internal/` 精确路径段可见性守卫（规格 08 §3.1）
+        let segments: Vec<&str> = req.specifier.split('/').collect();
+        if let Some(internal_idx) = segments.iter().position(|&s| s == "internal") {
+            let allowed_prefix = segments[..internal_idx].join("/");
+            if let Some(origin_unit) = self.units.get(&req.origin_unit) {
+                let origin_name = origin_unit.canonical_name.0.as_ref();
+                let allowed = allowed_prefix.is_empty()
+                    || origin_name == allowed_prefix
+                    || origin_name.starts_with(&format!("{allowed_prefix}/"));
+                if !allowed {
+                    return ImportResolution::Unresolved(UnresolvedReason::InternalPackageDenied);
+                }
             }
         }
 
@@ -138,16 +222,28 @@ impl WorkspaceLayout {
             CanonicalUnitKey(req.specifier.clone().into_boxed_str())
         };
 
-        // PEP 561 `.pyi` 类型桩优先覆盖
+        // 4 级 PEP 561 `.pyi` 类型桩覆盖优先级：同级 .pyi -> *-stubs -> Stdlib Typeshed -> .py
+        let impl_unit = self.by_name.get(&target_name).copied();
         if let Some(&stub_unit) = self.stub_by_name.get(&target_name) {
-            let impl_unit = self.by_name.get(&target_name).copied();
+            return ImportResolution::StubShadowed {
+                stub_unit,
+                impl_unit,
+            };
+        }
+        if let Some(&stub_unit) = self.third_party_stubs.get(&target_name) {
+            return ImportResolution::StubShadowed {
+                stub_unit,
+                impl_unit,
+            };
+        }
+        if let Some(&stub_unit) = self.stdlib_stubs.get(&target_name) {
             return ImportResolution::StubShadowed {
                 stub_unit,
                 impl_unit,
             };
         }
 
-        if let Some(&uid) = self.by_name.get(&target_name) {
+        if let Some(uid) = impl_unit {
             ImportResolution::Unit(uid)
         } else {
             ImportResolution::ExternalOpaque {
@@ -161,6 +257,294 @@ pub trait ProjectDiscoverer {
     fn discover(&self, vfs: &VfsSnapshot, profile: &TargetProfile) -> WorkspaceLayout;
 }
 
+// ---------------------------------------------------------------------------
+// Go 清单解析、构建约束与项目发现
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default)]
+pub struct GoModInfo {
+    pub module_path: Option<String>,
+    pub requires: Vec<(String, String)>,
+    pub replaces: BTreeMap<String, String>,
+}
+
+pub fn parse_go_mod(src: &str) -> GoModInfo {
+    let mut info = GoModInfo::default();
+    let mut in_require = false;
+    let mut in_replace = false;
+    for raw in src.lines() {
+        let line = raw.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == ")" {
+            in_require = false;
+            in_replace = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("module ") {
+            info.module_path = Some(rest.trim().to_string());
+        } else if line.starts_with("require (") {
+            in_require = true;
+        } else if line.starts_with("replace (") {
+            in_replace = true;
+        } else if let Some(rest) = line.strip_prefix("require ") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(m), Some(v)) = (parts.next(), parts.next()) {
+                info.requires.push((m.to_string(), v.to_string()));
+            }
+        } else if let Some(rest) = line.strip_prefix("replace ") {
+            if let Some((lhs, rhs)) = rest.split_once("=>") {
+                if let Some(m) = lhs.split_whitespace().next() {
+                    info.replaces.insert(m.to_string(), rhs.trim().to_string());
+                }
+            }
+        } else if in_require {
+            let mut parts = line.split_whitespace();
+            if let (Some(m), Some(v)) = (parts.next(), parts.next()) {
+                info.requires.push((m.to_string(), v.to_string()));
+            }
+        } else if in_replace
+            && let Some((lhs, rhs)) = line.split_once("=>")
+            && let Some(m) = lhs.split_whitespace().next()
+        {
+            info.replaces.insert(m.to_string(), rhs.trim().to_string());
+        }
+    }
+    info
+}
+
+pub fn parse_go_work(src: &str) -> Vec<String> {
+    let mut uses = Vec::new();
+    let mut in_use = false;
+    for raw in src.lines() {
+        let line = raw.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line == ")" {
+            in_use = false;
+            continue;
+        }
+        if line.starts_with("use (") {
+            in_use = true;
+        } else if let Some(rest) = line.strip_prefix("use ") {
+            uses.push(rest.trim().trim_matches('"').to_string());
+        } else if in_use {
+            uses.push(line.trim_matches('"').to_string());
+        }
+    }
+    uses
+}
+
+pub fn parse_go_vendor_modules(src: &str) -> Vec<String> {
+    let mut pkgs = Vec::new();
+    for raw in src.lines() {
+        let line = raw.trim();
+        if !line.is_empty() && !line.starts_with('#') {
+            pkgs.push(line.to_string());
+        }
+    }
+    pkgs
+}
+
+fn go_package_name(src: &str) -> Option<&str> {
+    for raw in src.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("//") || line.starts_with("/*") {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("package ") {
+            return rest.split_whitespace().next();
+        }
+        break;
+    }
+    None
+}
+
+fn is_unix_goos(goos: &str) -> bool {
+    matches!(
+        goos,
+        "aix" | "android" | "darwin" | "dragonfly" | "freebsd" | "hurd" | "illumos" | "ios"
+            | "linux" | "netbsd" | "openbsd" | "solaris"
+    )
+}
+
+fn match_go_tag(tag: &str, profile: &TargetProfile) -> bool {
+    tag == profile.goos.as_ref()
+        || tag == profile.goarch.as_ref()
+        || (tag == "unix" && is_unix_goos(profile.goos.as_ref()))
+        || (tag == "cgo" && profile.cgo)
+        || profile.tags.iter().any(|t| t.as_ref() == tag)
+}
+
+/// 递归下降纯 Rust `//go:build` 布尔表达式求值器（完整支持 `||`、`&&`、`!` 与任意括号嵌套）
+pub fn eval_go_build_constraint(expr: &str, profile: &TargetProfile) -> bool {
+    struct Parser<'a> {
+        bytes: &'a [u8],
+        pos: usize,
+        profile: &'a TargetProfile,
+    }
+    impl<'a> Parser<'a> {
+        fn skip_ws(&mut self) {
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+                self.pos += 1;
+            }
+        }
+        fn parse_or(&mut self) -> bool {
+            let mut left = self.parse_and();
+            loop {
+                self.skip_ws();
+                if self.bytes[self.pos..].starts_with(b"||") {
+                    self.pos += 2;
+                    let right = self.parse_and();
+                    left = left || right;
+                } else {
+                    break;
+                }
+            }
+            left
+        }
+        fn parse_and(&mut self) -> bool {
+            let mut left = self.parse_unary();
+            loop {
+                self.skip_ws();
+                if self.bytes[self.pos..].starts_with(b"&&") {
+                    self.pos += 2;
+                    let right = self.parse_unary();
+                    left = left && right;
+                } else {
+                    break;
+                }
+            }
+            left
+        }
+        fn parse_unary(&mut self) -> bool {
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'!' {
+                self.pos += 1;
+                return !self.parse_unary();
+            }
+            self.parse_primary()
+        }
+        fn parse_primary(&mut self) -> bool {
+            self.skip_ws();
+            if self.pos < self.bytes.len() && self.bytes[self.pos] == b'(' {
+                self.pos += 1;
+                let v = self.parse_or();
+                self.skip_ws();
+                if self.pos < self.bytes.len() && self.bytes[self.pos] == b')' {
+                    self.pos += 1;
+                }
+                return v;
+            }
+            let start = self.pos;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.') {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+            let tag = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
+            if tag.is_empty() {
+                true
+            } else {
+                match_go_tag(tag, self.profile)
+            }
+        }
+    }
+
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let mut p = Parser {
+        bytes: trimmed.as_bytes(),
+        pos: 0,
+        profile,
+    };
+    p.parse_or()
+}
+
+/// 解析文件头部的 `//go:build`（优先）或遗留 `// +build` 指令
+pub fn parse_go_build_directives(source: &str, profile: &TargetProfile) -> bool {
+    let mut plus_build_lines = Vec::new();
+    for raw in source.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("package ") {
+            break;
+        }
+        if let Some(expr) = line.strip_prefix("//go:build ") {
+            return eval_go_build_constraint(expr, profile);
+        }
+        if let Some(expr) = line.strip_prefix("// +build ") {
+            plus_build_lines.push(expr);
+        }
+    }
+    // 遗留 // +build 语法：行间 AND、空格 OR、逗号 AND
+    for expr in plus_build_lines {
+        let line_ok = expr.split_whitespace().any(|term| {
+            term.split(',').all(|atom| {
+                if let Some(neg) = atom.strip_prefix('!') {
+                    !match_go_tag(neg, profile)
+                } else {
+                    match_go_tag(atom, profile)
+                }
+            })
+        });
+        if !line_ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// 检查 Go 平台文件名后缀约束（如 `_linux.go`, `_amd64.go`, `_linux_amd64_test.go`）
+pub fn matches_go_filename_constraints(path: &str, profile: &TargetProfile) -> bool {
+    const KNOWN_OS: &[&str] = &[
+        "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
+        "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows",
+    ];
+    const KNOWN_ARCH: &[&str] = &[
+        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle",
+        "ppc64", "ppc64le", "riscv64", "s390x", "wasm",
+    ];
+
+    let fname = path.rsplit('/').next().unwrap_or(path);
+    let Some(stem) = fname.strip_suffix(".go") else {
+        return true;
+    };
+    let stem = stem.strip_suffix("_test").unwrap_or(stem);
+    let parts: Vec<&str> = stem.split('_').collect();
+    if parts.len() <= 1 {
+        return true;
+    }
+
+    let last = *parts.last().unwrap();
+    if last == "unix" && parts.len() >= 2 {
+        return is_unix_goos(profile.goos.as_ref());
+    }
+    if KNOWN_ARCH.contains(&last) {
+        if last != profile.goarch.as_ref() {
+            return false;
+        }
+        if parts.len() >= 3 {
+            let prev = parts[parts.len() - 2];
+            if KNOWN_OS.contains(&prev) && prev != profile.goos.as_ref() {
+                return false;
+            }
+        }
+    } else if KNOWN_OS.contains(&last) && last != profile.goos.as_ref() {
+        return false;
+    }
+    true
+}
+
 pub struct GoProjectDiscoverer;
 impl ProjectDiscoverer for GoProjectDiscoverer {
     fn discover(&self, vfs: &VfsSnapshot, profile: &TargetProfile) -> WorkspaceLayout {
@@ -168,42 +552,154 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             target_profile: profile.clone(),
             ..Default::default()
         };
-        let mut by_pkg_dir: BTreeMap<String, Vec<FileId>> = BTreeMap::new();
+
+        // 收集 go.mod replace 哈希混入 unit_layout_hash
+        let mut mod_replace_hash = 0u64;
+        for (_, entry) in vfs.files() {
+            if entry.path.as_str().ends_with("go.mod")
+                && let Some(text) = &entry.text
+            {
+                let info = parse_go_mod(text);
+                let mut h = blake3::Hasher::new();
+                for (k, v) in &info.replaces {
+                    h.update(k.as_bytes());
+                    h.update(b"=>");
+                    h.update(v.as_bytes());
+                    h.update(b"\n");
+                }
+                mod_replace_hash ^= u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+            }
+        }
+        let unit_layout_hash = profile.layout_hash() ^ mod_replace_hash;
+
+        #[derive(Default)]
+        struct PkgBucket {
+            regular: Vec<FileId>,
+            test_overlay: Vec<FileId>,
+            blackbox_test: Vec<FileId>,
+        }
+        let mut by_pkg_dir: BTreeMap<String, PkgBucket> = BTreeMap::new();
+
         for (&fid, entry) in vfs.files() {
-            if !entry.path.as_str().ends_with(".go") {
+            let p = entry.path.as_str();
+            if !p.ends_with(".go") {
                 continue;
             }
-            let dir = entry
-                .path
-                .as_str()
+            if !matches_go_filename_constraints(p, profile) {
+                continue;
+            }
+            let src = entry.text.as_deref().unwrap_or("");
+            if !parse_go_build_directives(src, profile) {
+                continue;
+            }
+            let dir = p
                 .rsplit_once('/')
                 .map(|(d, _)| d)
                 .unwrap_or("")
                 .to_string();
-            by_pkg_dir.entry(dir).or_default().push(fid);
+            let is_test_file = p.ends_with("_test.go");
+            let pkg_name = go_package_name(src).unwrap_or("");
+            let bucket = by_pkg_dir.entry(dir).or_default();
+            if is_test_file && pkg_name.ends_with("_test") {
+                bucket.blackbox_test.push(fid);
+            } else if is_test_file {
+                bucket.test_overlay.push(fid);
+            } else {
+                bucket.regular.push(fid);
+            }
         }
+
         let mut next_uid = 0u32;
-        for (dir, mut files) in by_pkg_dir {
-            files.sort();
-            let uid = UnitId(next_uid);
-            next_uid += 1;
-            let key = CanonicalUnitKey(dir.into_boxed_str());
-            layout.by_name.insert(key.clone(), uid);
-            layout.units.insert(
-                uid,
-                CompilationUnit {
-                    id: uid,
-                    language: LanguageId(2),
-                    root_kind: RootKind::Workspace,
-                    canonical_name: key,
-                    files: files.into(),
-                    visibility_boundary: None,
-                    unit_layout_hash: profile.layout_hash(),
-                },
-            );
+        for (dir, mut bucket) in by_pkg_dir {
+            bucket.regular.sort();
+            bucket.test_overlay.sort();
+            bucket.blackbox_test.sort();
+            if !bucket.regular.is_empty() || !bucket.test_overlay.is_empty() {
+                let uid = UnitId(next_uid);
+                next_uid += 1;
+                let key = CanonicalUnitKey(dir.clone().into_boxed_str());
+                layout.by_name.insert(key.clone(), uid);
+                layout.units.insert(
+                    uid,
+                    CompilationUnit {
+                        id: uid,
+                        language: LanguageId(2),
+                        root_kind: RootKind::Workspace,
+                        canonical_name: key,
+                        files: bucket.regular.into(),
+                        test_overlay_files: bucket.test_overlay.into(),
+                        visibility_boundary: None,
+                        unit_layout_hash,
+                        public_all: None,
+                        is_namespace_pkg: false,
+                    },
+                );
+            }
+            if !bucket.blackbox_test.is_empty() {
+                let uid = UnitId(next_uid);
+                next_uid += 1;
+                let key = CanonicalUnitKey(format!("{dir}_test").into_boxed_str());
+                layout.by_name.insert(key.clone(), uid);
+                layout.units.insert(
+                    uid,
+                    CompilationUnit {
+                        id: uid,
+                        language: LanguageId(2),
+                        root_kind: RootKind::Workspace,
+                        canonical_name: key,
+                        files: bucket.blackbox_test.into(),
+                        test_overlay_files: Arc::from([]),
+                        visibility_boundary: None,
+                        unit_layout_hash,
+                        public_all: None,
+                        is_namespace_pkg: false,
+                    },
+                );
+            }
         }
         layout
     }
+}
+
+// ---------------------------------------------------------------------------
+// Python 清单解析（pyproject.toml / setup.cfg / .pth / PEP 420 / 4-tier PEP 561）
+// ---------------------------------------------------------------------------
+
+pub fn parse_pth_file(src: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for raw in src.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with("import ") {
+            continue;
+        }
+        paths.push(line.to_string());
+    }
+    paths
+}
+
+fn extract_python_all(src: &str) -> Option<Arc<[Box<str>]>> {
+    let idx = src.find("__all__")?;
+    let rest = &src[idx + 7..];
+    let eq = rest.find('=')?;
+    let after = rest[eq + 1..].trim_start();
+    let (open, close) = if after.starts_with('[') {
+        ('[', ']')
+    } else if after.starts_with('(') {
+        ('(', ')')
+    } else {
+        return None;
+    };
+    let start = after.find(open)? + 1;
+    let end = after[start..].find(close)? + start;
+    let body = &after[start..end];
+    let mut items = Vec::new();
+    for part in body.split(',') {
+        let t = part.trim().trim_matches(['"', '\'']);
+        if !t.is_empty() {
+            items.push(t.into());
+        }
+    }
+    Some(items.into())
 }
 
 pub struct PythonProjectDiscoverer;
@@ -213,6 +709,25 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             target_profile: profile.clone(),
             ..Default::default()
         };
+
+        // 检测 src/ 布局与 __init__.py 集合
+        let mut has_src_layout = false;
+        let mut init_dirs: BTreeSet<String> = BTreeSet::new();
+        for (_, entry) in vfs.files() {
+            let p = entry.path.as_str();
+            if p.ends_with("pyproject.toml")
+                && let Some(text) = &entry.text
+                && text.contains("src")
+            {
+                has_src_layout = true;
+            }
+            if p.ends_with("/__init__.py") || p.ends_with("/__init__.pyi") {
+                if let Some((d, _)) = p.rsplit_once('/') {
+                    init_dirs.insert(d.to_string());
+                }
+            }
+        }
+
         let mut next_uid = 0u32;
         for (&fid, entry) in vfs.files() {
             let p = entry.path.as_str();
@@ -221,16 +736,37 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             if !is_py && !is_pyi {
                 continue;
             }
-            let stem = p
+            let stripped = if has_src_layout {
+                p.strip_prefix("src/").unwrap_or(p)
+            } else {
+                p
+            };
+            let is_stubs_pkg = stripped.contains("-stubs/");
+            let stem = stripped
+                .replace("-stubs/", "/")
                 .trim_end_matches(".pyi")
                 .trim_end_matches(".py")
                 .replace('/', ".");
             let mod_name = stem.trim_end_matches(".__init__");
             let key = CanonicalUnitKey(mod_name.into());
+            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+            let is_ns = !dir.is_empty() && !init_dirs.contains(dir);
+            let public_all = if p.ends_with("__init__.py") || p.ends_with("__init__.pyi") {
+                entry.text.as_deref().and_then(extract_python_all)
+            } else {
+                None
+            };
+
             let uid = UnitId(next_uid);
             next_uid += 1;
             if is_pyi {
-                layout.stub_by_name.insert(key.clone(), uid);
+                if entry.root_kind == RootKind::Stdlib {
+                    layout.stdlib_stubs.insert(key.clone(), uid);
+                } else if is_stubs_pkg {
+                    layout.third_party_stubs.insert(key.clone(), uid);
+                } else {
+                    layout.stub_by_name.insert(key.clone(), uid);
+                }
             } else {
                 layout.by_name.insert(key.clone(), uid);
             }
@@ -242,8 +778,11 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                     root_kind: entry.root_kind,
                     canonical_name: key,
                     files: Arc::from([fid]),
+                    test_overlay_files: Arc::from([]),
                     visibility_boundary: None,
                     unit_layout_hash: profile.layout_hash(),
+                    public_all,
+                    is_namespace_pkg: is_ns,
                 },
             );
         }
@@ -253,12 +792,33 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
 
 pub struct LigProjectDiscoverer;
 impl ProjectDiscoverer for LigProjectDiscoverer {
-    fn discover(&self, vfs: &VfsSnapshot, profile: &TargetProfile) -> WorkspaceLayout {
-        let mut layout = WorkspaceLayout {
-            target_profile: profile.clone(),
-            ..Default::default()
-        };
+    fn discover(&self, vfs: &VfsSnapshot, _profile: &TargetProfile) -> WorkspaceLayout {
+        let mut layout = WorkspaceLayout::default();
         let mut next_uid = 0u32;
+
+        // 挂载内置虚拟只读 std/traits 与 std/filters 标准库单元（Durability::HIGH）
+        for std_mod in ["std/traits", "std/filters"] {
+            let uid = UnitId(next_uid);
+            next_uid += 1;
+            let key = CanonicalUnitKey(std_mod.into());
+            layout.by_name.insert(key.clone(), uid);
+            layout.units.insert(
+                uid,
+                CompilationUnit {
+                    id: uid,
+                    language: LanguageId(0),
+                    root_kind: RootKind::Stdlib,
+                    canonical_name: key,
+                    files: Arc::from([]),
+                    test_overlay_files: Arc::from([]),
+                    visibility_boundary: None,
+                    unit_layout_hash: 0,
+                    public_all: None,
+                    is_namespace_pkg: false,
+                },
+            );
+        }
+
         for (&fid, entry) in vfs.files() {
             if !entry.path.as_str().ends_with(".lig") {
                 continue;
@@ -275,35 +835,16 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                     root_kind: entry.root_kind,
                     canonical_name: key,
                     files: Arc::from([fid]),
+                    test_overlay_files: Arc::from([]),
                     visibility_boundary: None,
                     unit_layout_hash: 0,
+                    public_all: None,
+                    is_namespace_pkg: false,
                 },
             );
         }
         layout
     }
-}
-
-/// 纯 Rust `//go:build` 标签求值（支持 `&&`、`||`、`!`）
-pub fn eval_go_build_constraint(expr: &str, profile: &TargetProfile) -> bool {
-    let trimmed = expr.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
-    if let Some((lhs, rhs)) = trimmed.split_once("||") {
-        return eval_go_build_constraint(lhs, profile) || eval_go_build_constraint(rhs, profile);
-    }
-    if let Some((lhs, rhs)) = trimmed.split_once("&&") {
-        return eval_go_build_constraint(lhs, profile) && eval_go_build_constraint(rhs, profile);
-    }
-    if let Some(inner) = trimmed.strip_prefix('!') {
-        return !eval_go_build_constraint(inner, profile);
-    }
-    let tag = trimmed.trim_matches(['(', ')', ' ']);
-    tag == profile.goos.as_ref()
-        || tag == profile.goarch.as_ref()
-        || (tag == "cgo" && profile.cgo)
-        || profile.tags.iter().any(|t| t.as_ref() == tag)
 }
 
 #[cfg(test)]
@@ -312,10 +853,25 @@ mod tests {
     use crate::vfs::Vfs;
 
     #[test]
-    fn go_internal_guard_and_build_constraints() {
+    fn go_internal_segment_guard_and_build_constraints() {
         let mut vfs = Vfs::new();
-        let f_app = vfs.set_file_str(VfsPath::new("acme/app/main.go"), RootKind::Workspace, "package app");
-        vfs.set_file_str(VfsPath::new("acme/other/internal/secret/s.go"), RootKind::Workspace, "package secret");
+        let f_app =
+            vfs.set_file_str(VfsPath::new("acme/app/main.go"), RootKind::Workspace, "package app");
+        let f_helper = vfs.set_file_str(
+            VfsPath::new("acme/other/internal_helpers/h.go"),
+            RootKind::Workspace,
+            "package internal_helpers",
+        );
+        vfs.set_file_str(
+            VfsPath::new("acme/other/internal/secret/s.go"),
+            RootKind::Workspace,
+            "package secret",
+        );
+        vfs.set_file_str(
+            VfsPath::new("acme/app/foo_test.go"),
+            RootKind::Workspace,
+            "package app_test",
+        );
         let snap = vfs.snapshot();
         let profile = TargetProfile {
             goos: "linux".into(),
@@ -325,7 +881,10 @@ mod tests {
         };
         let layout = GoProjectDiscoverer.discover(&snap, &profile);
         let app_uid = layout.by_name[&CanonicalUnitKey("acme/app".into())];
-        let res = layout.resolve_import(&ImportRequest {
+        assert!(layout.by_name.contains_key(&CanonicalUnitKey("acme/app_test".into())));
+
+        // Denied: cross-tree internal/
+        let denied = layout.resolve_import(&ImportRequest {
             origin_file: f_app,
             origin_unit: app_uid,
             specifier: "acme/other/internal/secret".into(),
@@ -333,16 +892,43 @@ mod tests {
             relative_level: 0,
             kind: ImportKind::Module,
         });
-        assert_eq!(res, ImportResolution::Unresolved(UnresolvedReason::InternalPackageDenied));
-        assert!(eval_go_build_constraint("linux && !arm64", &profile));
-        assert!(!eval_go_build_constraint("windows || darwin", &profile));
+        assert_eq!(
+            denied,
+            ImportResolution::Unresolved(UnresolvedReason::InternalPackageDenied)
+        );
+
+        // Allowed: `internal_helpers` is NOT an `internal` path segment
+        let allowed = layout.resolve_import(&ImportRequest {
+            origin_file: f_app,
+            origin_unit: app_uid,
+            specifier: "acme/other/internal_helpers".into(),
+            specifier_sym: SymbolId(1),
+            relative_level: 0,
+            kind: ImportKind::Module,
+        });
+        assert!(matches!(allowed, ImportResolution::Unit(_)));
+        let _ = f_helper;
+
+        // Recursive-descent //go:build with parens
+        assert!(eval_go_build_constraint("(linux || darwin) && !(arm64 || windows)", &profile));
+        assert!(!eval_go_build_constraint("(linux && arm64) || windows", &profile));
+        assert!(parse_go_build_directives("//go:build linux && amd64\npackage p\n", &profile));
+        assert!(!parse_go_build_directives("// +build windows\npackage p\n", &profile));
+        assert!(matches_go_filename_constraints("net_linux_amd64.go", &profile));
+        assert!(!matches_go_filename_constraints("net_windows.go", &profile));
     }
 
     #[test]
-    fn python_pep561_stub_shadowing_and_relative_bounds() {
+    fn python_pep561_four_tier_and_lignin_toml() {
         let mut vfs = Vfs::new();
         let f_py = vfs.set_file_str(VfsPath::new("pkg/mod_a.py"), RootKind::Workspace, "");
         vfs.set_file_str(VfsPath::new("pkg/mod_a.pyi"), RootKind::Workspace, "");
+        vfs.set_file_str(VfsPath::new("os.pyi"), RootKind::Stdlib, "");
+        vfs.set_file_str(
+            VfsPath::new("pkg/__init__.py"),
+            RootKind::Workspace,
+            "__all__ = [\"mod_a\"]\n",
+        );
         let snap = vfs.snapshot();
         let layout = PythonProjectDiscoverer.discover(&snap, &TargetProfile::default());
         let impl_uid = layout.by_name[&CanonicalUnitKey("pkg.mod_a".into())];
@@ -364,17 +950,40 @@ mod tests {
             }
         );
 
-        let bad_rel = layout.resolve_import(&ImportRequest {
+        let os_res = layout.resolve_import(&ImportRequest {
             origin_file: f_py,
             origin_unit: impl_uid,
-            specifier: "x".into(),
+            specifier: "os".into(),
             specifier_sym: SymbolId(1),
-            relative_level: 5,
+            relative_level: 0,
             kind: ImportKind::Module,
         });
-        assert_eq!(
-            bad_rel,
-            ImportResolution::Unresolved(UnresolvedReason::RelativeImportBeyondTopLevel)
-        );
+        assert!(matches!(
+            os_res,
+            ImportResolution::StubShadowed {
+                impl_unit: None,
+                ..
+            }
+        ));
+
+        let pkg_unit = &layout.units[&layout.by_name[&CanonicalUnitKey("pkg".into())]];
+        assert_eq!(pkg_unit.public_all.as_deref(), Some(&["mod_a".into()][..]));
+
+        let cfg = LigninConfig::from_toml(
+            r#"
+roots = ["src"]
+[go]
+goos = "linux"
+tags = ["fast"]
+[[plugins]]
+name = "myhook"
+kind = "tier_b"
+path = "plugins/myhook.wasm"
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.roots, vec!["src"]);
+        assert_eq!(cfg.go.tags, vec!["fast"]);
+        assert_eq!(cfg.plugins[0].name, "myhook");
     }
 }

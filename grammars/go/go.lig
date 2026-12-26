@@ -1,0 +1,412 @@
+;; Lignin Go 1.18+ 声明式文法（规格 01 §3.3 & 02）
+(grammar go
+  (pipeline GoAutoSemi)
+  (lexer
+    (mode default
+      (trivia WS            #rx"[ \t]+")
+      (trivia LINE_COMMENT  #rx"//[^\n]*")
+      (trivia BLOCK_COMMENT #rx"/\*[^*]*\*+([^/*][^*]*\*+)*/")
+      (token NEWLINE        #rx"\r?\n")
+
+      ;; Go 全部 25 个关键字
+      (token KW_BREAK       "break")
+      (token KW_CASE        "case")
+      (token KW_CHAN        "chan")
+      (token KW_CONST       "const")
+      (token KW_CONTINUE    "continue")
+      (token KW_DEFAULT     "default")
+      (token KW_DEFER       "defer")
+      (token KW_ELSE        "else")
+      (token KW_FALLTHROUGH "fallthrough")
+      (token KW_FOR         "for")
+      (token KW_FUNC        "func")
+      (token KW_GO          "go")
+      (token KW_GOTO        "goto")
+      (token KW_IF          "if")
+      (token KW_IMPORT      "import")
+      (token KW_INTERFACE   "interface")
+      (token KW_MAP         "map")
+      (token KW_PACKAGE     "package")
+      (token KW_RANGE       "range")
+      (token KW_RETURN      "return")
+      (token KW_SELECT      "select")
+      (token KW_STRUCT      "struct")
+      (token KW_SWITCH      "switch")
+      (token KW_TYPE        "type")
+      (token KW_VAR         "var")
+
+      ;; 字符串 / Rune / 数字
+      (token RAW_STRING #rx"`[^`]*`")
+      (token STRING     #rx"\"([^\"\\\n]|\\.)*\"")
+      (token RUNE       #rx"'([^'\\\n]|\\.)*'")
+      (token FLOAT      #rx"[0-9][0-9_]*\.[0-9_]*([eE][+-]?[0-9_]+)?i?")
+      (token INT        #rx"[0-9][0-9_]*i?")
+
+      ;; 多字符运算符
+      (token ELLIPSIS  "...")
+      (token SHLEQ     "<<=")
+      (token SHREQ     ">>=")
+      (token ANDC_EQ   "&^=")
+      (token ANDC      "&^")
+      (token COLONEQ   ":=")
+      (token ARROW     "<-")
+      (token SHL       "<<")
+      (token SHR       ">>")
+      (token EQEQ      "==")
+      (token NOTEQ     "!=")
+      (token LTEQ      "<=")
+      (token GTEQ      ">=")
+      (token ANDAND    "&&")
+      (token OROR      "||")
+      (token INC       "++")
+      (token DEC       "--")
+      (token PLUSEQ    "+=")
+      (token MINUSEQ   "-=")
+      (token STAREQ    "*=")
+      (token SLASHEQ   "/=")
+      (token PERCENTEQ "%=")
+      (token AMPEQ     "&=")
+      (token PIPEEQ    "|=")
+      (token CARETEQ   "^=")
+
+      ;; 单字符标点与运算符
+      (token LPAREN  "(")
+      (token RPAREN  ")")
+      (token LBRACK  "[")
+      (token RBRACK  "]")
+      (token LBRACE  "{")
+      (token RBRACE  "}")
+      (token COMMA   ",")
+      (token DOT     ".")
+      (token SEMI    ";")
+      (token COLON   ":")
+      (token EQ      "=")
+      (token PLUS    "+")
+      (token MINUS   "-")
+      (token STAR    "*")
+      (token SLASH   "/")
+      (token PERCENT "%")
+      (token AMP     "&")
+      (token PIPE    "|")
+      (token CARET   "^")
+      (token BANG    "!")
+      (token LT      "<")
+      (token GT      ">")
+
+      ;; 标识符
+      (token IDENT #rx"[a-zA-Z_][a-zA-Z0-9_]*")))
+
+  (node SourceFile
+    (field package PackageClause)
+    (field decls (* TopDecl)))
+
+  (node PackageClause
+    "package" (field name IDENT) (? ";"))
+
+  (choice TopDecl
+    ImportDecl
+    FuncDecl
+    TypeDecl
+    VarDecl
+    ConstDecl)
+
+  (node ImportDecl
+    "import" (field spec (alt ImportGroup ImportSpec)) (? ";"))
+
+  (node ImportGroup
+    "(" (* (seq ImportSpec (? ";"))) ")")
+
+  (node ImportSpec
+    (? (alt "." IDENT)) (field path STRING))
+
+  (node FuncDecl
+    (@boundary :mode erased :target body :anchor name)
+    "func"
+    (? (field receiver ParamList))
+    (field name IDENT)
+    (? (field type-params TypeParamList))
+    (field params ParamList)
+    (? (field result FuncResult))
+    (? (field body Block))
+    (? ";"))
+
+  (node TypeParamList
+    "[" (* (seq IDENT (? TypeExpr) (? ","))) "]")
+
+  (node ParamList
+    "(" (* ParamItem) ")")
+
+  (node ParamItem
+    (? "...")
+    (field first TypeOrExpr)
+    (? (seq (? "...") TypeExpr))
+    (? ","))
+
+  (choice FuncResult
+    ParamList
+    TypeExpr)
+
+  (node TypeDecl
+    (@boundary :mode interface-container :target spec :anchor name)
+    "type" (field spec (alt TypeGroup TypeSpec)) (? ";"))
+
+  (node TypeGroup
+    "(" (* (seq TypeSpec (? ";"))) ")")
+
+  (node TypeSpec
+    (field name IDENT) (? TypeParamList) (? "=") (field ty TypeExpr))
+
+  (node VarDecl
+    "var" (alt
+      (seq "(" (* (seq VarSpec (? ";"))) ")")
+      VarSpec)
+    (? ";"))
+
+  (node VarSpec
+    (field names (+ (seq IDENT (? ","))))
+    (? (alt
+      (seq "=" ExprList)
+      (seq TypeExpr (? (seq "=" ExprList))))))
+
+  (node ConstDecl
+    "const" (alt
+      (seq "(" (* (seq ConstSpec (? ";"))) ")")
+      ConstSpec)
+    (? ";"))
+
+  (node ConstSpec
+    (field names (+ (seq IDENT (? ","))))
+    (? (alt
+      (seq "=" ExprList)
+      (seq TypeExpr (? (seq "=" ExprList))))))
+
+  (node Block
+    "{" (field stmts (* Stmt)) "}" (? ";"))
+
+  (choice Stmt
+    Block
+    IfStmt
+    ForStmt
+    SwitchStmt
+    SelectStmt
+    DeferStmt
+    GoStmt
+    ReturnStmt
+    BranchStmt
+    VarDecl
+    ConstDecl
+    TypeDecl
+    EmptyStmt
+    SimpleStmt)
+
+  (node EmptyStmt ";")
+
+  (node IfStmt
+    "if" (field head HeaderSimpleOrExpr)
+    (? (seq ";" (field cond HeaderSimpleOrExpr)))
+    (field body Block)
+    (? (seq "else" (alt IfStmt Block))))
+
+  (node ForStmt
+    "for"
+    (? (alt
+      (seq "range" HeaderExpr)
+      (seq HeaderSimpleOrExpr (? (seq ";" (? HeaderSimpleOrExpr) (? (seq ";" (? HeaderSimpleOrExpr))))))))
+    (field body Block))
+
+  (node SwitchStmt
+    "switch" (? (seq HeaderSimpleOrExpr (? (seq ";" (? HeaderSimpleOrExpr)))))
+    "{" (* CaseClause) "}" (? ";"))
+
+  (node CaseClause
+    (alt
+      (seq "case" ExprList)
+      "default")
+    ":" (* Stmt))
+
+  (node SelectStmt
+    "select" "{" (* CommClause) "}" (? ";"))
+
+  (node CommClause
+    (alt
+      (seq "case" SimpleOrExpr)
+      "default")
+    ":" (* Stmt))
+
+  (node DeferStmt
+    "defer" (field call Expr) (? ";"))
+
+  (node GoStmt
+    "go" (field call Expr) (? ";"))
+
+  (node ReturnStmt
+    "return" (? (field values ExprList)) (? ";"))
+
+  (node BranchStmt
+    (field kw (alt "break" "continue" "goto" "fallthrough"))
+    (? IDENT)
+    (? ";"))
+
+  (node SimpleStmt
+    (field body SimpleOrExpr) (? ";"))
+
+  (node SimpleOrExpr
+    (field lhs ExprList)
+    (? (alt
+      (seq ":=" ExprList)
+      (seq "=" ExprList)
+      (seq "+=" ExprList)
+      (seq "-=" ExprList)
+      (seq "*=" ExprList)
+      (seq "/=" ExprList)
+      (seq "%=" ExprList)
+      (seq "&=" ExprList)
+      (seq "|=" ExprList)
+      (seq "^=" ExprList)
+      (seq "<<=" ExprList)
+      (seq ">>=" ExprList)
+      (seq "&^=" ExprList)
+      (seq "<-" Expr)
+      "++"
+      "--")))
+
+  (node HeaderSimpleOrExpr
+    (field lhs HeaderExprList)
+    (? (alt
+      (seq ":=" HeaderExprList)
+      (seq "=" HeaderExprList)
+      (seq "+=" HeaderExprList)
+      (seq "-=" HeaderExprList)
+      (seq "<-" HeaderExpr)
+      "++"
+      "--")))
+
+  (node HeaderExprList
+    (field first HeaderExpr) (* (seq "," HeaderExpr)))
+
+  (node HeaderExpr
+    (field head HeaderUnaryOrAtom)
+    (* (seq BinOp HeaderUnaryOrAtom)))
+
+  (choice HeaderUnaryOrAtom
+    HeaderUnaryExpr
+    HeaderPrimaryExpr)
+
+  (node HeaderUnaryExpr
+    (field op (alt "+" "-" "!" "^" "*" "&" "<-"))
+    (field operand HeaderUnaryOrAtom))
+
+  (node HeaderPrimaryExpr
+    (field head AtomExpr)
+    (* (alt
+      (seq "(" (* (seq (? "...") Expr (? ","))) ")")
+      (seq "[" (* (seq (? Expr) (? (seq ":" (? Expr) (? (seq ":" (? Expr))))) (? ","))) "]")
+      (seq "." (alt IDENT (seq "(" (alt "type" TypeExpr) ")"))))))
+
+  (node ExprList
+    (field first Expr) (* (seq "," Expr)))
+
+  (node Expr
+    (field head UnaryOrAtom)
+    (* (seq BinOp UnaryOrAtom)))
+
+  (choice BinOp
+    "||" "&&"
+    "==" "!=" "<" "<=" ">" ">="
+    "+" "-" "|" "^"
+    "*" "/" "%" "<<" ">>" "&" "&^")
+
+  (choice UnaryOrAtom
+    UnaryExpr
+    PrimaryExpr)
+
+  (node UnaryExpr
+    (field op (alt "+" "-" "!" "^" "*" "&" "<-"))
+    (field operand UnaryOrAtom))
+
+  (node PrimaryExpr
+    (field head AtomExpr)
+    (* (alt
+      (seq "(" (* (seq (? "...") Expr (? ","))) ")")
+      (seq "[" (* (seq (? Expr) (? (seq ":" (? Expr) (? (seq ":" (? Expr))))) (? ","))) "]")
+      (seq "." (alt IDENT (seq "(" (alt "type" TypeExpr) ")")))
+      CompositeBody)))
+
+  (node CompositeBody
+    "{" (* (seq Expr (? (seq ":" Expr)) (? ","))) "}")
+
+  (choice AtomExpr
+    IDENT
+    INT
+    FLOAT
+    STRING
+    RAW_STRING
+    RUNE
+    ParenExpr
+    FuncLit
+    StructType
+    InterfaceType
+    MapType
+    ChanType
+    SliceOrArrayType)
+
+  (node ParenExpr
+    "(" (field inner Expr) ")")
+
+  (node FuncLit
+    "func" (field params ParamList) (? FuncResult) (? Block))
+
+  (node StructType
+    "struct" "{" (* (seq FieldDecl (? ";"))) "}")
+
+  (node FieldDecl
+    (field head TypeOrExpr) (? (seq TypeExpr (? STRING))) (? STRING))
+
+  (node InterfaceType
+    "interface" "{" (* (seq InterfaceElem (? ";"))) "}")
+
+  (node InterfaceElem
+    (alt
+      (seq IDENT ParamList (? FuncResult))
+      TypeExpr))
+
+  (node MapType
+    "map" "[" (field key TypeExpr) "]" (field val TypeExpr))
+
+  (node ChanType
+    "chan" (? "<-") (field elem TypeExpr))
+
+  (node SliceOrArrayType
+    "[" (? Expr) "]" (field elem TypeExpr))
+
+  (choice TypeExpr
+    IDENT
+    PointerType
+    SliceOrArrayType
+    MapType
+    ChanType
+    StructType
+    InterfaceType
+    FuncLit
+    RecvChanType)
+
+  (node PointerType
+    "*" (field elem TypeExpr))
+
+  (node RecvChanType
+    "<-" "chan" (field elem TypeExpr))
+
+  (choice TypeOrExpr
+    Expr
+    TypeExpr)
+
+  (impl FunctionDecl :for FuncDecl
+    (fn name   () :ret Identifier (. self name))
+    (fn params () :ret (List Param) (. self params))
+    (fn body   () :ret Block (. self body)))
+
+  (impl TypeDecl :for TypeDecl
+    (fn spec () :ret TypeSpec (. self spec)))
+
+  (impl CleanupScope :for DeferStmt
+    (fn call () :ret Expr (. self call))))

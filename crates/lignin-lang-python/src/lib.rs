@@ -1,0 +1,179 @@
+//! L3 Python 3 纯 Rust 生成前端（签入 src/generated/，零 build.rs，无循环依赖）
+
+pub mod generated;
+pub mod typeshed;
+
+use lignin_base::{Digest32, EncodedLexState, LanguageId, RuleId};
+use lignin_std::{
+    AstNode, BoundaryParseOutput, BoundaryReuseCtx, StaticSyntaxLanguage, TemplateError,
+    TemplateGreenArena, TemplateSigil,
+};
+use lignin_syntax::{BoundaryTermination, LigninFileTree};
+
+pub use generated::ast;
+pub use generated::sem_tables;
+pub use typeshed::embedded_typeshed_stubs;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PythonLanguage;
+
+impl StaticSyntaxLanguage for PythonLanguage {
+    type SyntaxKind = ast::SyntaxKind;
+    type LexState = EncodedLexState;
+    type RootNode = ast::Module;
+
+    fn language_id() -> LanguageId {
+        LanguageId(1)
+    }
+
+    fn grammar_digest() -> Digest32 {
+        let h = blake3::hash(generated::parser_lir::GRAMMAR_HASH_HEX.as_bytes());
+        Digest32(*h.as_bytes())
+    }
+
+    fn encode_lex_state(state: &Self::LexState) -> EncodedLexState {
+        state.clone()
+    }
+
+    fn decode_lex_state(raw: &EncodedLexState) -> Self::LexState {
+        raw.clone()
+    }
+
+    fn parse_file(source: &str, _reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree {
+        generated::parser_lir::parse_file(source)
+    }
+
+    fn parse_boundary(
+        rule_id: RuleId,
+        slice: &str,
+        entry_state: &Self::LexState,
+        termination: BoundaryTermination,
+    ) -> BoundaryParseOutput<Self::LexState> {
+        let tree = generated::parser_lir::parse_file(slice);
+        BoundaryParseOutput {
+            subtree: tree.live_root,
+            ast_ids: tree.skeleton_ast_ids,
+            new_end: lignin_base::TextSize(slice.len() as u32),
+            exit_state: entry_state.clone(),
+            termination,
+            popped_col_8: None,
+            has_self_attr_write: false,
+            local_imports: Box::new([]),
+            diagnostics: tree.diagnostics.iter().cloned().collect(),
+            boundary_id: lignin_base::BoundaryId::ROOT,
+            rule_id,
+        }
+    }
+
+    fn parse_template_fragment(
+        _rule_id: RuleId,
+        snippet: &str,
+        _sigil: TemplateSigil,
+    ) -> Result<TemplateGreenArena, TemplateError> {
+        let tree = generated::parser_lir::parse_file(snippet);
+        Ok(TemplateGreenArena {
+            root: tree.live_root,
+            meta_var_slots: Box::new([]),
+        })
+    }
+}
+
+#[cfg(feature = "sem")]
+impl lignin_sem::StaticSemanticLanguage for PythonLanguage {
+    fn sem_fact_tables() -> &'static lignin_std::StaticSemFactTables {
+        &sem_tables::SEM_FACT_TABLES
+    }
+
+    fn scope_config() -> &'static lignin_sem::ScopeLanguageConfig {
+        static CFG: std::sync::OnceLock<lignin_sem::ScopeLanguageConfig> =
+            std::sync::OnceLock::new();
+        CFG.get_or_init(lignin_sem::ScopeLanguageConfig::python)
+    }
+}
+
+#[cfg(feature = "ql")]
+pub fn fact_projector() -> lignin_ql::TableDrivenFactProjector {
+    lignin_ql::TableDrivenFactProjector::new(
+        std::sync::Arc::new(sem_tables::SEM_FACT_TABLES),
+        Some(ast::static_token_text),
+    )
+}
+
+pub fn parse_python(source: &str) -> LigninFileTree {
+    generated::parser_lir::parse_file(source)
+}
+
+pub fn parse_python_root(source: &str) -> Option<ast::Module> {
+    let tree = parse_python(source);
+    let root = lignin_syntax::SyntaxNode::new_root(tree.live_root);
+    ast::Module::cast(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLES: &[&str] = &[
+        "import os\nfrom pathlib import Path\n",
+        "def add(a: int, b: int) -> int:\n    return a + b\n",
+        "class User:\n    def __init__(self, name: str):\n        self.name = name\n    def greet(self) -> str:\n        return self.name\n",
+        "def read_all(p):\n    with open(p) as f:\n        data = f.read()\n    return data\n",
+        "def safe(x):\n    try:\n        return x + 1\n    except Exception as e:\n        return 0\n    finally:\n        pass\n",
+        "def check(x):\n    if x > 0:\n        return 1\n    elif x == 0:\n        return 0\n    else:\n        return -1\n",
+    ];
+
+    #[test]
+    fn parses_real_python_samples_lossless_zero_diags() {
+        for (i, src) in SAMPLES.iter().enumerate() {
+            let tree = parse_python(src);
+            assert_eq!(
+                tree.live_root.text(ast::static_token_text),
+                *src,
+                "sample {i} lossless round-trip failed"
+            );
+            assert!(
+                tree.diagnostics.is_empty(),
+                "sample {i} had diagnostics: {:?}",
+                tree.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn python_boundary_erasure_isolates_skeleton_digest() {
+        let a = "def foo(x):\n    return x + 1\n";
+        let b = "def foo(x):\n    y = x * 2\n    return y + 99\n";
+        let ta = parse_python(a);
+        let tb = parse_python(b);
+        assert_eq!(
+            ta.erased_skeleton.arena.structural_digest,
+            tb.erased_skeleton.arena.structural_digest
+        );
+        assert!(!ta.boundaries.entries.is_empty());
+    }
+
+    #[test]
+    fn python_truncation_always_terminates_and_is_lossless() {
+        let full = "class A:\n    def f(self, x):\n        if x:\n            return x\n        return 0\n";
+        for end in 0..=full.len() {
+            if !full.is_char_boundary(end) {
+                continue;
+            }
+            let prefix = &full[..end];
+            let tree = parse_python(prefix);
+            assert_eq!(
+                tree.live_root.text(ast::static_token_text),
+                prefix,
+                "lossless failed at prefix len {end}"
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_typeshed_contains_core_stubs() {
+        let stubs = embedded_typeshed_stubs();
+        assert!(stubs.iter().any(|(name, _)| *name == "builtins.pyi"));
+        assert!(stubs.iter().any(|(name, _)| *name == "os.pyi"));
+        assert!(stubs.iter().any(|(name, _)| *name == "io.pyi"));
+    }
+}

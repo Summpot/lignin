@@ -1,9 +1,11 @@
-//! 虚拟文件系统（VFS）、MVCC 不可变快照与 UTF-8 / LossyTranscoded 编码守卫（规格 08 §1）
+//! 虚拟文件系统（VFS）、MVCC 不可变快照、软链接去重、.gitignore 与 UTF-8 / LossyTranscoded 编码守卫（规格 08 §1）
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lignin_base::{Digest32, FileId};
+use lignin_ql::RematerializeError;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VfsPath(pub Box<str>);
@@ -13,6 +15,15 @@ impl VfsPath {
     pub fn new(raw: impl AsRef<str>) -> Self {
         let s = raw.as_ref().replace('\\', "/");
         Self(s.into_boxed_str())
+    }
+
+    /// 对原生路径执行软链接规范化去重并转为 POSIX 风格
+    pub fn from_os_path(path: &Path) -> Self {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let s = canon.to_string_lossy().replace('\\', "/");
+        // 去除 Windows 扩展长度前缀 `//?/`
+        let cleaned = s.strip_prefix("//?/").unwrap_or(&s);
+        Self(cleaned.into())
     }
 
     pub fn as_str(&self) -> &str {
@@ -47,10 +58,52 @@ pub enum RootKind {
 pub struct VfsFileEntry {
     pub file_id: FileId,
     pub path: VfsPath,
+    pub os_path: Option<PathBuf>,
     pub root_kind: RootKind,
     pub encoding: EncodingStatus,
     pub content_hash: Digest32,
     pub text: Option<Arc<str>>,
+}
+
+/// 检测 Python PEP 263 编码声明（如 `# -*- coding: latin-1 -*-` 或 `# coding=cp1252`）
+fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
+    let mut lines = bytes.split(|&b| b == b'\n').take(2);
+    for line in &mut lines {
+        let s = String::from_utf8_lossy(line);
+        let lower = s.to_ascii_lowercase();
+        if let Some(idx) = lower.find("coding") {
+            let rest = lower[idx + 6..].trim_start();
+            let rest = rest
+                .strip_prefix(':')
+                .or_else(|| rest.strip_prefix('='))
+                .map(str::trim_start);
+            if let Some(r) = rest {
+                let enc: String = r
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    .collect();
+                if !enc.is_empty() && !matches!(enc.as_str(), "utf-8" | "utf8" | "utf_8" | "ascii") {
+                    return Some(enc);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn decode_bytes(bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
+    if detect_non_utf8_coding_cookie(bytes).is_some() {
+        // 显式按 Latin-1 单字节映射并标记为 LossyTranscoded（只读降级，禁止写回）
+        let s: String = bytes.iter().map(|&b| b as char).collect();
+        return (Arc::from(s), EncodingStatus::LossyTranscoded);
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => (Arc::from(s), EncodingStatus::ValidUtf8),
+        Err(_) => {
+            let lossy = String::from_utf8_lossy(bytes);
+            (Arc::from(lossy.as_ref()), EncodingStatus::LossyTranscoded)
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +124,31 @@ impl VfsSnapshot {
 
     pub fn text(&self, file_id: FileId) -> Option<Arc<str>> {
         self.entries.get(&file_id)?.text.clone()
+    }
+
+    /// 获取文件文本：Hot/MVCC 钉住态直接 O(1) 返回；已驱逐态回盘校验 ContentHash，失配返回 `ExternalDrift`
+    pub fn load_or_verify_text(&self, file_id: FileId) -> Result<Arc<str>, RematerializeError> {
+        let Some(entry) = self.entries.get(&file_id) else {
+            return Err(RematerializeError::IoError(
+                format!("unknown file id {file_id:?}").into(),
+            ));
+        };
+        if let Some(ref t) = entry.text {
+            return Ok(t.clone());
+        }
+        let Some(ref os_path) = entry.os_path else {
+            return Err(RematerializeError::IoError(
+                format!("file {file_id:?} evicted with no backing os_path").into(),
+            ));
+        };
+        let bytes = std::fs::read(os_path)
+            .map_err(|e| RematerializeError::IoError(e.to_string().into()))?;
+        let actual = Digest32(*blake3::hash(&bytes).as_bytes());
+        if actual != entry.content_hash {
+            return Err(RematerializeError::ExternalDrift { file: file_id });
+        }
+        let (decoded, _) = decode_bytes(&bytes);
+        Ok(decoded)
     }
 
     pub fn allows_rewrite(&self, file_id: FileId) -> bool {
@@ -96,6 +174,45 @@ impl VfsSnapshot {
     }
 }
 
+fn load_gitignore_patterns(root: &Path) -> Vec<String> {
+    let mut patterns = vec![
+        ".git".to_string(),
+        "target".to_string(),
+        ".lignin-cache".to_string(),
+        "node_modules".to_string(),
+        "__pycache__".to_string(),
+    ];
+    let gi = root.join(".gitignore");
+    if let Ok(content) = std::fs::read_to_string(gi) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
+                continue;
+            }
+            patterns.push(trimmed.trim_end_matches('/').to_string());
+        }
+    }
+    patterns
+}
+
+fn is_ignored(rel: &str, patterns: &[String]) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    for pat in patterns {
+        let p = pat.trim_start_matches('/');
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(suffix) = p.strip_prefix('*') {
+            if name.ends_with(suffix) || rel.ends_with(suffix) {
+                return true;
+            }
+        } else if name == p || rel == p || rel.starts_with(&format!("{p}/")) {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Debug, Default)]
 pub struct Vfs {
     next_file_id: u32,
@@ -110,14 +227,18 @@ impl Vfs {
     }
 
     pub fn set_file_bytes(&mut self, path: VfsPath, root_kind: RootKind, bytes: &[u8]) -> FileId {
+        self.set_file_bytes_with_os_path(path, None, root_kind, bytes)
+    }
+
+    pub fn set_file_bytes_with_os_path(
+        &mut self,
+        path: VfsPath,
+        os_path: Option<PathBuf>,
+        root_kind: RootKind,
+        bytes: &[u8],
+    ) -> FileId {
         let hash = Digest32(*blake3::hash(bytes).as_bytes());
-        let (text, encoding) = match std::str::from_utf8(bytes) {
-            Ok(s) => (Arc::from(s), EncodingStatus::ValidUtf8),
-            Err(_) => {
-                let lossy = String::from_utf8_lossy(bytes);
-                (Arc::from(lossy.as_ref()), EncodingStatus::LossyTranscoded)
-            }
-        };
+        let (text, encoding) = decode_bytes(bytes);
 
         let file_id = if let Some(&existing) = self.by_path.get(&path) {
             existing
@@ -133,6 +254,7 @@ impl Vfs {
             VfsFileEntry {
                 file_id,
                 path,
+                os_path,
                 root_kind,
                 encoding,
                 content_hash: hash,
@@ -145,6 +267,68 @@ impl Vfs {
 
     pub fn set_file_str(&mut self, path: VfsPath, root_kind: RootKind, text: &str) -> FileId {
         self.set_file_bytes(path, root_kind, text.as_bytes())
+    }
+
+    pub fn set_disk_file(&mut self, os_path: &Path, root_kind: RootKind) -> std::io::Result<FileId> {
+        let canon = std::fs::canonicalize(os_path)?;
+        let bytes = std::fs::read(&canon)?;
+        let vpath = VfsPath::from_os_path(&canon);
+        Ok(self.set_file_bytes_with_os_path(vpath, Some(canon), root_kind, &bytes))
+    }
+
+    /// 扫描目录并加载文件（软链接去重 + `.gitignore` + 额外忽略规则）
+    pub fn load_directory(
+        &mut self,
+        root: &Path,
+        root_kind: RootKind,
+        extra_ignores: &[String],
+    ) -> std::io::Result<Vec<FileId>> {
+        let canon_root = std::fs::canonicalize(root)?;
+        let mut patterns = load_gitignore_patterns(&canon_root);
+        patterns.extend(extra_ignores.iter().cloned());
+
+        let mut seen_canon: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut stack: Vec<PathBuf> = vec![canon_root.clone()];
+        let mut loaded = Vec::new();
+
+        while let Some(dir) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+            entries.sort_by_key(|e| e.path());
+            for entry in entries {
+                let raw_path = entry.path();
+                let Ok(canon) = std::fs::canonicalize(&raw_path) else {
+                    continue;
+                };
+                if !seen_canon.insert(canon.clone()) {
+                    continue;
+                }
+                let rel = raw_path
+                    .strip_prefix(&canon_root)
+                    .unwrap_or(&raw_path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if is_ignored(&rel, &patterns) {
+                    continue;
+                }
+                if canon.is_dir() {
+                    stack.push(canon);
+                } else if canon.is_file()
+                    && let Ok(bytes) = std::fs::read(&canon)
+                {
+                    let vpath = VfsPath::from_os_path(&canon);
+                    loaded.push(self.set_file_bytes_with_os_path(
+                        vpath,
+                        Some(canon),
+                        root_kind,
+                        &bytes,
+                    ));
+                }
+            }
+        }
+        Ok(loaded)
     }
 
     pub fn evict_text(&mut self, file_id: FileId) {
@@ -175,6 +359,12 @@ mod tests {
 
         let p_latin = VfsPath::new("legacy/old.py");
         let id_latin = vfs.set_file_bytes(p_latin, RootKind::Workspace, &[0xFF, 0xFE, b'x']);
+        let p_cookie = VfsPath::new("legacy/cookie.py");
+        let id_cookie = vfs.set_file_bytes(
+            p_cookie,
+            RootKind::Workspace,
+            b"# -*- coding: latin-1 -*-\nx = 1\n",
+        );
         vfs.set_file_str(p_utf8, RootKind::Workspace, "package main // v2\n");
         let snap2 = vfs.snapshot();
 
@@ -182,6 +372,7 @@ mod tests {
         assert_eq!(snap2.text(id_utf8).as_deref(), Some("package main // v2\n"));
         assert!(snap2.allows_rewrite(id_utf8));
         assert!(!snap2.allows_rewrite(id_latin));
+        assert!(!snap2.allows_rewrite(id_cookie));
         assert!(snap1.check_content_hash(id_utf8, b"package main\n").is_ok());
         assert!(snap1.check_content_hash(id_utf8, b"drifted!").is_err());
     }

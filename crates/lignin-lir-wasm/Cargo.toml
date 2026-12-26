@@ -1,0 +1,11 @@
+[package]
+name = "lignin-lir-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lignin-base.workspace = true
+lignin-grammar-ir.workspace = true
+thiserror.workspace = true
+wasm-encoder.workspace = true

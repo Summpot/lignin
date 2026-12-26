@@ -1,0 +1,351 @@
+;; Lignin Python 3 声明式文法（规格 01 §3.2 & 02）
+(grammar python
+  (pipeline PythonIndent)
+  (lexer
+    (mode default
+      (trivia WS      #rx"[ \t]+")
+      (trivia COMMENT #rx"#[^\n]*")
+      (trivia CONT    #rx"\\\r?\n")
+      (token NEWLINE  #rx"\r?\n")
+      ;; 零宽虚拟令牌占位符（由 PythonIndentFilter 运行期注入）
+      (token INDENT   #rx"\x01")
+      (token DEDENT   #rx"\x02")
+
+      ;; 关键字
+      (token KW_ASYNC    "async")
+      (token KW_AWAIT    "await")
+      (token KW_DEF      "def")
+      (token KW_CLASS    "class")
+      (token KW_IF       "if")
+      (token KW_ELIF     "elif")
+      (token KW_ELSE     "else")
+      (token KW_FOR      "for")
+      (token KW_WHILE    "while")
+      (token KW_WITH     "with")
+      (token KW_TRY      "try")
+      (token KW_EXCEPT   "except")
+      (token KW_FINALLY  "finally")
+      (token KW_RETURN   "return")
+      (token KW_YIELD    "yield")
+      (token KW_RAISE    "raise")
+      (token KW_IMPORT   "import")
+      (token KW_FROM     "from")
+      (token KW_AS       "as")
+      (token KW_PASS     "pass")
+      (token KW_BREAK    "break")
+      (token KW_CONTINUE "continue")
+      (token KW_DEL      "del")
+      (token KW_GLOBAL   "global")
+      (token KW_NONLOCAL "nonlocal")
+      (token KW_ASSERT   "assert")
+      (token KW_LAMBDA   "lambda")
+      (token KW_AND      "and")
+      (token KW_OR       "or")
+      (token KW_NOT      "not")
+      (token KW_IN       "in")
+      (token KW_IS       "is")
+      (token KW_NONE     "None")
+      (token KW_TRUE     "True")
+      (token KW_FALSE    "False")
+
+      ;; 字符串与数字
+      (token STRING   #rx"[rRbBuUfF]?\"([^\"\\\n]|\\.)*\"")
+      (token SSTRING  #rx"[rRbBuUfF]?'([^'\\\n]|\\.)*'")
+      (token NUMBER   #rx"[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?[jJ]?")
+
+      ;; 多字符运算符（置于单字符之前）
+      (token COLONEQ   ":=")
+      (token ARROW     "->")
+      (token ELLIPSIS  "...")
+      (token POWEQ     "**=")
+      (token FLOORDIVEQ "//=")
+      (token LSHIFTEQ  "<<=")
+      (token RSHIFTEQ  ">>=")
+      (token POW       "**")
+      (token FLOORDIV  "//")
+      (token LSHIFT    "<<")
+      (token RSHIFT    ">>")
+      (token EQEQ      "==")
+      (token NOTEQ     "!=")
+      (token LTEQ      "<=")
+      (token GTEQ      ">=")
+      (token PLUSEQ    "+=")
+      (token MINUSEQ   "-=")
+      (token STAREQ    "*=")
+      (token SLASHEQ   "/=")
+      (token PERCENTEQ "%=")
+      (token ATEQ      "@=")
+      (token AMPEQ     "&=")
+      (token PIPEEQ    "|=")
+      (token CARETEQ   "^=")
+
+      ;; 单字符标点与运算符
+      (token LPAREN  "(")
+      (token RPAREN  ")")
+      (token LBRACK  "[")
+      (token RBRACK  "]")
+      (token LBRACE  "{")
+      (token RBRACE  "}")
+      (token COLON   ":")
+      (token COMMA   ",")
+      (token DOT     ".")
+      (token SEMI    ";")
+      (token AT      "@")
+      (token EQ      "=")
+      (token PLUS    "+")
+      (token MINUS   "-")
+      (token STAR    "*")
+      (token SLASH   "/")
+      (token PERCENT "%")
+      (token AMP     "&")
+      (token PIPE    "|")
+      (token CARET   "^")
+      (token TILDE   "~")
+      (token LT      "<")
+      (token GT      ">")
+
+      ;; 标识符（含非 ASCII UTF-8 支持）
+      (token IDENT #rx"[a-zA-Z_][a-zA-Z0-9_]*")))
+
+  (node Module
+    (field body (* Stmt)))
+
+  (choice Stmt
+    FuncDef
+    ClassDef
+    DecoratedDef
+    IfStmt
+    ForStmt
+    WhileStmt
+    WithStmt
+    TryStmt
+    ImportStmt
+    FromImportStmt
+    ReturnStmt
+    RaiseStmt
+    PassStmt
+    BreakStmt
+    ContinueStmt
+    GlobalStmt
+    NonlocalStmt
+    DelStmt
+    AssertStmt
+    AsyncStmt
+    SimpleOrAssignStmt)
+
+  (node AsyncStmt
+    "async" (field inner (alt FuncDef ForStmt WithStmt)))
+
+  (node FuncDef
+    (@boundary :mode erased :target body :anchor name)
+    (@contributes-interface)
+    "def" (field name IDENT) "(" (field params (* ParamItem)) ")"
+    (? (seq "->" (field ret Expr)))
+    ":" (field body Suite))
+
+  (node ClassDef
+    (@boundary :mode interface-container :target body :anchor name)
+    "class" (field name IDENT)
+    (? (seq "(" (field bases (* ExprItem)) ")"))
+    ":" (field body Suite))
+
+  (node DecoratedDef
+    (field decorators (+ Decorator))
+    (field target (alt AsyncStmt FuncDef ClassDef)))
+
+  (node Decorator
+    "@" (field expr Expr) NEWLINE)
+
+  (node IfStmt
+    "if" (field test Expr) ":" (field body Suite)
+    (* ElifClause)
+    (? ElseClause))
+
+  (node ElifClause
+    "elif" (field test Expr) ":" (field body Suite))
+
+  (node ElseClause
+    "else" ":" (field body Suite))
+
+  (node ForStmt
+    "for" (field target Expr) "in" (field iter Expr) ":" (field body Suite)
+    (? ElseClause))
+
+  (node WhileStmt
+    "while" (field test Expr) ":" (field body Suite)
+    (? ElseClause))
+
+  (node WithStmt
+    "with" (field items (+ WithItem)) ":" (field body Suite))
+
+  (node WithItem
+    (field context Expr) (? (seq "as" (field target Expr))) (? ","))
+
+  (node TryStmt
+    "try" ":" (field body Suite)
+    (* ExceptClause)
+    (? ElseClause)
+    (? FinallyClause))
+
+  (node ExceptClause
+    "except" (? (seq Expr (? (seq "as" IDENT)))) ":" (field body Suite))
+
+  (node FinallyClause
+    "finally" ":" (field body Suite))
+
+  (node ImportStmt
+    "import" (+ ImportName) NEWLINE)
+
+  (node ImportName
+    (field name DottedName) (? (seq "as" IDENT)) (? ","))
+
+  (node FromImportStmt
+    "from" (* ".") (? DottedName) "import" (alt "*" (+ ImportAlias)) NEWLINE)
+
+  (node ImportAlias
+    (field name IDENT) (? (seq "as" IDENT)) (? ","))
+
+  (node DottedName
+    (field head IDENT) (* (seq "." IDENT)))
+
+  (node ReturnStmt
+    "return" (? (field value ExprList)) NEWLINE)
+
+  (node RaiseStmt
+    "raise" (? (seq Expr (? (seq "from" Expr)))) NEWLINE)
+
+  (node PassStmt
+    "pass" NEWLINE)
+
+  (node BreakStmt
+    "break" NEWLINE)
+
+  (node ContinueStmt
+    "continue" NEWLINE)
+
+  (node GlobalStmt
+    "global" (+ (seq IDENT (? ","))) NEWLINE)
+
+  (node NonlocalStmt
+    "nonlocal" (+ (seq IDENT (? ","))) NEWLINE)
+
+  (node DelStmt
+    "del" (field targets ExprList) NEWLINE)
+
+  (node AssertStmt
+    "assert" (field test Expr) (? (seq "," Expr)) NEWLINE)
+
+  (node SimpleOrAssignStmt
+    (field lhs ExprList)
+    (? (alt
+      (seq "=" (field rhs ExprList))
+      (seq "+=" (field rhs ExprList))
+      (seq "-=" (field rhs ExprList))
+      (seq "*=" (field rhs ExprList))
+      (seq "/=" (field rhs ExprList))
+      (seq "//=" (field rhs ExprList))
+      (seq "%=" (field rhs ExprList))
+      (seq "**=" (field rhs ExprList))
+      (seq "&=" (field rhs ExprList))
+      (seq "|=" (field rhs ExprList))
+      (seq "^=" (field rhs ExprList))
+      (seq "<<=" (field rhs ExprList))
+      (seq ">>=" (field rhs ExprList))
+      (seq "@=" (field rhs ExprList))
+      (seq ":" Expr (? (seq "=" ExprList)))))
+    NEWLINE)
+
+  (choice Suite
+    BlockSuite
+    SingleLineSuite)
+
+  (node BlockSuite
+    NEWLINE INDENT (field stmts (+ Stmt)) DEDENT)
+
+  (node SingleLineSuite
+    (field stmt (alt ReturnStmt RaiseStmt PassStmt BreakStmt ContinueStmt SimpleOrAssignStmt)))
+
+  (node ParamItem
+    (alt
+      (seq "**" IDENT)
+      (seq "*" (? IDENT))
+      (seq IDENT (? (seq ":" Expr)) (? (seq "=" Expr))))
+    (? ","))
+
+  (node ExprItem
+    (field expr Expr) (? ","))
+
+  (node ExprList
+    (field first Expr) (* (seq "," Expr)) (? ","))
+
+  (node Expr
+    (field head PrefixOrAtom)
+    (* (alt
+      (seq "(" (* ArgItem) ")")
+      (seq "[" (* SubscriptItem) "]")
+      (seq "." IDENT)
+      (seq BinOp PrefixOrAtom))))
+
+  (node ArgItem
+    (alt
+      (seq "**" Expr)
+      (seq "*" Expr)
+      (seq Expr (? (seq "=" Expr))))
+    (? ","))
+
+  (node SubscriptItem
+    (alt
+      (seq ":" (? Expr) (? (seq ":" (? Expr))))
+      (seq Expr (? (seq ":" (? Expr) (? (seq ":" (? Expr)))))))
+    (? ","))
+
+  (choice BinOp
+    "+" "-" "*" "/" "//" "%" "**"
+    "==" "!=" "<" "<=" ">" ">="
+    "and" "or" "in" "is"
+    "&" "|" "^" "<<" ">>" "@" ":=")
+
+  (choice PrefixOrAtom
+    UnaryExpr
+    LambdaExpr
+    AtomExpr)
+
+  (node UnaryExpr
+    (field op (alt "not" "-" "+" "~" "await" "yield"))
+    (field operand PrefixOrAtom))
+
+  (node LambdaExpr
+    "lambda" (* ParamItem) ":" (field body Expr))
+
+  (choice AtomExpr
+    IDENT
+    NUMBER
+    STRING
+    SSTRING
+    "None"
+    "True"
+    "False"
+    "..."
+    ParenExpr
+    ListExpr
+    DictOrSetExpr)
+
+  (node ParenExpr
+    "(" (? (field inner ExprList)) ")")
+
+  (node ListExpr
+    "[" (* ExprItem) "]")
+
+  (node DictOrSetExpr
+    "{" (* (seq Expr (? (seq ":" Expr)) (? ","))) "}")
+
+  (impl FunctionDecl :for FuncDef
+    (fn name   () :ret Identifier (. self name))
+    (fn params () :ret (List Param) (. self params))
+    (fn body   () :ret Block (. self body)))
+
+  (impl TypeDecl :for ClassDef
+    (fn name () :ret Identifier (. self name)))
+
+  (impl CleanupScope :for WithStmt
+    (fn items () :ret (List WithItem) (. self items))))

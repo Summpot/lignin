@@ -59,6 +59,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     // Token metadata lookup
     let _ = writeln!(out, "fn is_trivia_kind(kind: u16) -> Option<TriviaKind> {{");
     let _ = writeln!(out, "    match kind {{");
+    let _ = writeln!(out, "        0x0FFC => Some(TriviaKind::Demoted),");
     for t in &compiled.tokens {
         if t.is_trivia {
             let tk = match t.trivia_kind {
@@ -87,49 +88,58 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // 计数定界原始正则匹配辅助（支持 #rx#+"..."#+）
-    let delim_tok = compiled.tokens.iter().find(|t| t.delimited.is_some());
+    // 计数定界原始正则匹配辅助（支持全部已声明 delimited Token，含 #rx#+"..."#+ / #rx#*"..."#*）
     let _ = writeln!(out, "fn try_lex_delimited(bytes: &[u8], pos: usize) -> Option<(u16, usize)> {{");
-    if let Some(dt) = delim_tok
-        && let Some(d) = &dt.delimited
-    {
-        let pfx = d.open_prefix.as_bytes();
-        let q = d.close_quote.as_bytes().first().copied().unwrap_or(b'"');
-        let cch = d.count_char;
-        let _ = writeln!(out, "    let pfx: &[u8] = &{pfx:?};");
-        let _ = writeln!(out, "    if bytes[pos..].starts_with(pfx) {{");
-        let _ = writeln!(out, "        let mut i = pos + pfx.len();");
-        let _ = writeln!(out, "        let mut hashes = 0usize;");
-        let _ = writeln!(out, "        while i < bytes.len() && bytes[i] == {cch} {{");
-        let _ = writeln!(out, "            hashes += 1;");
-        let _ = writeln!(out, "            i += 1;");
-        let _ = writeln!(out, "        }}");
-        let _ = writeln!(out, "        if hashes > 0 && i < bytes.len() && bytes[i] == {q} {{");
-        let _ = writeln!(out, "            i += 1;");
-        let _ = writeln!(out, "            while i < bytes.len() {{");
-        let _ = writeln!(out, "                i = simd::scan_until_byte(bytes, i, {q});");
-        let _ = writeln!(out, "                if i >= bytes.len() {{ break; }}");
-        let _ = writeln!(out, "                let mut h = 0usize;");
-        let _ = writeln!(out, "                let mut j = i + 1;");
-        let _ = writeln!(out, "                while j < bytes.len() && bytes[j] == {cch} && h < hashes {{");
-        let _ = writeln!(out, "                    h += 1;");
-        let _ = writeln!(out, "                    j += 1;");
-        let _ = writeln!(out, "                }}");
-        let _ = writeln!(out, "                if h == hashes {{");
-        let _ = writeln!(out, "                    return Some(({}, j));", dt.kind);
-        let _ = writeln!(out, "                }}");
-        let _ = writeln!(out, "                i += 1;");
-        let _ = writeln!(out, "            }}");
-        let _ = writeln!(out, "        }}");
-        let _ = writeln!(out, "    }}");
+    for dt in &compiled.tokens {
+        if let Some(d) = &dt.delimited {
+            let pfx = d.open_prefix.as_bytes();
+            let q = d.close_quote.as_bytes().first().copied().unwrap_or(b'"');
+            let cch = d.count_char;
+            let min_c = d.min_count;
+            let _ = writeln!(out, "    {{");
+            let _ = writeln!(out, "        let pfx: &[u8] = &{pfx:?};");
+            let _ = writeln!(out, "        if bytes[pos..].starts_with(pfx) {{");
+            let _ = writeln!(out, "            let mut i = pos + pfx.len();");
+            let _ = writeln!(out, "            let mut hashes = 0usize;");
+            let _ = writeln!(out, "            while i < bytes.len() && bytes[i] == {cch} {{");
+            let _ = writeln!(out, "                hashes += 1;");
+            let _ = writeln!(out, "                i += 1;");
+            let _ = writeln!(out, "            }}");
+            let _ = writeln!(out, "            if hashes >= {min_c} && i < bytes.len() && bytes[i] == {q} {{");
+            let _ = writeln!(out, "                i += 1;");
+            let _ = writeln!(out, "                while i < bytes.len() {{");
+            let _ = writeln!(out, "                    i = simd::scan_until_byte(bytes, i, {q});");
+            let _ = writeln!(out, "                    if i >= bytes.len() {{ break; }}");
+            let _ = writeln!(out, "                    let mut h = 0usize;");
+            let _ = writeln!(out, "                    let mut j = i + 1;");
+            let _ = writeln!(out, "                    while j < bytes.len() && bytes[j] == {cch} && h < hashes {{");
+            let _ = writeln!(out, "                        h += 1;");
+            let _ = writeln!(out, "                        j += 1;");
+            let _ = writeln!(out, "                    }}");
+            let _ = writeln!(out, "                    if h == hashes {{");
+            let _ = writeln!(out, "                        return Some(({}, j));", dt.kind);
+            let _ = writeln!(out, "                    }}");
+            let _ = writeln!(out, "                    i += 1;");
+            let _ = writeln!(out, "                }}");
+            let _ = writeln!(out, "            }}");
+            let _ = writeln!(out, "        }}");
+            let _ = writeln!(out, "    }}");
+        }
     }
     let _ = writeln!(out, "    None");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
+    let has_py_indent = compiled.pipelines.iter().any(|p| p == "PythonIndent");
+    let has_go_asi = compiled.pipelines.iter().any(|p| p == "GoAutoSemi");
+    let has_filter = has_py_indent || has_go_asi;
+
     // 扁平 LexToken 与 Lexer/Parser 状态机
     let _ = writeln!(out, "#[derive(Clone, Copy, Debug)]");
-    let _ = writeln!(out, "struct LexTok {{ kind: u16, offset: u32, len: u32 }}");
+    let _ = writeln!(
+        out,
+        "struct LexTok {{ kind: u16, offset: u32, len: u32, is_virtual: bool, before_trivia: bool, threshold_col_8: u32 }}"
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "struct LexState {{");
     let _ = writeln!(out, "    bytes: Vec<u8>,");
@@ -137,19 +147,21 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    pos: usize,");
     let _ = writeln!(out, "    rt: HostRuntime,");
     let _ = writeln!(out, "    diags: Vec<Diagnostic>,");
+    let _ = writeln!(out, "    boundary_stack: Vec<u32>,");
+    let _ = writeln!(out, "    boundary_occ: u64,");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
     let _ = writeln!(out, "impl LexState {{");
     let _ = writeln!(out, "    fn new(source: &str) -> Self {{");
     let _ = writeln!(out, "        let bytes = source.as_bytes().to_vec();");
-    let _ = writeln!(out, "        let mut tokens = Vec::with_capacity(bytes.len() / 4 + 4);");
+    let _ = writeln!(out, "        let mut raw_tokens = Vec::with_capacity(bytes.len() / 4 + 4);");
     let _ = writeln!(out, "        let mut diags = Vec::new();");
     let _ = writeln!(out, "        let mut pos = 0usize;");
     let _ = writeln!(out, "        let len = bytes.len();");
     let _ = writeln!(out, "        while pos < len {{");
     let _ = writeln!(out, "            if let Some((kind, end)) = try_lex_delimited(&bytes, pos) {{");
-    let _ = writeln!(out, "                tokens.push(LexTok {{ kind, offset: pos as u32, len: (end - pos) as u32 }});");
+    let _ = writeln!(out, "                raw_tokens.push(LexTok {{ kind, offset: pos as u32, len: (end - pos) as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX }});");
     let _ = writeln!(out, "                pos = end;");
     let _ = writeln!(out, "                continue;");
     let _ = writeln!(out, "            }}");
@@ -170,7 +182,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "                }}");
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "            if last_acc != 0 && last_end > pos {{");
-    let _ = writeln!(out, "                tokens.push(LexTok {{ kind: last_acc, offset: pos as u32, len: (last_end - pos) as u32 }});");
+    let _ = writeln!(out, "                raw_tokens.push(LexTok {{ kind: last_acc, offset: pos as u32, len: (last_end - pos) as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX }});");
     let _ = writeln!(out, "                pos = last_end;");
     let _ = writeln!(out, "            }} else {{");
     let _ = writeln!(out, "                let step = if bytes[pos] < 128 {{ 1 }} else {{");
@@ -178,11 +190,146 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "                    s.chars().next().map_or(1, |c| c.len_utf8())");
     let _ = writeln!(out, "                }};");
     let _ = writeln!(out, "                diags.push(Diagnostic::error(DiagnosticCode::LEX_ERROR, \"unexpected character\", TextRange::new(TextSize(pos as u32), TextSize((pos + step) as u32))));");
-    let _ = writeln!(out, "                tokens.push(LexTok {{ kind: 0x0FFD, offset: pos as u32, len: step as u32 }});");
+    let _ = writeln!(out, "                raw_tokens.push(LexTok {{ kind: 0x0FFD, offset: pos as u32, len: step as u32, is_virtual: false, before_trivia: false, threshold_col_8: u32::MAX }});");
     let _ = writeln!(out, "                pos += step;");
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        Self {{ bytes, tokens, pos: 0, rt: HostRuntime::new(0, 0), diags }}");
+
+    if has_py_indent {
+        let tk = |name: &str| compiled.token_kind_by_name.get(name).copied().unwrap_or(0);
+        let nl = tk("NEWLINE");
+        let ind = tk("INDENT");
+        let ded = tk("DEDENT");
+        let lp = tk("LPAREN");
+        let lb = tk("LBRACK");
+        let lbr = tk("LBRACE");
+        let rp = tk("RPAREN");
+        let rb = tk("RBRACK");
+        let rbr = tk("RBRACE");
+        let fs = tk("FSTRING_EXPR_START");
+        let fe = tk("FSTRING_EXPR_END");
+        let _ = writeln!(out, "        let mut tokens = Vec::with_capacity(raw_tokens.len() + 16);");
+        let _ = writeln!(out, "        let mut flt = lignin_std::PythonIndentFilter::new({nl}, {ind}, {ded}, {lp}, {lb}, {lbr}, {rp}, {rb}, {rbr}, {fs}, {fe});");
+        let _ = writeln!(out, "        let mut has_prev_nl = true;");
+        let _ = writeln!(out, "        let mut at_sol = true;");
+        let _ = writeln!(out, "        let mut line_indent: Option<(u32, u32)> = None;");
+        let _ = writeln!(out, "        for rt_tok in raw_tokens {{");
+        let _ = writeln!(out, "            if let Some(triv_k) = is_trivia_kind(rt_tok.kind) {{");
+        let _ = writeln!(out, "                match triv_k {{");
+        let _ = writeln!(out, "                    TriviaKind::Space if at_sol => {{");
+        let _ = writeln!(out, "                        line_indent = Some(match line_indent {{ Some((s, l)) => (s, l + rt_tok.len), None => (rt_tok.offset, rt_tok.len) }});");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    TriviaKind::Newline => {{ has_prev_nl = true; at_sol = true; line_indent = None; }}");
+        let _ = writeln!(out, "                    _ => {{ at_sol = false; }}");
+        let _ = writeln!(out, "                }}");
+        let _ = writeln!(out, "                tokens.push(rt_tok);");
+        let _ = writeln!(out, "                continue;");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "            let flags = lignin_std::TriviaFlags {{");
+        let _ = writeln!(out, "                has_preceding_newline: has_prev_nl,");
+        let _ = writeln!(out, "                has_line_indent: line_indent.is_some(),");
+        let _ = writeln!(out, "                indent_start: line_indent.map_or(0, |x| x.0),");
+        let _ = writeln!(out, "                indent_len: line_indent.map_or(0, |x| x.1),");
+        let _ = writeln!(out, "            }};");
+        let _ = writeln!(out, "            let mut guard_steps = 0u32;");
+        let _ = writeln!(out, "            loop {{");
+        let _ = writeln!(out, "                guard_steps += 1;");
+        let _ = writeln!(out, "                if guard_steps > 256 {{ tokens.push(rt_tok); break; }}");
+        let _ = writeln!(out, "                let (out_act, err_opt) = flt.step_token(source, lignin_std::FilterToken {{ kind: rt_tok.kind, flags }});");
+        let _ = writeln!(out, "                if let Some(msg) = err_opt {{ diags.push(Diagnostic::error(DiagnosticCode::LEX_ERROR, msg, TextRange::new(TextSize(rt_tok.offset), TextSize(rt_tok.offset + rt_tok.len)))); }}");
+        let _ = writeln!(out, "                match out_act {{");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::DemoteTrivia => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: 0x0FFC, ..rt_tok }});");
+        let _ = writeln!(out, "                        has_prev_nl = true; at_sol = true; line_indent = None;");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::YieldVirtualAtToken(vk) => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: vk, offset: rt_tok.offset, len: 0, is_virtual: true, before_trivia: false, threshold_col_8: u32::MAX }});");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::YieldVirtualBeforeTrivia {{ kind: vk, threshold_col_8 }} => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: vk, offset: rt_tok.offset, len: 0, is_virtual: true, before_trivia: true, threshold_col_8 }});");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::DemoteAndYieldVirtual(vk) => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: vk, offset: rt_tok.offset, len: 0, is_virtual: true, before_trivia: true, threshold_col_8: u32::MAX }});");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: 0x0FFC, ..rt_tok }});");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::Emit(_) | lignin_std::FilterOutput::Error(_) => {{");
+        let _ = writeln!(out, "                        tokens.push(rt_tok);");
+        let _ = writeln!(out, "                        if rt_tok.kind == {nl} {{ has_prev_nl = true; at_sol = true; line_indent = None; }} else {{ has_prev_nl = false; at_sol = false; line_indent = None; }}");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                }}");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        let mut eof_steps = 0u32;");
+        let _ = writeln!(out, "        while eof_steps < 256 {{");
+        let _ = writeln!(out, "            eof_steps += 1;");
+        let _ = writeln!(out, "            match flt.step_eof(0) {{");
+        let _ = writeln!(out, "                lignin_std::FilterOutput::YieldVirtualBeforeTrivia {{ kind: vk, threshold_col_8 }} => {{");
+        let _ = writeln!(out, "                    tokens.push(LexTok {{ kind: vk, offset: len as u32, len: 0, is_virtual: true, before_trivia: true, threshold_col_8 }});");
+        let _ = writeln!(out, "                }}");
+        let _ = writeln!(out, "                _ => break,");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "        }}");
+    } else if has_go_asi {
+        let tk = |name: &str| compiled.token_kind_by_name.get(name).copied().unwrap_or(0);
+        let nl = tk("NEWLINE");
+        let semi = tk("SEMI");
+        let trigger_names = [
+            "IDENT", "INT", "FLOAT", "IMAG", "RUNE", "STRING", "RAW_STRING",
+            "KW_BREAK", "KW_CONTINUE", "KW_FALLTHROUGH", "KW_RETURN",
+            "INC", "DEC", "RPAREN", "RBRACK", "RBRACE",
+        ];
+        let trigger_kinds: Vec<u16> = trigger_names
+            .iter()
+            .filter_map(|n| compiled.token_kind_by_name.get(*n).copied())
+            .collect();
+        let _ = writeln!(out, "        let mut tokens = Vec::with_capacity(raw_tokens.len() + 16);");
+        let _ = writeln!(out, "        let mut flt = lignin_std::GoAutoSemiFilter::new({nl}, {semi}, &{trigger_kinds:?});");
+        let _ = writeln!(out, "        let mut has_prev_nl = false;");
+        let _ = writeln!(out, "        for rt_tok in raw_tokens {{");
+        let _ = writeln!(out, "            if let Some(triv_k) = is_trivia_kind(rt_tok.kind) {{");
+        let _ = writeln!(out, "                if triv_k == TriviaKind::BlockComment {{");
+        let _ = writeln!(out, "                    let s = rt_tok.offset as usize; let e = (rt_tok.offset + rt_tok.len) as usize;");
+        let _ = writeln!(out, "                    if bytes[s..e].contains(&b'\\n') {{ has_prev_nl = true; }}");
+        let _ = writeln!(out, "                }} else if triv_k == TriviaKind::Newline {{ has_prev_nl = true; }}");
+        let _ = writeln!(out, "                tokens.push(rt_tok);");
+        let _ = writeln!(out, "                continue;");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "            let flags = lignin_std::TriviaFlags {{ has_preceding_newline: has_prev_nl, ..lignin_std::TriviaFlags::default() }};");
+        let _ = writeln!(out, "            loop {{");
+        let _ = writeln!(out, "                match flt.step_token(lignin_std::FilterToken {{ kind: rt_tok.kind, flags }}) {{");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::DemoteTrivia => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: 0x0FFC, ..rt_tok }});");
+        let _ = writeln!(out, "                        has_prev_nl = true;");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::DemoteAndYieldVirtual(vk) => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: vk, offset: rt_tok.offset, len: 0, is_virtual: true, before_trivia: true, threshold_col_8: u32::MAX }});");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: 0x0FFC, ..rt_tok }});");
+        let _ = writeln!(out, "                        has_prev_nl = true;");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    lignin_std::FilterOutput::YieldVirtualBeforeTrivia {{ kind: vk, threshold_col_8 }} => {{");
+        let _ = writeln!(out, "                        tokens.push(LexTok {{ kind: vk, offset: rt_tok.offset, len: 0, is_virtual: true, before_trivia: true, threshold_col_8 }});");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                    _ => {{");
+        let _ = writeln!(out, "                        tokens.push(rt_tok);");
+        let _ = writeln!(out, "                        has_prev_nl = false;");
+        let _ = writeln!(out, "                        break;");
+        let _ = writeln!(out, "                    }}");
+        let _ = writeln!(out, "                }}");
+        let _ = writeln!(out, "            }}");
+        let _ = writeln!(out, "        }}");
+        let _ = writeln!(out, "        if let lignin_std::FilterOutput::YieldVirtualBeforeTrivia {{ kind: vk, threshold_col_8 }} = flt.step_eof(0) {{");
+        let _ = writeln!(out, "            tokens.push(LexTok {{ kind: vk, offset: len as u32, len: 0, is_virtual: true, before_trivia: true, threshold_col_8 }});");
+        let _ = writeln!(out, "        }}");
+    } else {
+        let _ = writeln!(out, "        let tokens = raw_tokens;");
+    }
+    let _ = has_filter;
+    let _ = writeln!(out, "        Self {{ bytes, tokens, pos: 0, rt: HostRuntime::new(0, 0), diags, boundary_stack: Vec::new(), boundary_occ: 0 }}");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
     let _ = writeln!(out, "    fn flush_trivia(&mut self) {{");
@@ -211,6 +358,38 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "        0");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
+    let _ = writeln!(out, "    fn peek_text_eq(&mut self, offset: usize, expected: &str) -> bool {{");
+    let _ = writeln!(out, "        let mut idx = self.pos;");
+    let _ = writeln!(out, "        let mut seen = 0usize;");
+    let _ = writeln!(out, "        while idx < self.tokens.len() {{");
+    let _ = writeln!(out, "            let t = self.tokens[idx];");
+    let _ = writeln!(out, "            if is_trivia_kind(t.kind).is_none() {{");
+    let _ = writeln!(out, "                if seen == offset {{");
+    let _ = writeln!(out, "                    let s = t.offset as usize;");
+    let _ = writeln!(out, "                    let e = (t.offset + t.len) as usize;");
+    let _ = writeln!(out, "                    return &self.bytes[s..e] == expected.as_bytes();");
+    let _ = writeln!(out, "                }}");
+    let _ = writeln!(out, "                seen += 1;");
+    let _ = writeln!(out, "            }}");
+    let _ = writeln!(out, "            idx += 1;");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "        false");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    fn enter_boundary(&mut self, rule_id: u16) {{");
+    let _ = writeln!(out, "        let occ = self.boundary_occ;");
+    let _ = writeln!(out, "        self.boundary_occ += 1;");
+    let _ = writeln!(out, "        let bid = BoundaryId::compute(BoundaryId::ROOT, rule_id, &occ.to_le_bytes(), occ as u32);");
+    let _ = writeln!(out, "        let mid = self.rt.enter_boundary(bid, lignin_base::RuleId(rule_id), true, false);");
+    let _ = writeln!(out, "        self.boundary_stack.push(mid);");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "    fn exit_boundary(&mut self) {{");
+    let _ = writeln!(out, "        if let Some(mid) = self.boundary_stack.pop() {{");
+    let _ = writeln!(out, "            self.rt.exit_boundary(mid);");
+    let _ = writeln!(out, "        }}");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out);
     let _ = writeln!(out, "    fn bump(&mut self, expected: Option<u16>, required: bool) {{");
     let _ = writeln!(out, "        self.flush_trivia();");
     let _ = writeln!(out, "        if self.pos >= self.tokens.len() {{");
@@ -235,8 +414,12 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "                return;");
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        let dyn_text = is_dynamic_token(t.kind) || t.kind == 0x0FFD;");
-    let _ = writeln!(out, "        self.rt.push_token(t.kind, t.offset, t.len, dyn_text);");
+    let _ = writeln!(out, "        if t.is_virtual {{");
+    let _ = writeln!(out, "            self.rt.push_virtual_token(t.kind, t.before_trivia, t.threshold_col_8);");
+    let _ = writeln!(out, "        }} else {{");
+    let _ = writeln!(out, "            let dyn_text = is_dynamic_token(t.kind) || t.kind == 0x0FFD;");
+    let _ = writeln!(out, "            self.rt.push_token(t.kind, t.offset, t.len, dyn_text);");
+    let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "        self.pos += 1;");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
@@ -258,6 +441,17 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "pub fn parse_file(source: &str) -> LigninFileTree {{");
     let _ = writeln!(out, "    let mut st = LexState::new(source);");
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
+    let _ = writeln!(out, "    if let Some(trap) = st.rt.trap {{");
+    let _ = writeln!(out, "        let code = match trap {{");
+    let _ = writeln!(out, "            lignin_syntax::TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,");
+    let _ = writeln!(out, "            lignin_syntax::TrapCode::StackOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,");
+    let _ = writeln!(out, "            lignin_syntax::TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,");
+    let _ = writeln!(out, "            lignin_syntax::TrapCode::None => DiagnosticCode::PARSE_ERROR,");
+    let _ = writeln!(out, "        }};");
+    let _ = writeln!(out, "        st.diags.push(Diagnostic::error(code, \"parser trap triggered\", TextRange::empty(TextSize(st.pos as u32))));");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);");
+    let _ = writeln!(out, "    if had_root_finish {{ st.rt.events.pop(); }}");
     let _ = writeln!(out, "    st.flush_trivia();");
     let _ = writeln!(out, "    // 若仍有未消费的尾部异常 Token，收入 Bogus 节点保证 100% 无损");
     let _ = writeln!(out, "    if st.pos < st.tokens.len() {{");
@@ -273,6 +467,17 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            st.pos += 1;");
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "        st.rt.finish_node();");
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    if had_root_finish {{ st.rt.finish_node(); }}");
+    let _ = writeln!(out, "    if !st.rt.boundary_metas.is_empty() {{");
+    let _ = writeln!(out, "        let dv = TreeSink::build_dual_view(source, &st.rt.events, &st.rt.boundary_metas, TreeSinkConfig::simple(static_token_text));");
+    let _ = writeln!(out, "        return LigninFileTree {{");
+    let _ = writeln!(out, "            live_root: dv.live_root,");
+    let _ = writeln!(out, "            erased_skeleton: dv.erased_skeleton,");
+    let _ = writeln!(out, "            skeleton_ast_ids: dv.skeleton_ast_ids,");
+    let _ = writeln!(out, "            boundaries: dv.boundaries,");
+    let _ = writeln!(out, "            diagnostics: st.diags.into(),");
+    let _ = writeln!(out, "        }};");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    let built = TreeSink::build(source, &st.rt.events, TreeSinkConfig::simple(static_token_text));");
     let _ = writeln!(out, "    let ast_ids = Arc::new(built.ast_ids);");
@@ -335,8 +540,22 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, strings: &[String]
         } => {
             let scr = emit_expr(scrutinee, strings);
             let _ = writeln!(out, "{pad}match {scr} {{");
+            // Group identical arm bodies into `k1 | k2 | ... => { body }` to avoid code-size blowup
+            let mut grouped: Vec<(Vec<u32>, &Vec<LirStmt>)> = Vec::new();
             for (val, body) in arms {
-                let _ = writeln!(out, "{pad}    {val} => {{");
+                if let Some((keys, _)) = grouped.iter_mut().find(|(_, b)| *b == body) {
+                    keys.push(*val);
+                } else {
+                    grouped.push((vec![*val], body));
+                }
+            }
+            for (keys, body) in grouped {
+                let pat = keys
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                let _ = writeln!(out, "{pad}    {pat} => {{");
                 for s in body {
                     emit_stmt(out, s, indent + 2, strings);
                 }
@@ -355,7 +574,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, strings: &[String]
             else_body,
         } => {
             let c = emit_expr(cond, strings);
-            let _ = writeln!(out, "{pad}if {c} {{");
+            let _ = writeln!(out, "{pad}if ({c}) != 0 {{");
             for s in then_body {
                 emit_stmt(out, s, indent + 1, strings);
             }
@@ -367,7 +586,79 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, strings: &[String]
             }
             let _ = writeln!(out, "{pad}}}");
         }
-        _ => {}
+        LirStmt::Block { label, body } => {
+            let _ = writeln!(out, "{pad}'blk_{label}: {{");
+            for s in body {
+                emit_stmt(out, s, indent + 1, strings);
+            }
+            let _ = writeln!(out, "{pad}}}");
+        }
+        LirStmt::BrIf { label, cond } => {
+            let c = emit_expr(cond, strings);
+            let _ = writeln!(out, "{pad}if ({c}) != 0 {{ break 'blk_{label}; }}");
+        }
+        LirStmt::Return(val) => {
+            if let Some(e) = val {
+                let ex = emit_expr(e, strings);
+                let _ = writeln!(out, "{pad}st.rt.exit_call(); return {ex};");
+            } else {
+                let _ = writeln!(out, "{pad}st.rt.exit_call(); return;");
+            }
+        }
+        LirStmt::Trap(code) => {
+            let _ = writeln!(
+                out,
+                "{pad}st.rt.trap = Some(lignin_syntax::TrapCode::DepthExceeded); st.diags.push(Diagnostic::error(DiagnosticCode({code}), \"parser trap\", TextRange::empty(TextSize(st.pos as u32)))); return;"
+            );
+        }
+        LirStmt::StateSet(slot, expr) => {
+            let ex = emit_expr(expr, strings);
+            let _ = writeln!(out, "{pad}st.rt.state_slots[{slot}] = ({ex}) as u64;");
+        }
+        LirStmt::EmitFilterOut { kind, is_virtual } => {
+            if *is_virtual {
+                let _ = writeln!(out, "{pad}st.rt.push_virtual_token({kind}, false, u32::MAX);");
+            } else {
+                let _ = writeln!(out, "{pad}st.bump(Some({kind}), false);");
+            }
+        }
+        LirStmt::RecoveryOp { op, arg } => {
+            match op {
+                lignin_grammar_ir::RecoveryAction::Push => {
+                    if let Some(e) = arg {
+                        let ex = emit_expr(e, strings);
+                        let _ = writeln!(out, "{pad}st.rt.recovery_push(({ex}) as u16);");
+                    }
+                }
+                lignin_grammar_ir::RecoveryAction::Pop => {
+                    let _ = writeln!(out, "{pad}st.rt.recovery_pop();");
+                }
+                lignin_grammar_ir::RecoveryAction::Contains
+                | lignin_grammar_ir::RecoveryAction::SkipBalanced => {}
+            }
+        }
+        LirStmt::EmitDiag { code, msg_id } => {
+            let msg = strings.get(*msg_id as usize).map(String::as_str).unwrap_or("parse error");
+            let _ = writeln!(
+                out,
+                "{pad}st.diags.push(Diagnostic::error(DiagnosticCode({code}), {msg:?}, TextRange::empty(TextSize(st.pos as u32))));"
+            );
+        }
+        LirStmt::BoundaryHook { op, rule_id } => {
+            match op {
+                lignin_grammar_ir::BoundaryHookOp::Enter => {
+                    let _ = writeln!(out, "{pad}st.enter_boundary({rule_id});");
+                }
+                lignin_grammar_ir::BoundaryHookOp::Exit => {
+                    let _ = writeln!(out, "{pad}st.exit_boundary();");
+                }
+                lignin_grammar_ir::BoundaryHookOp::TrySkipReuse => {}
+            }
+        }
+        LirStmt::LocalSet(_, _)
+        | LirStmt::Precede { .. }
+        | LirStmt::Rollback { .. }
+        | LirStmt::ReshapeEvents { .. } => {}
     }
 }
 
@@ -376,10 +667,49 @@ fn emit_expr(expr: &LirExpr, strings: &[String]) -> String {
         LirExpr::PeekKind(la) => format!("st.peek_kind({la})"),
         LirExpr::PeekTextEq { lookahead, str_id } => {
             let s = strings.get(*str_id as usize).map(String::as_str).unwrap_or("");
-            format!("st.peek_kind({lookahead}) != 0 && {s:?} == {s:?}")
+            format!("(st.peek_text_eq({lookahead}, {s:?}) as u32)")
         }
         LirExpr::Const32(v) => v.to_string(),
         LirExpr::Const64(v) => v.to_string(),
+        LirExpr::Alu(op, a, b) => {
+            let ae = emit_expr(a, strings);
+            let be = emit_expr(b, strings);
+            match op {
+                lignin_grammar_ir::AluOp::Add => format!("({ae}).wrapping_add({be})"),
+                lignin_grammar_ir::AluOp::Sub => format!("({ae}).wrapping_sub({be})"),
+                lignin_grammar_ir::AluOp::SatSub => format!("({ae}).saturating_sub({be})"),
+                lignin_grammar_ir::AluOp::And => format!("({ae} & {be})"),
+                lignin_grammar_ir::AluOp::Or => format!("({ae} | {be})"),
+                lignin_grammar_ir::AluOp::Xor => format!("({ae} ^ {be})"),
+                lignin_grammar_ir::AluOp::Shl => format!("({ae}).wrapping_shl(({be}) as u32)"),
+                lignin_grammar_ir::AluOp::Shr => format!("({ae}).wrapping_shr(({be}) as u32)"),
+            }
+        }
+        LirExpr::Cmp(op, a, b) => {
+            let ae = emit_expr(a, strings);
+            let be = emit_expr(b, strings);
+            let sym = match op {
+                lignin_grammar_ir::CmpOp::Eq => "==",
+                lignin_grammar_ir::CmpOp::Ne => "!=",
+                lignin_grammar_ir::CmpOp::Lt => "<",
+                lignin_grammar_ir::CmpOp::Le => "<=",
+                lignin_grammar_ir::CmpOp::Gt => ">",
+                lignin_grammar_ir::CmpOp::Ge => ">=",
+            };
+            format!("(({ae} {sym} {be}) as u32)")
+        }
+        LirExpr::StateGet(slot) => format!("st.rt.state_slots[{slot}]"),
+        LirExpr::RecoveryContains { kind_expr } => {
+            let ke = emit_expr(kind_expr, strings);
+            format!("(st.rt.recovery_contains(({ke}) as u16) as u32)")
+        }
+        LirExpr::SrcByte(off) => {
+            let oe = emit_expr(off, strings);
+            format!("st.bytes.get(({oe}) as usize).copied().map(u32::from).unwrap_or(0x100)")
+        }
+        LirExpr::Widen(a) => format!("(({}) as u64)", emit_expr(a, strings)),
+        LirExpr::Trunc(a) => format!("(({}) as u32)", emit_expr(a, strings)),
+        LirExpr::LocalGet(idx) => format!("_local_{idx}"),
         _ => "0".to_string(),
     }
 }

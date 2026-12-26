@@ -71,6 +71,8 @@ pub enum BoundaryHookOp {
 pub struct LirModule {
     pub language_name: String,
     pub root_func: String,
+    pub state_slot_count: u16,
+    pub stack_count: u16,
     pub functions: Vec<LirFunction>,
     pub tables: Vec<Vec<u32>>,
     pub strings: Vec<String>,
@@ -157,6 +159,12 @@ pub enum LirVerifyError {
     InvalidStringId { func: String, id: u32 },
     #[error("function `{func}` references out-of-bounds table id {id}")]
     InvalidTableId { func: String, id: u32 },
+    #[error("function `{func}` references unknown label {label}")]
+    InvalidLabel { func: String, label: u32 },
+    #[error("function `{func}` references out-of-bounds state slot {slot}")]
+    InvalidStateSlot { func: String, slot: u16 },
+    #[error("function `{func}` references out-of-bounds stack id {stack}")]
+    InvalidStackId { func: String, stack: u16 },
     #[error("missing root function `{0}`")]
     MissingRootFunc(String),
 }
@@ -171,8 +179,17 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
     }
     for f in &module.functions {
         let local_limit = (f.params.len() + f.locals.len()) as u16;
+        let mut active_labels = Vec::new();
         for stmt in &f.body {
-            verify_stmt(module, &func_names, &f.name, local_limit, stmt, &mut errors);
+            verify_stmt(
+                module,
+                &func_names,
+                &f.name,
+                local_limit,
+                &mut active_labels,
+                stmt,
+                &mut errors,
+            );
         }
     }
     if errors.is_empty() {
@@ -182,11 +199,13 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_stmt(
     module: &LirModule,
     funcs: &std::collections::BTreeSet<&str>,
     fname: &str,
     local_limit: u16,
+    active_labels: &mut Vec<u32>,
     stmt: &LirStmt,
     errors: &mut Vec<LirVerifyError>,
 ) {
@@ -200,10 +219,12 @@ fn verify_stmt(
             }
             verify_expr(module, funcs, fname, local_limit, expr, errors);
         }
-        LirStmt::Block { body, .. } | LirStmt::Loop { body, .. } => {
+        LirStmt::Block { label, body } | LirStmt::Loop { label, body } => {
+            active_labels.push(*label);
             for s in body {
-                verify_stmt(module, funcs, fname, local_limit, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
             }
+            active_labels.pop();
         }
         LirStmt::If {
             cond,
@@ -212,7 +233,7 @@ fn verify_stmt(
         } => {
             verify_expr(module, funcs, fname, local_limit, cond, errors);
             for s in then_body.iter().chain(else_body.iter()) {
-                verify_stmt(module, funcs, fname, local_limit, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
             }
         }
         LirStmt::Switch {
@@ -223,14 +244,28 @@ fn verify_stmt(
             verify_expr(module, funcs, fname, local_limit, scrutinee, errors);
             for (_, body) in arms {
                 for s in body {
-                    verify_stmt(module, funcs, fname, local_limit, s, errors);
+                    verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
                 }
             }
             for s in default {
-                verify_stmt(module, funcs, fname, local_limit, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
             }
         }
-        LirStmt::BrIf { cond, .. } => {
+        LirStmt::Br(label) => {
+            if !active_labels.contains(label) {
+                errors.push(LirVerifyError::InvalidLabel {
+                    func: fname.to_string(),
+                    label: *label,
+                });
+            }
+        }
+        LirStmt::BrIf { label, cond } => {
+            if !active_labels.contains(label) {
+                errors.push(LirVerifyError::InvalidLabel {
+                    func: fname.to_string(),
+                    label: *label,
+                });
+            }
             verify_expr(module, funcs, fname, local_limit, cond, errors);
         }
         LirStmt::Call { func_name, args } => {
@@ -244,8 +279,41 @@ fn verify_stmt(
                 verify_expr(module, funcs, fname, local_limit, a, errors);
             }
         }
-        LirStmt::Return(Some(e)) | LirStmt::StateSet(_, e) => {
+        LirStmt::Return(Some(e)) => {
             verify_expr(module, funcs, fname, local_limit, e, errors);
+        }
+        LirStmt::StateSet(slot, e) => {
+            if *slot >= module.state_slot_count {
+                errors.push(LirVerifyError::InvalidStateSlot {
+                    func: fname.to_string(),
+                    slot: *slot,
+                });
+            }
+            verify_expr(module, funcs, fname, local_limit, e, errors);
+        }
+        LirStmt::Precede { marker_local, .. } => {
+            if *marker_local >= local_limit {
+                errors.push(LirVerifyError::InvalidLocal {
+                    func: fname.to_string(),
+                    index: *marker_local,
+                });
+            }
+        }
+        LirStmt::Rollback { checkpoint_local } => {
+            if *checkpoint_local >= local_limit {
+                errors.push(LirVerifyError::InvalidLocal {
+                    func: fname.to_string(),
+                    index: *checkpoint_local,
+                });
+            }
+        }
+        LirStmt::ReshapeEvents { start_local, .. } => {
+            if *start_local >= local_limit {
+                errors.push(LirVerifyError::InvalidLocal {
+                    func: fname.to_string(),
+                    index: *start_local,
+                });
+            }
         }
         LirStmt::RecoveryOp { arg: Some(e), .. } => {
             verify_expr(module, funcs, fname, local_limit, e, errors);
@@ -316,8 +384,24 @@ fn verify_expr(
             }
             verify_expr(module, funcs, fname, local_limit, index, errors);
         }
-        LirExpr::StackOp { arg: Some(a), .. } => {
-            verify_expr(module, funcs, fname, local_limit, a, errors);
+        LirExpr::StateGet(slot) => {
+            if *slot >= module.state_slot_count {
+                errors.push(LirVerifyError::InvalidStateSlot {
+                    func: fname.to_string(),
+                    slot: *slot,
+                });
+            }
+        }
+        LirExpr::StackOp { stack_id, arg, .. } => {
+            if *stack_id >= module.stack_count {
+                errors.push(LirVerifyError::InvalidStackId {
+                    func: fname.to_string(),
+                    stack: *stack_id,
+                });
+            }
+            if let Some(a) = arg {
+                verify_expr(module, funcs, fname, local_limit, a, errors);
+            }
         }
         LirExpr::VisualColsDual { start, len, .. } => {
             verify_expr(module, funcs, fname, local_limit, start, errors);

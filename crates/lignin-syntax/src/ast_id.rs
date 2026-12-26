@@ -100,12 +100,14 @@ impl BoundaryTable {
         self.entries.iter().find(|e| e.id == id)
     }
 
+    /// 二分查找严格包裹 `range` 的最内层边界（假设 `entries` 按 `lex_range.start()` 升序排列）
     pub fn find_innermost_covering(&self, range: TextRange) -> Option<&BoundaryEntry> {
-        self.entries
+        let upper = self
+            .entries
+            .partition_point(|e| e.lex_range.start().0 <= range.start().0);
+        self.entries[..upper]
             .iter()
-            .filter(|e| {
-                e.lex_range.start().0 <= range.start().0 && range.end().0 <= e.lex_range.end().0
-            })
+            .filter(|e| range.end().0 <= e.lex_range.end().0)
             .min_by_key(|e| e.lex_range.len().0)
     }
 }

@@ -137,6 +137,28 @@ pub enum SExpr {
     Atom(Atom),
 }
 
+impl AstNode for SExpr {
+    type Lang = LigLanguage;
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(kind, SyntaxKind::SExpr
+            | SyntaxKind::List
+            | SyntaxKind::Atom
+        )
+    }
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        let kind = SyntaxKind::from_raw(node.kind());
+        if kind == SyntaxKind::List { return List::cast(node).map(Self::List); }
+        if kind == SyntaxKind::Atom { return Atom::cast(node).map(Self::Atom); }
+        None
+    }
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::List(n) => n.syntax(),
+            Self::Atom(n) => n.syntax(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Atom {
     KEYWORD(SyntaxToken),
@@ -147,5 +169,37 @@ pub enum Atom {
     BoolFalse(SyntaxToken),
     INT(SyntaxToken),
     SYMBOL(SyntaxToken),
+}
+
+impl AstNode for Atom {
+    type Lang = LigLanguage;
+    fn can_cast(kind: SyntaxKind) -> bool {
+        matches!(kind, SyntaxKind::Atom
+            | SyntaxKind::KEYWORD
+            | SyntaxKind::RawRegex
+            | SyntaxKind::REGEX
+            | SyntaxKind::STRING
+            | SyntaxKind::BoolTrue
+            | SyntaxKind::BoolFalse
+            | SyntaxKind::INT
+            | SyntaxKind::SYMBOL
+        )
+    }
+    fn cast(node: SyntaxNode) -> Option<Self> {
+        let kind = SyntaxKind::from_raw(node.kind());
+        None
+    }
+    fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::KEYWORD(t) => t.parent(),
+            Self::RawRegex(t) => t.parent(),
+            Self::REGEX(t) => t.parent(),
+            Self::STRING(t) => t.parent(),
+            Self::BoolTrue(t) => t.parent(),
+            Self::BoolFalse(t) => t.parent(),
+            Self::INT(t) => t.parent(),
+            Self::SYMBOL(t) => t.parent(),
+        }
+    }
 }
 

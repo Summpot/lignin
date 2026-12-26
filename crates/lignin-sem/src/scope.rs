@@ -173,11 +173,34 @@ impl ScopeLanguageConfig {
     }
 }
 
+/// 作用域锚点标签（支撑 Python CLASS_LEX 跳过与 TARGET_HOST 穿透，规格 04 §2.2–2.3）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScopeTag {
+    Module,
+    Package,
+    Function,
+    Class,
+    Block,
+    Comprehension,
+    MemberScope,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum BuiltinTypeKind {
+    Int,
+    Float,
+    Bool,
+    Str,
+    Bytes,
+    None,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeGraph {
     pub next_scope_id: u32,
     pub next_decl_id: u32,
     pub edges: BTreeMap<ScopeId, Vec<(EdgeLabel, ScopeId)>>,
+    pub scope_tags: BTreeMap<ScopeId, ScopeTag>,
     pub decls: BTreeMap<DeclId, Decl>,
     pub decls_by_scope: BTreeMap<ScopeId, Vec<DeclId>>,
     pub refs: Vec<Ref>,
@@ -194,6 +217,25 @@ impl ScopeGraph {
         self.edges.entry(id).or_default();
         self.decls_by_scope.entry(id).or_default();
         id
+    }
+
+    pub fn new_tagged_scope(&mut self, tag: ScopeTag) -> ScopeId {
+        let id = self.new_scope();
+        self.scope_tags.insert(id, tag);
+        id
+    }
+
+    /// 开放式成员作用域挂载：向类型 `assoc_scope` 注入 Go 跨文件接收者方法或 Python Layer 2b `self.*` 属性
+    pub fn inject_open_member_decl(
+        &mut self,
+        type_decl: DeclId,
+        _label: EdgeLabel,
+        name: SymbolId,
+        canonical_ast_id: CanonicalAstId,
+        meta: DeclMeta,
+    ) -> Option<DeclId> {
+        let assoc = self.decls.get(&type_decl)?.meta.assoc_scope?;
+        Some(self.add_decl(assoc, Namespace::Value, name, canonical_ast_id, meta))
     }
 
     pub fn add_edge(&mut self, from: ScopeId, label: EdgeLabel, to: ScopeId) {
@@ -256,16 +298,73 @@ impl ScopeGraph {
         cfg: &ScopeLanguageConfig,
         allowed_override: Option<&[EdgeLabel]>,
     ) -> Resolution {
+        // 路径正则极小 DFA 状态机（规格 04 §2.3）
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum DfaMode {
+            Override,
+            Go,
+            Python,
+            General,
+        }
+        let dfa_mode = if allowed_override.is_some() {
+            DfaMode::Override
+        } else {
+            match cfg.language_name {
+                "go" => DfaMode::Go,
+                "python" => DfaMode::Python,
+                _ => DfaMode::General,
+            }
+        };
+        let dfa_step = |state: u8, label: EdgeLabel| -> Option<u8> {
+            match dfa_mode {
+                DfaMode::Override => {
+                    if allowed_override.is_some_and(|list| list.contains(&label)) {
+                        Some(state)
+                    } else {
+                        None
+                    }
+                }
+                // Go: LEX* (PKG | IMP)? UNIVERSE?
+                DfaMode::Go => match (state, label) {
+                    (0, EdgeLabel::Lex) => Some(0),
+                    (0, EdgeLabel::Pkg | EdgeLabel::Imp) => Some(1),
+                    (0 | 1, EdgeLabel::Universe) => Some(2),
+                    _ => None,
+                },
+                // Python: (GLOBAL_JMP | NONLOCAL_JMP | LEX* | CLASS_LEX | TARGET_HOST) STAR_IMP? BUILTIN?
+                DfaMode::Python => match (state, label) {
+                    (0, EdgeLabel::Lex | EdgeLabel::ClassLex | EdgeLabel::TargetHost) => Some(0),
+                    (0, EdgeLabel::GlobalJmp | EdgeLabel::NonlocalJmp | EdgeLabel::Imp) => Some(1),
+                    (1, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(1),
+                    (0 | 1, EdgeLabel::StarImp) => Some(2),
+                    (0 | 1 | 2, EdgeLabel::Builtin) => Some(3),
+                    _ => None,
+                },
+                DfaMode::General => {
+                    if cfg.allow_labels.contains(&label) {
+                        Some(if matches!(label, EdgeLabel::Universe | EdgeLabel::Builtin) {
+                            3
+                        } else {
+                            state
+                        })
+                    } else {
+                        None
+                    }
+                }
+            }
+        };
+
+        let entered_from_fn = self.scope_tags.get(&start) == Some(&ScopeTag::Function);
         let mut best_rank: Option<(u8, u32)> = None;
         let mut best_decls: Vec<DeclId> = Vec::new();
-        let mut visited: BTreeSet<(ScopeId, u8)> = BTreeSet::new();
+        let mut visited: BTreeSet<(ScopeId, u8, u8)> = BTreeSet::new();
 
-        // BFS 队列：(scope, max_rank_on_path, step_depth, seen_terminal)
+        // BFS 队列：(scope, dfa_state, max_rank_on_path, step_depth, seen_terminal)
         let mut queue = std::collections::VecDeque::new();
-        queue.push_back((start, 0u8, 0u32, false));
+        queue.push_back((start, 0u8, 0u8, 0u32, false));
 
-        while let Some((scope, path_rank, depth, seen_terminal)) = queue.pop_front() {
-            if !visited.insert((scope, path_rank)) {
+        while let Some((scope, dfa_state, path_rank, depth, seen_terminal)) = queue.pop_front() {
+            if !visited.insert((scope, dfa_state, path_rank)) {
                 continue;
             }
             if let Some((br, bd)) = best_rank
@@ -274,28 +373,36 @@ impl ScopeGraph {
                 continue;
             }
 
-            let locals = self.lookup_local(scope, namespace, name);
-            if !locals.is_empty() {
-                let candidate = (path_rank, depth);
-                match best_rank {
-                    None => {
-                        best_rank = Some(candidate);
-                        best_decls = locals;
-                    }
-                    Some(prev) if candidate < prev => {
-                        best_rank = Some(candidate);
-                        best_decls = locals;
-                    }
-                    Some(prev) if candidate == prev => {
-                        for d in locals {
-                            if !best_decls.contains(&d) {
-                                best_decls.push(d);
+            // Python 类作用域跳过：嵌套函数跨越类体直属作用域
+            let skip_class_body = cfg.skip_class_lex_for_nested_fn
+                && entered_from_fn
+                && scope != start
+                && self.scope_tags.get(&scope) == Some(&ScopeTag::Class);
+
+            if !skip_class_body {
+                let locals = self.lookup_local(scope, namespace, name);
+                if !locals.is_empty() {
+                    let candidate = (path_rank, depth);
+                    match best_rank {
+                        None => {
+                            best_rank = Some(candidate);
+                            best_decls = locals;
+                        }
+                        Some(prev) if candidate < prev => {
+                            best_rank = Some(candidate);
+                            best_decls = locals;
+                        }
+                        Some(prev) if candidate == prev => {
+                            for d in locals {
+                                if !best_decls.contains(&d) {
+                                    best_decls.push(d);
+                                }
                             }
                         }
+                        _ => {}
                     }
-                    _ => {}
+                    continue;
                 }
-                continue;
             }
 
             if seen_terminal {
@@ -304,16 +411,12 @@ impl ScopeGraph {
 
             if let Some(edges) = self.edges.get(&scope) {
                 for &(label, target) in edges {
-                    let allowed = match allowed_override {
-                        Some(list) => list.contains(&label),
-                        None => cfg.allow_labels.contains(&label),
-                    };
-                    if !allowed {
+                    let Some(next_dfa) = dfa_step(dfa_state, label) else {
                         continue;
-                    }
+                    };
                     let next_rank = path_rank.max(cfg.shadow_rank(label));
                     let is_terminal = matches!(label, EdgeLabel::Universe | EdgeLabel::Builtin);
-                    queue.push_back((target, next_rank, depth + 1, is_terminal));
+                    queue.push_back((target, next_dfa, next_rank, depth + 1, is_terminal));
                 }
             }
         }
@@ -397,6 +500,7 @@ pub enum UnresolvedTypeHint {
     ParamRef(u16),
     UnresolvedCtorPath(SmallVec<[SymbolId; 4]>),
     ExplicitAnnotation(Box<str>),
+    BuiltinLiteral(BuiltinTypeKind),
     Dynamic,
 }
 
@@ -413,6 +517,8 @@ pub struct BodyScopeGraph {
     pub entry_port: ScopeId,
     pub graph: ScopeGraph,
     pub stub_entry_scopes: BTreeMap<BoundaryId, ScopeId>,
+    pub has_self_attr_write: bool,
+    pub local_imports: Box<[lignin_syntax::RawImportSpec]>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -535,5 +641,81 @@ mod tests {
             g.resolve_in_scope(file_s, Namespace::Value, builtin, &cfg, None),
             Resolution::Exact(d_bi)
         );
+    }
+
+    #[test]
+    fn dfa_rejects_invalid_pkg_then_lex_and_detects_ambiguous_star_import() {
+        let mut g = ScopeGraph::new();
+        let file_s = g.new_scope();
+        let pkg_s = g.new_scope();
+        let bad_lex = g.new_scope();
+        g.add_edge(file_s, EdgeLabel::Pkg, pkg_s);
+        g.add_edge(pkg_s, EdgeLabel::Lex, bad_lex); // invalid in Go DFA: PKG -> LEX
+        let target_sym = SymbolId(50);
+        g.add_decl(
+            bad_lex,
+            Namespace::Value,
+            target_sym,
+            ast_id(10),
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
+        assert_eq!(
+            g.resolve_in_scope(file_s, Namespace::Value, target_sym, &ScopeLanguageConfig::go(), None),
+            Resolution::Unresolved
+        );
+
+        // Equal-rank dual STAR_IMP in Python -> Ambiguous
+        let mut pg = ScopeGraph::new();
+        let mod_s = pg.new_tagged_scope(ScopeTag::Module);
+        let s1 = pg.new_tagged_scope(ScopeTag::Module);
+        let s2 = pg.new_tagged_scope(ScopeTag::Module);
+        pg.add_edge(mod_s, EdgeLabel::StarImp, s1);
+        pg.add_edge(mod_s, EdgeLabel::StarImp, s2);
+        let sym = SymbolId(77);
+        let d1 = pg.add_decl(s1, Namespace::Value, sym, ast_id(1), DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
+        let d2 = pg.add_decl(s2, Namespace::Value, sym, ast_id(2), DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
+        assert_eq!(
+            pg.resolve_in_scope(mod_s, Namespace::Value, sym, &ScopeLanguageConfig::python(), None),
+            Resolution::Ambiguous(vec![d1, d2])
+        );
+    }
+
+    #[test]
+    fn open_member_injection_mounts_receiver_method() {
+        let mut g = ScopeGraph::new();
+        let pkg = g.new_tagged_scope(ScopeTag::Package);
+        let user_scope = g.new_tagged_scope(ScopeTag::MemberScope);
+        let user_ty = g.add_decl(
+            pkg,
+            Namespace::Type,
+            SymbolId(1),
+            ast_id(1),
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Type,
+                assoc_scope: Some(user_scope),
+                type_term: None,
+            },
+        );
+        let save = SymbolId(2);
+        let m = g.inject_open_member_decl(
+            user_ty,
+            EdgeLabel::Method,
+            save,
+            ast_id(2),
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
+        assert!(m.is_some());
+        assert_eq!(g.lookup_local(user_scope, Namespace::Value, save), vec![m.unwrap()]);
     }
 }

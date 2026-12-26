@@ -10,6 +10,6 @@ pub use id::{
     EncodedLexState, FileId, LanguageId, LexerModeId, LocalNodeIndex, NodeId, RuleId, ScopeId,
     SessionAstId, StructuralDigest128, SymbolId, TypeTermDigest128, TypeTermId, UnitId,
 };
-pub use interner::ConcurrentInterner;
-pub use parallel::{par_for_each, par_map};
+pub use interner::{ConcurrentInterner, TypeDigestInterner};
+pub use parallel::{DefaultParallelRuntime, ParallelRuntime, par_for_each, par_map};
 pub use text::{LineCol, LineIndex, TextRange, TextSize};

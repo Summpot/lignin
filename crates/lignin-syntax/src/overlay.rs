@@ -33,6 +33,7 @@ pub struct OverlayBuilder {
     pub file_id: FileId,
     pub boundary_id: BoundaryId,
     pub replacements: BTreeMap<LocalNodeIndex, (GreenSubtree, bool)>,
+    pub renamed_boundaries: Vec<(BoundaryId, BoundaryId)>,
 }
 
 impl OverlayBuilder {
@@ -41,15 +42,20 @@ impl OverlayBuilder {
             file_id,
             boundary_id,
             replacements: BTreeMap::new(),
+            renamed_boundaries: Vec::new(),
         }
     }
 
     pub fn replace(&mut self, target: LocalNodeIndex, replacement: GreenSubtree, allow_rebind: bool) {
         self.replacements.insert(target, (replacement, allow_rebind));
     }
+
+    pub fn record_boundary_rename(&mut self, old_id: BoundaryId, new_id: BoundaryId) {
+        self.renamed_boundaries.push((old_id, new_id));
+    }
 }
 
-/// 线性压实 Overlay 为单一紧凑 GreenArena 并产出 RewriteOriginMap
+/// 线性压实 Overlay 为单一紧凑 GreenArena 并产出严格按前序 LocalNodeIndex 对齐的 RewriteOriginMap
 pub fn compact_with_origin_map(
     root: &GreenSubtree,
     old_ast_ids: &LocalAstIdMap,
@@ -67,7 +73,7 @@ pub fn compact_with_origin_map(
         token_text: String::new(),
         trivia_text: String::new(),
         boundary_stubs: Vec::new(),
-        origins: Vec::new(),
+        node_origins: Vec::new(),
     };
 
     let root_id = c.copy_node(root, Some(old_ast_ids), Some(&overlay.replacements), None);
@@ -97,10 +103,15 @@ pub fn compact_with_origin_map(
         node: root_id,
     };
     let ast_ids = LocalAstIdMap::build(overlay.boundary_id, &subtree);
+    // Remap post-order node_origins into strict pre-order LocalNodeIndex order (Spec 03 §1.4)
+    let mut origins = Vec::with_capacity(ast_ids.local_to_node.len());
+    for &nid in ast_ids.local_to_node.iter() {
+        origins.push(c.node_origins[nid.0 as usize].clone());
+    }
     let origin_map = RewriteOriginMap {
         boundary_id: overlay.boundary_id,
-        origins: c.origins.into_boxed_slice(),
-        renamed_boundaries: Box::new([]),
+        origins: origins.into_boxed_slice(),
+        renamed_boundaries: overlay.renamed_boundaries.clone().into_boxed_slice(),
     };
     (subtree, ast_ids, origin_map)
 }
@@ -116,7 +127,7 @@ struct Compactor {
     token_text: String,
     trivia_text: String,
     boundary_stubs: Vec<BoundaryStubData>,
-    origins: Vec<NodeOrigin>,
+    node_origins: Vec<NodeOrigin>,
 }
 
 impl Compactor {
@@ -231,7 +242,7 @@ impl Compactor {
             text_len,
             self.slots.len() as u32,
         ));
-        self.origins.push(origin);
+        self.node_origins.push(origin);
         new_node_id
     }
 }
@@ -268,6 +279,17 @@ mod tests {
         let (compacted, _new_ids, origins) =
             compact_with_origin_map(&orig.subtree, &orig.ast_ids, &ov, static_tok);
         assert_eq!(compacted.text(static_tok), "bar");
-        assert!(origins.origins.iter().any(|o| matches!(o, NodeOrigin::ReplacedFrom { .. })));
+        // Strict pre-order alignment: index 0 is root (Preserved), index 1 is child (ReplacedFrom)
+        assert_eq!(
+            origins.origins[0],
+            NodeOrigin::Preserved(CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(0)))
+        );
+        assert_eq!(
+            origins.origins[1],
+            NodeOrigin::ReplacedFrom {
+                old_id: CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(1)),
+                allow_rebind: false,
+            }
+        );
     }
 }

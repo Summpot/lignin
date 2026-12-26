@@ -4,17 +4,27 @@ pub mod lang;
 pub mod rewrite;
 
 pub use engine::{
-    Atom, CoreRule, DatalogEngine, DatalogError, NegatedAtom, OVER_DELETE_FALLBACK_RATIO,
+    AggOp, AggregateSpec, Atom, CanonicalKeyFn, CompareOp, Comparison, CoreRule, DatalogEngine,
+    DatalogError, DEFAULT_MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, DEFAULT_MAX_TUPLES_PER_SCC,
+    EngineDiagnostic, ExternalFunctorFn, FunctorCall, NegatedAtom, OVER_DELETE_FALLBACK_RATIO,
     SccState, Term,
 };
 pub use fact::{
     BoundaryInternTable, CanonicalPredicateSet, DirtySliceBatch, FactProjector, FactTuple,
     FactValue, IncrementalFactSource, RematerializeError, RevisionToken,
     SessionAgnosticFactSink, SessionAgnosticFactSlice, SessionAgnosticRow,
-    SessionAgnosticValue, TableDrivenFactProjector,
+    SessionAgnosticValue, TableDrivenFactProjector, load_slice_into_engine,
+    plan_active_predicates, pred_key, project_cfg_facts, project_sem_facts, trait_pred_name,
 };
-pub use lang::{DiagnosticEmission, LigqProgram, LigqQuery, LigqRewrite, parse_ligq};
+pub use lang::{
+    DiagnosticEmission, LigqProgram, LigqQuery, LigqRewrite, PipelineStep, RewriteActionSpec,
+    STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ, STDLIB_FLOW_TYPE_LIGQ, STDLIB_MAY_LEAK_LIGQ, TemplateSpec,
+    parse_ligq,
+};
 pub use rewrite::{
-    HygieneError, RewriteAction, RewritePlan, ShadowSemanticOverlay, SlotRewriteMeta,
-    needs_parens, needs_token_separator, reindent_snippet,
+    HygieneError, HygieneVerifier, IndentFrame, IndentStyle, NewlineFilterKind, NewlineGuardResult,
+    RewriteAction, RewriteContext, RewriteError, RewritePlan, RewriteResult,
+    ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, check_newline_hazard,
+    execute_rewrite_plan, generate_unified_diff, needs_parens, needs_token_separator,
+    reindent_snippet, reindent_to_frame, render_native_template, run_rewrite_pipeline,
 };

@@ -1,16 +1,66 @@
-//! 无损重写原语与四重提交安全守卫（规格 05 §4.3）
+//! 无损重写执行器、模板插值、Unified Diff 与四重提交安全守卫（规格 05 §4）
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use lignin_base::{CanonicalAstId, DeclId};
-use lignin_sem::Namespace;
-use lignin_syntax::{GreenSubtree, NodeOrigin, RewriteOriginMap};
+use lignin_base::{BoundaryId, CanonicalAstId, DeclId, FileId, LocalNodeIndex, NodeId};
+use lignin_sem::{ExpansionMap, Namespace};
+use lignin_syntax::{
+    DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, NodeHeader, NodeOrigin, OverlayBuilder,
+    RewriteOriginMap, TaggedSlot, TokenData, TokenFlags, TriviaData, TriviaKind,
+    compact_with_origin_map, compute_structural_digest,
+};
 use thiserror::Error;
+
+use crate::lang::PipelineStep;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotRewriteMeta {
     pub min_bp: u8,
     pub ctx_mask: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SourceEncodingGuard {
+    #[default]
+    Utf8,
+    LossyTranscoded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum NewlineFilterKind {
+    #[default]
+    None,
+    GoAutoSemi,
+    PythonIndent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewlineGuardResult {
+    Safe,
+    WrapInParens,
+    Reject(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndentStyle {
+    Spaces(usize),
+    Tabs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndentFrame {
+    pub style: IndentStyle,
+    pub depth: usize,
+}
+
+impl IndentFrame {
+    pub fn render(self) -> String {
+        match self.style {
+            IndentStyle::Spaces(w) => " ".repeat(w * self.depth),
+            IndentStyle::Tabs => "\t".repeat(self.depth),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,20 +105,89 @@ pub fn needs_token_separator(left: &str, right: &str) -> bool {
     }
     matches!(
         (lc, rc),
-        ('-', '-') | ('+', '+') | ('>', '>') | ('<', '<') | ('=', '=') | ('/', '/') | ('/', '*')
+        ('-', '-')
+            | ('+', '+')
+            | ('>', '>')
+            | ('<', '<')
+            | ('=', '=')
+            | ('/', '/')
+            | ('/', '*')
+            | ('!', '=')
+            | ('<', '=')
+            | ('>', '=')
+            | ('&', '&')
+            | ('|', '|')
+            | (':', '=')
+            | ('.', '.')
+            | ('<', '-')
+            | ('-', '>')
+            | ('*', '*')
     )
 }
 
-/// 守卫三：缩进语言相对缩进重排（跳过多行字符串内部物理换行，负向平移 saturating_sub）
+/// 守卫二（换行语义子守卫）：检测 `GoAutoSemi` / `PythonIndent` 物理换行断裂风险
+pub fn check_newline_hazard(
+    filter: NewlineFilterKind,
+    left_ctx: &str,
+    inserted: &str,
+    _right_ctx: &str,
+    inside_parens: bool,
+) -> NewlineGuardResult {
+    if !inserted.contains('\n') || inside_parens {
+        return NewlineGuardResult::Safe;
+    }
+    match filter {
+        NewlineFilterKind::None => NewlineGuardResult::Safe,
+        NewlineFilterKind::GoAutoSemi => {
+            let last_tok = left_ctx
+                .split_whitespace()
+                .last()
+                .unwrap_or("");
+            if matches!(last_tok, "return" | "break" | "continue" | "fallthrough") {
+                return NewlineGuardResult::Reject(format!(
+                    "GoAutoSemi hazard: newline after `{last_tok}` would insert an illegal semicolon"
+                ));
+            }
+            if inserted.starts_with('\n')
+                && !last_tok.is_empty()
+                && (last_tok.ends_with(')')
+                    || last_tok.ends_with(']')
+                    || last_tok.ends_with('}')
+                    || last_tok.ends_with("++")
+                    || last_tok.ends_with("--")
+                    || last_tok
+                        .chars()
+                        .last()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+            {
+                NewlineGuardResult::WrapInParens
+            } else {
+                NewlineGuardResult::Safe
+            }
+        }
+        NewlineFilterKind::PythonIndent => {
+            if !left_ctx.trim().is_empty() {
+                NewlineGuardResult::WrapInParens
+            } else {
+                NewlineGuardResult::Safe
+            }
+        }
+    }
+}
+
+/// 守卫三：缩进语言相对缩进重排（跳过 Python 三引号与 Go 反引号原始字符串内部物理换行，负向平移 saturating_sub）
 pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize) -> String {
     let mut out = String::with_capacity(snippet.len() + 32);
-    let mut in_triple_quote = false;
+    let mut in_triple_double = false;
+    let mut in_triple_single = false;
+    let mut in_backtick = false;
     let lines: Vec<&str> = snippet.split('\n').collect();
     for (idx, line) in lines.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        if in_triple_quote {
+        let in_raw = in_triple_double || in_triple_single || in_backtick;
+        if in_raw {
             out.push_str(line);
         } else if line.trim().is_empty() {
             // 空行不加多余尾空白
@@ -84,11 +203,206 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
             let remove = leading.min(strip);
             out.push_str(&line[remove..]);
         }
-        // 简单跟踪三引号多行字符串
-        let triples = line.matches("\"\"\"").count() + line.matches("'''").count();
-        if triples % 2 == 1 {
-            in_triple_quote = !in_triple_quote;
+
+        if !in_backtick && !in_triple_single {
+            let c = line.matches("\"\"\"").count();
+            if c % 2 == 1 {
+                in_triple_double = !in_triple_double;
+            }
         }
+        if !in_backtick && !in_triple_double {
+            let c = line.matches("'''").count();
+            if c % 2 == 1 {
+                in_triple_single = !in_triple_single;
+            }
+        }
+        if !in_triple_double && !in_triple_single {
+            let c = line.bytes().filter(|&b| b == b'`').count();
+            if c % 2 == 1 {
+                in_backtick = !in_backtick;
+            }
+        }
+    }
+    out
+}
+
+/// 守卫三（目标宿主 IndentFrame 对齐版本）
+pub fn reindent_to_frame(
+    snippet: &str,
+    target: IndentFrame,
+    source_leading_cols: usize,
+) -> String {
+    let target_indent = target.render();
+    let target_cols = match target.style {
+        IndentStyle::Spaces(w) => w * target.depth,
+        IndentStyle::Tabs => target.depth * 4,
+    };
+    let delta = target_cols as isize - source_leading_cols as isize;
+    let mut out = reindent_snippet(snippet, &target_indent, delta);
+    if target.style == IndentStyle::Tabs {
+        // 将行首连续 4 空格归一化为 Tab（仅在非原始多行字符串内）
+        let mut converted = String::with_capacity(out.len());
+        let mut in_raw = false;
+        for (i, line) in out.split('\n').enumerate() {
+            if i > 0 {
+                converted.push('\n');
+            }
+            if in_raw {
+                converted.push_str(line);
+            } else {
+                let sp = line.bytes().take_while(|&b| b == b' ').count();
+                let tabs = sp / 4;
+                let rem = sp % 4;
+                for _ in 0..tabs {
+                    converted.push('\t');
+                }
+                for _ in 0..rem {
+                    converted.push(' ');
+                }
+                converted.push_str(&line[sp..]);
+            }
+            let toggles = (line.matches("\"\"\"").count() % 2 == 1)
+                || (line.matches("'''").count() % 2 == 1)
+                || (line.bytes().filter(|&b| b == b'`').count() % 2 == 1);
+            if toggles {
+                in_raw = !in_raw;
+            }
+        }
+        out = converted;
+    }
+    out
+}
+
+/// 原生代码片段模板元变量插值（支持默认 `$?var` 与自定义 `:sigil ("@{" "}")`）
+pub fn render_native_template(
+    body: &str,
+    sigil: Option<(&str, &str)>,
+    bindings: &BTreeMap<String, String>,
+) -> String {
+    let lookup = |name: &str| -> Option<&String> {
+        bindings
+            .get(name)
+            .or_else(|| bindings.get(&format!("?{name}")))
+            .or_else(|| name.strip_prefix('?').and_then(|s| bindings.get(s)))
+    };
+
+    match sigil {
+        Some((open, close)) => {
+            let mut out = String::with_capacity(body.len());
+            let mut rest = body;
+            while let Some(start) = rest.find(open) {
+                out.push_str(&rest[..start]);
+                let after_open = &rest[start + open.len()..];
+                if let Some(end) = after_open.find(close) {
+                    let var_name = after_open[..end].trim();
+                    if let Some(val) = lookup(var_name) {
+                        out.push_str(val);
+                    } else {
+                        out.push_str(open);
+                        out.push_str(&after_open[..end]);
+                        out.push_str(close);
+                    }
+                    rest = &after_open[end + close.len()..];
+                } else {
+                    out.push_str(open);
+                    rest = after_open;
+                }
+            }
+            out.push_str(rest);
+            out
+        }
+        None => {
+            let mut out = String::with_capacity(body.len());
+            let bytes = body.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'?' {
+                    let start = i + 2;
+                    let mut end = start;
+                    while end < bytes.len()
+                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    {
+                        end += 1;
+                    }
+                    let name = &body[start..end];
+                    if !name.is_empty()
+                        && let Some(val) = lookup(name)
+                    {
+                        out.push_str(val);
+                    } else {
+                        out.push_str(&body[i..end]);
+                    }
+                    i = end;
+                } else {
+                    let ch = body[i..].chars().next().unwrap();
+                    out.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            out
+        }
+    }
+}
+
+/// 生成标准 Unified Diff 文本
+pub fn generate_unified_diff(path: &str, old_src: &str, new_src: &str) -> String {
+    if old_src == new_src {
+        return String::new();
+    }
+    let old_lines: Vec<&str> = old_src.lines().collect();
+    let new_lines: Vec<&str> = new_src.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+
+    let mut suffix = 0usize;
+    while suffix < old_lines.len().saturating_sub(prefix)
+        && suffix < new_lines.len().saturating_sub(prefix)
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let ctx_before = prefix.saturating_sub(3);
+    let old_end = old_lines.len() - suffix;
+    let new_end = new_lines.len() - suffix;
+    let ctx_after_old = (old_end + 3).min(old_lines.len());
+    let ctx_after_new = (new_end + 3).min(new_lines.len());
+
+    let old_start_1 = ctx_before + 1;
+    let old_len = ctx_after_old.saturating_sub(ctx_before);
+    let new_start_1 = ctx_before + 1;
+    let new_len = ctx_after_new.saturating_sub(ctx_before);
+
+    let mut out = String::new();
+    out.push_str(&format!("--- a/{path}\n+++ b/{path}\n"));
+    out.push_str(&format!(
+        "@@ -{old_start_1},{old_len} +{new_start_1},{new_len} @@\n"
+    ));
+    for line in &old_lines[ctx_before..prefix] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &old_lines[prefix..old_end] {
+        out.push('-');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &new_lines[prefix..new_end] {
+        out.push('+');
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in &old_lines[old_end..ctx_after_old] {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
     }
     out
 }
@@ -118,10 +432,19 @@ pub struct ShadowSemanticOverlay {
 }
 
 impl ShadowSemanticOverlay {
+    /// 通过 `renamed_boundaries` 映射迁移后的 `BoundaryId`
+    pub fn resolve_post_boundary(&self, origin_map: &RewriteOriginMap, old_b: BoundaryId) -> BoundaryId {
+        for &(from, to) in origin_map.renamed_boundaries.iter() {
+            if from == old_b {
+                return to;
+            }
+        }
+        old_b
+    }
+
     pub fn verify_hygiene(&self, origin_map: &RewriteOriginMap) -> Result<(), Vec<HygieneError>> {
         let mut errors = Vec::new();
 
-        // 1. 校验所有 Preserved 与 ReplacedFrom { allow_rebind: false } 的引用决议未被意外改变
         for origin in origin_map.origins.iter() {
             let old_ref = match origin {
                 NodeOrigin::Preserved(id) => *id,
@@ -148,7 +471,61 @@ impl ShadowSemanticOverlay {
             }
         }
 
-        // 2. 检查同作用域同命名空间新增重定义冲突
+        let mut seen: BTreeSet<(u32, Namespace, &str)> = BTreeSet::new();
+        for (scope, ns, name) in &self.post_defs {
+            if !seen.insert((*scope, *ns, name.as_str())) {
+                errors.push(HygieneError::DuplicateDefinition {
+                    namespace: *ns,
+                    name: name.clone(),
+                });
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// 严格按压实后新 `LocalNodeIndex` 位置查询后态绑定表并校验语义卫生
+    pub fn verify_hygiene_post_compaction(
+        &self,
+        file_id: FileId,
+        origin_map: &RewriteOriginMap,
+        post_bindings_by_new_id: &BTreeMap<CanonicalAstId, DeclId>,
+    ) -> Result<(), Vec<HygieneError>> {
+        let mut errors = Vec::new();
+        let post_boundary = self.resolve_post_boundary(origin_map, origin_map.boundary_id);
+
+        for (new_idx, origin) in origin_map.origins.iter().enumerate() {
+            let old_ref = match origin {
+                NodeOrigin::Preserved(id) => *id,
+                NodeOrigin::ReplacedFrom {
+                    old_id,
+                    allow_rebind: false,
+                } => *old_id,
+                _ => continue,
+            };
+            if let Some(&old_decl) = self.pre_bindings.get(&old_ref) {
+                let expected = self
+                    .decl_remaps
+                    .get(&old_decl)
+                    .copied()
+                    .unwrap_or(old_decl);
+                let new_cid =
+                    CanonicalAstId::new(file_id, post_boundary, LocalNodeIndex(new_idx as u32));
+                let actual = post_bindings_by_new_id.get(&new_cid).copied();
+                if actual != Some(expected) {
+                    errors.push(HygieneError::BindingChanged {
+                        ref_id: old_ref,
+                        expected: Some(expected),
+                        actual,
+                    });
+                }
+            }
+        }
+
         let mut seen: BTreeSet<(u32, Namespace, &str)> = BTreeSet::new();
         for (scope, ns, name) in &self.post_defs {
             if !seen.insert((*scope, *ns, name.as_str())) {
@@ -167,33 +544,674 @@ impl ShadowSemanticOverlay {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum RewriteError {
+    #[error("refusing to rewrite lossy-transcoded non-UTF-8 source file `{0}`")]
+    LossyEncodingRefused(String),
+    #[error("conflicting rewrite actions targeting the same AST node {0:?}")]
+    Conflict(CanonicalAstId),
+    #[error("refusing to rewrite node {0:?} inside macro-expanded span")]
+    MacroSpanRefused(CanonicalAstId),
+    #[error("newline/ASI guard rejected edit: {0}")]
+    NewlineHazard(String),
+    #[error("semantic hygiene guard rejected rewrite plan: {0:?}")]
+    Hygiene(Vec<HygieneError>),
+    #[error("target AST node {0:?} not found in subtree")]
+    TargetNotFound(CanonicalAstId),
+}
+
+pub type HygieneVerifier<'a> =
+    &'a dyn Fn(&GreenSubtree, &LocalAstIdMap, &RewriteOriginMap) -> Result<(), Vec<HygieneError>>;
+
+pub struct RewriteContext<'a> {
+    pub file_id: FileId,
+    pub boundary_id: BoundaryId,
+    pub file_path: &'a str,
+    pub root: &'a GreenSubtree,
+    pub ast_ids: &'a LocalAstIdMap,
+    pub static_text: fn(u16) -> Option<&'static str>,
+    pub encoding: SourceEncodingGuard,
+    pub newline_filter: NewlineFilterKind,
+    pub target_indent: Option<IndentFrame>,
+    pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
+    pub node_bps: BTreeMap<LocalNodeIndex, u8>,
+    pub expansion_map: Option<&'a ExpansionMap>,
+    pub hygiene_verifier: Option<HygieneVerifier<'a>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RewriteResult {
+    pub compacted: GreenSubtree,
+    pub ast_ids: LocalAstIdMap,
+    pub origin_map: RewriteOriginMap,
+    pub new_source: String,
+    pub unified_diff: String,
+}
+
+fn find_parent_and_slot(
+    arena: &GreenArena,
+    root: NodeId,
+    target: NodeId,
+) -> Option<(NodeId, usize)> {
+    let mut stack = vec![root];
+    while let Some(nid) = stack.pop() {
+        for (idx, slot) in arena.node_slots(nid).iter().enumerate() {
+            if let DecodedSlot::LocalNode(c) = slot.decode() {
+                let cid = NodeId(c);
+                if cid == target {
+                    return Some((nid, idx));
+                }
+                stack.push(cid);
+            }
+        }
+    }
+    None
+}
+
+fn build_synthetic_text_node(text: &str, kind: u16, tok_kind: u16) -> GreenSubtree {
+    let tok = TokenData::new(tok_kind, TokenFlags::HAS_DYNAMIC_TEXT, text.len() as u32, 0);
+    let slot = TaggedSlot::local_token(0);
+    let hdr = NodeHeader::new(kind, 0, 0, text.len() as u32, 1);
+    let nodes = vec![hdr];
+    let slots = vec![slot];
+    let tokens = vec![tok];
+    let digest = compute_structural_digest(&nodes, &slots, &tokens, &[], text, "", &[], &[]);
+    GreenSubtree {
+        arena: Arc::new(GreenArena {
+            structural_digest: digest,
+            nodes: nodes.into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
+            tokens: tokens.into_boxed_slice(),
+            trivia: Box::new([]),
+            token_text: text.into(),
+            trivia_text: "".into(),
+            externals: Box::new([]),
+            boundary_stubs: Box::new([]),
+        }),
+        node: NodeId(0),
+    }
+}
+
+fn wrap_subtree_in_parens(
+    sub: &GreenSubtree,
+    static_text: fn(u16) -> Option<&'static str>,
+) -> GreenSubtree {
+    let inner = sub.text(static_text);
+    let hdr = sub.arena.nodes[sub.node.0 as usize];
+    build_synthetic_text_node(&format!("({inner})"), hdr.kind, 0x0FE0)
+}
+
+fn extract_outer_trivia(
+    sub: &GreenSubtree,
+) -> (Vec<(TriviaKind, String)>, Vec<(TriviaKind, String)>) {
+    let arena = &sub.arena;
+    let mut lead = Vec::new();
+    let mut trail = Vec::new();
+    let mut first_tok: Option<u32> = None;
+    let mut last_tok: Option<u32> = None;
+
+    fn collect_toks(arena: &GreenArena, nid: NodeId, first: &mut Option<u32>, last: &mut Option<u32>) {
+        for slot in arena.node_slots(nid) {
+            match slot.decode() {
+                DecodedSlot::LocalToken(t) => {
+                    if first.is_none() {
+                        *first = Some(t);
+                    }
+                    *last = Some(t);
+                }
+                DecodedSlot::LocalNode(c) => collect_toks(arena, NodeId(c), first, last),
+                _ => {}
+            }
+        }
+    }
+    collect_toks(arena, sub.node, &mut first_tok, &mut last_tok);
+
+    if let Some(ft) = first_tok {
+        let (l, _) = arena.split_token_trivia(ft);
+        for i in l {
+            let td = arena.trivia[i];
+            lead.push((TriviaKind::from_u8(td.kind()), arena.trivia_str(i).to_string()));
+        }
+    }
+    if let Some(lt) = last_tok {
+        let (_, tr) = arena.split_token_trivia(lt);
+        for i in tr {
+            let td = arena.trivia[i];
+            trail.push((TriviaKind::from_u8(td.kind()), arena.trivia_str(i).to_string()));
+        }
+    }
+    (lead, trail)
+}
+
+fn attach_outer_trivia(
+    sub: &GreenSubtree,
+    lead: &[(TriviaKind, String)],
+    trail: &[(TriviaKind, String)],
+    static_text: fn(u16) -> Option<&'static str>,
+) -> GreenSubtree {
+    if lead.is_empty() && trail.is_empty() {
+        return sub.clone();
+    }
+    let (existing_lead, existing_trail) = extract_outer_trivia(sub);
+    if !existing_lead.is_empty() || !existing_trail.is_empty() {
+        return sub.clone();
+    }
+    let mut trivia = Vec::new();
+    let mut trivia_text = String::new();
+    let mut text_len = 0u32;
+    for (k, s) in lead {
+        trivia_text.push_str(s);
+        text_len += s.len() as u32;
+        trivia.push(TriviaData::new(*k, false, trivia_text.len() as u32));
+    }
+    let inner = sub.text(static_text);
+    text_len += inner.len() as u32;
+    for (k, s) in trail {
+        trivia_text.push_str(s);
+        text_len += s.len() as u32;
+        trivia.push(TriviaData::new(*k, true, trivia_text.len() as u32));
+    }
+    let tokens = vec![TokenData::new(
+        0x0FE0,
+        TokenFlags::HAS_DYNAMIC_TEXT,
+        inner.len() as u32,
+        trivia.len() as u32,
+    )];
+    let slots = vec![TaggedSlot::local_token(0)];
+    let hdr = sub.arena.nodes[sub.node.0 as usize];
+    let nodes = vec![NodeHeader::new(
+        hdr.kind,
+        (hdr.flags & 0x00FF) as u8,
+        hdr.ctx_hazard_mask(),
+        text_len,
+        1,
+    )];
+    let digest = compute_structural_digest(&nodes, &slots, &tokens, &trivia, &inner, &trivia_text, &[], &[]);
+    GreenSubtree {
+        arena: Arc::new(GreenArena {
+            structural_digest: digest,
+            nodes: nodes.into_boxed_slice(),
+            slots: slots.into_boxed_slice(),
+            tokens: tokens.into_boxed_slice(),
+            trivia: trivia.into_boxed_slice(),
+            token_text: inner.into_boxed_str(),
+            trivia_text: trivia_text.into_boxed_str(),
+            externals: Box::new([]),
+            boundary_stubs: Box::new([]),
+        }),
+        node: NodeId(0),
+    }
+}
+
+fn build_parent_with_slot_edits(
+    arena: &GreenArena,
+    parent_nid: NodeId,
+    deleted: &BTreeSet<usize>,
+    inserts_before: &BTreeMap<usize, Vec<GreenSubtree>>,
+    inserts_after: &BTreeMap<usize, Vec<GreenSubtree>>,
+    static_text: fn(u16) -> Option<&'static str>,
+) -> GreenSubtree {
+    let orig_slots = arena.node_slots(parent_nid);
+    let mut new_parts: Vec<GreenSubtree> = Vec::new();
+    let mut has_comma_sep = false;
+
+    for slot in orig_slots {
+        if let DecodedSlot::LocalToken(t) = slot.decode() {
+            let txt = arena.token_str(t, static_text);
+            if txt.trim() == "," {
+                has_comma_sep = true;
+            }
+        }
+    }
+
+    let mut skip_next_sep = false;
+    for (idx, slot) in orig_slots.iter().enumerate() {
+        if let Some(before) = inserts_before.get(&idx) {
+            for b in before {
+                new_parts.push(b.clone());
+            }
+        }
+        if deleted.contains(&idx) {
+            // 若前一项不是尾逗号且后一项是分隔符 `,` / `;`，自动跳过相邻分隔符
+            if has_comma_sep {
+                skip_next_sep = true;
+            }
+            continue;
+        }
+        match slot.decode() {
+            DecodedSlot::LocalNode(c) => {
+                skip_next_sep = false;
+                new_parts.push(GreenSubtree {
+                    arena: Arc::new(GreenArena {
+                        structural_digest: arena.structural_digest,
+                        nodes: arena.nodes.clone(),
+                        slots: arena.slots.clone(),
+                        tokens: arena.tokens.clone(),
+                        trivia: arena.trivia.clone(),
+                        token_text: arena.token_text.clone(),
+                        trivia_text: arena.trivia_text.clone(),
+                        externals: arena.externals.clone(),
+                        boundary_stubs: arena.boundary_stubs.clone(),
+                    }),
+                    node: NodeId(c),
+                });
+            }
+            DecodedSlot::LocalToken(t) => {
+                let txt = arena.token_str(t, static_text);
+                if skip_next_sep && matches!(txt.trim(), "," | ";") {
+                    skip_next_sep = false;
+                    continue;
+                }
+                skip_next_sep = false;
+                let (lead, trail) = arena.split_token_trivia(t);
+                let mut full = String::new();
+                for i in lead {
+                    full.push_str(arena.trivia_str(i));
+                }
+                full.push_str(txt);
+                for i in trail {
+                    full.push_str(arena.trivia_str(i));
+                }
+                new_parts.push(build_synthetic_text_node(&full, 0x0FE1, arena.tokens[t as usize].kind()));
+            }
+            _ => {}
+        }
+        if let Some(after) = inserts_after.get(&idx) {
+            for a in after {
+                new_parts.push(a.clone());
+            }
+        }
+    }
+
+    // 拼接所有子节点/token 为一个合成父节点，同时保持 Token 粘连边界保护
+    let mut combined = String::new();
+    for part in &new_parts {
+        let piece = part.text(static_text);
+        if !combined.is_empty()
+            && !piece.is_empty()
+            && !combined.ends_with([' ', '\t', '\r', '\n'])
+            && !piece.starts_with([' ', '\t', '\r', '\n'])
+            && needs_token_separator(&combined, &piece)
+        {
+            combined.push(' ');
+        }
+        combined.push_str(&piece);
+    }
+    let hdr = arena.nodes[parent_nid.0 as usize];
+    build_synthetic_text_node(&combined, hdr.kind, 0x0FE0)
+}
+
+/// 执行单个 `RewritePlan`：自底向上组装 Overlay、四重安全守卫校验、单次线性压实与 Unified Diff 输出
+pub fn execute_rewrite_plan(
+    ctx: &RewriteContext<'_>,
+    plan: &RewritePlan,
+) -> Result<RewriteResult, RewriteError> {
+    if ctx.encoding == SourceEncodingGuard::LossyTranscoded {
+        return Err(RewriteError::LossyEncodingRefused(ctx.file_path.to_string()));
+    }
+
+    let old_source = ctx.root.text(ctx.static_text);
+    let mut seen_targets: BTreeSet<CanonicalAstId> = BTreeSet::new();
+    for act in &plan.actions {
+        let target = match act {
+            RewriteAction::Replace { target, .. } | RewriteAction::Delete { target } => *target,
+            RewriteAction::InsertBefore { anchor, .. }
+            | RewriteAction::InsertAfter { anchor, .. } => *anchor,
+        };
+        if matches!(act, RewriteAction::Replace { .. } | RewriteAction::Delete { .. })
+            && !seen_targets.insert(target)
+        {
+            return Err(RewriteError::Conflict(target));
+        }
+        if let Some(exp) = ctx.expansion_map
+            && exp.is_macro_synthesized(target)
+        {
+            return Err(RewriteError::MacroSpanRefused(target));
+        }
+    }
+
+    let mut overlay = OverlayBuilder::new(ctx.file_id, ctx.boundary_id);
+
+    // 收集对同一父节点的 Delete / InsertBefore / InsertAfter 编辑，统一按父节点重构
+    #[derive(Default)]
+    struct ParentEdits {
+        deleted: BTreeSet<usize>,
+        inserts_before: BTreeMap<usize, Vec<GreenSubtree>>,
+        inserts_after: BTreeMap<usize, Vec<GreenSubtree>>,
+    }
+    let mut parent_edits: BTreeMap<NodeId, ParentEdits> = BTreeMap::new();
+
+    // 按 LocalNodeIndex 降序（自底向上）处理
+    let mut sorted_actions: Vec<&RewriteAction> = plan.actions.iter().collect();
+    sorted_actions.sort_by_key(|a| {
+        let local = match a {
+            RewriteAction::Replace { target, .. } | RewriteAction::Delete { target } => target.local.0,
+            RewriteAction::InsertBefore { anchor, .. }
+            | RewriteAction::InsertAfter { anchor, .. } => anchor.local.0,
+        };
+        std::cmp::Reverse(local)
+    });
+
+    for act in sorted_actions {
+        match act {
+            RewriteAction::Replace {
+                target,
+                replacement,
+                allow_rebind,
+            } => {
+                let &target_nid = ctx
+                    .ast_ids
+                    .local_to_node
+                    .get(target.local.0 as usize)
+                    .ok_or(RewriteError::TargetNotFound(*target))?;
+                let target_sub = GreenSubtree {
+                    arena: Arc::clone(&ctx.root.arena),
+                    node: target_nid,
+                };
+                let (lead, trail) = extract_outer_trivia(&target_sub);
+
+                let mut rep = replacement.clone();
+                // 守卫一：运算符优先级 + 子树级 ctx 禁令自动加括号
+                if let Some((parent_nid, slot_idx)) =
+                    find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
+                    && let Some(parent_local) = ctx.ast_ids.local_of(parent_nid)
+                    && let Some(&meta) = ctx.slot_metas.get(&(parent_local, slot_idx))
+                {
+                    let child_bp = ctx.node_bps.get(&target.local).copied().unwrap_or(255);
+                    let hazard = rep.arena.nodes[rep.node.0 as usize].ctx_hazard_mask();
+                    if needs_parens(child_bp, hazard, meta) {
+                        rep = wrap_subtree_in_parens(&rep, ctx.static_text);
+                    }
+                }
+
+                // 守卫三：缩进重排
+                let mut rep_text = rep.text(ctx.static_text);
+                if let Some(frame) = ctx.target_indent
+                    && rep_text.contains('\n')
+                {
+                    rep_text = reindent_to_frame(&rep_text, frame, 0);
+                    let hdr = rep.arena.nodes[rep.node.0 as usize];
+                    rep = build_synthetic_text_node(&rep_text, hdr.kind, 0x0FE0);
+                }
+
+                // 守卫二：Token 粘连与换行语义检查
+                if let Some((parent_nid, slot_idx)) =
+                    find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
+                {
+                    let slots = ctx.root.arena.node_slots(parent_nid);
+                    let left_txt = if slot_idx > 0 {
+                        match slots[slot_idx - 1].decode() {
+                            DecodedSlot::LocalToken(t) => {
+                                ctx.root.arena.token_str(t, ctx.static_text).to_string()
+                            }
+                            DecodedSlot::LocalNode(c) => GreenSubtree {
+                                arena: Arc::clone(&ctx.root.arena),
+                                node: NodeId(c),
+                            }
+                            .text(ctx.static_text),
+                            _ => String::new(),
+                        }
+                    } else {
+                        String::new()
+                    };
+                    let right_txt = if slot_idx + 1 < slots.len() {
+                        match slots[slot_idx + 1].decode() {
+                            DecodedSlot::LocalToken(t) => {
+                                ctx.root.arena.token_str(t, ctx.static_text).to_string()
+                            }
+                            DecodedSlot::LocalNode(c) => GreenSubtree {
+                                arena: Arc::clone(&ctx.root.arena),
+                                node: NodeId(c),
+                            }
+                            .text(ctx.static_text),
+                            _ => String::new(),
+                        }
+                    } else {
+                        String::new()
+                    };
+
+                    let mut adjusted = rep_text.clone();
+                    match check_newline_hazard(
+                        ctx.newline_filter,
+                        &left_txt,
+                        &adjusted,
+                        &right_txt,
+                        false,
+                    ) {
+                        NewlineGuardResult::Safe => {}
+                        NewlineGuardResult::WrapInParens => {
+                            adjusted = format!("({adjusted})");
+                        }
+                        NewlineGuardResult::Reject(msg) => {
+                            return Err(RewriteError::NewlineHazard(msg));
+                        }
+                    }
+                    if !left_txt.is_empty()
+                        && !left_txt.ends_with([' ', '\t', '\r', '\n'])
+                        && !adjusted.starts_with([' ', '\t', '\r', '\n'])
+                        && needs_token_separator(&left_txt, &adjusted)
+                    {
+                        adjusted.insert(0, ' ');
+                    }
+                    if !right_txt.is_empty()
+                        && !adjusted.ends_with([' ', '\t', '\r', '\n'])
+                        && !right_txt.starts_with([' ', '\t', '\r', '\n'])
+                        && needs_token_separator(&adjusted, &right_txt)
+                    {
+                        adjusted.push(' ');
+                    }
+                    if adjusted != rep_text {
+                        let hdr = rep.arena.nodes[rep.node.0 as usize];
+                        rep = build_synthetic_text_node(&adjusted, hdr.kind, 0x0FE0);
+                    }
+                }
+
+                // 自动继承目标外层 Trivia
+                rep = attach_outer_trivia(&rep, &lead, &trail, ctx.static_text);
+                overlay.replace(target.local, rep, *allow_rebind);
+            }
+            RewriteAction::Delete { target } => {
+                let &target_nid = ctx
+                    .ast_ids
+                    .local_to_node
+                    .get(target.local.0 as usize)
+                    .ok_or(RewriteError::TargetNotFound(*target))?;
+                if let Some((parent_nid, slot_idx)) =
+                    find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
+                {
+                    parent_edits
+                        .entry(parent_nid)
+                        .or_default()
+                        .deleted
+                        .insert(slot_idx);
+                }
+            }
+            RewriteAction::InsertBefore { anchor, snippet } => {
+                let &anchor_nid = ctx
+                    .ast_ids
+                    .local_to_node
+                    .get(anchor.local.0 as usize)
+                    .ok_or(RewriteError::TargetNotFound(*anchor))?;
+                if let Some((parent_nid, slot_idx)) =
+                    find_parent_and_slot(&ctx.root.arena, ctx.root.node, anchor_nid)
+                {
+                    parent_edits
+                        .entry(parent_nid)
+                        .or_default()
+                        .inserts_before
+                        .entry(slot_idx)
+                        .or_default()
+                        .push(snippet.clone());
+                }
+            }
+            RewriteAction::InsertAfter { anchor, snippet } => {
+                let &anchor_nid = ctx
+                    .ast_ids
+                    .local_to_node
+                    .get(anchor.local.0 as usize)
+                    .ok_or(RewriteError::TargetNotFound(*anchor))?;
+                if let Some((parent_nid, slot_idx)) =
+                    find_parent_and_slot(&ctx.root.arena, ctx.root.node, anchor_nid)
+                {
+                    parent_edits
+                        .entry(parent_nid)
+                        .or_default()
+                        .inserts_after
+                        .entry(slot_idx)
+                        .or_default()
+                        .push(snippet.clone());
+                }
+            }
+        }
+    }
+
+    for (parent_nid, pe) in parent_edits {
+        if let Some(parent_local) = ctx.ast_ids.local_of(parent_nid) {
+            let rebuilt = build_parent_with_slot_edits(
+                &ctx.root.arena,
+                parent_nid,
+                &pe.deleted,
+                &pe.inserts_before,
+                &pe.inserts_after,
+                ctx.static_text,
+            );
+            overlay.replace(parent_local, rebuilt, false);
+        }
+    }
+
+    // 单次线性压实（零冗余压实）
+    let (compacted, ast_ids, origin_map) =
+        compact_with_origin_map(ctx.root, ctx.ast_ids, &overlay, ctx.static_text);
+
+    // 守卫四：基于 RewriteOriginMap 的事务后态语义卫生校验
+    if let Some(verifier) = ctx.hygiene_verifier
+        && let Err(errs) = verifier(&compacted, &ast_ids, &origin_map)
+    {
+        return Err(RewriteError::Hygiene(errs));
+    }
+
+    let new_source = compacted.text(ctx.static_text);
+    let unified_diff = generate_unified_diff(ctx.file_path, &old_source, &new_source);
+    Ok(RewriteResult {
+        compacted,
+        ast_ids,
+        origin_map,
+        new_source,
+        unified_diff,
+    })
+}
+
+/// 显式执行 `(pipeline ... (fixpoint :max N ...))` 编排
+pub fn run_rewrite_pipeline<F>(
+    steps: &[PipelineStep],
+    initial_tree: GreenSubtree,
+    initial_ids: LocalAstIdMap,
+    static_text: fn(u16) -> Option<&'static str>,
+    mut apply_step: F,
+) -> Result<(GreenSubtree, LocalAstIdMap, usize), RewriteError>
+where
+    F: FnMut(&str, &GreenSubtree, &LocalAstIdMap) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
+{
+    let mut tree = initial_tree;
+    let mut ids = initial_ids;
+    let mut applied = 0usize;
+
+    fn exec_steps<F>(
+        steps: &[PipelineStep],
+        tree: &mut GreenSubtree,
+        ids: &mut LocalAstIdMap,
+        applied: &mut usize,
+        static_text: fn(u16) -> Option<&'static str>,
+        apply_step: &mut F,
+    ) -> Result<bool, RewriteError>
+    where
+        F: FnMut(&str, &GreenSubtree, &LocalAstIdMap) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
+    {
+        let mut any_changed = false;
+        for step in steps {
+            match step {
+                PipelineStep::Rewrite(name) => {
+                    if let Some((nt, ni)) = apply_step(name, tree, ids)? {
+                        if nt.text(static_text) != tree.text(static_text) {
+                            any_changed = true;
+                            *applied += 1;
+                        }
+                        *tree = nt;
+                        *ids = ni;
+                    }
+                }
+                PipelineStep::Fixpoint {
+                    max_iters,
+                    steps: inner,
+                } => {
+                    for _ in 0..*max_iters {
+                        let changed = exec_steps(inner, tree, ids, applied, static_text, apply_step)?;
+                        if !changed {
+                            break;
+                        }
+                        any_changed = true;
+                    }
+                }
+            }
+        }
+        Ok(any_changed)
+    }
+
+    exec_steps(steps, &mut tree, &mut ids, &mut applied, static_text, &mut apply_step)?;
+    Ok((tree, ids, applied))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lignin_base::{BoundaryId, FileId, LocalNodeIndex};
+    use lignin_base::{TextRange, TextSize};
+    use lignin_sem::ExpansionEntry;
+    use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
+
+    fn no_static(_: u16) -> Option<&'static str> {
+        None
+    }
 
     #[test]
     fn guard_1_parens_bp_and_ctx() {
-        let meta = SlotRewriteMeta { min_bp: 50, ctx_mask: 0b0001 };
+        let meta = SlotRewriteMeta {
+            min_bp: 50,
+            ctx_mask: 0b0001,
+        };
         assert!(needs_parens(40, 0, meta));
-        assert!(needs_parens(100, 0b0001, meta)); // Go `if (T{}) {}`
+        assert!(needs_parens(100, 0b0001, meta));
         assert!(!needs_parens(60, 0, meta));
     }
 
     #[test]
-    fn guard_2_token_fusion() {
+    fn guard_2_token_fusion_and_go_asi_newline() {
         assert!(needs_token_separator("return", "x"));
         assert!(needs_token_separator("-", "-a"));
         assert!(needs_token_separator(">", ">"));
+        assert!(needs_token_separator(":", "="));
         assert!(!needs_token_separator("(", "x"));
+
+        assert!(matches!(
+            check_newline_hazard(NewlineFilterKind::GoAutoSemi, "return", "\nx", "", false),
+            NewlineGuardResult::Reject(_)
+        ));
+        assert_eq!(
+            check_newline_hazard(NewlineFilterKind::GoAutoSemi, "return", "\nx", "", true),
+            NewlineGuardResult::Safe
+        );
     }
 
     #[test]
-    fn guard_3_reindent_preserves_multiline_string() {
-        let snippet = "def f():\n    s = \"\"\"\nkeep_col_0\n\"\"\"\n    return s";
-        let out = reindent_snippet(snippet, "    ", 4);
-        assert!(out.contains("\nkeep_col_0\n"));
-        assert!(out.starts_with("    def f():"));
+    fn guard_3_reindent_preserves_python_triple_and_go_raw_strings() {
+        let py = "def f():\n    s = \"\"\"\nkeep_col_0\n\"\"\"\n    return s";
+        let py_out = reindent_snippet(py, "    ", 4);
+        assert!(py_out.contains("\nkeep_col_0\n"));
+        assert!(py_out.starts_with("    def f():"));
+
+        let go = "s := `\nraw_col_0\n`\nreturn s";
+        let go_out = reindent_to_frame(go, IndentFrame { style: IndentStyle::Tabs, depth: 1 }, 0);
+        assert!(go_out.contains("\nraw_col_0\n"));
+        assert!(go_out.starts_with("\ts := `"));
     }
 
     #[test]
@@ -205,17 +1223,218 @@ mod tests {
             renamed_boundaries: Box::new([]),
         };
 
-        // Accidental capture
         let mut bad = ShadowSemanticOverlay::default();
         bad.pre_bindings.insert(ref_id, DeclId(1));
         bad.post_bindings.insert(ref_id, DeclId(2));
         assert!(bad.verify_hygiene(&origin_map).is_err());
 
-        // Coordinated rename (decl 1 -> decl 2)
         let mut good = ShadowSemanticOverlay::default();
         good.pre_bindings.insert(ref_id, DeclId(1));
         good.decl_remaps.insert(DeclId(1), DeclId(2));
         good.post_bindings.insert(ref_id, DeclId(2));
         assert!(good.verify_hygiene(&origin_map).is_ok());
+
+        // Post-compaction verification using renamed boundary
+        let mut by_new = BTreeMap::new();
+        let renamed_map = RewriteOriginMap {
+            boundary_id: BoundaryId(10),
+            origins: Box::new([NodeOrigin::Preserved(ref_id)]),
+            renamed_boundaries: Box::new([(BoundaryId(10), BoundaryId(20))]),
+        };
+        by_new.insert(
+            CanonicalAstId::new(FileId(1), BoundaryId(20), LocalNodeIndex(0)),
+            DeclId(2),
+        );
+        assert!(good.verify_hygiene_post_compaction(FileId(1), &renamed_map, &by_new).is_ok());
+    }
+
+    #[test]
+    fn native_template_interpolation_and_unified_diff() {
+        let mut b = BTreeMap::new();
+        b.insert("?client".into(), "db".into());
+        b.insert("?sql".into(), "\"SELECT 1\"".into());
+        assert_eq!(
+            render_native_template("$?client.Exec($?sql)", None, &b),
+            "db.Exec(\"SELECT 1\")"
+        );
+        assert_eq!(
+            render_native_template(
+                "@{client}.Exec(`raw`, @{sql})",
+                Some(("@{", "}")),
+                &b
+            ),
+            "db.Exec(`raw`, \"SELECT 1\")"
+        );
+
+        let diff = generate_unified_diff("a.go", "line1\nold\nline3\n", "line1\nnew\nline3\n");
+        assert!(diff.contains("--- a/a.go"));
+        assert!(diff.contains("-old"));
+        assert!(diff.contains("+new"));
+    }
+
+    #[test]
+    fn executor_refuses_lossy_encoding_macro_span_and_conflicts() {
+        let mut rt = HostRuntime::new(0, 0);
+        rt.start_node(1, false, 0);
+        rt.start_node(2, false, 0);
+        rt.push_token(10, 0, 3, true);
+        rt.finish_node();
+        rt.finish_node();
+        let orig = TreeSink::build("foo", &rt.events, TreeSinkConfig::simple(no_static));
+        let rep = build_synthetic_text_node("bar", 2, 10);
+        let target = CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(1));
+
+        // LossyTranscoded
+        let lossy_ctx = RewriteContext {
+            file_id: FileId(1),
+            boundary_id: BoundaryId::ROOT,
+            file_path: "x.py",
+            root: &orig.subtree,
+            ast_ids: &orig.ast_ids,
+            static_text: no_static,
+            encoding: SourceEncodingGuard::LossyTranscoded,
+            newline_filter: NewlineFilterKind::None,
+            target_indent: None,
+            slot_metas: BTreeMap::new(),
+            node_bps: BTreeMap::new(),
+            expansion_map: None,
+            hygiene_verifier: None,
+        };
+        let plan = RewritePlan {
+            actions: vec![RewriteAction::Replace {
+                target,
+                replacement: rep.clone(),
+                allow_rebind: false,
+            }],
+        };
+        assert!(matches!(
+            execute_rewrite_plan(&lossy_ctx, &plan),
+            Err(RewriteError::LossyEncodingRefused(_))
+        ));
+
+        // Conflict
+        let ok_ctx = RewriteContext {
+            encoding: SourceEncodingGuard::Utf8,
+            ..lossy_ctx
+        };
+        let conflict_plan = RewritePlan {
+            actions: vec![
+                RewriteAction::Replace {
+                    target,
+                    replacement: rep.clone(),
+                    allow_rebind: false,
+                },
+                RewriteAction::Delete { target },
+            ],
+        };
+        assert!(matches!(
+            execute_rewrite_plan(&ok_ctx, &conflict_plan),
+            Err(RewriteError::Conflict(_))
+        ));
+
+        // Macro expansion span guard
+        let mut exp = ExpansionMap::default();
+        exp.register(ExpansionEntry {
+            expanded_id: target,
+            call_site: TextRange::new(TextSize(0), TextSize(3)),
+            def_site: TextRange::new(TextSize(0), TextSize(3)),
+        });
+        let macro_ctx = RewriteContext {
+            expansion_map: Some(&exp),
+            ..ok_ctx
+        };
+        assert!(matches!(
+            execute_rewrite_plan(&macro_ctx, &plan),
+            Err(RewriteError::MacroSpanRefused(_))
+        ));
+    }
+
+    #[test]
+    fn executor_applies_guard_1_and_emits_unified_diff() {
+        let mut rt = HostRuntime::new(0, 0);
+        rt.start_node(1, false, 0); // if cond
+        rt.push_token(10, 0, 3, true); // "if "
+        rt.start_node(2, false, 0); // cond expr
+        rt.push_token(11, 3, 2, true); // "ok"
+        rt.finish_node();
+        rt.finish_node();
+        let orig = TreeSink::build("if ok", &rt.events, TreeSinkConfig::simple(no_static));
+        let mut rep = build_synthetic_text_node("T{}", 2, 11);
+        // Mark ctx_hazard_mask = 0b0001 on replacement root
+        let mut nodes = rep.arena.nodes.to_vec();
+        nodes[0] = NodeHeader::new(2, 0, 0b0001, nodes[0].text_len, nodes[0].slots_end);
+        let arena = Arc::new(GreenArena {
+            structural_digest: rep.arena.structural_digest,
+            nodes: nodes.into_boxed_slice(),
+            slots: rep.arena.slots.clone(),
+            tokens: rep.arena.tokens.clone(),
+            trivia: rep.arena.trivia.clone(),
+            token_text: rep.arena.token_text.clone(),
+            trivia_text: rep.arena.trivia_text.clone(),
+            externals: Box::new([]),
+            boundary_stubs: Box::new([]),
+        });
+        rep = GreenSubtree { arena, node: NodeId(0) };
+
+        let mut slot_metas = BTreeMap::new();
+        slot_metas.insert(
+            (LocalNodeIndex(0), 1),
+            SlotRewriteMeta {
+                min_bp: 0,
+                ctx_mask: 0b0001,
+            },
+        );
+
+        let ctx = RewriteContext {
+            file_id: FileId(1),
+            boundary_id: BoundaryId::ROOT,
+            file_path: "main.go",
+            root: &orig.subtree,
+            ast_ids: &orig.ast_ids,
+            static_text: no_static,
+            encoding: SourceEncodingGuard::Utf8,
+            newline_filter: NewlineFilterKind::GoAutoSemi,
+            target_indent: None,
+            slot_metas,
+            node_bps: BTreeMap::new(),
+            expansion_map: None,
+            hygiene_verifier: None,
+        };
+        let plan = RewritePlan {
+            actions: vec![RewriteAction::Replace {
+                target: CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(1)),
+                replacement: rep,
+                allow_rebind: false,
+            }],
+        };
+        let res = execute_rewrite_plan(&ctx, &plan).unwrap();
+        assert_eq!(res.new_source, "if (T{})");
+        assert!(res.unified_diff.contains("-if ok"));
+        assert!(res.unified_diff.contains("+if (T{})"));
+    }
+
+    #[test]
+    fn fixpoint_pipeline_stops_when_unchanged() {
+        let orig = build_synthetic_text_node("aaa", 1, 10);
+        let ids = LocalAstIdMap::build(BoundaryId::ROOT, &orig);
+        let steps = vec![PipelineStep::Fixpoint {
+            max_iters: 10,
+            steps: vec![PipelineStep::Rewrite("strip_one_a".into())],
+        }];
+        let (final_tree, _, applied) =
+            run_rewrite_pipeline(&steps, orig, ids, no_static, |name, t, _ids| {
+                assert_eq!(name, "strip_one_a");
+                let s = t.text(no_static);
+                if let Some(rest) = s.strip_prefix('a') {
+                    let nt = build_synthetic_text_node(rest, 1, 10);
+                    let ni = LocalAstIdMap::build(BoundaryId::ROOT, &nt);
+                    Ok(Some((nt, ni)))
+                } else {
+                    Ok(None)
+                }
+            })
+            .unwrap();
+        assert_eq!(final_tree.text(no_static), "");
+        assert_eq!(applied, 3);
     }
 }

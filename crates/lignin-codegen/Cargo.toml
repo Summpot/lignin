@@ -12,4 +12,5 @@ lignin-grammar-ir.workspace = true
 lignin-grammar-lower.workspace = true
 lignin-schema-emit.workspace = true
 lignin-lir-rust.workspace = true
+lignin-lir-wasm.workspace = true
 lignin-lang-lig.workspace = true

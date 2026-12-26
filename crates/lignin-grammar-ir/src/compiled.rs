@@ -9,7 +9,10 @@ pub struct CompiledGrammarIr {
     pub language_name: String,
     pub grammar_hash_hex: String,
     pub tokens: Vec<CompiledToken>,
+    pub token_kind_by_name: BTreeMap<String, u16>,
     pub dfa: CompiledDfa,
+    pub modes: Vec<CompiledMode>,
+    pub pipelines: Vec<String>,
     pub rules: Vec<CompiledRule>,
     pub node_schemas: Vec<CompiledNodeSchema>,
     pub root_rule: Option<String>,
@@ -26,6 +29,8 @@ pub enum SimdScanHint {
     AsciiIdent,
     AsciiDigits,
     UntilByte(u8),
+    UntilAny2(u8, u8),
+    UntilAny3(u8, u8, u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +38,7 @@ pub struct CompiledDelimited {
     pub open_prefix: String,
     pub close_quote: String,
     pub count_char: u8,
+    pub min_count: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +53,15 @@ pub struct CompiledToken {
     pub simd_hint: SimdScanHint,
     pub push_mode: Option<String>,
     pub pop_mode: bool,
+    pub switch_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledMode {
+    pub name: String,
+    pub extends: Option<String>,
+    pub dfa: CompiledDfa,
+    pub token_kinds: Vec<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +88,8 @@ pub struct CompiledRule {
     pub is_list: bool,
     pub recover_until: Vec<u16>,
     pub recover_consume: bool,
+    pub boundary_target: Option<(bool, String)>,
+    pub contributes_interface: bool,
     pub body: CompiledRuleBody,
 }
 
@@ -90,12 +107,15 @@ pub enum CompiledSeqItem {
     Optional(Box<CompiledSeqItem>),
     RepeatZero { item: Box<CompiledSeqItem>, list_kind: u16 },
     RepeatOne { item: Box<CompiledSeqItem>, list_kind: u16 },
+    Seq(Vec<CompiledSeqItem>),
+    Alt(Vec<CompiledSeqItem>),
     Field { name: String, item: Box<CompiledSeqItem> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledBranch {
     pub peek: Vec<PeekPat>,
+    pub ctx_cond: Option<String>,
     pub target_rule: String,
     pub target_kind: u16,
     pub first_tokens: BTreeSet<u16>,

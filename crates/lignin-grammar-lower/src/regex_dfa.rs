@@ -210,6 +210,14 @@ impl<'a> RegexParser<'a> {
                 s.add_byte(b'_');
                 s.negate();
             }
+            b'x' => {
+                let h1 = self.bump().ok_or_else(|| "incomplete \\x escape".to_string())?;
+                let h2 = self.bump().ok_or_else(|| "incomplete \\x escape".to_string())?;
+                let hex = [h1, h2];
+                let hex_str = core::str::from_utf8(&hex).map_err(|_| "invalid \\x escape".to_string())?;
+                let val = u8::from_str_radix(hex_str, 16).map_err(|_| "invalid \\x escape".to_string())?;
+                s.add_byte(val);
+            }
             other => s.add_byte(other),
         }
         Ok(s)
@@ -485,39 +493,47 @@ impl DfaBuilder {
     }
 }
 
-/// 自动识别词法正则的 SIMD 批量扫描提示
+/// 自动识别词法正则的 SIMD 批量扫描提示（覆盖 03 §5.2 全部 7 条原语）
 pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
     match pattern {
         r"[ \t]+" | r"[ \t]*" => SimdScanHint::AsciiWs,
         r"[ \t\r\n]+" | r"[ \t\r\n]*" | r"\s+" => SimdScanHint::AsciiWsNl,
         r"[0-9_]+" | r"[0-9]+" => SimdScanHint::AsciiDigits,
-        p if p.starts_with(";") => SimdScanHint::UntilByte(b'\n'),
+        p if p.starts_with(';') || p.starts_with("//") => SimdScanHint::UntilByte(b'\n'),
+        p if p.starts_with('#') && p.contains(r"[^\n]") => SimdScanHint::UntilByte(b'\n'),
+        p if p.contains(r#"[^\"\\]"#) => SimdScanHint::UntilAny2(b'"', b'\\'),
+        p if p.contains(r"[^'\\]") => SimdScanHint::UntilAny2(b'\'', b'\\'),
         p if p.contains("a-zA-Z") && p.contains("0-9") => SimdScanHint::AsciiIdent,
         _ => SimdScanHint::None,
     }
 }
 
-/// 解析 `(delimited :open #rx#"#rx(#+)""# :close #rx#""$1"#)` 计数定界描述符
+/// 解析计数定界描述符（支持 `(#+)`、`(#*)`、`(=*)` 等通用定界语法）
 pub fn lower_delimited(open: &str, close: &str) -> Result<CompiledDelimited, String> {
-    if let Some(idx) = open.find("(#") {
-        let prefix = open[..idx].to_string();
-        let after = &open[idx..];
-        let count_char = after.as_bytes().get(1).copied().unwrap_or(b'#');
+    if let Some(lparen) = open.find('(')
+        && let Some(rparen_rel) = open[lparen..].find(')')
+    {
+        let group = &open[lparen + 1..lparen + rparen_rel];
+        let count_char = group.as_bytes().first().copied().unwrap_or(b'#');
+        let min_count = if group.ends_with('+') { 1 } else { 0 };
+        let prefix = open[..lparen].to_string();
         let close_quote = if close.starts_with('"') {
             "\"".to_string()
         } else {
-            close.chars().next().map(|c| c.to_string()).unwrap_or_default()
+            close.replace("$1", "")
         };
         Ok(CompiledDelimited {
             open_prefix: prefix,
             close_quote,
             count_char,
+            min_count,
         })
     } else {
         Ok(CompiledDelimited {
             open_prefix: open.to_string(),
             close_quote: close.replace("$1", ""),
             count_char: b'#',
+            min_count: 1,
         })
     }
 }

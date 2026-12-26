@@ -219,3 +219,18 @@ pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), S
     std::fs::write(out_dir.join("sem_tables.rs"), sem_rs).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+pub fn compile_codegen_wasm(src: &str) -> Result<Vec<u8>, String> {
+    let ir = decode_codegen(src)?;
+    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    lignin_lir_wasm::emit_wasm_module(&out.lir, Some(&out.compiled)).map_err(|e| e.to_string())
+}
+
+pub fn compile_codegen_wasm_to_file(input_path: &Path, out_path: &Path) -> Result<(), String> {
+    let src = std::fs::read_to_string(input_path).map_err(|e| e.to_string())?;
+    let wasm = compile_codegen_wasm(&src)?;
+    if let Some(parent) = out_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(out_path, wasm).map_err(|e| e.to_string())
+}

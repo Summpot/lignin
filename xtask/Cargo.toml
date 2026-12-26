@@ -5,8 +5,21 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+lignin-base.workspace = true
 lignin-bootstrap-stage0.workspace = true
 lignin-codegen.workspace = true
+lignin-grammar-ir.workspace = true
+lignin-grammar-lower.workspace = true
 lignin-lang-lig.workspace = true
+lignin-lang-go.workspace = true
+lignin-lang-python.workspace = true
+lignin-lir-cranelift.workspace = true
+lignin-lir-rust.workspace = true
+lignin-lir-wasm.workspace = true
+lignin-sem.workspace = true
+lignin-std.workspace = true
 lignin-syntax.workspace = true
+lignin-wasm.workspace = true
 sha2.workspace = true
+wasm-encoder.workspace = true
+wasmtime.workspace = true

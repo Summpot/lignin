@@ -1,7 +1,54 @@
-//! LigninQL (`.ligq`) S 表达式表面语法解析与脱糖编译器（规格 05 §1）
+//! LigninQL (`.ligq`) S 表达式表面语法解析、`(match ...)` 脱糖与标准规则库（规格 05 §1–§2, §4）
 
-use crate::engine::{Atom, CoreRule, NegatedAtom, Term};
-use crate::fact::FactValue;
+use crate::engine::{
+    AggOp, AggregateSpec, Atom, CompareOp, Comparison, CoreRule, FunctorCall, NegatedAtom, Term,
+};
+use crate::fact::{FactValue, trait_pred_name};
+
+pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
+;; 规格 05 §2.4：跨语言 May-Leak 资源泄漏可达性分析
+(rule (live_res ?res ?next)
+  (acquire_ok ?res ?acquire_node)
+  (cfg_succ ?acquire_node ?next ?edge_kind)
+  (not (= ?edge_kind "ConditionalCleanup")))
+
+(rule (live_res ?res ?next)
+  (live_res ?res ?curr)
+  (not (closes_res ?curr ?res))
+  (not (escapes_res ?curr ?res))
+  (cfg_succ ?curr ?next ?edge_kind)
+  (not (= ?edge_kind "ConditionalCleanup")))
+
+(query
+  (live_res ?res ?exit)
+  (cfg_exit ?boundary ?exit)
+  (emit-diagnostic :kind "resource-leak" :node ?res))
+"#;
+
+pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
+;; 规格 05 §2.3：原子化类型流传播与成员决议
+(rule (flow_type_of ?expr ?tid)
+  (local_type_of ?expr ?tid)
+  (not (type_union_member ?tid _)))
+
+(rule (flow_type_of ?expr ?elem_tid)
+  (local_type_of ?expr ?union_tid)
+  (type_union_member ?union_tid ?elem_tid))
+
+(rule (flow_resolves_to ?node ?member_decl)
+  (unresolved_member_access ?node ?recv ?member_name)
+  (flow_type_of ?recv ?recv_tid)
+  (type_nominal ?recv_tid ?type_decl)
+  (effective_type_member ?type_decl ?member_name ?member_decl "Exact"))
+"#;
+
+pub const STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ: &str = r#"
+;; 规格 05 §4.3：可组合后置清理阶段
+(rewrite cleanup-unused-imports
+  (when
+    (unused_import ?imp))
+  (delete ?imp))
+"#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiagnosticEmission {
@@ -17,11 +64,51 @@ pub struct LigqQuery {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateSpec {
+    Native {
+        lang: String,
+        sigil: Option<(String, String)>,
+        body: String,
+    },
+    Var(String),
+    SExpr(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RewriteActionSpec {
+    Replace {
+        target_var: String,
+        template: TemplateSpec,
+        allow_rebind: bool,
+    },
+    Delete {
+        target_var: String,
+    },
+    InsertBefore {
+        anchor_var: String,
+        template: TemplateSpec,
+    },
+    InsertAfter {
+        anchor_var: String,
+        template: TemplateSpec,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LigqRewrite {
     pub name: String,
-    pub when: Vec<Atom>,
-    pub actions: Vec<String>,
+    pub when_rule: CoreRule,
+    pub actions: Vec<RewriteActionSpec>,
     pub include_incomplete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PipelineStep {
+    Rewrite(String),
+    Fixpoint {
+        max_iters: usize,
+        steps: Vec<PipelineStep>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -30,7 +117,7 @@ pub struct LigqProgram {
     pub rules: Vec<CoreRule>,
     pub queries: Vec<LigqQuery>,
     pub rewrites: Vec<LigqRewrite>,
-    pub pipelines: Vec<Vec<String>>,
+    pub pipelines: Vec<Vec<PipelineStep>>,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +125,19 @@ enum Sx {
     List(Vec<Sx>),
     Atom(String),
     Str(String),
+}
+
+impl Sx {
+    fn to_source(&self) -> String {
+        match self {
+            Sx::Atom(s) => s.clone(),
+            Sx::Str(s) => format!("{s:?}"),
+            Sx::List(items) => {
+                let inner: Vec<String> = items.iter().map(Sx::to_source).collect();
+                format!("({})", inner.join(" "))
+            }
+        }
+    }
 }
 
 fn read_sx(src: &str) -> Result<Vec<Sx>, String> {
@@ -89,18 +189,40 @@ fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
         Ok(Sx::List(items))
     } else if b == b'"' {
         *pos += 1;
-        let start = *pos;
-        while *pos < bytes.len() && bytes[*pos] != b'"' {
-            if bytes[*pos] == b'\\' {
-                *pos += 1;
+        let mut out = String::new();
+        let mut closed = false;
+        while *pos < bytes.len() {
+            let ch = src[*pos..].chars().next().unwrap();
+            *pos += ch.len_utf8();
+            if ch == '"' {
+                closed = true;
+                break;
             }
-            *pos += 1;
+            if ch == '\\' {
+                let esc = src[*pos..]
+                    .chars()
+                    .next()
+                    .ok_or_else(|| "unterminated escape in string literal in .ligq".to_string())?;
+                *pos += esc.len_utf8();
+                match esc {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
         }
-        let s = src[start..*pos].to_string();
-        if *pos < bytes.len() {
-            *pos += 1;
+        if !closed {
+            return Err("unterminated string literal in .ligq".into());
         }
-        Ok(Sx::Str(s))
+        Ok(Sx::Str(out))
     } else {
         let start = *pos;
         while *pos < bytes.len()
@@ -119,6 +241,7 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
     let forms = read_sx(src)?;
     let mut prog = LigqProgram::default();
     let mut q_idx = 0usize;
+    let mut fresh = 0usize;
 
     for f in forms {
         let Sx::List(items) = f else {
@@ -138,11 +261,14 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                     return Err("rule requires head and body".into());
                 }
                 let head_atom = parse_atom(&items[1])?;
-                let (pos, neg, _) = parse_body(&items[2..])?;
+                let body = parse_body(&items[2..], &mut fresh)?;
                 prog.rules.push(CoreRule {
                     head: head_atom,
-                    positive_body: pos,
-                    negated_body: neg,
+                    positive_body: body.pos,
+                    negated_body: body.neg,
+                    comparisons: body.cmps,
+                    aggregate: body.agg,
+                    functors: body.functors,
                 });
             }
             "query" => {
@@ -173,16 +299,11 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                         body_items.push(it.clone());
                     }
                 }
-                let (pos, mut neg, include_incomplete) = parse_body(&body_items)?;
-                // 规格 05 §1.2：默认残缺节点安全过滤
-                if !include_incomplete
+                let mut body = parse_body(&body_items, &mut fresh)?;
+                if !body.include_incomplete
                     && let Some(ref nv) = emit.node_var
                 {
-                    neg.push(NegatedAtom {
-                        predicate: "is_incomplete".into(),
-                        terms: vec![Term::Var(nv.clone())],
-                        is_ne_constraint: false,
-                    });
+                    push_incomplete_guard(&mut body.neg, nv);
                 }
                 let qname = format!("__query_{q_idx}");
                 q_idx += 1;
@@ -197,10 +318,13 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                             predicate: qname,
                             terms: head_terms,
                         },
-                        positive_body: pos,
-                        negated_body: neg,
+                        positive_body: body.pos,
+                        negated_body: body.neg,
+                        comparisons: body.cmps,
+                        aggregate: body.agg,
+                        functors: body.functors,
                     },
-                    include_incomplete,
+                    include_incomplete: body.include_incomplete,
                     emit,
                 });
             }
@@ -209,37 +333,66 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                     Some(Sx::Atom(n)) => n.clone(),
                     _ => return Err("rewrite requires name".into()),
                 };
-                let mut when = Vec::new();
+                let mut body = ParsedBody::default();
                 let mut actions = Vec::new();
-                let mut include_incomplete = false;
                 for it in &items[2..] {
                     if let Sx::List(sub) = it
                         && let Some(Sx::Atom(h)) = sub.first()
                     {
                         if h == "when" {
-                            let (pos, _, inc) = parse_body(&sub[1..])?;
-                            when = pos;
-                            include_incomplete = inc;
+                            body = parse_body(&sub[1..], &mut fresh)?;
                         } else {
-                            actions.push(h.clone());
+                            actions.push(parse_rewrite_action(sub)?);
                         }
                     }
                 }
+                if !body.include_incomplete {
+                    for act in &actions {
+                        let tv = match act {
+                            RewriteActionSpec::Replace { target_var, .. }
+                            | RewriteActionSpec::Delete { target_var } => target_var,
+                            RewriteActionSpec::InsertBefore { anchor_var, .. }
+                            | RewriteActionSpec::InsertAfter { anchor_var, .. } => anchor_var,
+                        };
+                        if tv.starts_with('?') {
+                            push_incomplete_guard(&mut body.neg, tv);
+                        }
+                    }
+                }
+                let head_terms: Vec<Term> = actions
+                    .iter()
+                    .map(|a| {
+                        let v = match a {
+                            RewriteActionSpec::Replace { target_var, .. }
+                            | RewriteActionSpec::Delete { target_var } => target_var,
+                            RewriteActionSpec::InsertBefore { anchor_var, .. }
+                            | RewriteActionSpec::InsertAfter { anchor_var, .. } => anchor_var,
+                        };
+                        Term::Var(v.clone())
+                    })
+                    .collect();
                 prog.rewrites.push(LigqRewrite {
+                    when_rule: CoreRule {
+                        head: Atom {
+                            predicate: format!("__rewrite_{name}"),
+                            terms: head_terms,
+                        },
+                        positive_body: body.pos,
+                        negated_body: body.neg,
+                        comparisons: body.cmps,
+                        aggregate: body.agg,
+                        functors: body.functors,
+                    },
+                    include_incomplete: body.include_incomplete,
                     name,
-                    when,
                     actions,
-                    include_incomplete,
                 });
             }
             "pipeline" => {
-                let steps = items[1..]
-                    .iter()
-                    .filter_map(|x| match x {
-                        Sx::Atom(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                let mut steps = Vec::new();
+                for it in &items[1..] {
+                    steps.push(parse_pipeline_step(it)?);
+                }
                 prog.pipelines.push(steps);
             }
             other => return Err(format!("unknown .ligq form `{other}`")),
@@ -248,10 +401,41 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
     Ok(prog)
 }
 
-fn parse_body(items: &[Sx]) -> Result<(Vec<Atom>, Vec<NegatedAtom>, bool), String> {
-    let mut pos = Vec::new();
-    let mut neg = Vec::new();
-    let mut include_incomplete = false;
+#[derive(Default)]
+struct ParsedBody {
+    pos: Vec<Atom>,
+    neg: Vec<NegatedAtom>,
+    cmps: Vec<Comparison>,
+    agg: Option<AggregateSpec>,
+    functors: Vec<FunctorCall>,
+    include_incomplete: bool,
+}
+
+fn push_incomplete_guard(neg: &mut Vec<NegatedAtom>, var: &str) {
+    let exists = neg.iter().any(|n| {
+        !n.is_ne_constraint
+            && n.predicate == "is_incomplete"
+            && n.terms.len() == 1
+            && matches!(&n.terms[0], Term::Var(v) if v == var)
+    });
+    if !exists {
+        neg.push(NegatedAtom {
+            predicate: "is_incomplete".into(),
+            terms: vec![Term::Var(var.to_string())],
+            is_ne_constraint: false,
+        });
+    }
+}
+
+fn fresh_var(prefix: &str, counter: &mut usize) -> String {
+    let id = *counter;
+    *counter += 1;
+    format!("?_{prefix}_{id}")
+}
+
+fn parse_body(items: &[Sx], fresh: &mut usize) -> Result<ParsedBody, String> {
+    let mut out = ParsedBody::default();
+    let mut match_nodes: Vec<String> = Vec::new();
     for it in items {
         let Sx::List(sub) = it else {
             continue;
@@ -259,55 +443,504 @@ fn parse_body(items: &[Sx]) -> Result<(Vec<Atom>, Vec<NegatedAtom>, bool), Strin
         let Some(Sx::Atom(h)) = sub.first() else {
             continue;
         };
-        if h == "include-incomplete" {
-            include_incomplete = true;
-            continue;
-        }
-        if h == "not"
-            && let Some(inner) = sub.get(1)
-        {
-            if let Sx::List(il) = inner
-                && let Some(Sx::Atom(ih)) = il.first()
-                && ih == "="
-            {
-                let terms = il[1..].iter().map(parse_term).collect();
-                neg.push(NegatedAtom {
-                    predicate: "=".into(),
-                    terms,
-                    is_ne_constraint: true,
-                });
-            } else {
-                let a = parse_atom(inner)?;
-                neg.push(NegatedAtom {
-                    predicate: a.predicate,
-                    terms: a.terms,
-                    is_ne_constraint: false,
+        match h.as_str() {
+            "include-incomplete" => {
+                out.include_incomplete = true;
+            }
+            "not" => {
+                let Some(inner) = sub.get(1) else {
+                    return Err("`not` requires an inner form".into());
+                };
+                if let Sx::List(il) = inner
+                    && let Some(Sx::Atom(ih)) = il.first()
+                    && ih == "="
+                    && il.len() == 3
+                {
+                    out.cmps.push(Comparison {
+                        op: CompareOp::Ne,
+                        lhs: parse_term(&il[1]),
+                        rhs: parse_term(&il[2]),
+                    });
+                } else {
+                    let a = parse_atom(inner)?;
+                    out.neg.push(NegatedAtom {
+                        predicate: a.predicate,
+                        terms: a.terms,
+                        is_ne_constraint: false,
+                    });
+                }
+            }
+            "=" | "!=" | "<" | "<=" | ">" | ">=" if sub.len() == 3 => {
+                let op = match h.as_str() {
+                    "=" => CompareOp::Eq,
+                    "!=" => CompareOp::Ne,
+                    "<" => CompareOp::Lt,
+                    "<=" => CompareOp::Le,
+                    ">" => CompareOp::Gt,
+                    ">=" => CompareOp::Ge,
+                    _ => unreachable!(),
+                };
+                out.cmps.push(Comparison {
+                    op,
+                    lhs: parse_term(&sub[1]),
+                    rhs: parse_term(&sub[2]),
                 });
             }
-            continue;
-        }
-        if h == "cfg-dominates" || h == "cfg-post-dominates" {
-            // 规格 05 §2.4：脱糖为 Euler 序区间查询原子
-            let pred = if h == "cfg-dominates" {
-                "cfg_dom_interval"
-            } else {
-                "cfg_pdom_interval"
-            };
-            if sub.len() >= 3 {
-                pos.push(Atom {
-                    predicate: pred.into(),
-                    terms: vec![parse_term(&sub[1]), Term::Var("_tin_a".into()), Term::Var("_tout_a".into())],
-                });
-                pos.push(Atom {
-                    predicate: pred.into(),
-                    terms: vec![parse_term(&sub[2]), Term::Var("_tin_b".into()), Term::Var("_tout_b".into())],
+            "count" | "min" | "max" if sub.len() == 3 => {
+                let op = match h.as_str() {
+                    "count" => AggOp::Count,
+                    "min" => AggOp::Min,
+                    "max" => AggOp::Max,
+                    _ => unreachable!(),
+                };
+                let (Sx::Atom(tv), Sx::Atom(ov)) = (&sub[1], &sub[2]) else {
+                    return Err(format!("aggregate `{h}` requires variable arguments"));
+                };
+                out.agg = Some(AggregateSpec {
+                    op,
+                    target_var: tv.clone(),
+                    out_var: ov.clone(),
                 });
             }
-            continue;
+            "functor" if sub.len() >= 4 => {
+                let Some(Sx::Atom(fname)) = sub.get(1) else {
+                    return Err("functor requires function name".into());
+                };
+                let mut args = Vec::new();
+                let mut out_var = None;
+                let mut i = 2;
+                while i < sub.len() {
+                    if let Sx::Atom(a) = &sub[i]
+                        && a == "->"
+                    {
+                        if let Some(Sx::Atom(ov)) = sub.get(i + 1) {
+                            out_var = Some(ov.clone());
+                        }
+                        break;
+                    }
+                    args.push(parse_term(&sub[i]));
+                    i += 1;
+                }
+                let out_var = out_var.ok_or_else(|| "functor requires `-> ?out`".to_string())?;
+                out.functors.push(FunctorCall {
+                    name: fname.clone(),
+                    args,
+                    out_var,
+                });
+            }
+            "cfg-dominates" | "cfg-post-dominates" | "cfg-normal-post-dominates" => {
+                if sub.len() < 3 {
+                    return Err(format!("`{h}` requires two node arguments"));
+                }
+                let pred = match h.as_str() {
+                    "cfg-dominates" => "cfg_dom_interval",
+                    "cfg-post-dominates" => "cfg_pdom_interval",
+                    _ => "cfg_normal_pdom_interval",
+                };
+                let tin_a = fresh_var("tin_a", fresh);
+                let tout_a = fresh_var("tout_a", fresh);
+                let tin_b = fresh_var("tin_b", fresh);
+                let tout_b = fresh_var("tout_b", fresh);
+                out.pos.push(Atom {
+                    predicate: pred.into(),
+                    terms: vec![
+                        parse_term(&sub[1]),
+                        Term::Var(tin_a.clone()),
+                        Term::Var(tout_a.clone()),
+                    ],
+                });
+                out.pos.push(Atom {
+                    predicate: pred.into(),
+                    terms: vec![
+                        parse_term(&sub[2]),
+                        Term::Var(tin_b.clone()),
+                        Term::Var(tout_b.clone()),
+                    ],
+                });
+                out.cmps.push(Comparison {
+                    op: CompareOp::Le,
+                    lhs: Term::Var(tin_a),
+                    rhs: Term::Var(tin_b),
+                });
+                out.cmps.push(Comparison {
+                    op: CompareOp::Le,
+                    lhs: Term::Var(tout_b),
+                    rhs: Term::Var(tout_a),
+                });
+            }
+            "match" => {
+                if sub.len() < 3 {
+                    return Err("`match` requires target variable and pattern".into());
+                }
+                let Sx::Atom(node_var) = &sub[1] else {
+                    return Err("`match` target must be a variable".into());
+                };
+                match_nodes.push(node_var.clone());
+                desugar_match(node_var, &sub[2], &mut out.pos, fresh)?;
+            }
+            _ => {
+                out.pos.push(parse_atom(it)?);
+            }
         }
-        pos.push(parse_atom(it)?);
     }
-    Ok((pos, neg, include_incomplete))
+    if !out.include_incomplete {
+        for nv in match_nodes {
+            if nv.starts_with('?') {
+                push_incomplete_guard(&mut out.neg, &nv);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_pattern_form(items: &[Sx]) -> bool {
+    let Some(Sx::Atom(head)) = items.first() else {
+        return false;
+    };
+    if head.contains("::") {
+        return true;
+    }
+    let starts_upper = head.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    starts_upper
+        && items[1..]
+            .iter()
+            .any(|x| matches!(x, Sx::Atom(s) if s.ends_with(':')))
+}
+
+fn desugar_match(
+    node_var: &str,
+    pattern: &Sx,
+    pos: &mut Vec<Atom>,
+    fresh: &mut usize,
+) -> Result<(), String> {
+    let Sx::List(items) = pattern else {
+        return Err("match pattern must be a list".into());
+    };
+    let Some(Sx::Atom(head)) = items.first() else {
+        return Err("match pattern must start with node or trait name".into());
+    };
+
+    let is_lang_node = head.contains("::");
+    let slot_pred = if is_lang_node {
+        pos.push(Atom {
+            predicate: "node_kind_name".into(),
+            terms: vec![
+                Term::Var(node_var.to_string()),
+                Term::Const(FactValue::Str(head.clone().into_boxed_str())),
+            ],
+        });
+        "slot"
+    } else {
+        pos.push(Atom {
+            predicate: trait_pred_name(head),
+            terms: vec![Term::Var(node_var.to_string())],
+        });
+        "u_slot"
+    };
+
+    let mut i = 1;
+    while i < items.len() {
+        let Some(Sx::Atom(key)) = items.get(i) else {
+            return Err(format!("expected field keyword in match pattern `{head}`"));
+        };
+        let Some(field) = key.strip_suffix(':') else {
+            return Err(format!("expected `field:` keyword, got `{key}`"));
+        };
+        let Some(val) = items.get(i + 1) else {
+            return Err(format!("missing pattern value for field `{key}`"));
+        };
+        i += 2;
+
+        match val {
+            Sx::Atom(v) => {
+                pos.push(Atom {
+                    predicate: slot_pred.into(),
+                    terms: vec![
+                        Term::Var(node_var.to_string()),
+                        Term::Const(FactValue::Str(field.into())),
+                        parse_term(val),
+                    ],
+                });
+                let _ = v;
+            }
+            Sx::Str(s) => {
+                let tok_var = fresh_var("tok", fresh);
+                pos.push(Atom {
+                    predicate: slot_pred.into(),
+                    terms: vec![
+                        Term::Var(node_var.to_string()),
+                        Term::Const(FactValue::Str(field.into())),
+                        Term::Var(tok_var.clone()),
+                    ],
+                });
+                pos.push(Atom {
+                    predicate: "token_text".into(),
+                    terms: vec![
+                        Term::Var(tok_var),
+                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                    ],
+                });
+            }
+            Sx::List(sub) => {
+                if is_pattern_form(sub) {
+                    let sub_var = fresh_var("sub", fresh);
+                    pos.push(Atom {
+                        predicate: slot_pred.into(),
+                        terms: vec![
+                            Term::Var(node_var.to_string()),
+                            Term::Const(FactValue::Str(field.into())),
+                            Term::Var(sub_var.clone()),
+                        ],
+                    });
+                    desugar_match(&sub_var, val, pos, fresh)?;
+                } else {
+                    let list_var = fresh_var("list", fresh);
+                    pos.push(Atom {
+                        predicate: slot_pred.into(),
+                        terms: vec![
+                            Term::Var(node_var.to_string()),
+                            Term::Const(FactValue::Str(field.into())),
+                            Term::Var(list_var.clone()),
+                        ],
+                    });
+                    desugar_list_pattern(&list_var, sub, pos, fresh)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn desugar_list_pattern(
+    list_var: &str,
+    items: &[Sx],
+    pos: &mut Vec<Atom>,
+    fresh: &mut usize,
+) -> Result<(), String> {
+    // Pattern 1: contains `(... ?x ...)`
+    if items.len() == 3
+        && matches!(&items[0], Sx::Atom(s) if s == "...")
+        && matches!(&items[2], Sx::Atom(s) if s == "...")
+    {
+        let idx_var = fresh_var("idx", fresh);
+        let elem_term = match &items[1] {
+            Sx::List(sub) if is_pattern_form(sub) => {
+                let sv = fresh_var("elem", fresh);
+                desugar_match(&sv, &items[1], pos, fresh)?;
+                Term::Var(sv)
+            }
+            Sx::Str(s) => {
+                let tv = fresh_var("tok", fresh);
+                pos.push(Atom {
+                    predicate: "token_text".into(),
+                    terms: vec![
+                        Term::Var(tv.clone()),
+                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                    ],
+                });
+                Term::Var(tv)
+            }
+            _ => parse_term(&items[1]),
+        };
+        pos.push(Atom {
+            predicate: "list_elem".into(),
+            terms: vec![Term::Var(list_var.to_string()), Term::Var(idx_var), elem_term],
+        });
+        return Ok(());
+    }
+
+    // Pattern 2: indexed `(?x @index ?i)`
+    if items.len() == 3 && matches!(&items[1], Sx::Atom(s) if s == "@index") {
+        let elem_term = match &items[0] {
+            Sx::List(sub) if is_pattern_form(sub) => {
+                let sv = fresh_var("elem", fresh);
+                desugar_match(&sv, &items[0], pos, fresh)?;
+                Term::Var(sv)
+            }
+            _ => parse_term(&items[0]),
+        };
+        pos.push(Atom {
+            predicate: "list_elem".into(),
+            terms: vec![
+                Term::Var(list_var.to_string()),
+                parse_term(&items[2]),
+                elem_term,
+            ],
+        });
+        return Ok(());
+    }
+
+    // Pattern 3: exact length `(?a ?b ...)`
+    pos.push(Atom {
+        predicate: "list_len".into(),
+        terms: vec![
+            Term::Var(list_var.to_string()),
+            Term::Const(FactValue::Int(items.len() as i64)),
+        ],
+    });
+    for (idx, it) in items.iter().enumerate() {
+        let elem_term = match it {
+            Sx::List(sub) if is_pattern_form(sub) => {
+                let sv = fresh_var("elem", fresh);
+                desugar_match(&sv, it, pos, fresh)?;
+                Term::Var(sv)
+            }
+            Sx::Str(s) => {
+                let tv = fresh_var("tok", fresh);
+                pos.push(Atom {
+                    predicate: "token_text".into(),
+                    terms: vec![
+                        Term::Var(tv.clone()),
+                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                    ],
+                });
+                Term::Var(tv)
+            }
+            _ => parse_term(it),
+        };
+        pos.push(Atom {
+            predicate: "list_elem".into(),
+            terms: vec![
+                Term::Var(list_var.to_string()),
+                Term::Const(FactValue::Int(idx as i64)),
+                elem_term,
+            ],
+        });
+    }
+    Ok(())
+}
+
+fn parse_rewrite_action(sub: &[Sx]) -> Result<RewriteActionSpec, String> {
+    let Some(Sx::Atom(op)) = sub.first() else {
+        return Err("rewrite action must start with symbol".into());
+    };
+    match op.as_str() {
+        "replace" => {
+            let mut allow_rebind = false;
+            let mut idx = 1;
+            if matches!(sub.get(idx), Some(Sx::Atom(s)) if s == ":allow-rebind") {
+                allow_rebind = true;
+                idx += 1;
+            }
+            let Some(Sx::Atom(target_var)) = sub.get(idx) else {
+                return Err("replace requires target variable".into());
+            };
+            let Some(tpl_sx) = sub.get(idx + 1) else {
+                return Err("replace requires template".into());
+            };
+            Ok(RewriteActionSpec::Replace {
+                target_var: target_var.clone(),
+                template: parse_template(tpl_sx)?,
+                allow_rebind,
+            })
+        }
+        "delete" => {
+            let Some(Sx::Atom(target_var)) = sub.get(1) else {
+                return Err("delete requires target variable".into());
+            };
+            Ok(RewriteActionSpec::Delete {
+                target_var: target_var.clone(),
+            })
+        }
+        "insert-before" => {
+            let Some(Sx::Atom(anchor_var)) = sub.get(1) else {
+                return Err("insert-before requires anchor variable".into());
+            };
+            let Some(tpl_sx) = sub.get(2) else {
+                return Err("insert-before requires template".into());
+            };
+            Ok(RewriteActionSpec::InsertBefore {
+                anchor_var: anchor_var.clone(),
+                template: parse_template(tpl_sx)?,
+            })
+        }
+        "insert-after" => {
+            let Some(Sx::Atom(anchor_var)) = sub.get(1) else {
+                return Err("insert-after requires anchor variable".into());
+            };
+            let Some(tpl_sx) = sub.get(2) else {
+                return Err("insert-after requires template".into());
+            };
+            Ok(RewriteActionSpec::InsertAfter {
+                anchor_var: anchor_var.clone(),
+                template: parse_template(tpl_sx)?,
+            })
+        }
+        other => Err(format!("unknown rewrite action `{other}`")),
+    }
+}
+
+fn parse_template(sx: &Sx) -> Result<TemplateSpec, String> {
+    match sx {
+        Sx::Atom(v) => Ok(TemplateSpec::Var(v.clone())),
+        Sx::Str(s) => Ok(TemplateSpec::Native {
+            lang: "raw".into(),
+            sigil: None,
+            body: s.clone(),
+        }),
+        Sx::List(items) => {
+            if let Some(Sx::Atom(head)) = items.first()
+                && (head.ends_with("-expr") || head.ends_with("-stmt"))
+            {
+                let mut idx = 1;
+                let mut sigil = None;
+                if matches!(items.get(idx), Some(Sx::Atom(s)) if s == ":sigil") {
+                    if let Some(Sx::List(pair)) = items.get(idx + 1)
+                        && let (Some(Sx::Str(open)), Some(Sx::Str(close))) =
+                            (pair.first(), pair.get(1))
+                    {
+                        sigil = Some((open.clone(), close.clone()));
+                    } else {
+                        return Err(":sigil requires (\"open\" \"close\")".into());
+                    }
+                    idx += 2;
+                }
+                let Some(Sx::Str(body)) = items.get(idx) else {
+                    return Err(format!("native template `{head}` requires string body"));
+                };
+                return Ok(TemplateSpec::Native {
+                    lang: head.clone(),
+                    sigil,
+                    body: body.clone(),
+                });
+            }
+            Ok(TemplateSpec::SExpr(sx.to_source()))
+        }
+    }
+}
+
+fn parse_pipeline_step(sx: &Sx) -> Result<PipelineStep, String> {
+    match sx {
+        Sx::Atom(name) => Ok(PipelineStep::Rewrite(name.clone())),
+        Sx::List(items) => {
+            let Some(Sx::Atom(h)) = items.first() else {
+                return Err("pipeline step list must start with keyword".into());
+            };
+            if h == "fixpoint" {
+                let mut max_iters = 16usize;
+                let mut idx = 1;
+                if matches!(items.get(idx), Some(Sx::Atom(s)) if s == ":max") {
+                    if let Some(Sx::Atom(n)) = items.get(idx + 1) {
+                        max_iters = n
+                            .parse::<usize>()
+                            .map_err(|_| format!("invalid :max value `{n}`"))?;
+                    }
+                    idx += 2;
+                }
+                let mut inner = Vec::new();
+                for it in &items[idx..] {
+                    inner.push(parse_pipeline_step(it)?);
+                }
+                Ok(PipelineStep::Fixpoint {
+                    max_iters,
+                    steps: inner,
+                })
+            } else {
+                Err(format!("unknown pipeline step `{h}`"))
+            }
+        }
+        Sx::Str(s) => Err(format!("unexpected string in pipeline: {s:?}")),
+    }
 }
 
 fn parse_atom(sx: &Sx) -> Result<Atom, String> {
@@ -360,5 +993,104 @@ mod tests {
             .negated_body
             .iter()
             .any(|n| n.predicate == "is_incomplete"));
+    }
+
+    #[test]
+    fn parse_match_all_six_desugaring_rules() {
+        let src = r#"
+(query
+  (match ?call (CallExpr callee: ?c args: (?a ?b)))
+  (match ?call2 (CallExpr args: (... ?x ...)))
+  (match ?call3 (CallExpr args: (?y @index ?i)))
+  (match ?dec (py::Decorator name: "cached"))
+  (emit-diagnostic :kind "m" :node ?call))
+"#;
+        let prog = parse_ligq(src).unwrap();
+        let pos = &prog.queries[0].rule.positive_body;
+        assert!(pos.iter().any(|a| a.predicate == "u_call_expr"));
+        assert!(pos.iter().any(|a| a.predicate == "u_slot"));
+        assert!(pos.iter().any(|a| a.predicate == "list_len"));
+        assert!(pos.iter().any(|a| a.predicate == "list_elem"));
+        assert!(pos.iter().any(|a| a.predicate == "node_kind_name"));
+        assert!(pos.iter().any(|a| a.predicate == "slot"));
+        assert!(pos.iter().any(|a| a.predicate == "token_text"));
+    }
+
+    #[test]
+    fn parse_cfg_dominates_uses_unique_vars_and_le_comparisons() {
+        let src = r#"
+(query
+  (cfg-dominates ?a ?b)
+  (cfg-post-dominates ?c ?d)
+  (emit-diagnostic :kind "dom" :node ?a))
+"#;
+        let prog = parse_ligq(src).unwrap();
+        let rule = &prog.queries[0].rule;
+        assert_eq!(
+            rule.positive_body
+                .iter()
+                .filter(|a| a.predicate == "cfg_dom_interval")
+                .count(),
+            2
+        );
+        assert_eq!(
+            rule.positive_body
+                .iter()
+                .filter(|a| a.predicate == "cfg_pdom_interval")
+                .count(),
+            2
+        );
+        assert_eq!(rule.comparisons.len(), 4);
+        assert!(rule.comparisons.iter().all(|c| c.op == CompareOp::Le));
+    }
+
+    #[test]
+    fn parse_rewrite_pipeline_and_stdlib_rules() {
+        let src = r#"
+(rewrite modernize-exec
+  (when
+    (match ?n (CallExpr callee: ?c))
+    (not (is_mock ?n)))
+  (replace ?n (go-expr :sigil ("@{" "}") "@{c}.Execute(`raw`, @{n})")))
+(pipeline modernize-exec (fixpoint :max 8 cleanup-unused-imports))
+"#;
+        let prog = parse_ligq(src).unwrap();
+        assert_eq!(prog.rewrites.len(), 1);
+        assert!(prog.rewrites[0]
+            .when_rule
+            .negated_body
+            .iter()
+            .any(|n| n.predicate == "is_mock"));
+        assert!(prog.rewrites[0]
+            .when_rule
+            .negated_body
+            .iter()
+            .any(|n| n.predicate == "is_incomplete"));
+        assert!(matches!(
+            &prog.rewrites[0].actions[0],
+            RewriteActionSpec::Replace {
+                template: TemplateSpec::Native { sigil: Some(_), .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            &prog.pipelines[0][1],
+            PipelineStep::Fixpoint { max_iters: 8, .. }
+        ));
+
+        // All bundled stdlib rules must parse cleanly
+        assert!(parse_ligq(STDLIB_MAY_LEAK_LIGQ).is_ok());
+        assert!(parse_ligq(STDLIB_FLOW_TYPE_LIGQ).is_ok());
+        assert!(parse_ligq(STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ).is_ok());
+    }
+
+    #[test]
+    fn unterminated_string_and_escapes_handled() {
+        assert!(parse_ligq(r#"(query (a "unterminated))"#).is_err());
+        let p = parse_ligq(r#"(query (a "hi\n\"world\""))"#).unwrap();
+        assert_eq!(
+            p.queries[0].rule.positive_body[0].terms[0],
+            Term::Const(FactValue::Str("hi\n\"world\"".into()))
+        );
     }
 }

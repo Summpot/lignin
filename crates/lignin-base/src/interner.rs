@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dashmap::DashMap;
 use parking_lot::RwLock;
 
-use crate::id::SymbolId;
+use crate::id::{SymbolId, TypeTermDigest128, TypeTermId};
 
 /// 单调递增、永不复用的分片无锁字符串驻留器
 pub struct ConcurrentInterner {
@@ -54,6 +54,53 @@ impl ConcurrentInterner {
     }
 }
 
+/// 单调递增、缓存 TypeTermDigest128 的无锁类型摘要驻留器（规格 04 §3.2 & 06 §3.3）
+pub struct TypeDigestInterner {
+    map: DashMap<TypeTermDigest128, TypeTermId>,
+    vec: RwLock<Vec<TypeTermDigest128>>,
+}
+
+impl Default for TypeDigestInterner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TypeDigestInterner {
+    pub fn new() -> Self {
+        Self {
+            map: DashMap::new(),
+            vec: RwLock::new(Vec::new()),
+        }
+    }
+
+    pub fn intern_digest(&self, digest: TypeTermDigest128) -> TypeTermId {
+        if let Some(id) = self.map.get(&digest) {
+            return *id;
+        }
+        let mut vec = self.vec.write();
+        if let Some(id) = self.map.get(&digest) {
+            return *id;
+        }
+        let id = TypeTermId(u32::try_from(vec.len()).expect("TypeTermId overflow"));
+        vec.push(digest);
+        self.map.insert(digest, id);
+        id
+    }
+
+    pub fn digest_of(&self, id: TypeTermId) -> Option<TypeTermDigest128> {
+        self.vec.read().get(id.0 as usize).copied()
+    }
+
+    pub fn len(&self) -> usize {
+        self.vec.read().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,5 +117,20 @@ mod tests {
         assert_eq!(b.0, 1);
         assert_eq!(&*interner.resolve(a), "alpha");
         assert_eq!(&*interner.resolve(b), "beta");
+    }
+
+    #[test]
+    fn type_digest_interner_roundtrip() {
+        let interner = TypeDigestInterner::new();
+        let d1 = TypeTermDigest128([1; 16]);
+        let d2 = TypeTermDigest128([2; 16]);
+        let id1 = interner.intern_digest(d1);
+        let id2 = interner.intern_digest(d2);
+        let id1_again = interner.intern_digest(d1);
+        assert_eq!(id1, id1_again);
+        assert_ne!(id1, id2);
+        assert_eq!(interner.digest_of(id1), Some(d1));
+        assert_eq!(interner.digest_of(id2), Some(d2));
+        assert_eq!(interner.digest_of(TypeTermId(99)), None);
     }
 }

@@ -969,22 +969,49 @@ fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
             Ok(RuleItem::TokText { kind, text })
         }
         "?" => {
-            let inner = list
-                .get(1)
-                .ok_or_else(|| DecodeError::new(expr.span(), "? requires inner rule"))?;
-            Ok(RuleItem::Optional(Box::new(decode_rule_item(inner)?)))
+            if list.len() < 2 {
+                return Err(DecodeError::new(expr.span(), "? requires inner rule"));
+            }
+            let inner = if list.len() == 2 {
+                decode_rule_item(&list[1])?
+            } else {
+                let mut items = Vec::with_capacity(list.len() - 1);
+                for sub in &list[1..] {
+                    items.push(decode_rule_item(sub)?);
+                }
+                RuleItem::Seq(items)
+            };
+            Ok(RuleItem::Optional(Box::new(inner)))
         }
         "*" => {
-            let inner = list
-                .get(1)
-                .ok_or_else(|| DecodeError::new(expr.span(), "* requires inner rule"))?;
-            Ok(RuleItem::RepeatZero(Box::new(decode_rule_item(inner)?)))
+            if list.len() < 2 {
+                return Err(DecodeError::new(expr.span(), "* requires inner rule"));
+            }
+            let inner = if list.len() == 2 {
+                decode_rule_item(&list[1])?
+            } else {
+                let mut items = Vec::with_capacity(list.len() - 1);
+                for sub in &list[1..] {
+                    items.push(decode_rule_item(sub)?);
+                }
+                RuleItem::Seq(items)
+            };
+            Ok(RuleItem::RepeatZero(Box::new(inner)))
         }
         "+" => {
-            let inner = list
-                .get(1)
-                .ok_or_else(|| DecodeError::new(expr.span(), "+ requires inner rule"))?;
-            Ok(RuleItem::RepeatOne(Box::new(decode_rule_item(inner)?)))
+            if list.len() < 2 {
+                return Err(DecodeError::new(expr.span(), "+ requires inner rule"));
+            }
+            let inner = if list.len() == 2 {
+                decode_rule_item(&list[1])?
+            } else {
+                let mut items = Vec::with_capacity(list.len() - 1);
+                for sub in &list[1..] {
+                    items.push(decode_rule_item(sub)?);
+                }
+                RuleItem::Seq(items)
+            };
+            Ok(RuleItem::RepeatOne(Box::new(inner)))
         }
         "seq" => {
             let mut items = Vec::new();
