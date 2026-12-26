@@ -16,7 +16,7 @@ LigninQL 支持五类顶层表单：
 ### 1.1 `(match ...)` 到 Core Datalog IR 的确定性脱糖规则
 
 | S 表达式模式语法 | 脱糖后的 Core Datalog 关系原子 |
-| :--- | :--- |
+| ------ | ------ |
 | `(CallExpr callee: ?c args: ?a)` | `u_call_expr(?n) ∧ u_slot(?n, "callee", ?c) ∧ u_slot(?n, "args", ?a)`（Universal Trait 跨语言匹配） |
 | `(py::Decorator ...)`（语言特有节点） | `node_kind(?n, PY_DECORATOR) ∧ slot(?n, SLOT_IDX, ...)`（编译期映射 03 定长槽位常量下标） |
 | `args: (?a ?b)`（精确长度列表） | `list_len(?list, 2) ∧ list_elem(?list, 0, ?a) ∧ list_elem(?list, 1, ?b)` |
@@ -25,6 +25,7 @@ LigninQL 支持五类顶层表单：
 | `(MemberAccess member: "query")` | `u_slot(?m, "member", ?tok) ∧ token_text(?tok, "query")` |
 
 ### 1.2 残缺语法节点默认安全守卫
+
 * **默认安全过滤**：常规 `(match ...)` 与 `(rewrite ...)` 在脱糖时默认附加 `not is_incomplete(?n)`，过滤含 `MissingRequired` 槽位或 `Bogus` 包裹的残缺节点，防止脏 AST 污染递归推导或损坏半成品源码。
 * **显式开启开关**：编写语法/Linter 诊断规则时，可通过 `(include-incomplete)` 关闭默认过滤，或直接查询 `(incomplete ?node)` / `(syntax-error ?node ?code)`。
 
@@ -33,6 +34,7 @@ LigninQL 支持五类顶层表单：
 ## 2. 按需事实表投影（Demand-Driven EDB）与 03/04 对接
 
 ### 2.1 紧凑定宽值编码与会话无关/会话内双层 AST 身份分离
+
 * **Salsa Layer 4 与磁盘缓存层（会话无关）**：`boundary_edb_facts(block, pred_key)` 不含会话私有的 `BoundaryInternId`——块内节点存 32 位 `LocalNodeIndex(u32)`，跨块/跨文件引用存 128 位 `CanonicalAstId`（落盘转为 `SerializedAstId`）。
 * **Datalog 会话内（64 位定宽列存）**：`DatalogBridge` 在推送变更切片时按会话私有 `BoundaryInternTable` 将块内与跨块节点引用打包为 64 位 `SessionAstId(u64)`：
 
@@ -66,10 +68,12 @@ Datalog 内核元组成员均为定宽无符号整数：
 * **`TypeTermId(u32)`**：04 结构化 `TypeTerm` 的驻留句柄（附缓存的 `TypeTermDigest128`），配套解构谓词：`type_nominal(tid, decl_id)`、`type_arg(tid, idx, arg_tid)`、`type_wrapper(tid, kind, inner_tid)`、`type_union_member(tid, elem_tid)`。
 
 ### 2.2 按需懒投影机制
+
 1. 查询编译时，规划器静态提取活跃规则集实际引用的 EDB 谓词集合（以跨进程稳定的 `CanonicalPredicateKey` 标识）。
 2. 按 `@boundary` 粒度经 Salsa 惰性遍历 `GreenArena::nodes/slots` 连续数组，仅产出命中谓词的会话无关事实切片（落盘为 `FileFactSlicePack` 块级索引，多会话共享）。
 
 ### 2.3 双向打通 04 语义层（预裁剪成员表 + 原子化流 + 确定性 Functor）
+
 * 04 专用 Rust 求解器投影 `resolves_to`、`entity_kind`、`local_type_of`、`unresolved_member_access(node, recv_expr, member_name)` 及经继承/嵌入遮蔽偏序预裁决的扁平表 **`effective_type_member(type_decl, member_name, decl_id, status)`**。
 * 标准规则库沿调用边将已通过 `type_union_member` 拆包的原子 `TypeTermId` 传播至形参，以多行原子事实 **`flow_type_of(expr, atomic_tid)`** 表达联合类型集合（不在递归 SCC 内部聚合构造 `TypeTerm::Union`）；对 `unresolved_member_access` 单调 Join `effective_type_member` 产出 `flow_resolves_to(node, target_method_decl)`，并通过两个对称纯函数 External Functor 穿透泛型字段与调用：
   * **`subst_member_type(member_decl, recv_tid)`**：穿透泛型结构体/类字段与 `@property` 读取（如 Go `node.Val`、Python `box.value`）；
@@ -80,7 +84,9 @@ Datalog 内核元组成员均为定宽无符号整数：
   * **熔断状态完整重算协议**：每个递归 SCC 维护状态位 `was_budget_exceeded: bool`。只要该 SCC 上次求值曾触发预算熔断，后续收到**任意增量 Delta（无论是 `+Added` 还是 `-Removed`）**均直接跳过增量局部修补，基于当前存活 EDB 执行一次干净的局部 Semi-Naive 重算（预算归零），确保多态递归坏边删除或新边加入后的结果与冷启动 100% 等价。
 
 ### 2.4 按需块内轻量 CFG 与 May-Leak 可达性资源分析
+
 基于 04 §1.1 的 **L3 控制流与资源清理 Traits**（`Block`、`Branch(falls_through)`、`Loop`、`ReturnLike`、`Jump`、`CleanupScope(is_unconditional_in_scope)`、`ExceptionEdge`），按 `@boundary` 粒度惰性构建轻量块内控制流图（仅当活跃规则引用 `cfg_*` 谓词时触发 Salsa `boundary_cfg(boundary)`）：
+
 * **`cfg_entry(boundary_id, node_id)` / `cfg_exit(boundary_id, node_id)`**：块级控制流入口与虚拟汇聚出口 `VIRTUAL_EXIT`（覆盖正常与异常出口）。
 * **`cfg_succ(from_node, to_node, edge_kind)`**：控制流后继边，`edge_kind` 取值 `Normal | Exceptional | UnconditionalCleanup | ConditionalCleanup`。仅 `CleanupScope::is_unconditional_in_scope() == true` 的清理节点建立 `UnconditionalCleanup` 边；分支/循环内的 Go 条件 `defer` 标注为 `ConditionalCleanup`。
 * **`cfg_branch(branch_node, edge_kind, target_node)`**：带真/假/默认/循环回边/fallthrough 标签的分支边。
@@ -116,7 +122,7 @@ Datalog 内核元组成员均为定宽无符号整数：
 
 1. **规则分层器（Stratifier）**：构建谓词依赖图切分 SCC，校验分层否定与分层聚合（`count`/`min`/`max` 不跨越递归环路），按拓扑序逐层求值。
 2. **惰性多索引列式存储**：每张 EDB/IDB 关系表按实际 Join Key 惰性构建紧凑排序切片索引（`SortedVec` / 压缩 B-Tree）。
-3. **半朴素求值器（Semi-Naive Evaluator）**：维护 `Total`、`Delta`、`New` 三视图，每轮至少一个子目标匹配 `Delta` 表，保证收敛至不动点。
+3. **半朴素求值器（Semi-Naive Evaluator）**：维护 Total、Delta、New 三视图，每轮至少一个子目标匹配 Delta 表，保证收敛至不动点。
 4. **混合增量维护（Z-Set + DRed + 稠密环图/预算熔断重算）**：
    * **非递归层**：采用 **Z-Set 引用计数差分**（重数归零才撤回），以 $O(|\Delta|)$ 增量更新并支持增量聚合。
    * **递归 SCC 层**：默认采用 **DRed（Delete and Rederive）**。实时统计过度删除比例 `over_deleted_ratio = |OverDeleted| / |SCC_Total|`：**一旦单次超过阈值（默认 30%），或该 SCC 上次求值曾置位 `was_budget_exceeded == true` 且本次收到任意增量 Delta（`+Added` 或 `-Removed`）**，立即中止局部修补/重推，基于当前存活 EDB 与上游已完成层执行干净的局部 Semi-Naive 重算（预算归零），并与旧视图做有序归并 Diff 向下游 SCC 传播增量。
@@ -126,11 +132,13 @@ Datalog 内核元组成员均为定宽无符号整数：
 ## 4. 基于 Overlay `GreenArena` 的无损代码重写原语
 
 ### 4.1 三类声明式重写动作与上下文感知收口
+
 * **`(replace ?target <template>)`**：替换 `?target` 并在 `RewriteOriginMap` 记录 `NodeOrigin::ReplacedFrom`。
 * **`(delete ?target)`**：删除列表元素或可选节点，依据所属 `ListNode` 分隔符元数据自动收口相邻分隔符与多余空白（保留尾逗号风格）。
 * **`(insert-before / insert-after ?anchor <template>)`**：按相邻兄弟节点补齐分隔符、缩进深度与换行/分号。
 
 ### 4.2 模板构造、零拷贝搬运与原生片段元变量词法注入
+
 1. **捕获子树默认零拷贝搬运**：默认经 `TaggedSlot::External(idx)` 指向原 `GreenArena` 子树保留排版；仅在触发 §4.3 的加括号、换行保护或缩进重排时执行最小化修补。
 2. **外层 Trivia 自动继承**：新根节点接管 `?target` 的外层 Leading / Trailing Trivia。
 3. **双形态模板语法**：支持受 `.lig` 静态校验的 S 表达式模板，以及经 Stage 1 `TemplateMode` 词法注入 `META_VAR` 的原生代码片段模板：
@@ -148,21 +156,16 @@ Datalog 内核元组成员均为定宽无符号整数：
 1. **守卫一：运算符优先级 + 子树级 `ctx` 禁令双重自动加括号守卫**
    * `.lig` 编译器为每个表达式模板槽位固化 `(min_bp, ctx_mask)` 元数据；`NodeHeader::ctx_hazard_mask()` 自底向上汇总子树中未被定界符重置的 `ctx` 敏感表达式掩码。
    * 插入捕获子树时执行 $O(1)$ 双重判定：
-
-```rust
-let needs_parens = child_bp < slot_meta.min_bp
-    || (child_header.ctx_hazard_mask() & slot_meta.ctx_mask) != 0;
-```
-
+     ```rust
+     let needs_parens = child_bp < slot_meta.min_bp
+         || (child_header.ctx_hazard_mask() & slot_meta.ctx_mask) != 0;
+     ```
    * 既覆盖优先级与结合性保护（如 `(x + 1) * 2`），也覆盖深层复合表达式 `x == T{}`、`T{}.Ok()` 插入 Go `IfStmt.cond` 时自动加括号输出 `if (T{}) {}`、`if (x == T{}) {}`、`if (T{}.Ok()) {}`。
-
 2. **守卫二：Token 粘连与换行语义守卫**
-   * 扫描修改边界处无空白分隔的相邻非 Trivia Token `(left_tok, right_tok)`，经 Raw Lexer 轻量边界探针检测字节拼接融合风险（如 `return` + `x` → `returnx`、`-` + `-a` → `--a`、`>` + `>` → `>>`），命中则插入单空格 Trivia。
-   * 对启用换行敏感过滤器的语言（`GoAutoSemi` / `PythonIndent`），若修改边界引入新物理换行或改变括号续行深度导致非法虚拟分号或语法断裂，自动以括号包裹受影响子表达式或拦截输出冲突诊断。
-
+   * 扫描修改边界处无空白分隔的相邻非 Trivia Token `(left_tok, right_tok)`，经无状态 Raw Lexer 轻量边界探针检测字节拼接融合风险（如 `return` + `x` → `returnx`、`-` + `-a` → `--a`、`>` + `>` → `>>`），命中则插入单空格 Trivia。
+   * 对启用换行敏感布局或 ASI 策略的语言（`(@layout-block ...)` / 词法触发型 `(asi ...)` / 语法驱动型 `(virtual ...)`），若修改边界引入新物理换行或改变 `:ctx (allow-nl)` 续行上下文导致非法虚拟分号或语法断裂，自动以括号包裹受影响子表达式或拦截输出冲突诊断。
 3. **守卫三：缩进语言目标块风格对齐与相对缩进重排**
-   * 当捕获子树被搬运至不同缩进深度或不同缩进风格（Spaces/Tabs 与单级宽度）的目标上下文时，在 Overlay 阶段线性扫描子树内每条行首空白 Trivia 并对齐至目标宿主块的 `IndentFrame`；负向平移对低缩进注释行执行 `saturating_sub`，并跳过多行字符串字面量内部物理换行。
-
+   * 当捕获子树被搬运至不同缩进深度或不同缩进风格（Spaces/Tabs 与单级宽度）的目标上下文时，在 Overlay 阶段线性扫描子树内每条行首空白 Trivia 并对齐至目标宿主块的 `LayoutFrame`；负向平移对低缩进注释行执行 `saturating_sub`，并跳过多行字符串字面量内部物理换行。
 4. **守卫四：基于 `RewriteOriginMap` 与只读 `ShadowSemanticOverlay` 的事务后态语义卫生守卫**
    * 单轮 `RewritePlan` 的 Overlay 组装完成后，先执行 03 §1.4 的 `compact_with_origin_map()`，生成临时单 `GreenArena`、`LocalAstIdMap` 与包含 `NodeOrigin::{Preserved, ReplacedFrom, Synthesized}` 及 `renamed_boundaries` 的 `RewriteOriginMap`。
    * 在当前只读 `WorkspaceSnapshot` 上挂载只读 **`ShadowSemanticOverlay`**（不污染主 Salsa DB；仅覆写受影响块的 `BodyScopeGraph`，若改动 `FileSkeletonInput`、`@boundary(interface_container)` 或存在 `renamed_boundaries`，则在影子层重算受影响 `CanonicalSccKey` 的影子 `resolve_scc_interfaces` 并映射迁移后 `BoundaryId`）。
@@ -170,6 +173,7 @@ let needs_parens = child_bp < slot_meta.min_bp
    * **能力边界与辅助清理**：守卫四聚焦**词法与 Scope Graph 名称绑定卫生**（阻断意外变量捕获、意外遮蔽与同域重定义冲突），不在提交热路径上重跑全量跨文件 Datalog 流分析。针对 Go 等将未使用 `import` / 局部变量视为编译错误的语言，标准规则库提供可组合的后置清理阶段 `(pipeline main-codemod cleanup-unused-imports)`，由 Codemod 编排显式调用。
 
 ### 4.4 单轮自底向上组合、显式 `(pipeline ...)` 与零冗余提交
+
 * 单条 `(rewrite ...)` 匹配结果经 `DatalogBridge` 还原为 128 位 `CanonicalAstId` 后按 `(FileId, BoundaryId)` 收集为 `RewritePlan`；同节点双规则冲突直接报错（除非显式声明优先级）；父子节点同轮命中时按后序自底向上构建 Overlay。
 * 经 `compact_with_origin_map()` 压实并通过守卫四后，该已压实 `GreenArena` 直接写回 `LigninFileTree`、产出 Unified Diff 并触发增量刷新，无需二次压实。
 * 复杂重构通过 `(pipeline step1 step2 (fixpoint :max 16 step3))` 显式编排阶段与有界不动点上限。
