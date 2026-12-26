@@ -1,12 +1,13 @@
 //! SurfaceGrammarIr：完整 `.lig` 表面语法 AST（规格 02 & 04）
+//! 已移除旧式 `filter` / `pipeline` / `:push` / `:pop` / `:switch`，
+//! 对齐无状态按需词法 + 解析器驱动上下文（`virtual-token`、`asi`、`@layout-block`、`with-lex-mode`、`virtual`）。
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SurfaceGrammarIr {
     pub name: Option<String>,
     pub imports: Vec<ImportForm>,
     pub lexers: Vec<LexerForm>,
-    pub pipelines: Vec<String>,
-    pub filters: Vec<FilterForm>,
+    pub asi: Option<AsiForm>,
     pub nodes: Vec<NodeForm>,
     pub choices: Vec<ChoiceForm>,
     pub pratts: Vec<PrattForm>,
@@ -26,6 +27,8 @@ pub struct ImportForm {
 pub struct LexerForm {
     pub modes: Vec<ModeForm>,
     pub trivia: Vec<TokenForm>,
+    /// 一等零宽虚拟 Token 声明（不进入任何 Stage 1 DFA 转移表，规格 02 §2.1）
+    pub virtual_tokens: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,10 +43,13 @@ pub struct ModeForm {
 pub struct TokenForm {
     pub name: String,
     pub pattern: TokenPattern,
-    pub push_mode: Option<String>,
-    pub pop_mode: bool,
-    pub switch_mode: Option<String>,
     pub is_trivia: bool,
+    /// Trivia 是否总是触发 `has_preceding_newline`（如 `(trivia NEWLINE #rx"\r?\n" :newline true)`）
+    pub newline: bool,
+    /// Trivia 若包含指定子串则触发 `has_preceding_newline`（如块注释 `:newline-if-contains "\n"`）
+    pub newline_if_contains: Option<String>,
+    /// 记录是否检测到被禁止的旧式状态栈动作（`:push`/`:pop`/`:switch`），供静态校验 #3 报告
+    pub forbidden_stack_action: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,40 +59,50 @@ pub enum TokenPattern {
     Delimited { open: String, close: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FilterForm {
-    pub name: String,
-    pub states: Vec<FilterStateVar>,
-    pub consts: Vec<FilterConst>,
-    pub rules: Vec<FilterRule>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsiMode {
+    Lexical,
 }
 
+/// 顶层词法触发型自动分号插入声明（如 Go ASI，规格 02 §2.3D）
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FilterStateVar {
-    pub name: String,
-    pub ty: String,
-    pub init: String,
+pub struct AsiForm {
+    pub mode: AsiMode,
+    pub token: String,
+    pub triggers: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FilterConst {
-    pub name: String,
-    pub ty: String,
-    pub items: Vec<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LayoutMetricKind {
+    #[default]
+    CpythonDualTab8,
+    Col1,
+    ByteCol,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FilterRule {
-    pub kind: FilterRuleKind,
-    pub body_forms: Vec<String>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LayoutRuleKind {
+    #[default]
+    StrictGreater,
+    AlignFirstToken,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum MisalignKind {
+    #[default]
+    ConvergeTop,
+    ErrorOnly,
+}
+
+/// 作用域绑定布局块元数据 `(@layout-block ...)`（规格 02 §2.3C）
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FilterRuleKind {
-    Demote { token: String, has_when: bool },
-    BeforeEmit { has_when: bool },
-    On { pattern: String, has_when: bool },
-    Default,
+pub struct LayoutBlockAnnotation {
+    pub metric: LayoutMetricKind,
+    pub rule: LayoutRuleKind,
+    pub close_on: Vec<String>,
+    pub open: String,
+    pub close: String,
+    pub on_misalign: MisalignKind,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +142,7 @@ pub struct NodeForm {
     pub name: String,
     pub ctx_params: Vec<CtxParam>,
     pub boundary: Option<BoundaryAnnotation>,
+    pub layout_block: Option<LayoutBlockAnnotation>,
     pub contributes_interface: bool,
     pub recover: Option<RecoverAnnotation>,
     pub validate_lhs: Option<ValidateLhsAnnotation>,
@@ -205,6 +222,22 @@ pub enum RuleItem {
     RepeatOne(Box<RuleItem>),
     Seq(Vec<RuleItem>),
     Alt(Vec<RuleItem>),
+    /// 解析器驱动词法模式切换 `(with-lex-mode <mode> <body...>)`
+    WithLexMode {
+        mode: String,
+        items: Vec<RuleItem>,
+    },
+    /// 语法驱动型零宽虚拟 Token `(virtual KIND :anchor before-trivia|at-token :when <pred>)`
+    Virtual {
+        kind: String,
+        anchor_before_trivia: bool,
+        when: Option<String>,
+    },
+    /// 序列内局部守卫 `(guard <pred> <item...>)`
+    Guard {
+        pred: String,
+        item: Box<RuleItem>,
+    },
     Call {
         name: String,
         args: Vec<RuleItem>,

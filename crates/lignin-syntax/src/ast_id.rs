@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
 use lignin_base::{
-    BoundaryId, Diagnostic, EncodedLexState, LocalNodeIndex, NodeId, RuleId, TextRange,
+    BoundaryId, Diagnostic, EncodedBoundaryState, LexModeId, LocalNodeIndex, NodeId, RuleId,
+    TextRange,
 };
+use smallvec::SmallVec;
 
+use crate::abi::LayoutFrame;
 use crate::green::{DecodedSlot, GreenSubtree};
 
 /// 严格按单块隔离的局部身份映射
@@ -58,13 +61,65 @@ impl LocalAstIdMap {
     }
 }
 
+/// 解析边界入口/出口的最小完备状态快照（替代原 LexStateSnapshot，规格 03 §4）
+/// 非缩进语言 `layout_stack` 为空，固定开销极低
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ParseBoundaryState {
+    pub lex_mode: LexModeId,
+    pub ctx_mask: u8,
+    pub prev_kind: u16,
+    pub layout_stack: SmallVec<[LayoutFrame; 4]>,
+}
+
+impl ParseBoundaryState {
+    pub fn encode(&self) -> EncodedBoundaryState {
+        let mut out = SmallVec::new();
+        out.push(((self.lex_mode.0 as u32) << 16) | (self.prev_kind as u32));
+        out.push(((self.ctx_mask as u32) << 24) | (self.layout_stack.len() as u32));
+        for f in &self.layout_stack {
+            out.push(f.col_primary);
+            out.push(f.col_secondary);
+        }
+        EncodedBoundaryState(out)
+    }
+
+    pub fn decode(raw: &EncodedBoundaryState) -> Self {
+        let s = &raw.0;
+        if s.len() < 2 {
+            return Self::default();
+        }
+        let lex_mode = LexModeId((s[0] >> 16) as u16);
+        let prev_kind = s[0] as u16;
+        let ctx_mask = (s[1] >> 24) as u8;
+        let count = (s[1] & 0x00FF_FFFF) as usize;
+        let mut layout_stack = SmallVec::new();
+        let mut i = 2;
+        for _ in 0..count {
+            if i + 1 >= s.len() {
+                break;
+            }
+            layout_stack.push(LayoutFrame {
+                col_primary: s[i],
+                col_secondary: s[i + 1],
+            });
+            i += 2;
+        }
+        Self {
+            lex_mode,
+            ctx_mask,
+            prev_kind,
+            layout_stack,
+        }
+    }
+}
+
 /// 块边界的闭合终结策略
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundaryTermination {
     ExplicitDelimiter,
     LayoutDedent {
-        parent_col_8: u32,
-        body_min_col_8: u32,
+        /// 本块内部主体的基准缩进主列宽（严格大于入口栈顶 col_primary）
+        body_min_col: u32,
     },
     SingleLineSuite,
 }
@@ -82,8 +137,8 @@ pub struct BoundaryEntry {
     pub tight_range: TextRange,
     pub lex_range: TextRange,
     pub termination: BoundaryTermination,
-    pub entry_state: EncodedLexState,
-    pub exit_state: EncodedLexState,
+    pub entry_state: ParseBoundaryState,
+    pub exit_state: ParseBoundaryState,
     pub subtree: GreenSubtree,
     pub ast_ids: Arc<LocalAstIdMap>,
     pub has_self_attr_write: bool,

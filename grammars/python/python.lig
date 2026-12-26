@@ -1,15 +1,13 @@
 ;; Lignin Python 3 声明式文法（规格 01 §3.2 & 02）
 (grammar python
-  (pipeline PythonIndent)
   (lexer
+    ;; 一等零宽虚拟 Token（不进入 Stage 1 DFA 转移表，规格 02 §2.1）
+    (virtual-token INDENT DEDENT NEWLINE)
     (mode default
       (trivia WS      #rx"[ \t]+")
       (trivia COMMENT #rx"#[^\n]*")
       (trivia CONT    #rx"\\\r?\n")
-      (token NEWLINE  #rx"\r?\n")
-      ;; 零宽虚拟令牌占位符（由 PythonIndentFilter 运行期注入）
-      (token INDENT   #rx"\x01")
-      (token DEDENT   #rx"\x02")
+      (trivia PHYS_NL #rx"\r?\n" :newline true)
 
       ;; 关键字
       (token KW_ASYNC    "async")
@@ -153,8 +151,13 @@
     (field decorators (+ Decorator))
     (field target (alt AsyncStmt FuncDef ClassDef)))
 
+  ;; 语法驱动型逻辑行终结（显式 `;` 或零宽虚拟 NEWLINE，规格 02 §2.3D）
+  (template py-stmt-end ()
+    (alt ";" (virtual NEWLINE :anchor before-trivia
+                      :when (or (has-preceding-newline) (at-eof) (at-layout-close)))))
+
   (node Decorator
-    "@" (field expr Expr) NEWLINE)
+    "@" (field expr Expr) (py-stmt-end))
 
   (node IfStmt
     "if" (field test Expr) ":" (field body Suite)
@@ -194,13 +197,13 @@
     "finally" ":" (field body Suite))
 
   (node ImportStmt
-    "import" (+ ImportName) NEWLINE)
+    "import" (+ ImportName) (py-stmt-end))
 
   (node ImportName
     (field name DottedName) (? (seq "as" IDENT)) (? ","))
 
   (node FromImportStmt
-    "from" (* ".") (? DottedName) "import" (alt "*" (+ ImportAlias)) NEWLINE)
+    "from" (* ".") (? DottedName) "import" (alt "*" (+ ImportAlias)) (py-stmt-end))
 
   (node ImportAlias
     (field name IDENT) (? (seq "as" IDENT)) (? ","))
@@ -209,31 +212,31 @@
     (field head IDENT) (* (seq "." IDENT)))
 
   (node ReturnStmt
-    "return" (? (field value ExprList)) NEWLINE)
+    "return" (? (field value ExprList)) (py-stmt-end))
 
   (node RaiseStmt
-    "raise" (? (seq Expr (? (seq "from" Expr)))) NEWLINE)
+    "raise" (? (seq Expr (? (seq "from" Expr)))) (py-stmt-end))
 
   (node PassStmt
-    "pass" NEWLINE)
+    "pass" (py-stmt-end))
 
   (node BreakStmt
-    "break" NEWLINE)
+    "break" (py-stmt-end))
 
   (node ContinueStmt
-    "continue" NEWLINE)
+    "continue" (py-stmt-end))
 
   (node GlobalStmt
-    "global" (+ (seq IDENT (? ","))) NEWLINE)
+    "global" (+ (seq IDENT (? ","))) (py-stmt-end))
 
   (node NonlocalStmt
-    "nonlocal" (+ (seq IDENT (? ","))) NEWLINE)
+    "nonlocal" (+ (seq IDENT (? ","))) (py-stmt-end))
 
   (node DelStmt
-    "del" (field targets ExprList) NEWLINE)
+    "del" (field targets ExprList) (py-stmt-end))
 
   (node AssertStmt
-    "assert" (field test Expr) (? (seq "," Expr)) NEWLINE)
+    "assert" (field test Expr) (? (seq "," Expr)) (py-stmt-end))
 
   (node SimpleOrAssignStmt
     (field lhs ExprList)
@@ -253,14 +256,19 @@
       (seq ">>=" (field rhs ExprList))
       (seq "@=" (field rhs ExprList))
       (seq ":" Expr (? (seq "=" ExprList)))))
-    NEWLINE)
+    (py-stmt-end))
 
   (choice Suite
-    BlockSuite
+    (guard (has-preceding-newline) BlockSuite)
     SingleLineSuite)
 
   (node BlockSuite
-    NEWLINE INDENT (field stmts (+ Stmt)) DEDENT)
+    (@layout-block :metric      cpython-dual-tab8
+                   :rule        strict-greater
+                   :open        INDENT
+                   :close       DEDENT
+                   :on-misalign converge-top)
+    (field stmts (+ Stmt)))
 
   (node SingleLineSuite
     (field stmt (alt ReturnStmt RaiseStmt PassStmt BreakStmt ContinueStmt SimpleOrAssignStmt)))

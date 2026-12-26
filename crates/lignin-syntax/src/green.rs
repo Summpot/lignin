@@ -20,7 +20,7 @@ impl TokenFlags {
     pub const HAS_DYNAMIC_TEXT: u8 = 1 << 1;
 }
 
-/// Trivia 类别（TriviaData [29..32), 3-bit）
+/// Trivia 类别（TriviaData [29..32), 3-bit，规格 03 §1.1）
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriviaKind {
@@ -29,9 +29,9 @@ pub enum TriviaKind {
     LineComment = 2,
     BlockComment = 3,
     BackslashCont = 4,
-    Demoted = 5,
-    Shebang = 6,
-    Reserved = 7,
+    Shebang = 5,
+    Reserved0 = 6,
+    Reserved1 = 7,
 }
 
 impl TriviaKind {
@@ -43,9 +43,9 @@ impl TriviaKind {
             2 => Self::LineComment,
             3 => Self::BlockComment,
             4 => Self::BackslashCont,
-            5 => Self::Demoted,
-            6 => Self::Shebang,
-            _ => Self::Reserved,
+            5 => Self::Shebang,
+            6 => Self::Reserved0,
+            _ => Self::Reserved1,
         }
     }
 }

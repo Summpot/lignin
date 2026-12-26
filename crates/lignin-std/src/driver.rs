@@ -1,31 +1,31 @@
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use lignin_base::{Digest32, EncodedLexState, LanguageId, RuleId};
+use lignin_base::{Digest32, EncodedBoundaryState, LanguageId, RuleId};
 use lignin_syntax::{BoundaryTermination, LigninFileTree};
 
 use crate::ast::{
-    AstNode, BoundaryParseOutput, BoundaryReuseCtx, DynBoundaryReuseCtx, LexStateSnapshotTrait,
+    AstNode, BoundaryParseOutput, BoundaryReuseCtx, DynBoundaryReuseCtx, ParseBoundaryStateTrait,
     RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil,
 };
 
 pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     type SyntaxKind: RawSyntaxKind;
-    type LexState: LexStateSnapshotTrait;
+    type BoundaryState: ParseBoundaryStateTrait;
     type RootNode: AstNode<Lang = Self>;
 
     fn language_id() -> LanguageId;
     fn grammar_digest() -> Digest32;
-    fn encode_lex_state(state: &Self::LexState) -> EncodedLexState;
-    fn decode_lex_state(raw: &EncodedLexState) -> Self::LexState;
+    fn encode_boundary_state(state: &Self::BoundaryState) -> EncodedBoundaryState;
+    fn decode_boundary_state(raw: &EncodedBoundaryState) -> Self::BoundaryState;
 
     fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree;
     fn parse_boundary(
         rule_id: RuleId,
         slice: &str,
-        entry_state: &Self::LexState,
+        entry_state: &Self::BoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<Self::LexState>;
+    ) -> BoundaryParseOutput<Self::BoundaryState>;
     fn parse_template_fragment(
         rule_id: RuleId,
         snippet: &str,
@@ -41,9 +41,9 @@ pub trait SyntaxDriver: Send + Sync + 'static {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry_state: &EncodedLexState,
+        entry_state: &EncodedBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedLexState>;
+    ) -> BoundaryParseOutput<EncodedBoundaryState>;
     fn parse_template_fragment(
         &self,
         rule_id: RuleId,
@@ -72,6 +72,8 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
     fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
         let converted = reuse.map(|r| BoundaryReuseCtx::<L> {
             prev_tree: std::sync::Arc::clone(&r.prev_tree),
+            edit_old_end: r.edit_old_end,
+            delta: r.delta,
             _marker: PhantomData,
         });
         L::parse_file(source, converted.as_ref())
@@ -81,18 +83,18 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry_state: &EncodedLexState,
+        entry_state: &EncodedBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedLexState> {
-        let decoded = L::decode_lex_state(entry_state);
+    ) -> BoundaryParseOutput<EncodedBoundaryState> {
+        let decoded = L::decode_boundary_state(entry_state);
         let out = L::parse_boundary(rule_id, slice, &decoded, termination);
         BoundaryParseOutput {
             subtree: out.subtree,
             ast_ids: out.ast_ids,
             new_end: out.new_end,
-            exit_state: L::encode_lex_state(&out.exit_state),
+            exit_state: L::encode_boundary_state(&out.exit_state),
             termination: out.termination,
-            popped_col_8: out.popped_col_8,
+            popped_col: out.popped_col,
             has_self_attr_write: out.has_self_attr_write,
             local_imports: out.local_imports,
             diagnostics: out.diagnostics,

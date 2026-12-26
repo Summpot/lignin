@@ -7,7 +7,7 @@ pub mod text;
 pub use diag::{Diagnostic, DiagnosticCode, Severity};
 pub use id::{
     BoundaryId, BoundaryInternId, CanonicalAstId, CanonicalPredicateKey, DeclId, Digest32,
-    EncodedLexState, FileId, LanguageId, LexerModeId, LocalNodeIndex, NodeId, RuleId, ScopeId,
+    EncodedBoundaryState, FileId, LanguageId, LexModeId, LocalNodeIndex, NodeId, RuleId, ScopeId,
     SessionAstId, StructuralDigest128, SymbolId, TypeTermDigest128, TypeTermId, UnitId,
 };
 pub use interner::{ConcurrentInterner, TypeDigestInterner};

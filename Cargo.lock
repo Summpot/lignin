@@ -2761,6 +2761,7 @@ dependencies = [
  "lignin-base",
  "lignin-bootstrap-stage0",
  "lignin-codegen",
+ "lignin-db",
  "lignin-grammar-ir",
  "lignin-grammar-lower",
  "lignin-lang-go",

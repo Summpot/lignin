@@ -5,15 +5,16 @@ pub mod sexpr;
 pub mod surface;
 
 pub use compiled::{
-    CompiledBranch, CompiledDelimited, CompiledDfa, CompiledGrammarIr, CompiledMode,
-    CompiledNodeField, CompiledNodeSchema, CompiledRule, CompiledRuleBody, CompiledRuleKind,
-    CompiledSemTables, CompiledSeqItem, CompiledToken, CompiledTraitImpl, FieldCardinality,
-    SimdScanHint,
+    CompiledAsi, CompiledBranch, CompiledDelimited, CompiledDfa, CompiledGrammarIr,
+    CompiledLayoutBlock, CompiledMode, CompiledNodeField, CompiledNodeSchema, CompiledRule,
+    CompiledRuleBody, CompiledRuleKind, CompiledSemTables, CompiledSeqItem, CompiledToken,
+    CompiledTraitImpl, FieldCardinality, SimdScanHint, VirtualWhenFlags,
 };
 pub use decode::decode_grammar;
 pub use lir::{
-    AluOp, BoundaryHookOp, CmpOp, LirExpr, LirFunction, LirModule, LirStmt, LirType,
-    LirVerifyError, RecoveryAction, SimdScanOp, StackAction, assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, LexModeAction, LirExpr, LirFunction, LirLayoutMetric,
+    LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery,
+    RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
 pub use sexpr::{DecodeError, SExprView};
 pub use surface::*;

@@ -1,4 +1,6 @@
 //! ParserLir：6 组 27 条结构化指令 + 内部健全性断言（规格 09 §1.2–1.3）
+//! 第 4/5/6 组已对齐无状态按需词法 + 解析器驱动上下文（`LexModeOp`、`LayoutEnter`/`LayoutCheck`/`LayoutExit`、
+//! `Peek`、`EmitVirtual`、24 B `ParseCheckpoint` 与外层缩进防穿透 `RecoveryOp`）。
 
 use thiserror::Error;
 
@@ -42,14 +44,46 @@ pub enum SimdScanOp {
     UntilAny3(u8, u8, u8),
 }
 
+/// 第 4 组：`LexModeOp` 动作
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StackAction {
-    Push,
-    Pop,
-    Top,
-    Second,
-    SetTop,
-    Len,
+pub enum LexModeAction {
+    /// 获取当前 `lex_mode`
+    Get,
+    /// 设置 `lex_mode`（在 `with-lex-mode` 进入/退出时调用）
+    Set(u16),
+    /// 以 `(src_pos, lex_mode, prev_kind)` 查询键控 4 槽纯函数 `scan_cache`
+    ScanCacheLookup,
+}
+
+/// 第 4 组：布局度量（镜像 `lignin_std::LayoutMetric`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LirLayoutMetric {
+    CpythonDualTab8 = 0,
+    Col1 = 1,
+    ByteCol = 2,
+}
+
+/// 第 4 组：布局规则
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LirLayoutRule {
+    StrictGreater = 0,
+    AlignFirstToken = 1,
+}
+
+/// 第 4 组：错位退缩进策略
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LirMisalignPolicy {
+    ConvergeTop = 0,
+    ErrorOnly = 1,
+}
+
+/// 第 5 组：`Peek` 前瞻查询子类型（`Kind` / `TextEq` / `LayoutFlag`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PeekQuery {
+    Kind { lookahead: u8 },
+    TextEq { lookahead: u8, str_id: u32 },
+    /// 查询 `LayoutFlags`（bit 0: has_preceding_newline, bit 1: is_joint_with_prev, bit 2: is_virtual_asi, bit 3: is_eof）
+    LayoutFlag { lookahead: u8, flag_mask: u16 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,8 +105,10 @@ pub enum BoundaryHookOp {
 pub struct LirModule {
     pub language_name: String,
     pub root_func: String,
-    pub state_slot_count: u16,
-    pub stack_count: u16,
+    pub mode_count: u16,
+    pub has_lexical_asi: bool,
+    pub asi_token: u16,
+    pub asi_triggers: Vec<u16>,
     pub functions: Vec<LirFunction>,
     pub tables: Vec<Vec<u32>>,
     pub strings: Vec<String>,
@@ -103,13 +139,22 @@ pub enum LirExpr {
     SrcSliceEq { offset: Box<LirExpr>, str_id: u32 },
     TableLoad { table_id: u32, index: Box<LirExpr> },
     Scan { op: SimdScanOp, pos: Box<LirExpr> },
-    // 4. 词法与 filter 状态
-    StateGet(u16),
-    StackOp { stack_id: u16, op: StackAction, arg: Option<Box<LirExpr>> },
-    VisualColsDual { start: Box<LirExpr>, len: Box<LirExpr>, tab_width: u32 },
-    // 5. 前瞻
-    PeekKind(u8),
-    PeekTextEq { lookahead: u8, str_id: u32 },
+    // 4. 上下文词法与作用域布局查询
+    LexModeOp(LexModeAction),
+    /// 进入 `(@layout-block)`：返回 1 表示成功压栈并发射 `VirtualAtToken(open_kind)`，0 表示失败/Trap
+    LayoutEnter {
+        metric: LirLayoutMetric,
+        rule: LirLayoutRule,
+        open_kind: u16,
+    },
+    /// 迭代检查 `(@layout-block)`：返回 1 表示继续，0 表示应关闭并执行 `LayoutExit`
+    LayoutCheck {
+        metric: LirLayoutMetric,
+        misalign: LirMisalignPolicy,
+        close_on_table: Option<u32>,
+    },
+    // 5. 前瞻与检查点
+    Peek(PeekQuery),
     Checkpoint,
     // 6. 恢复查询
     RecoveryContains { kind_expr: Box<LirExpr> },
@@ -131,11 +176,12 @@ pub enum LirStmt {
     Call { func_name: String, args: Vec<LirExpr> },
     Return(Option<LirExpr>),
     Trap(u32),
-    // 4. 状态修改
-    StateSet(u16, LirExpr),
-    EmitFilterOut { kind: u16, is_virtual: bool },
+    // 4. 上下文词法与作用域布局动作
+    LexModeSet(u16),
+    LayoutExit { close_kind: u16 },
     // 5. 事件流与 Cover Grammar
     Bump { expected_kind: Option<u16>, required: bool },
+    EmitVirtual { kind: u16, before_trivia: bool, threshold_col: u32 },
     EmitMissing,
     EmitEmpty,
     StartNode { kind: u16, is_list: bool, ctx_hazard: u8 },
@@ -144,7 +190,7 @@ pub enum LirStmt {
     Rollback { checkpoint_local: u16 },
     ReshapeEvents { start_local: u16, op_id: u16 },
     // 6. 恢复、诊断与边界
-    RecoveryOp { op: RecoveryAction, arg: Option<LirExpr> },
+    RecoveryOp { op: RecoveryAction, arg: Option<LirExpr>, layout_guard: bool },
     BoundaryHook { op: BoundaryHookOp, rule_id: u16 },
     EmitDiag { code: u32, msg_id: u32 },
 }
@@ -161,10 +207,8 @@ pub enum LirVerifyError {
     InvalidTableId { func: String, id: u32 },
     #[error("function `{func}` references unknown label {label}")]
     InvalidLabel { func: String, label: u32 },
-    #[error("function `{func}` references out-of-bounds state slot {slot}")]
-    InvalidStateSlot { func: String, slot: u16 },
-    #[error("function `{func}` references out-of-bounds stack id {stack}")]
-    InvalidStackId { func: String, stack: u16 },
+    #[error("function `{func}` references out-of-bounds lex mode {mode}")]
+    InvalidLexMode { func: String, mode: u16 },
     #[error("missing root function `{0}`")]
     MissingRootFunc(String),
 }
@@ -177,6 +221,7 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
     if !func_names.contains(module.root_func.as_str()) {
         errors.push(LirVerifyError::MissingRootFunc(module.root_func.clone()));
     }
+    let max_mode = module.mode_count.max(1);
     for f in &module.functions {
         let local_limit = (f.params.len() + f.locals.len()) as u16;
         let mut active_labels = Vec::new();
@@ -186,6 +231,7 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
                 &func_names,
                 &f.name,
                 local_limit,
+                max_mode,
                 &mut active_labels,
                 stmt,
                 &mut errors,
@@ -205,6 +251,7 @@ fn verify_stmt(
     funcs: &std::collections::BTreeSet<&str>,
     fname: &str,
     local_limit: u16,
+    max_mode: u16,
     active_labels: &mut Vec<u32>,
     stmt: &LirStmt,
     errors: &mut Vec<LirVerifyError>,
@@ -217,12 +264,12 @@ fn verify_stmt(
                     index: *idx,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, expr, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, expr, errors);
         }
         LirStmt::Block { label, body } | LirStmt::Loop { label, body } => {
             active_labels.push(*label);
             for s in body {
-                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
             }
             active_labels.pop();
         }
@@ -231,9 +278,9 @@ fn verify_stmt(
             then_body,
             else_body,
         } => {
-            verify_expr(module, funcs, fname, local_limit, cond, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, cond, errors);
             for s in then_body.iter().chain(else_body.iter()) {
-                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
             }
         }
         LirStmt::Switch {
@@ -241,14 +288,14 @@ fn verify_stmt(
             arms,
             default,
         } => {
-            verify_expr(module, funcs, fname, local_limit, scrutinee, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, scrutinee, errors);
             for (_, body) in arms {
                 for s in body {
-                    verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
+                    verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
                 }
             }
             for s in default {
-                verify_stmt(module, funcs, fname, local_limit, active_labels, s, errors);
+                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
             }
         }
         LirStmt::Br(label) => {
@@ -266,7 +313,7 @@ fn verify_stmt(
                     label: *label,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, cond, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, cond, errors);
         }
         LirStmt::Call { func_name, args } => {
             if !funcs.contains(func_name.as_str()) {
@@ -276,20 +323,19 @@ fn verify_stmt(
                 });
             }
             for a in args {
-                verify_expr(module, funcs, fname, local_limit, a, errors);
+                verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
             }
         }
         LirStmt::Return(Some(e)) => {
-            verify_expr(module, funcs, fname, local_limit, e, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, e, errors);
         }
-        LirStmt::StateSet(slot, e) => {
-            if *slot >= module.state_slot_count {
-                errors.push(LirVerifyError::InvalidStateSlot {
+        LirStmt::LexModeSet(mode_id) => {
+            if *mode_id >= max_mode {
+                errors.push(LirVerifyError::InvalidLexMode {
                     func: fname.to_string(),
-                    slot: *slot,
+                    mode: *mode_id,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, e, errors);
         }
         LirStmt::Precede { marker_local, .. } => {
             if *marker_local >= local_limit {
@@ -316,7 +362,7 @@ fn verify_stmt(
             }
         }
         LirStmt::RecoveryOp { arg: Some(e), .. } => {
-            verify_expr(module, funcs, fname, local_limit, e, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, e, errors);
         }
         LirStmt::EmitDiag { msg_id, .. } => {
             if *msg_id as usize >= module.strings.len() {
@@ -335,6 +381,7 @@ fn verify_expr(
     funcs: &std::collections::BTreeSet<&str>,
     fname: &str,
     local_limit: u16,
+    max_mode: u16,
     expr: &LirExpr,
     errors: &mut Vec<LirVerifyError>,
 ) {
@@ -348,18 +395,18 @@ fn verify_expr(
             }
         }
         LirExpr::Alu(_, a, b) | LirExpr::Cmp(_, a, b) => {
-            verify_expr(module, funcs, fname, local_limit, a, errors);
-            verify_expr(module, funcs, fname, local_limit, b, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, b, errors);
         }
         LirExpr::Widen(a)
         | LirExpr::Trunc(a)
         | LirExpr::SrcByte(a)
         | LirExpr::Scan { pos: a, .. }
         | LirExpr::RecoveryContains { kind_expr: a } => {
-            verify_expr(module, funcs, fname, local_limit, a, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
         }
         LirExpr::SrcSliceEq { offset, str_id } => {
-            verify_expr(module, funcs, fname, local_limit, offset, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, offset, errors);
             if *str_id as usize >= module.strings.len() {
                 errors.push(LirVerifyError::InvalidStringId {
                     func: fname.to_string(),
@@ -367,7 +414,7 @@ fn verify_expr(
                 });
             }
         }
-        LirExpr::PeekTextEq { str_id, .. } => {
+        LirExpr::Peek(PeekQuery::TextEq { str_id, .. }) => {
             if *str_id as usize >= module.strings.len() {
                 errors.push(LirVerifyError::InvalidStringId {
                     func: fname.to_string(),
@@ -382,30 +429,26 @@ fn verify_expr(
                     id: *table_id,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, index, errors);
+            verify_expr(module, funcs, fname, local_limit, max_mode, index, errors);
         }
-        LirExpr::StateGet(slot) => {
-            if *slot >= module.state_slot_count {
-                errors.push(LirVerifyError::InvalidStateSlot {
+        LirExpr::LexModeOp(LexModeAction::Set(mode_id)) => {
+            if *mode_id >= max_mode {
+                errors.push(LirVerifyError::InvalidLexMode {
                     func: fname.to_string(),
-                    slot: *slot,
+                    mode: *mode_id,
                 });
             }
         }
-        LirExpr::StackOp { stack_id, arg, .. } => {
-            if *stack_id >= module.stack_count {
-                errors.push(LirVerifyError::InvalidStackId {
+        LirExpr::LayoutCheck {
+            close_on_table: Some(tid),
+            ..
+        } => {
+            if *tid as usize >= module.tables.len() {
+                errors.push(LirVerifyError::InvalidTableId {
                     func: fname.to_string(),
-                    stack: *stack_id,
+                    id: *tid,
                 });
             }
-            if let Some(a) = arg {
-                verify_expr(module, funcs, fname, local_limit, a, errors);
-            }
-        }
-        LirExpr::VisualColsDual { start, len, .. } => {
-            verify_expr(module, funcs, fname, local_limit, start, errors);
-            verify_expr(module, funcs, fname, local_limit, len, errors);
         }
         LirExpr::CallExpr { func_name, args } => {
             if !funcs.contains(func_name.as_str()) {
@@ -415,7 +458,7 @@ fn verify_expr(
                 });
             }
             for a in args {
-                verify_expr(module, funcs, fname, local_limit, a, errors);
+                verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
             }
         }
         _ => {}

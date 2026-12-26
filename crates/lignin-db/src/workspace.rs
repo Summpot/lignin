@@ -788,8 +788,94 @@ impl Workspace {
             return;
         };
 
+        let edit = lignin_syntax::TextEdit {
+            range,
+            replacement: replacement.to_string(),
+        };
+
+        // Tier 1：尝试原位单块增量重解析（零全量重解析、零骨架写入、零兄弟块写入）
+        if let Some(old_tree) = self.trees.get(&file_id)
+            && !old_tree.boundaries.entries.is_empty()
+        {
+            let outcome = lignin_syntax::reparse_tier1(
+                &new_text,
+                &old_tree.boundaries,
+                &edit,
+                |rule_id, slice, entry_state, term| {
+                    self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
+                    let enc = entry_state.encode();
+                    let out = bundle.syntax.parse_boundary(rule_id, slice, &enc, term);
+                    lignin_syntax::BoundaryReparseResult {
+                        subtree: out.subtree,
+                        ast_ids: out.ast_ids,
+                        new_end: out.new_end,
+                        exit_state: lignin_syntax::ParseBoundaryState::decode(&out.exit_state),
+                        termination: out.termination,
+                        popped_col: out.popped_col,
+                        has_self_attr_write: out.has_self_attr_write,
+                        local_imports: out.local_imports,
+                    }
+                },
+            );
+            if let lignin_syntax::Tier1Outcome::Applied {
+                boundary_id,
+                skeleton_dirty,
+                updated_table,
+                updated_entry,
+            } = outcome
+                && !skeleton_dirty
+            {
+                let bh = EvictableGreenHandle::new_resident(
+                    file_id,
+                    boundary_id,
+                    updated_entry.subtree.clone(),
+                );
+                let bih = EvictableAstIdMapHandle::new_resident(
+                    file_id,
+                    boundary_id,
+                    updated_entry.subtree.arena.structural_digest,
+                    (*updated_entry.ast_ids).clone(),
+                );
+                self.shared.registry.register(&bh);
+                self.shared.registry.register_ast_ids(&bih);
+                if let Some(&blk_in) = self.boundary_block_inputs.get(&(file_id, boundary_id)) {
+                    blk_in.set_subtree(&mut self.db).to(bh);
+                    blk_in.set_ast_ids(&mut self.db).to(bih);
+                    *self
+                        .block_write_counts
+                        .entry((file_id, boundary_id))
+                        .or_insert(0) += 1;
+                }
+                if let Some(t) = self.trees.get_mut(&file_id) {
+                    t.boundaries = updated_table;
+                }
+                self.revision += 1;
+                return;
+            }
+        }
+
+        // Tier 2：传入既有边界表做结构化跳块复用（零重复解析未改动函数体）
+        let reuse_ctx = self.trees.get(&file_id).map(|old_tree| {
+            lignin_std::DynBoundaryReuseCtx {
+                prev_tree: Arc::new(old_tree.clone()),
+                edit_old_end: range.end.0,
+                delta: edit.delta_bytes(),
+            }
+        });
         self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
-        let new_tree = bundle.syntax.parse_file(&new_text, None);
+        let new_tree = bundle.syntax.parse_file(&new_text, reuse_ctx.as_ref());
+
+        let old_digests: std::collections::HashMap<BoundaryId, lignin_base::StructuralDigest128> = self
+            .trees
+            .get(&file_id)
+            .map(|t| {
+                t.boundaries
+                    .entries
+                    .iter()
+                    .map(|e| (e.id, e.subtree.arena.structural_digest))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let same_skeleton = self.trees.get(&file_id).is_some_and(|old_tree| {
             old_tree.erased_skeleton.arena.structural_digest
@@ -803,46 +889,92 @@ impl Workspace {
                     .all(|(a, b)| a.id == b.id && a.has_self_attr_write == b.has_self_attr_write)
         });
 
-        if same_skeleton {
-            // 防火墙 1：零写入 FileSkeletonInput，仅更新摘要发生变化的 BoundaryBlockInput
-            let old_tree = self.trees.get(&file_id).unwrap();
-            for (old_be, new_be) in old_tree
+        let dur = Self::durability_for(entry.root_kind);
+        if !same_skeleton {
+            let sk_handle = EvictableGreenHandle::new_resident(
+                file_id,
+                BoundaryId::ROOT,
+                new_tree.erased_skeleton.clone(),
+            );
+            let sk_ids_map = LocalAstIdMap::build(BoundaryId::ROOT, &new_tree.erased_skeleton);
+            let sk_ids_handle = EvictableAstIdMapHandle::new_resident(
+                file_id,
+                BoundaryId::ROOT,
+                new_tree.erased_skeleton.arena.structural_digest,
+                sk_ids_map,
+            );
+            self.shared.registry.register(&sk_handle);
+            self.shared.registry.register_ast_ids(&sk_ids_handle);
+            let metas: Arc<[SkeletonBoundaryMeta]> = new_tree
                 .boundaries
                 .entries
                 .iter()
-                .zip(new_tree.boundaries.entries.iter())
-            {
-                if old_be.subtree.arena.structural_digest
-                    != new_be.subtree.arena.structural_digest
-                    || old_be.subtree.text(|_| None) != new_be.subtree.text(|_| None)
-                {
-                    let bh = EvictableGreenHandle::new_resident(
-                        file_id,
-                        new_be.id,
-                        new_be.subtree.clone(),
-                    );
-                    let bih = EvictableAstIdMapHandle::new_resident(
-                        file_id,
-                        new_be.id,
-                        new_be.subtree.arena.structural_digest,
-                        (*new_be.ast_ids).clone(),
-                    );
-                    self.shared.registry.register(&bh);
-                    self.shared.registry.register_ast_ids(&bih);
-                    if let Some(&blk_in) = self.boundary_block_inputs.get(&(file_id, new_be.id)) {
-                        blk_in.set_subtree(&mut self.db).to(bh);
-                        blk_in.set_ast_ids(&mut self.db).to(bih);
-                        *self
-                            .block_write_counts
-                            .entry((file_id, new_be.id))
-                            .or_insert(0) += 1;
-                    }
-                }
+                .map(|be| SkeletonBoundaryMeta {
+                    boundary_id: be.id,
+                    has_self_attr_write: be.has_self_attr_write,
+                })
+                .collect();
+            if let Some(&existing) = self.file_skeleton_inputs.get(&file_id) {
+                existing.set_erased_skeleton(&mut self.db).to(sk_handle.clone());
+                existing.set_boundary_metas(&mut self.db).to(metas);
+                existing.set_skeleton_ast_ids(&mut self.db).to(sk_ids_handle);
+            } else {
+                let sk_in = FileSkeletonInput::builder(
+                    file_id,
+                    lang_id,
+                    sk_handle.clone(),
+                    metas,
+                    sk_ids_handle,
+                    Arc::from([]),
+                )
+                .durability(dur)
+                .new(&self.db);
+                self.file_skeleton_inputs.insert(file_id, sk_in);
             }
-            self.trees.insert(file_id, new_tree);
-        } else {
-            self.add_file_inner(entry.path, None, entry.root_kind, lang_id, &new_text, true);
+            self.skeleton_write_count += 1;
+            self.skeletons.insert(file_id, sk_handle);
         }
+
+        // 防火墙 1：仅写入新增或结构摘要变化的 BoundaryBlockInput（零写入未改动块）
+        for new_be in new_tree.boundaries.entries.iter() {
+            if old_digests.get(&new_be.id) == Some(&new_be.subtree.arena.structural_digest) {
+                continue;
+            }
+            let bh = EvictableGreenHandle::new_resident(
+                file_id,
+                new_be.id,
+                new_be.subtree.clone(),
+            );
+            let bih = EvictableAstIdMapHandle::new_resident(
+                file_id,
+                new_be.id,
+                new_be.subtree.arena.structural_digest,
+                (*new_be.ast_ids).clone(),
+            );
+            self.shared.registry.register(&bh);
+            self.shared.registry.register_ast_ids(&bih);
+            if let Some(&blk_in) = self.boundary_block_inputs.get(&(file_id, new_be.id)) {
+                blk_in.set_subtree(&mut self.db).to(bh);
+                blk_in.set_ast_ids(&mut self.db).to(bih);
+            } else {
+                let blk_in = BoundaryBlockInput::builder(
+                    file_id,
+                    new_be.id,
+                    lang_id,
+                    bh,
+                    bih,
+                    Arc::from([]),
+                )
+                .durability(dur)
+                .new(&self.db);
+                self.boundary_block_inputs.insert((file_id, new_be.id), blk_in);
+            }
+            *self
+                .block_write_counts
+                .entry((file_id, new_be.id))
+                .or_insert(0) += 1;
+        }
+        self.trees.insert(file_id, new_tree);
         self.revision += 1;
     }
 

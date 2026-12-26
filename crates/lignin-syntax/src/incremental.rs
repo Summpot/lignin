@@ -2,9 +2,12 @@
 
 use std::sync::Arc;
 
-use lignin_base::{BoundaryId, EncodedLexState, RuleId, TextRange, TextSize};
+use lignin_base::{BoundaryId, RuleId, TextRange, TextSize};
 
-use crate::ast_id::{BoundaryEntry, BoundaryTable, BoundaryTermination, LocalAstIdMap, RawImportSpec};
+use crate::ast_id::{
+    BoundaryEntry, BoundaryTable, BoundaryTermination, LocalAstIdMap, ParseBoundaryState,
+    RawImportSpec,
+};
 use crate::green::GreenSubtree;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,9 +38,9 @@ pub struct BoundaryReparseResult {
     pub subtree: GreenSubtree,
     pub ast_ids: Arc<LocalAstIdMap>,
     pub new_end: TextSize,
-    pub exit_state: EncodedLexState,
+    pub exit_state: ParseBoundaryState,
     pub termination: BoundaryTermination,
-    pub popped_col_8: Option<u32>,
+    pub popped_col: Option<u32>,
     pub has_self_attr_write: bool,
     pub local_imports: Box<[RawImportSpec]>,
 }
@@ -66,7 +69,7 @@ pub fn reparse_tier1<F>(
     mut reparse_fn: F,
 ) -> Tier1Outcome
 where
-    F: FnMut(RuleId, &str, &EncodedLexState, BoundaryTermination) -> BoundaryReparseResult,
+    F: FnMut(RuleId, &str, &ParseBoundaryState, BoundaryTermination) -> BoundaryReparseResult,
 {
     let Some(target) = table.find_innermost_covering(edit.range) else {
         return Tier1Outcome::Escalate {
@@ -95,7 +98,7 @@ where
             reason: "span invariant violated",
         };
     }
-    // 不变量 2：词法/Filter 退出状态不变量
+    // 不变量 2：最小边界退出状态不变量
     if res.exit_state != target.exit_state {
         return Tier1Outcome::Escalate {
             reason: "exit_state invariant violated",
@@ -107,11 +110,11 @@ where
             reason: "termination invariant violated",
         };
     }
-    if let BoundaryTermination::LayoutDedent { body_min_col_8, .. } = target.termination
-        && res.popped_col_8 != Some(body_min_col_8)
+    if let BoundaryTermination::LayoutDedent { body_min_col } = target.termination
+        && res.popped_col != Some(body_min_col)
     {
         return Tier1Outcome::Escalate {
-            reason: "layout popped_col_8 invariant violated",
+            reason: "layout popped_col invariant violated",
         };
     }
 
@@ -176,7 +179,7 @@ impl<'a> Tier2ReuseIndex<'a> {
         &self,
         new_pos: TextSize,
         rule_id: RuleId,
-        current_state: &EncodedLexState,
+        current_state: &ParseBoundaryState,
     ) -> Option<&'a BoundaryEntry> {
         let old_pos_signed = new_pos.0 as isize - self.delta;
         if old_pos_signed < self.edit_old_end as isize {
@@ -204,14 +207,13 @@ mod tests {
     use super::*;
     use crate::abi::HostRuntime;
     use crate::sink::{TreeSink, TreeSinkConfig};
-    use smallvec::smallvec;
 
     fn static_tok(_: u16) -> Option<&'static str> {
         None
     }
 
     fn make_entry(id: u64, start: u32, end: u32, src: &str, term: BoundaryTermination) -> BoundaryEntry {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.push_token(10, start, end - start, true);
         rt.finish_node();
@@ -222,8 +224,8 @@ mod tests {
             tight_range: TextRange::new(TextSize(start), TextSize(end)),
             lex_range: TextRange::new(TextSize(start), TextSize(end)),
             termination: term,
-            entry_state: EncodedLexState(smallvec![0]),
-            exit_state: EncodedLexState(smallvec![0]),
+            entry_state: ParseBoundaryState::default(),
+            exit_state: ParseBoundaryState::default(),
             subtree: out.subtree,
             ast_ids: Arc::new(out.ast_ids),
             has_self_attr_write: false,
@@ -248,7 +250,7 @@ mod tests {
         assert_eq!(new_src, "{aaaaa}{bbb}");
 
         let outcome = reparse_tier1(&new_src, &table, &edit, |_, slice, exit, term| {
-            let mut rt = HostRuntime::new(0, 0);
+            let mut rt = HostRuntime::new();
             rt.start_node(1, false, 0);
             rt.push_token(10, 0, slice.len() as u32, true);
             rt.finish_node();
@@ -259,7 +261,7 @@ mod tests {
                 new_end: TextSize(slice.len() as u32),
                 exit_state: exit.clone(),
                 termination: term,
-                popped_col_8: None,
+                popped_col: None,
                 has_self_attr_write: false,
                 local_imports: Box::new([]),
             }
@@ -290,10 +292,7 @@ mod tests {
                 0,
                 9,
                 src,
-                BoundaryTermination::LayoutDedent {
-                    parent_col_8: 0,
-                    body_min_col_8: 4,
-                },
+                BoundaryTermination::LayoutDedent { body_min_col: 4 },
             )]),
         };
         let edit = TextEdit {
@@ -302,7 +301,7 @@ mod tests {
         };
         let new_src = edit.apply(src);
         let outcome = reparse_tier1(&new_src, &table, &edit, |_, slice, exit, term| {
-            let mut rt = HostRuntime::new(0, 0);
+            let mut rt = HostRuntime::new();
             rt.start_node(1, false, 0);
             rt.push_token(10, 0, slice.len() as u32, true);
             rt.finish_node();
@@ -313,7 +312,7 @@ mod tests {
                 new_end: TextSize(slice.len() as u32),
                 exit_state: exit.clone(),
                 termination: term,
-                popped_col_8: Some(2), // mismatched indentation col!
+                popped_col: Some(2), // mismatched indentation col!
                 has_self_attr_write: false,
                 local_imports: Box::new([]),
             }
@@ -335,7 +334,7 @@ mod tests {
             replacement: "fn header() {}".into(),
         };
         let reuse = Tier2ReuseIndex::new(&table, &edit);
-        let state = EncodedLexState(smallvec![0]);
+        let state = ParseBoundaryState::default();
         let reused = reuse.try_reuse(TextSize(5 + 14), RuleId(1), &state);
         assert_eq!(reused.map(|e| e.id), Some(BoundaryId(2)));
         assert!(reuse.try_reuse(TextSize(0), RuleId(1), &state).is_none());

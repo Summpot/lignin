@@ -8,12 +8,13 @@ pub mod simd;
 pub mod sink;
 
 pub use abi::{
-    BoundaryEventMeta, EventTag, FlatDiag, FlatEvent, HostRuntime, LirRuntimeCtx,
-    MAX_LEX_STACK_DEPTH, MAX_PARSE_DEPTH, StackMeta, TrapCode, reshape_events_slice,
+    BoundaryEventMeta, EventTag, FlatDiag, FlatEvent, HostRuntime, LayoutFlags, LayoutFrame,
+    LirRuntimeCtx, MAX_LAYOUT_DEPTH, MAX_PARSE_DEPTH, ParseCheckpoint, SCAN_CACHE_SLOTS,
+    ScanCacheEntry, TrapCode, reshape_events_slice,
 };
 pub use ast_id::{
     BoundaryEntry, BoundaryTable, BoundaryTermination, LigninFileTree, LocalAstIdMap,
-    RawImportSpec,
+    ParseBoundaryState, RawImportSpec,
 };
 pub use green::{
     BoundaryStubData, DecodedSlot, GreenArena, GreenSubtree, NodeFlags, NodeHeader, TaggedSlot,

@@ -16,7 +16,7 @@ define_id!(NodeId, u32);
 define_id!(LocalNodeIndex, u32);
 define_id!(SymbolId, u32);
 define_id!(TypeTermId, u32);
-define_id!(LexerModeId, u16);
+define_id!(LexModeId, u16);
 define_id!(ScopeId, u32);
 define_id!(DeclId, u32);
 define_id!(BoundaryInternId, u32);
@@ -131,9 +131,9 @@ pub struct Digest32(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct TypeTermDigest128(pub [u8; 16]);
 
-/// 类型擦除的词法/过滤器状态快照
+/// 类型擦除的解析边界状态快照（EncodedBoundaryState，规格 07 §2.1）
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct EncodedLexState(pub SmallVec<[u32; 8]>);
+pub struct EncodedBoundaryState(pub SmallVec<[u32; 8]>);
 
 #[cfg(test)]
 mod tests {

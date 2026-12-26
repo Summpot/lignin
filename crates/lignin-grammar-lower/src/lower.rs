@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lignin_grammar_ir::{
-    AluOp, BoundaryMode, ChoiceBranchKind, CmpOp, CompiledBranch, CompiledGrammarIr,
-    CompiledNodeField, CompiledNodeSchema, CompiledRule, CompiledRuleBody, CompiledRuleKind,
-    CompiledSemTables, CompiledSeqItem, CompiledToken, CompiledTraitImpl, FieldCardinality,
-    LirExpr, LirFunction, LirModule, LirStmt, LirType, PeekPat, RuleItem, SimdScanHint,
-    SurfaceGrammarIr, TokenPattern, assert_lir_well_formed,
+    AluOp, BoundaryMode, ChoiceBranchKind, CmpOp, CompiledAsi, CompiledBranch, CompiledGrammarIr,
+    CompiledLayoutBlock, CompiledNodeField, CompiledNodeSchema, CompiledRule, CompiledRuleBody,
+    CompiledRuleKind, CompiledSemTables, CompiledSeqItem, CompiledToken, CompiledTraitImpl,
+    FieldCardinality, LayoutMetricKind, LayoutRuleKind, LexModeAction, LirExpr, LirFunction,
+    LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType, MisalignKind,
+    PeekPat, PeekQuery, RuleItem, SimdScanHint, SurfaceGrammarIr, TokenPattern, VirtualWhenFlags,
+    assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -116,21 +118,59 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
             kind,
             name: tf.name.clone(),
             is_trivia: tf.is_trivia,
+            is_virtual: false,
             trivia_kind,
+            has_newline: tf.newline,
+            newline_if_contains: tf.newline_if_contains.clone(),
             static_text,
             regex,
             delimited,
             simd_hint,
-            push_mode: tf.push_mode.clone(),
-            pop_mode: tf.pop_mode,
-            switch_mode: tf.switch_mode.clone(),
         });
+    }
+
+    // 1b. 分配一等虚拟 Token（不进入任何 Stage 1 DFA 转移表，规格 02 §2.1）
+    let mut virtual_tokens = Vec::new();
+    for lex in &ir.lexers {
+        for vname in &lex.virtual_tokens {
+            if token_kind_by_name.contains_key(vname) {
+                continue;
+            }
+            let kind = next_kind;
+            next_kind += 1;
+            token_kind_by_name.insert(vname.clone(), kind);
+            virtual_tokens.push((vname.clone(), kind));
+            tokens.push(CompiledToken {
+                kind,
+                name: vname.clone(),
+                is_trivia: false,
+                is_virtual: true,
+                trivia_kind: 0,
+                has_newline: false,
+                newline_if_contains: None,
+                static_text: None,
+                regex: None,
+                delimited: None,
+                simd_hint: SimdScanHint::None,
+            });
+        }
     }
 
     let dfa = dfa_builder.build();
     // Build per-mode DFAs (inheriting `:extends` parent mode rules when specified)
+    let mut mode_id_by_name: BTreeMap<String, u16> = BTreeMap::new();
+    let mut next_mode_id = 0u16;
     for lex in &ir.lexers {
         for m in &lex.modes {
+            if !mode_id_by_name.contains_key(&m.name) {
+                mode_id_by_name.insert(m.name.clone(), next_mode_id);
+                next_mode_id += 1;
+            }
+        }
+    }
+    for lex in &ir.lexers {
+        for m in &lex.modes {
+            let mode_id = mode_id_by_name[&m.name];
             let mut mdfa = DfaBuilder::new();
             let mut mkinds = Vec::new();
             let mut mprio = 0usize;
@@ -165,6 +205,7 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
                 }
             }
             modes.push(lignin_grammar_ir::CompiledMode {
+                id: mode_id,
                 name: m.name.clone(),
                 extends: m.extends.clone(),
                 dfa: mdfa.build(),
@@ -172,6 +213,23 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
             });
         }
     }
+
+    // 1c. 编译顶层词法触发型 ASI 声明（如 Go ASI，规格 02 §2.3D）
+    let asi = ir.asi.as_ref().map(|a| CompiledAsi {
+        token_kind: token_kind_by_name.get(&a.token).copied().unwrap_or(0),
+        triggers: a
+            .triggers
+            .iter()
+            .filter_map(|t| token_kind_by_name.get(t).copied())
+            .collect(),
+    });
+
+    // 1d. 模板索引（支持零参数与简单参数展开，如 (py-stmt-end)）
+    let template_map: BTreeMap<&str, &[RuleItem]> = ir
+        .templates
+        .iter()
+        .map(|t| (t.name.as_str(), t.body.as_slice()))
+        .collect();
 
     // 2. 分配 Rule SyntaxKind（node 与 choice，从 512 开始隔离 Token 区间）
     let mut rule_kind_by_name: BTreeMap<String, u16> = BTreeMap::new();
@@ -203,6 +261,8 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
                 &token_kind_by_name,
                 &literal_to_kind,
                 &rule_kind_by_name,
+                &mode_id_by_name,
+                &template_map,
                 &mut next_list_kind,
                 true,
             )?;
@@ -238,6 +298,19 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
             .as_ref()
             .map(|b| (matches!(b.mode, BoundaryMode::Erased), b.target.clone()));
 
+        let layout_block = n.layout_block.as_ref().map(|lb| CompiledLayoutBlock {
+            metric: lb.metric,
+            rule: lb.rule,
+            close_on: lb
+                .close_on
+                .iter()
+                .filter_map(|t| token_kind_by_name.get(t).copied())
+                .collect(),
+            open_kind: token_kind_by_name.get(&lb.open).copied().unwrap_or(0),
+            close_kind: token_kind_by_name.get(&lb.close).copied().unwrap_or(0),
+            on_misalign: lb.on_misalign,
+        });
+
         rules.push(CompiledRule {
             name: n.name.clone(),
             kind: CompiledRuleKind::Node,
@@ -246,6 +319,7 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
             recover_until,
             recover_consume,
             boundary_target,
+            layout_block,
             contributes_interface: n.contributes_interface,
             body: CompiledRuleBody::Sequence(seq_items),
         });
@@ -350,6 +424,7 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
             recover_until,
             recover_consume,
             boundary_target: None,
+            layout_block: None,
             contributes_interface: false,
             body: CompiledRuleBody::Choice(branches),
         });
@@ -505,10 +580,12 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
         language_name: language_name.clone(),
         grammar_hash_hex,
         tokens,
+        virtual_tokens,
         token_kind_by_name,
         dfa,
         modes,
-        pipelines: ir.pipelines.clone(),
+        mode_id_by_name,
+        asi,
         rules,
         node_schemas,
         root_rule: root_rule.clone(),
@@ -528,12 +605,15 @@ pub fn lower_grammar(source_bytes: &[u8], ir: &SurfaceGrammarIr) -> Result<Lower
     Ok(LowerOutput { compiled, lir })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_rule_item(
     rule_name: &str,
     item: &RuleItem,
     token_kinds: &BTreeMap<String, u16>,
     literal_kinds: &BTreeMap<String, u16>,
     rule_kinds: &BTreeMap<String, u16>,
+    mode_ids: &BTreeMap<String, u16>,
+    templates: &BTreeMap<&str, &[RuleItem]>,
     next_list_kind: &mut u16,
     required: bool,
 ) -> Result<CompiledSeqItem, LowerError> {
@@ -584,6 +664,8 @@ fn lower_rule_item(
                 token_kinds,
                 literal_kinds,
                 rule_kinds,
+                mode_ids,
+                templates,
                 next_list_kind,
                 required,
             )?;
@@ -598,6 +680,8 @@ fn lower_rule_item(
             token_kinds,
             literal_kinds,
             rule_kinds,
+            mode_ids,
+            templates,
             next_list_kind,
             false,
         )?))),
@@ -611,6 +695,8 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    mode_ids,
+                    templates,
                     next_list_kind,
                     false,
                 )?),
@@ -627,6 +713,8 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    mode_ids,
+                    templates,
                     next_list_kind,
                     true,
                 )?),
@@ -642,6 +730,8 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    mode_ids,
+                    templates,
                     next_list_kind,
                     required,
                 )?);
@@ -657,11 +747,99 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    mode_ids,
+                    templates,
                     next_list_kind,
                     false,
                 )?);
             }
             Ok(CompiledSeqItem::Alt(out))
+        }
+        RuleItem::WithLexMode { mode, items } => {
+            let mode_id = mode_ids.get(mode).copied().unwrap_or(0);
+            let mut out = Vec::with_capacity(items.len());
+            for sub in items {
+                out.push(lower_rule_item(
+                    rule_name,
+                    sub,
+                    token_kinds,
+                    literal_kinds,
+                    rule_kinds,
+                    mode_ids,
+                    templates,
+                    next_list_kind,
+                    required,
+                )?);
+            }
+            Ok(CompiledSeqItem::WithLexMode { mode_id, items: out })
+        }
+        RuleItem::Virtual {
+            kind,
+            anchor_before_trivia,
+            when,
+        } => {
+            let tk = token_kinds
+                .get(kind)
+                .copied()
+                .ok_or_else(|| LowerError::UnknownLiteral {
+                    rule: rule_name.to_string(),
+                    literal: kind.clone(),
+                })?;
+            let when_flags = parse_virtual_when(when.as_deref());
+            Ok(CompiledSeqItem::Virtual {
+                kind: tk,
+                anchor_before_trivia: *anchor_before_trivia,
+                when_flags,
+            })
+        }
+        RuleItem::Guard { item, .. } => lower_rule_item(
+            rule_name,
+            item,
+            token_kinds,
+            literal_kinds,
+            rule_kinds,
+            mode_ids,
+            templates,
+            next_list_kind,
+            required,
+        ),
+        RuleItem::Call { name, .. } => {
+            if let Some(&body) = templates.get(name.as_str()) {
+                if body.len() == 1 {
+                    lower_rule_item(
+                        rule_name,
+                        &body[0],
+                        token_kinds,
+                        literal_kinds,
+                        rule_kinds,
+                        mode_ids,
+                        templates,
+                        next_list_kind,
+                        required,
+                    )
+                } else {
+                    let mut out = Vec::with_capacity(body.len());
+                    for sub in body {
+                        out.push(lower_rule_item(
+                            rule_name,
+                            sub,
+                            token_kinds,
+                            literal_kinds,
+                            rule_kinds,
+                            mode_ids,
+                            templates,
+                            next_list_kind,
+                            required,
+                        )?);
+                    }
+                    Ok(CompiledSeqItem::Seq(out))
+                }
+            } else {
+                Err(LowerError::UnknownLiteral {
+                    rule: rule_name.to_string(),
+                    literal: format!("call:{name}"),
+                })
+            }
         }
         other => Err(LowerError::UnknownLiteral {
             rule: rule_name.to_string(),
@@ -670,11 +848,36 @@ fn lower_rule_item(
     }
 }
 
+fn parse_virtual_when(when: Option<&str>) -> u8 {
+    let Some(w) = when else {
+        return VirtualWhenFlags::ALWAYS;
+    };
+    let mut flags = 0u8;
+    if w.contains("has-preceding-newline") {
+        flags |= VirtualWhenFlags::HAS_PRECEDING_NEWLINE;
+    }
+    if w.contains("at-eof") {
+        flags |= VirtualWhenFlags::AT_EOF;
+    }
+    if w.contains("at-layout-close") {
+        flags |= VirtualWhenFlags::AT_LAYOUT_CLOSE;
+    }
+    if flags == 0 {
+        VirtualWhenFlags::ALWAYS
+    } else {
+        flags
+    }
+}
+
 fn is_compiled_nullable(item: &CompiledSeqItem) -> bool {
     match item {
-        CompiledSeqItem::Optional(_) | CompiledSeqItem::RepeatZero { .. } => true,
+        CompiledSeqItem::Optional(_)
+        | CompiledSeqItem::RepeatZero { .. }
+        | CompiledSeqItem::Virtual { .. } => true,
         CompiledSeqItem::Field { item, .. } => is_compiled_nullable(item),
-        CompiledSeqItem::Seq(items) => items.iter().all(is_compiled_nullable),
+        CompiledSeqItem::Seq(items) | CompiledSeqItem::WithLexMode { items, .. } => {
+            items.iter().all(is_compiled_nullable)
+        }
         CompiledSeqItem::Alt(items) => items.iter().any(is_compiled_nullable),
         _ => false,
     }
@@ -689,6 +892,7 @@ fn collect_compiled_first(
         CompiledSeqItem::Token { kind, .. } | CompiledSeqItem::TokText { kind, .. } => {
             out.insert(*kind);
         }
+        CompiledSeqItem::Virtual { .. } => {}
         CompiledSeqItem::Rule { name, .. } => {
             if let Some(sub) = first_sets.get(name) {
                 out.extend(sub.iter().copied());
@@ -700,7 +904,7 @@ fn collect_compiled_first(
         | CompiledSeqItem::RepeatOne { item, .. } => {
             collect_compiled_first(item, first_sets, out);
         }
-        CompiledSeqItem::Seq(items) => {
+        CompiledSeqItem::Seq(items) | CompiledSeqItem::WithLexMode { items, .. } => {
             for sub in items {
                 collect_compiled_first(sub, first_sets, out);
                 if !is_compiled_nullable(sub) {
@@ -763,12 +967,15 @@ fn describe_field(
             (ty, is_tok, FieldCardinality::List)
         }
         CompiledSeqItem::Field { item, .. } => describe_field(item, tokens),
-        CompiledSeqItem::Seq(items) => {
+        CompiledSeqItem::Seq(items) | CompiledSeqItem::WithLexMode { items, .. } => {
             if let Some(first) = items.first() {
                 describe_field(first, tokens)
             } else {
                 ("SyntaxToken".to_string(), true, FieldCardinality::Optional)
             }
+        }
+        CompiledSeqItem::Virtual { .. } => {
+            ("SyntaxToken".to_string(), true, FieldCardinality::Optional)
         }
         CompiledSeqItem::Alt(items) => {
             if let Some(first) = items.first() {
@@ -780,9 +987,27 @@ fn describe_field(
     }
 }
 
+fn resolve_boundary_target_kind(
+    item: &CompiledSeqItem,
+    compiled: &CompiledGrammarIr,
+    fallback: u16,
+) -> u16 {
+    match item {
+        CompiledSeqItem::Rule { name, .. } => compiled
+            .rules
+            .iter()
+            .find(|r| r.name == *name)
+            .map_or(fallback, |r| r.syntax_kind),
+        CompiledSeqItem::Optional(inner) => resolve_boundary_target_kind(inner, compiled, fallback),
+        CompiledSeqItem::Field { item, .. } => resolve_boundary_target_kind(item, compiled, fallback),
+        _ => fallback,
+    }
+}
+
 fn build_parser_lir(compiled: &CompiledGrammarIr) -> LirModule {
     let mut functions = Vec::new();
     let mut strings = Vec::new();
+    let mut tables = Vec::new();
     let mut first_sets = compiled.first_sets.clone();
     let root_name = compiled
         .root_rule
@@ -802,33 +1027,88 @@ fn build_parser_lir(compiled: &CompiledGrammarIr) -> LirModule {
                     ctx_hazard: 0,
                 });
                 let btarget = r.boundary_target.as_ref();
-                for it in items {
-                    let is_btarget = btarget.is_some_and(|(_, fname)| match it {
-                        CompiledSeqItem::Field { name, .. } => name == fname,
-                        CompiledSeqItem::Optional(inner) => {
-                            matches!(inner.as_ref(), CompiledSeqItem::Field { name, .. } if name == fname)
-                        }
-                        _ => false,
-                    });
-                    if is_btarget {
-                        body.push(LirStmt::BoundaryHook {
-                            op: lignin_grammar_ir::BoundaryHookOp::Enter,
-                            rule_id: r.syntax_kind,
-                        });
+                if let Some(lb) = &r.layout_block {
+                    let metric = match lb.metric {
+                        LayoutMetricKind::CpythonDualTab8 => LirLayoutMetric::CpythonDualTab8,
+                        LayoutMetricKind::Col1 => LirLayoutMetric::Col1,
+                        LayoutMetricKind::ByteCol => LirLayoutMetric::ByteCol,
+                    };
+                    let rule = match lb.rule {
+                        LayoutRuleKind::StrictGreater => LirLayoutRule::StrictGreater,
+                        LayoutRuleKind::AlignFirstToken => LirLayoutRule::AlignFirstToken,
+                    };
+                    let misalign = match lb.on_misalign {
+                        MisalignKind::ConvergeTop => LirMisalignPolicy::ConvergeTop,
+                        MisalignKind::ErrorOnly => LirMisalignPolicy::ErrorOnly,
+                    };
+                    let close_on_table = if lb.close_on.is_empty() {
+                        None
+                    } else {
+                        let tid = tables.len() as u32;
+                        tables.push(lb.close_on.iter().map(|&k| k as u32).collect());
+                        Some(tid)
+                    };
+                    let mut inner_body = Vec::new();
+                    for it in items {
+                        emit_layout_seq_item(
+                            it,
+                            metric,
+                            misalign,
+                            close_on_table,
+                            &mut inner_body,
+                            &mut first_sets,
+                            &mut strings,
+                            &mut next_label,
+                        );
                     }
-                    emit_seq_item_lir(it, &mut body, &mut first_sets, &mut strings, &mut next_label);
-                    if is_btarget {
-                        body.push(LirStmt::BoundaryHook {
-                            op: lignin_grammar_ir::BoundaryHookOp::Exit,
-                            rule_id: r.syntax_kind,
+                    inner_body.push(LirStmt::LayoutExit {
+                        close_kind: lb.close_kind,
+                    });
+                    body.push(LirStmt::If {
+                        cond: LirExpr::LayoutEnter {
+                            metric,
+                            rule,
+                            open_kind: lb.open_kind,
+                        },
+                        then_body: inner_body,
+                        else_body: vec![LirStmt::EmitMissing],
+                    });
+                } else {
+                    for it in items {
+                        let btarget_kind = btarget.and_then(|(_, fname)| match it {
+                            CompiledSeqItem::Field { name, item, .. } if name == fname => {
+                                Some(resolve_boundary_target_kind(item, compiled, r.syntax_kind))
+                            }
+                            CompiledSeqItem::Optional(opt_inner) => match opt_inner.as_ref() {
+                                CompiledSeqItem::Field { name, item, .. } if name == fname => {
+                                    Some(resolve_boundary_target_kind(item, compiled, r.syntax_kind))
+                                }
+                                _ => None,
+                            },
+                            _ => None,
                         });
+                        if let Some(target_kind) = btarget_kind {
+                            body.push(LirStmt::BoundaryHook {
+                                op: lignin_grammar_ir::BoundaryHookOp::Enter,
+                                rule_id: target_kind,
+                            });
+                        }
+                        emit_seq_item_lir(it, &mut body, &mut first_sets, &mut strings, &mut next_label);
+                        if let Some(target_kind) = btarget_kind {
+                            body.push(LirStmt::BoundaryHook {
+                                op: lignin_grammar_ir::BoundaryHookOp::Exit,
+                                rule_id: target_kind,
+                            });
+                        }
                     }
                 }
                 body.push(LirStmt::FinishNode);
             }
             CompiledRuleBody::Choice(branches) => {
                 let mut guarded = Vec::new();
+                let mut ctx_guarded = Vec::new();
                 let mut arms = Vec::new();
+                let mut default_arm: Option<Vec<LirStmt>> = None;
                 for b in branches {
                     let target_fn = format!("parse_{}", to_snake_case(&b.target_rule));
                     let is_tok = compiled.tokens.iter().any(|t| t.name == b.target_rule);
@@ -845,7 +1125,12 @@ fn build_parser_lir(compiled: &CompiledGrammarIr) -> LirModule {
                     };
                     if !b.peek.is_empty() {
                         guarded.push((b.peek.clone(), arm_body));
+                    } else if let Some(ctx_cond) = &b.ctx_cond {
+                        ctx_guarded.push((ctx_cond.clone(), arm_body));
                     } else {
+                        if default_arm.is_none() && b.first_tokens.is_empty() {
+                            default_arm = Some(arm_body.clone());
+                        }
                         for &tk in &b.first_tokens {
                             if !arms.iter().any(|(k, _): &(u32, Vec<LirStmt>)| *k == tk as u32) {
                                 arms.push((tk as u32, arm_body.clone()));
@@ -854,10 +1139,35 @@ fn build_parser_lir(compiled: &CompiledGrammarIr) -> LirModule {
                     }
                 }
                 let mut fallback = vec![LirStmt::Switch {
-                    scrutinee: LirExpr::PeekKind(0),
+                    scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                     arms,
-                    default: vec![LirStmt::EmitMissing],
+                    default: default_arm.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
                 }];
+                for (ctx_cond, then_body) in ctx_guarded.into_iter().rev() {
+                    let cond = if ctx_cond.contains("has-preceding-newline") {
+                        let flag_expr = LirExpr::Peek(PeekQuery::LayoutFlag {
+                            lookahead: 0,
+                            flag_mask: 1 << 0,
+                        });
+                        if ctx_cond.contains("(not ") {
+                            LirExpr::Cmp(CmpOp::Eq, Box::new(flag_expr), Box::new(LirExpr::Const32(0)))
+                        } else {
+                            flag_expr
+                        }
+                    } else if ctx_cond.contains("at-eof") {
+                        LirExpr::Peek(PeekQuery::LayoutFlag {
+                            lookahead: 0,
+                            flag_mask: 1 << 3,
+                        })
+                    } else {
+                        LirExpr::Const32(1)
+                    };
+                    fallback = vec![LirStmt::If {
+                        cond,
+                        then_body,
+                        else_body: fallback,
+                    }];
+                }
                 for (peek_pats, then_body) in guarded.into_iter().rev() {
                     let cond = build_peek_cond(
                         &peek_pats,
@@ -884,14 +1194,66 @@ fn build_parser_lir(compiled: &CompiledGrammarIr) -> LirModule {
         });
     }
 
+    let (has_lexical_asi, asi_token, asi_triggers) = if let Some(a) = &compiled.asi {
+        (true, a.token_kind, a.triggers.clone())
+    } else {
+        (false, 0, Vec::new())
+    };
+
     LirModule {
         language_name: compiled.language_name.clone(),
         root_func,
-        state_slot_count: 0,
-        stack_count: 0,
+        mode_count: compiled.modes.len().max(1) as u16,
+        has_lexical_asi,
+        asi_token,
+        asi_triggers,
         functions,
-        tables: Vec::new(),
+        tables,
         strings,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_layout_seq_item(
+    item: &CompiledSeqItem,
+    metric: LirLayoutMetric,
+    misalign: LirMisalignPolicy,
+    close_on_table: Option<u32>,
+    body: &mut Vec<LirStmt>,
+    first_sets: &mut BTreeMap<String, BTreeSet<u16>>,
+    strings: &mut Vec<String>,
+    next_label: &mut u32,
+) {
+    match item {
+        CompiledSeqItem::Field { item, .. } => {
+            emit_layout_seq_item(item, metric, misalign, close_on_table, body, first_sets, strings, next_label);
+        }
+        CompiledSeqItem::RepeatOne { item, list_kind }
+        | CompiledSeqItem::RepeatZero { item, list_kind } => {
+            let lbl = *next_label;
+            *next_label += 1;
+            body.push(LirStmt::StartNode {
+                kind: *list_kind,
+                is_list: true,
+                ctx_hazard: 0,
+            });
+            let mut inner_body = Vec::new();
+            emit_seq_item_lir(item, &mut inner_body, first_sets, strings, next_label);
+            body.push(LirStmt::Loop {
+                label: lbl,
+                body: vec![LirStmt::If {
+                    cond: LirExpr::LayoutCheck {
+                        metric,
+                        misalign,
+                        close_on_table,
+                    },
+                    then_body: inner_body,
+                    else_body: vec![LirStmt::Br(lbl)],
+                }],
+            });
+            body.push(LirStmt::FinishNode);
+        }
+        _ => emit_seq_item_lir(item, body, first_sets, strings, next_label),
     }
 }
 
@@ -913,10 +1275,10 @@ fn emit_seq_item_lir(
             let sid = strings.len() as u32;
             strings.push(text.clone());
             body.push(LirStmt::If {
-                cond: LirExpr::PeekTextEq {
+                cond: LirExpr::Peek(PeekQuery::TextEq {
                     lookahead: 0,
                     str_id: sid,
-                },
+                }),
                 then_body: vec![LirStmt::Bump {
                     expected_kind: Some(*kind),
                     required: true,
@@ -933,6 +1295,56 @@ fn emit_seq_item_lir(
         CompiledSeqItem::Field { item, .. } => {
             emit_seq_item_lir(item, body, first_sets, strings, next_label);
         }
+        CompiledSeqItem::WithLexMode { mode_id, items } => {
+            body.push(LirStmt::LocalSet(0, LirExpr::LexModeOp(LexModeAction::Get)));
+            body.push(LirStmt::LexModeSet(*mode_id));
+            for sub in items {
+                emit_seq_item_lir(sub, body, first_sets, strings, next_label);
+            }
+            // Restore previous mode via `LexModeSet(0)` fallback (direct Rust/JIT emit tracks saved local)
+            body.push(LirStmt::LexModeSet(0));
+        }
+        CompiledSeqItem::Virtual {
+            kind,
+            anchor_before_trivia,
+            when_flags,
+        } => {
+            if (*when_flags & VirtualWhenFlags::ALWAYS) != 0 {
+                body.push(LirStmt::EmitVirtual {
+                    kind: *kind,
+                    before_trivia: *anchor_before_trivia,
+                    threshold_col: u32::MAX,
+                });
+            } else {
+                let mut flag_mask = 0u16;
+                if (*when_flags & VirtualWhenFlags::HAS_PRECEDING_NEWLINE) != 0 {
+                    flag_mask |= 1 << 0;
+                }
+                if (*when_flags & VirtualWhenFlags::AT_EOF) != 0 {
+                    flag_mask |= 1 << 3;
+                }
+                if flag_mask != 0 {
+                    body.push(LirStmt::If {
+                        cond: LirExpr::Peek(PeekQuery::LayoutFlag {
+                            lookahead: 0,
+                            flag_mask,
+                        }),
+                        then_body: vec![LirStmt::EmitVirtual {
+                            kind: *kind,
+                            before_trivia: *anchor_before_trivia,
+                            threshold_col: u32::MAX,
+                        }],
+                        else_body: vec![LirStmt::EmitMissing],
+                    });
+                } else {
+                    body.push(LirStmt::EmitVirtual {
+                        kind: *kind,
+                        before_trivia: *anchor_before_trivia,
+                        threshold_col: u32::MAX,
+                    });
+                }
+            }
+        }
         CompiledSeqItem::Optional(inner) => {
             let mut f = BTreeSet::new();
             collect_compiled_first(inner, first_sets, &mut f);
@@ -940,7 +1352,7 @@ fn emit_seq_item_lir(
             emit_seq_item_lir(inner, &mut then_body, first_sets, strings, next_label);
             let arms = f.into_iter().map(|tk| (tk as u32, then_body.clone())).collect();
             body.push(LirStmt::Switch {
-                scrutinee: LirExpr::PeekKind(0),
+                scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                 arms,
                 default: vec![LirStmt::EmitEmpty],
             });
@@ -962,7 +1374,7 @@ fn emit_seq_item_lir(
             body.push(LirStmt::Loop {
                 label: lbl,
                 body: vec![LirStmt::Switch {
-                    scrutinee: LirExpr::PeekKind(0),
+                    scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                     arms,
                     default: vec![LirStmt::Br(lbl)],
                 }],
@@ -987,7 +1399,7 @@ fn emit_seq_item_lir(
             body.push(LirStmt::Loop {
                 label: lbl,
                 body: vec![LirStmt::Switch {
-                    scrutinee: LirExpr::PeekKind(0),
+                    scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                     arms,
                     default: vec![LirStmt::Br(lbl)],
                 }],
@@ -1001,7 +1413,14 @@ fn emit_seq_item_lir(
         }
         CompiledSeqItem::Alt(items) => {
             let mut arms: Vec<(u32, Vec<LirStmt>)> = Vec::new();
+            let mut virtual_fallback: Option<Vec<LirStmt>> = None;
             for sub in items {
+                if matches!(sub, CompiledSeqItem::Virtual { .. }) {
+                    let mut fb = Vec::new();
+                    emit_seq_item_lir(sub, &mut fb, first_sets, strings, next_label);
+                    virtual_fallback = Some(fb);
+                    continue;
+                }
                 let mut f = BTreeSet::new();
                 collect_compiled_first(sub, first_sets, &mut f);
                 let mut arm_body = Vec::new();
@@ -1013,9 +1432,9 @@ fn emit_seq_item_lir(
                 }
             }
             body.push(LirStmt::Switch {
-                scrutinee: LirExpr::PeekKind(0),
+                scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                 arms,
-                default: vec![LirStmt::EmitMissing],
+                default: virtual_fallback.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
             });
         }
     }
@@ -1036,7 +1455,7 @@ fn build_peek_cond(
                 let tk = token_kind_by_name.get(name).copied().unwrap_or(0);
                 LirExpr::Cmp(
                     CmpOp::Eq,
-                    Box::new(LirExpr::PeekKind(la)),
+                    Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: la })),
                     Box::new(LirExpr::Const32(tk as u32)),
                 )
             }
@@ -1048,7 +1467,7 @@ fn build_peek_cond(
                     .unwrap_or(0);
                 LirExpr::Cmp(
                     CmpOp::Eq,
-                    Box::new(LirExpr::PeekKind(la)),
+                    Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: la })),
                     Box::new(LirExpr::Const32(tk as u32)),
                 )
             }
@@ -1060,13 +1479,13 @@ fn build_peek_cond(
                     AluOp::And,
                     Box::new(LirExpr::Cmp(
                         CmpOp::Eq,
-                        Box::new(LirExpr::PeekKind(la)),
+                        Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: la })),
                         Box::new(LirExpr::Const32(tk as u32)),
                     )),
-                    Box::new(LirExpr::PeekTextEq {
+                    Box::new(LirExpr::Peek(PeekQuery::TextEq {
                         lookahead: la,
                         str_id: sid,
-                    }),
+                    })),
                 )
             }
         };

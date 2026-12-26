@@ -15,9 +15,10 @@ pub trait RawSyntaxKind: Copy + Eq + Hash + Debug + Send + Sync + 'static {
     fn static_text(self) -> Option<&'static str>;
 }
 
-pub trait LexStateSnapshotTrait: Clone + Eq + Hash + Debug + Send + Sync + 'static {}
+pub trait ParseBoundaryStateTrait: Clone + Eq + Hash + Debug + Send + Sync + 'static {}
 
-impl LexStateSnapshotTrait for lignin_base::EncodedLexState {}
+impl ParseBoundaryStateTrait for lignin_base::EncodedBoundaryState {}
+impl ParseBoundaryStateTrait for lignin_syntax::ParseBoundaryState {}
 
 pub trait AstNode: Clone + Eq + Hash + Send + Sync + 'static {
     type Lang: StaticSyntaxLanguage;
@@ -125,11 +126,15 @@ pub struct TemplateError {
 
 pub struct BoundaryReuseCtx<L: StaticSyntaxLanguage> {
     pub prev_tree: Arc<lignin_syntax::LigninFileTree>,
+    pub edit_old_end: u32,
+    pub delta: isize,
     pub _marker: PhantomData<L>,
 }
 
 pub struct DynBoundaryReuseCtx {
     pub prev_tree: Arc<lignin_syntax::LigninFileTree>,
+    pub edit_old_end: u32,
+    pub delta: isize,
 }
 
 pub struct BoundaryParseOutput<S> {
@@ -138,7 +143,7 @@ pub struct BoundaryParseOutput<S> {
     pub new_end: TextSize,
     pub exit_state: S,
     pub termination: lignin_syntax::BoundaryTermination,
-    pub popped_col_8: Option<u32>,
+    pub popped_col: Option<u32>,
     pub has_self_attr_write: bool,
     pub local_imports: Box<[lignin_syntax::RawImportSpec]>,
     pub diagnostics: Box<[Diagnostic]>,

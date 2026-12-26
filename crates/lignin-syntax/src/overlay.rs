@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn overlay_compact_tracks_origins() {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.start_node(2, false, 0);
         rt.push_token(10, 0, 3, true);
@@ -267,7 +267,7 @@ mod tests {
         rt.finish_node();
         let orig = TreeSink::build("foo", &rt.events, TreeSinkConfig::simple(static_tok));
 
-        let mut rt_rep = HostRuntime::new(0, 0);
+        let mut rt_rep = HostRuntime::new();
         rt_rep.start_node(2, false, 0);
         rt_rep.push_token(10, 0, 3, true);
         rt_rep.finish_node();

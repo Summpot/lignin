@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn build_from_green_classifies_conditional_vs_unconditional_cleanup() {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0); // Block
         rt.start_node(20, false, 0); // Unconditional defer at top level
         rt.finish_node();

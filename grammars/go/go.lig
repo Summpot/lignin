@@ -1,12 +1,16 @@
 ;; Lignin Go 1.18+ 声明式文法（规格 01 §3.3 & 02）
 (grammar go
-  (pipeline GoAutoSemi)
+  (asi :mode lexical
+       :token SEMI
+       :triggers (IDENT INT FLOAT RUNE STRING RAW_STRING
+                  KW_BREAK KW_CONTINUE KW_FALLTHROUGH KW_RETURN
+                  INC DEC RPAREN RBRACK RBRACE))
   (lexer
     (mode default
       (trivia WS            #rx"[ \t]+")
       (trivia LINE_COMMENT  #rx"//[^\n]*")
-      (trivia BLOCK_COMMENT #rx"/\*[^*]*\*+([^/*][^*]*\*+)*/")
-      (token NEWLINE        #rx"\r?\n")
+      (trivia BLOCK_COMMENT #rx"/\*[^*]*\*+([^/*][^*]*\*+)*/" :newline-if-contains "\n")
+      (trivia NEWLINE       #rx"\r?\n" :newline true)
 
       ;; Go 全部 25 个关键字
       (token KW_BREAK       "break")

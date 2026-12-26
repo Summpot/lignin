@@ -22,7 +22,8 @@ pub use lang::{
     parse_ligq,
 };
 pub use rewrite::{
-    HygieneError, HygieneVerifier, IndentFrame, IndentStyle, NewlineFilterKind, NewlineGuardResult,
+    HygieneError, HygieneVerifier, IndentStyle, LayoutIndentFrame, NewlineFilterKind,
+    NewlineGuardResult,
     RewriteAction, RewriteContext, RewriteError, RewritePlan, RewriteResult,
     ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, check_newline_hazard,
     execute_rewrite_plan, generate_unified_diff, needs_parens, needs_token_separator,

@@ -364,7 +364,7 @@ mod tests {
         let drv = TableDrivenSemanticDriver::new(tables, ScopeLanguageConfig::python());
 
         let src = "xy";
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.start_node(10, false, 0);
         rt.push_token(20, 0, 1, true); // "x"

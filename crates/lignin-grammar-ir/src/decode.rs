@@ -34,18 +34,11 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
                 ir.name = Some(name.to_string());
             }
             for item in rest.iter().skip(1) {
-                if let Some(sub) = item.as_list()
-                    && let Some("pipeline") = sub.first().and_then(|v| v.as_symbol())
-                {
-                    for p in &sub[1..] {
-                        if let Some(s) = p.as_symbol() {
-                            ir.pipelines.push(s.to_string());
-                        }
-                    }
-                } else {
-                    decode_top_form(item, ir)?;
-                }
+                decode_top_form(item, ir)?;
             }
+        }
+        "asi" => {
+            ir.asi = Some(decode_asi(form, rest)?);
         }
         "import" => {
             let path = rest
@@ -63,16 +56,6 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         }
         "lexer" => {
             ir.lexers.push(decode_lexer(rest)?);
-        }
-        "pipeline" => {
-            for p in rest {
-                if let Some(s) = p.as_symbol() {
-                    ir.pipelines.push(s.to_string());
-                }
-            }
-        }
-        "filter" => {
-            ir.filters.push(decode_filter(form, rest)?);
         }
         "node" => {
             ir.nodes.push(decode_node(form, rest)?);
@@ -129,9 +112,20 @@ fn decode_lexer<V: SExprView>(forms: &[V]) -> Result<LexerForm, DecodeError> {
             .ok_or_else(|| DecodeError::new(item.span(), "lexer entry must start with symbol"))?;
         match head {
             "mode" => lex.modes.push(decode_mode(item, &list[1..])?),
+            "virtual-token" => {
+                for v in &list[1..] {
+                    if let Some(s) = v.as_symbol() {
+                        lex.virtual_tokens.push(s.to_string());
+                    }
+                }
+            }
             "trivia" => {
-                for t in &list[1..] {
-                    lex.trivia.push(decode_token(t, true)?);
+                if list.len() >= 2 && list[1].as_symbol().is_some() {
+                    lex.trivia.push(decode_token_inner(item, &list[1..], true)?);
+                } else {
+                    for t in &list[1..] {
+                        lex.trivia.push(decode_token(t, true)?);
+                    }
                 }
             }
             "token" => {
@@ -278,26 +272,24 @@ fn decode_token_inner<V: SExprView>(
         ));
     };
 
-    let mut push_mode = None;
-    let mut pop_mode = false;
-    let mut switch_mode = None;
+    let mut newline = false;
+    let mut newline_if_contains = None;
+    let mut forbidden_stack_action = false;
     let mut i = 2;
     while i < rest.len() {
         match rest[i].as_keyword() {
-            Some(":push") => {
-                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
-                    push_mode = Some(m.to_string());
+            Some(":newline") => {
+                newline = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(true);
+                i += 2;
+            }
+            Some(":newline-if-contains") => {
+                if let Some(s) = rest.get(i + 1).and_then(|v| v.as_string()) {
+                    newline_if_contains = Some(s.to_string());
                 }
                 i += 2;
             }
-            Some(":pop") => {
-                pop_mode = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(true);
-                i += 2;
-            }
-            Some(":switch") => {
-                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
-                    switch_mode = Some(m.to_string());
-                }
+            Some(":push" | ":pop" | ":switch") => {
+                forbidden_stack_action = true;
                 i += 2;
             }
             _ => i += 1,
@@ -307,139 +299,160 @@ fn decode_token_inner<V: SExprView>(
     Ok(TokenForm {
         name,
         pattern,
-        push_mode,
-        pop_mode,
-        switch_mode,
         is_trivia,
+        newline,
+        newline_if_contains,
+        forbidden_stack_action,
     })
 }
 
-fn decode_filter<V: SExprView>(form: &V, rest: &[V]) -> Result<FilterForm, DecodeError> {
-    let name = rest
-        .first()
-        .and_then(|v| v.as_symbol())
-        .ok_or_else(|| DecodeError::new(form.span(), "filter requires name"))?
-        .to_string();
-    let mut states = Vec::new();
-    let mut consts = Vec::new();
-    let mut rules = Vec::new();
-
-    for item in &rest[1..] {
-        let Some(list) = item.as_list() else {
-            continue;
-        };
-        match list.first().and_then(|v| v.as_symbol()) {
-            Some("state") => {
-                for sv in &list[1..] {
-                    if let Some(sl) = sv.as_list()
-                        && sl.len() >= 3
-                    {
-                        states.push(FilterStateVar {
-                            name: sl[0].as_symbol().unwrap_or("").to_string(),
-                            ty: render_sexpr(&sl[1]),
-                            init: render_sexpr(&sl[2]),
-                        });
-                    }
-                }
-            }
-            Some("const") => {
-                if list.len() >= 4 {
-                    let cname = list[1].as_symbol().unwrap_or("").to_string();
-                    let cty = render_sexpr(&list[2]);
-                    let mut items = Vec::new();
-                    if let Some(ll) = list[3].as_list() {
-                        for elem in ll.iter().skip(1) {
-                            items.push(render_sexpr(elem));
-                        }
-                    }
-                    consts.push(FilterConst {
-                        name: cname,
-                        ty: cty,
-                        items,
-                    });
-                }
-            }
-            Some("demote") => {
-                let mut token = String::new();
-                let mut has_when = false;
-                let mut i = 1;
-                let mut body = Vec::new();
-                while i < list.len() {
-                    match list[i].as_keyword() {
-                        Some(":on") => {
-                            if let Some(v) = list.get(i + 1) {
-                                token = render_sexpr(v);
-                            }
-                            i += 2;
-                        }
-                        Some(":when") => {
-                            has_when = true;
-                            i += 2;
-                        }
-                        _ => {
-                            body.push(render_sexpr(&list[i]));
-                            i += 1;
+fn decode_asi<V: SExprView>(form: &V, rest: &[V]) -> Result<AsiForm, DecodeError> {
+    let mut mode = AsiMode::Lexical;
+    let mut token = String::new();
+    let mut triggers = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":mode") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    match m {
+                        "lexical" => mode = AsiMode::Lexical,
+                        other => {
+                            return Err(DecodeError::new(
+                                rest[i + 1].span(),
+                                format!("unsupported asi mode `{other}` (expected `lexical`)"),
+                            ));
                         }
                     }
                 }
-                rules.push(FilterRule {
-                    kind: FilterRuleKind::Demote { token, has_when },
-                    body_forms: body,
-                });
+                i += 2;
             }
-            Some("before-emit") => {
-                let mut has_when = false;
-                let mut i = 1;
-                let mut body = Vec::new();
-                while i < list.len() {
-                    if list[i].as_keyword() == Some(":when") {
-                        has_when = true;
-                        i += 2;
-                    } else {
-                        body.push(render_sexpr(&list[i]));
-                        i += 1;
+            Some(":token") => {
+                if let Some(t) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    token = t.to_string();
+                }
+                i += 2;
+            }
+            Some(":triggers") => {
+                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
+                    for item in list {
+                        if let Some(s) = item.as_symbol() {
+                            triggers.push(s.to_string());
+                        }
                     }
                 }
-                rules.push(FilterRule {
-                    kind: FilterRuleKind::BeforeEmit { has_when },
-                    body_forms: body,
-                });
+                i += 2;
             }
-            Some("on") => {
-                let pattern = list.get(1).map(render_sexpr).unwrap_or_default();
-                let mut has_when = false;
-                let mut i = 2;
-                let mut body = Vec::new();
-                while i < list.len() {
-                    if list[i].as_keyword() == Some(":when") {
-                        has_when = true;
-                        i += 2;
-                    } else {
-                        body.push(render_sexpr(&list[i]));
-                        i += 1;
-                    }
-                }
-                rules.push(FilterRule {
-                    kind: FilterRuleKind::On { pattern, has_when },
-                    body_forms: body,
-                });
-            }
-            Some("default") => {
-                let body = list[1..].iter().map(render_sexpr).collect();
-                rules.push(FilterRule {
-                    kind: FilterRuleKind::Default,
-                    body_forms: body,
-                });
-            }
-            _ => {}
+            _ => i += 1,
         }
     }
+    if token.is_empty() {
+        return Err(DecodeError::new(form.span(), "asi requires :token"));
+    }
+    Ok(AsiForm {
+        mode,
+        token,
+        triggers,
+    })
+}
 
-    Ok(FilterForm {
-        name,
-        states,
-        consts,
-        rules,
+fn decode_layout_block<V: SExprView>(
+    form: &V,
+    rest: &[V],
+) -> Result<LayoutBlockAnnotation, DecodeError> {
+    let mut metric = LayoutMetricKind::CpythonDualTab8;
+    let mut rule = LayoutRuleKind::StrictGreater;
+    let mut close_on = Vec::new();
+    let mut open = String::new();
+    let mut close = String::new();
+    let mut on_misalign = MisalignKind::ConvergeTop;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":metric") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    metric = match m {
+                        "cpython-dual-tab8" => LayoutMetricKind::CpythonDualTab8,
+                        "col-1" => LayoutMetricKind::Col1,
+                        "byte-col" => LayoutMetricKind::ByteCol,
+                        other => {
+                            return Err(DecodeError::new(
+                                rest[i + 1].span(),
+                                format!("unknown layout metric `{other}`"),
+                            ));
+                        }
+                    };
+                }
+                i += 2;
+            }
+            Some(":rule") => {
+                if let Some(r) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    rule = match r {
+                        "strict-greater" => LayoutRuleKind::StrictGreater,
+                        "align-first-token" => LayoutRuleKind::AlignFirstToken,
+                        other => {
+                            return Err(DecodeError::new(
+                                rest[i + 1].span(),
+                                format!("unknown layout rule `{other}`"),
+                            ));
+                        }
+                    };
+                }
+                i += 2;
+            }
+            Some(":close-on") => {
+                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
+                    for item in list {
+                        if let Some(s) = item.as_symbol() {
+                            close_on.push(s.to_string());
+                        }
+                    }
+                }
+                i += 2;
+            }
+            Some(":open") => {
+                if let Some(s) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    open = s.to_string();
+                }
+                i += 2;
+            }
+            Some(":close") => {
+                if let Some(s) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    close = s.to_string();
+                }
+                i += 2;
+            }
+            Some(":on-misalign") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    on_misalign = match m {
+                        "converge-top" => MisalignKind::ConvergeTop,
+                        "error-only" => MisalignKind::ErrorOnly,
+                        other => {
+                            return Err(DecodeError::new(
+                                rest[i + 1].span(),
+                                format!("unknown :on-misalign policy `{other}`"),
+                            ));
+                        }
+                    };
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if open.is_empty() || close.is_empty() {
+        return Err(DecodeError::new(
+            form.span(),
+            "@layout-block requires :open and :close virtual token names",
+        ));
+    }
+    Ok(LayoutBlockAnnotation {
+        metric,
+        rule,
+        close_on,
+        open,
+        close,
+        on_misalign,
     })
 }
 
@@ -451,6 +464,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
         .to_string();
     let mut ctx_params = Vec::new();
     let mut boundary = None;
+    let mut layout_block = None;
     let mut contributes_interface = false;
     let mut recover = None;
     let mut validate_lhs = None;
@@ -480,6 +494,10 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
                     boundary = Some(decode_boundary(expr, &list[1..])?);
                     continue;
                 }
+                Some("@layout-block") => {
+                    layout_block = Some(decode_layout_block(expr, &list[1..])?);
+                    continue;
+                }
                 Some("@contributes-interface") => {
                     contributes_interface = true;
                     continue;
@@ -502,6 +520,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
         name,
         ctx_params,
         boundary,
+        layout_block,
         contributes_interface,
         recover,
         validate_lhs,
@@ -1026,6 +1045,67 @@ fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
                 items.push(decode_rule_item(sub)?);
             }
             Ok(RuleItem::Alt(items))
+        }
+        "with-lex-mode" => {
+            let mode = list
+                .get(1)
+                .and_then(|v| v.as_symbol())
+                .ok_or_else(|| DecodeError::new(expr.span(), "with-lex-mode requires mode name"))?
+                .to_string();
+            let mut items = Vec::new();
+            for sub in &list[2..] {
+                items.push(decode_rule_item(sub)?);
+            }
+            Ok(RuleItem::WithLexMode { mode, items })
+        }
+        "virtual" => {
+            let kind = list
+                .get(1)
+                .and_then(|v| v.as_symbol())
+                .ok_or_else(|| DecodeError::new(expr.span(), "virtual requires virtual token name"))?
+                .to_string();
+            let mut anchor_before_trivia = true;
+            let mut when = None;
+            let mut i = 2;
+            while i < list.len() {
+                match list[i].as_keyword() {
+                    Some(":anchor") => {
+                        if let Some(a) = list.get(i + 1).and_then(|v| v.as_symbol()) {
+                            anchor_before_trivia = a != "at-token";
+                        }
+                        i += 2;
+                    }
+                    Some(":when") => {
+                        when = list.get(i + 1).map(render_sexpr);
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            Ok(RuleItem::Virtual {
+                kind,
+                anchor_before_trivia,
+                when,
+            })
+        }
+        "guard" => {
+            if list.len() < 3 {
+                return Err(DecodeError::new(expr.span(), "guard requires predicate and item"));
+            }
+            let pred = render_sexpr(&list[1]);
+            let item = if list.len() == 3 {
+                decode_rule_item(&list[2])?
+            } else {
+                let mut seq = Vec::new();
+                for sub in &list[2..] {
+                    seq.push(decode_rule_item(sub)?);
+                }
+                RuleItem::Seq(seq)
+            };
+            Ok(RuleItem::Guard {
+                pred,
+                item: Box::new(item),
+            })
         }
         "when-ct" => {
             let flag = list

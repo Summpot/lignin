@@ -515,7 +515,7 @@ mod tests {
     use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
 
     fn make_tree(src: &str) -> (GreenSubtree, LocalAstIdMap) {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.push_token(10, 0, src.len() as u32, true);
         rt.finish_node();

@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use lignin_grammar_ir::{
-    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LirExpr, LirModule, LirStmt,
-    LirType, LirVerifyError, RecoveryAction, SimdScanOp, StackAction, assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
+    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
 use thiserror::Error;
 use wasm_encoder::{
@@ -76,16 +76,15 @@ pub fn emit_wasm_module(
             &[ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
             &[ValType::I32],
         ),
-        ("state_get", &[ValType::I32], &[ValType::I64]),
-        ("state_set", &[ValType::I32, ValType::I64], &[]),
-        ("stack_op", &[ValType::I32, ValType::I32, ValType::I64], &[ValType::I64]),
-        (
-            "visual_cols_dual",
-            &[ValType::I32, ValType::I32, ValType::I32],
-            &[ValType::I64],
-        ),
-        ("emit_filter_out", &[ValType::I32, ValType::I32], &[]),
-        ("recovery_op", &[ValType::I32, ValType::I32], &[]),
+        ("lex_mode_get", &[], &[ValType::I32]),
+        ("lex_mode_set", &[ValType::I32], &[]),
+        ("scan_cache_lookup", &[], &[ValType::I32]),
+        ("layout_enter", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
+        ("layout_check", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
+        ("layout_exit", &[ValType::I32], &[]),
+        ("peek_flag", &[ValType::I32, ValType::I32], &[ValType::I32]),
+        ("emit_virtual", &[ValType::I32, ValType::I32, ValType::I32], &[]),
+        ("recovery_op", &[ValType::I32, ValType::I32, ValType::I32], &[]),
         ("recovery_contains", &[ValType::I32], &[ValType::I32]),
         ("boundary_hook", &[ValType::I32, ValType::I32], &[]),
         ("emit_diag", &[ValType::I32, ValType::I32], &[]),
@@ -447,19 +446,30 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::Call(self.host["exit_call"]));
                 emit_default_ret_wasm(self.func, self.ret_ty);
             }
-            LirStmt::StateSet(slot, expr) => {
-                self.func.instruction(&Instruction::I32Const(*slot as i32));
-                let got = self.emit_expr(expr);
-                self.coerce(got, LirType::U64);
+            LirStmt::LexModeSet(mode_id) => {
                 self.func
-                    .instruction(&Instruction::Call(self.host["state_set"]));
+                    .instruction(&Instruction::I32Const(*mode_id as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["lex_mode_set"]));
             }
-            LirStmt::EmitFilterOut { kind, is_virtual } => {
+            LirStmt::LayoutExit { close_kind } => {
+                self.func
+                    .instruction(&Instruction::I32Const(*close_kind as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["layout_exit"]));
+            }
+            LirStmt::EmitVirtual {
+                kind,
+                before_trivia,
+                threshold_col,
+            } => {
                 self.func.instruction(&Instruction::I32Const(*kind as i32));
                 self.func
-                    .instruction(&Instruction::I32Const(*is_virtual as i32));
+                    .instruction(&Instruction::I32Const(*before_trivia as i32));
                 self.func
-                    .instruction(&Instruction::Call(self.host["emit_filter_out"]));
+                    .instruction(&Instruction::I32Const(*threshold_col as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["emit_virtual"]));
             }
             LirStmt::Bump {
                 expected_kind,
@@ -525,7 +535,11 @@ impl<'a> WasmEmitter<'a> {
                 self.func
                     .instruction(&Instruction::Call(self.host["reshape_events"]));
             }
-            LirStmt::RecoveryOp { op, arg } => {
+            LirStmt::RecoveryOp {
+                op,
+                arg,
+                layout_guard,
+            } => {
                 let tag = match op {
                     RecoveryAction::Push => 0,
                     RecoveryAction::Pop => 1,
@@ -539,6 +553,8 @@ impl<'a> WasmEmitter<'a> {
                 } else {
                     self.func.instruction(&Instruction::I32Const(0));
                 }
+                self.func
+                    .instruction(&Instruction::I32Const(*layout_guard as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["recovery_op"]));
             }
@@ -758,62 +774,80 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::Call(self.host["scan_simd"]));
                 LirType::U32
             }
-            LirExpr::StateGet(slot) => {
-                self.func.instruction(&Instruction::I32Const(*slot as i32));
-                self.func
-                    .instruction(&Instruction::Call(self.host["state_get"]));
-                LirType::U64
-            }
-            LirExpr::StackOp { stack_id, op, arg } => {
-                let tag = match op {
-                    StackAction::Push => 0,
-                    StackAction::Pop => 1,
-                    StackAction::Top => 2,
-                    StackAction::Second => 3,
-                    StackAction::SetTop => 4,
-                    StackAction::Len => 5,
-                };
-                self.func
-                    .instruction(&Instruction::I32Const(*stack_id as i32));
-                self.func.instruction(&Instruction::I32Const(tag));
-                if let Some(a) = arg {
-                    let t = self.emit_expr(a);
-                    self.coerce(t, LirType::U64);
-                } else {
-                    self.func.instruction(&Instruction::I64Const(0));
+            LirExpr::LexModeOp(action) => match action {
+                LexModeAction::Get => {
+                    self.func
+                        .instruction(&Instruction::Call(self.host["lex_mode_get"]));
+                    LirType::U32
                 }
-                self.func
-                    .instruction(&Instruction::Call(self.host["stack_op"]));
-                LirType::U64
-            }
-            LirExpr::VisualColsDual {
-                start,
-                len,
-                tab_width,
+                LexModeAction::Set(m) => {
+                    self.func.instruction(&Instruction::I32Const(*m as i32));
+                    self.func
+                        .instruction(&Instruction::Call(self.host["lex_mode_set"]));
+                    self.func.instruction(&Instruction::I32Const(*m as i32));
+                    LirType::U32
+                }
+                LexModeAction::ScanCacheLookup => {
+                    self.func
+                        .instruction(&Instruction::Call(self.host["scan_cache_lookup"]));
+                    LirType::U32
+                }
+            },
+            LirExpr::LayoutEnter {
+                metric,
+                rule,
+                open_kind,
             } => {
-                let st = self.emit_expr(start);
-                self.coerce(st, LirType::U32);
-                let lt = self.emit_expr(len);
-                self.coerce(lt, LirType::U32);
                 self.func
-                    .instruction(&Instruction::I32Const(*tab_width as i32));
+                    .instruction(&Instruction::I32Const(*metric as i32));
+                self.func.instruction(&Instruction::I32Const(*rule as i32));
                 self.func
-                    .instruction(&Instruction::Call(self.host["visual_cols_dual"]));
-                LirType::U64
+                    .instruction(&Instruction::I32Const(*open_kind as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["layout_enter"]));
+                LirType::U32
             }
-            LirExpr::PeekKind(la) => {
-                self.func.instruction(&Instruction::I32Const(*la as i32));
+            LirExpr::LayoutCheck {
+                metric,
+                misalign,
+                close_on_table,
+            } => {
+                self.func
+                    .instruction(&Instruction::I32Const(*metric as i32));
+                self.func
+                    .instruction(&Instruction::I32Const(*misalign as i32));
+                self.func
+                    .instruction(&Instruction::I32Const(close_on_table.map_or(-1, |t| t as i32)));
+                self.func
+                    .instruction(&Instruction::Call(self.host["layout_check"]));
+                LirType::U32
+            }
+            LirExpr::Peek(PeekQuery::Kind { lookahead }) => {
+                self.func
+                    .instruction(&Instruction::I32Const(*lookahead as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["peek_kind"]));
                 LirType::U32
             }
-            LirExpr::PeekTextEq { lookahead, str_id } => {
+            LirExpr::Peek(PeekQuery::TextEq { lookahead, str_id }) => {
                 self.func
                     .instruction(&Instruction::I32Const(*lookahead as i32));
                 self.func
                     .instruction(&Instruction::I32Const(*str_id as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["peek_text_eq"]));
+                LirType::U32
+            }
+            LirExpr::Peek(PeekQuery::LayoutFlag {
+                lookahead,
+                flag_mask,
+            }) => {
+                self.func
+                    .instruction(&Instruction::I32Const(*lookahead as i32));
+                self.func
+                    .instruction(&Instruction::I32Const(*flag_mask as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["peek_flag"]));
                 LirType::U32
             }
             LirExpr::Checkpoint => {
@@ -850,8 +884,10 @@ mod tests {
         let lir = LirModule {
             language_name: "demo".into(),
             root_func: "parse_root".into(),
-            state_slot_count: 1,
-            stack_count: 1,
+            mode_count: 1,
+            has_lexical_asi: false,
+            asi_token: 0,
+            asi_triggers: vec![],
             tables: vec![],
             strings: vec![],
             functions: vec![LirFunction {

@@ -12,7 +12,7 @@ use lignin_lang_python::{
     ast as py_ast, fact_projector as py_fact_projector, parse_python,
 };
 use lignin_ql::{
-    BoundaryInternTable, DatalogEngine, FactProjector, FactTuple, FactValue, IndentFrame,
+    BoundaryInternTable, DatalogEngine, FactProjector, FactTuple, FactValue, LayoutIndentFrame,
     IndentStyle, NewlineFilterKind, NewlineGuardResult, RewriteAction, RewriteContext,
     RewriteError, RewritePlan, STDLIB_MAY_LEAK_LIGQ, SessionAgnosticFactSink,
     ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, check_newline_hazard,
@@ -331,7 +331,7 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
     assert!(needs_token_separator("return", "x"));
     assert!(needs_token_separator("-", "-a"));
     assert!(matches!(
-        check_newline_hazard(NewlineFilterKind::GoAutoSemi, "return", "\nx", "", false),
+        check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", false),
         NewlineGuardResult::Reject(_)
     ));
 
@@ -343,7 +343,7 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
     let go_snippet = "s := `\nraw0\n`\nreturn s";
     let go_reindented = reindent_to_frame(
         go_snippet,
-        IndentFrame {
+        LayoutIndentFrame {
             style: IndentStyle::Tabs,
             depth: 1,
         },
@@ -384,7 +384,7 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
         ast_ids: &go_ids,
         static_text: go_ast::static_token_text,
         encoding: SourceEncodingGuard::Utf8,
-        newline_filter: NewlineFilterKind::GoAutoSemi,
+        newline_filter: NewlineFilterKind::LexicalAsi,
         target_indent: None,
         slot_metas: BTreeMap::new(),
         node_bps: BTreeMap::new(),

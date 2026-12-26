@@ -874,7 +874,7 @@ mod tests {
             typing_rules: &[],
         };
 
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(10, false, 0); // CallExpr
         rt.start_node(11, false, 0); // callee ident
         rt.push_token(20, 0, 3, true); // "foo"

@@ -88,33 +88,35 @@ fn main() {
                 ok = false;
             }
 
-            // Full-syntax parity check: Stage 0 vs Stage 1 on a rich Python/Go-style `.lig` sample
+            // Full-syntax parity check: Stage 0 vs Stage 1 on a rich stateless/layout `.lig` sample
             let sample = r#"
 (grammar sample
+  (asi :mode lexical :token SEMI :triggers (IDENT))
   (lexer
+    (virtual-token INDENT DEDENT NEWLINE)
     (mode default
-      (trivia WS #rx"[ \t\r\n]+")
+      (trivia WS #rx"[ \t]+" )
+      (trivia PHYS_NL #rx"\r?\n" :newline true)
       (token IDENT #rx"[a-zA-Z_][a-zA-Z0-9_]*")
       (token COLON ":")
+      (token SEMI ";")
       (token LPAREN "(")
-      (token RPAREN ")")))
-  (filter PythonIndent
-    (state
-      (indents (Stack IndentFrame) (list (IndentFrame :col-8 0 :col-1 0)))
-      (at-line-start bool true))
-    (demote :on NEWLINE :when at-line-start (as-trivia token))
-    (default (emit token)))
+      (token RPAREN ")"))
+    (mode inner :extends default
+      (token INNER_ID #rx"[a-z]+")))
+  (node BlockSuite
+    (@layout-block :metric cpython-dual-tab8 :rule strict-greater :open INDENT :close DEDENT :on-misalign converge-top)
+    (field stmts (+ IDENT)))
   (node FuncDef
     (@boundary :mode erased :target body :anchor name)
     (@contributes-interface)
-    (field name IDENT) "(" ")" ":" (field body IDENT))
+    (field name IDENT) "(" (with-lex-mode inner IDENT) ")" ":" (field body BlockSuite))
   (pratt Expr
     (:ctx (no-struct-lit bool false))
     (atom IDENT)
     (prec (infix 40 :assoc left AddOp "+")))
-  (template sep (Item Sep)
-    :pub true
-    Item (* Sep Item))
+  (template stmt-end ()
+    (alt ";" (virtual NEWLINE :anchor before-trivia :when (or (has-preceding-newline) (at-eof) (at-layout-close)))))
   (impl FunctionDecl :for FuncDef
     (fn name () :ret Identifier (. self name)))
   (scope default (export FuncDef.name))

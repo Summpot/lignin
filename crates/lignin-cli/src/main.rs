@@ -403,8 +403,8 @@ fn main() {
                     _ => lig_ast::static_token_text,
                 };
                 let newline_filter = match lang.0 {
-                    1 => NewlineFilterKind::PythonIndent,
-                    2 => NewlineFilterKind::GoAutoSemi,
+                    1 => NewlineFilterKind::LayoutBlock,
+                    2 => NewlineFilterKind::LexicalAsi,
                     _ => NewlineFilterKind::None,
                 };
                 let ast_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);

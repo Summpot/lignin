@@ -2,12 +2,12 @@
 
 pub mod generated;
 
-use lignin_base::{Digest32, EncodedLexState, LanguageId, RuleId};
+use lignin_base::{Digest32, EncodedBoundaryState, LanguageId, RuleId};
 use lignin_std::{
     AstNode, BoundaryParseOutput, BoundaryReuseCtx, StaticSyntaxLanguage, TemplateError,
     TemplateGreenArena, TemplateSigil,
 };
-use lignin_syntax::{BoundaryTermination, LigninFileTree};
+use lignin_syntax::{BoundaryTermination, LigninFileTree, ParseBoundaryState};
 
 pub use generated::ast;
 pub use generated::sem_tables;
@@ -17,7 +17,7 @@ pub struct GoLanguage;
 
 impl StaticSyntaxLanguage for GoLanguage {
     type SyntaxKind = ast::SyntaxKind;
-    type LexState = EncodedLexState;
+    type BoundaryState = ParseBoundaryState;
     type RootNode = ast::SourceFile;
 
     fn language_id() -> LanguageId {
@@ -29,32 +29,41 @@ impl StaticSyntaxLanguage for GoLanguage {
         Digest32(*h.as_bytes())
     }
 
-    fn encode_lex_state(state: &Self::LexState) -> EncodedLexState {
-        state.clone()
+    fn encode_boundary_state(state: &Self::BoundaryState) -> EncodedBoundaryState {
+        state.encode()
     }
 
-    fn decode_lex_state(raw: &EncodedLexState) -> Self::LexState {
-        raw.clone()
+    fn decode_boundary_state(raw: &EncodedBoundaryState) -> Self::BoundaryState {
+        ParseBoundaryState::decode(raw)
     }
 
-    fn parse_file(source: &str, _reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree {
+    fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree {
+        if let Some(r) = reuse {
+            return generated::parser_lir::parse_file_with_reuse(
+                source,
+                &r.prev_tree.boundaries,
+                r.edit_old_end,
+                r.delta,
+            );
+        }
         generated::parser_lir::parse_file(source)
     }
 
     fn parse_boundary(
         rule_id: RuleId,
         slice: &str,
-        entry_state: &Self::LexState,
+        entry_state: &Self::BoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<Self::LexState> {
-        let tree = generated::parser_lir::parse_file(slice);
+    ) -> BoundaryParseOutput<Self::BoundaryState> {
+        let (tree, exit_state, popped_col) =
+            generated::parser_lir::parse_boundary(rule_id, slice, entry_state, termination);
         BoundaryParseOutput {
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
             new_end: lignin_base::TextSize(slice.len() as u32),
-            exit_state: entry_state.clone(),
+            exit_state,
             termination,
-            popped_col_8: None,
+            popped_col,
             has_self_attr_write: false,
             local_imports: Box::new([]),
             diagnostics: tree.diagnostics.iter().cloned().collect(),

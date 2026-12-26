@@ -31,8 +31,8 @@ pub enum SourceEncodingGuard {
 pub enum NewlineFilterKind {
     #[default]
     None,
-    GoAutoSemi,
-    PythonIndent,
+    LexicalAsi,
+    LayoutBlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,12 +49,12 @@ pub enum IndentStyle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IndentFrame {
+pub struct LayoutIndentFrame {
     pub style: IndentStyle,
     pub depth: usize,
 }
 
-impl IndentFrame {
+impl LayoutIndentFrame {
     pub fn render(self) -> String {
         match self.style {
             IndentStyle::Spaces(w) => " ".repeat(w * self.depth),
@@ -125,7 +125,7 @@ pub fn needs_token_separator(left: &str, right: &str) -> bool {
     )
 }
 
-/// 守卫二（换行语义子守卫）：检测 `GoAutoSemi` / `PythonIndent` 物理换行断裂风险
+/// 守卫二（换行语义子守卫）：检测词法触发型 ASI（Go）/ 作用域布局块（Python）物理换行断裂风险
 pub fn check_newline_hazard(
     filter: NewlineFilterKind,
     left_ctx: &str,
@@ -138,14 +138,14 @@ pub fn check_newline_hazard(
     }
     match filter {
         NewlineFilterKind::None => NewlineGuardResult::Safe,
-        NewlineFilterKind::GoAutoSemi => {
+        NewlineFilterKind::LexicalAsi => {
             let last_tok = left_ctx
                 .split_whitespace()
                 .last()
                 .unwrap_or("");
             if matches!(last_tok, "return" | "break" | "continue" | "fallthrough") {
                 return NewlineGuardResult::Reject(format!(
-                    "GoAutoSemi hazard: newline after `{last_tok}` would insert an illegal semicolon"
+                    "LexicalAsi hazard: newline after `{last_tok}` would insert an illegal semicolon"
                 ));
             }
             if inserted.starts_with('\n')
@@ -165,7 +165,7 @@ pub fn check_newline_hazard(
                 NewlineGuardResult::Safe
             }
         }
-        NewlineFilterKind::PythonIndent => {
+        NewlineFilterKind::LayoutBlock => {
             if !left_ctx.trim().is_empty() {
                 NewlineGuardResult::WrapInParens
             } else {
@@ -226,10 +226,10 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
     out
 }
 
-/// 守卫三（目标宿主 IndentFrame 对齐版本）
+/// 守卫三（目标宿主 LayoutIndentFrame 对齐版本）
 pub fn reindent_to_frame(
     snippet: &str,
-    target: IndentFrame,
+    target: LayoutIndentFrame,
     source_leading_cols: usize,
 ) -> String {
     let target_indent = target.render();
@@ -572,7 +572,7 @@ pub struct RewriteContext<'a> {
     pub static_text: fn(u16) -> Option<&'static str>,
     pub encoding: SourceEncodingGuard,
     pub newline_filter: NewlineFilterKind,
-    pub target_indent: Option<IndentFrame>,
+    pub target_indent: Option<LayoutIndentFrame>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
     pub node_bps: BTreeMap<LocalNodeIndex, u8>,
     pub expansion_map: Option<&'a ExpansionMap>,
@@ -1192,11 +1192,11 @@ mod tests {
         assert!(!needs_token_separator("(", "x"));
 
         assert!(matches!(
-            check_newline_hazard(NewlineFilterKind::GoAutoSemi, "return", "\nx", "", false),
+            check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", false),
             NewlineGuardResult::Reject(_)
         ));
         assert_eq!(
-            check_newline_hazard(NewlineFilterKind::GoAutoSemi, "return", "\nx", "", true),
+            check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", true),
             NewlineGuardResult::Safe
         );
     }
@@ -1209,7 +1209,7 @@ mod tests {
         assert!(py_out.starts_with("    def f():"));
 
         let go = "s := `\nraw_col_0\n`\nreturn s";
-        let go_out = reindent_to_frame(go, IndentFrame { style: IndentStyle::Tabs, depth: 1 }, 0);
+        let go_out = reindent_to_frame(go, LayoutIndentFrame { style: IndentStyle::Tabs, depth: 1 }, 0);
         assert!(go_out.contains("\nraw_col_0\n"));
         assert!(go_out.starts_with("\ts := `"));
     }
@@ -1274,7 +1274,7 @@ mod tests {
 
     #[test]
     fn executor_refuses_lossy_encoding_macro_span_and_conflicts() {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.start_node(2, false, 0);
         rt.push_token(10, 0, 3, true);
@@ -1351,7 +1351,7 @@ mod tests {
 
     #[test]
     fn executor_applies_guard_1_and_emits_unified_diff() {
-        let mut rt = HostRuntime::new(0, 0);
+        let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0); // if cond
         rt.push_token(10, 0, 3, true); // "if "
         rt.start_node(2, false, 0); // cond expr
@@ -1393,7 +1393,7 @@ mod tests {
             ast_ids: &orig.ast_ids,
             static_text: no_static,
             encoding: SourceEncodingGuard::Utf8,
-            newline_filter: NewlineFilterKind::GoAutoSemi,
+            newline_filter: NewlineFilterKind::LexicalAsi,
             target_indent: None,
             slot_metas,
             node_bps: BTreeMap::new(),

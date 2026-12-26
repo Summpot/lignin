@@ -8,6 +8,7 @@ license.workspace = true
 lignin-base.workspace = true
 lignin-bootstrap-stage0.workspace = true
 lignin-codegen.workspace = true
+lignin-db.workspace = true
 lignin-grammar-ir.workspace = true
 lignin-grammar-lower.workspace = true
 lignin-lang-lig.workspace = true
