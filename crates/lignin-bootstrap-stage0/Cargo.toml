@@ -1,0 +1,12 @@
+[package]
+name = "lignin-bootstrap-stage0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lignin-base.workspace = true
+lignin-grammar-ir.workspace = true
+lignin-grammar-lower.workspace = true
+lignin-schema-emit.workspace = true
+lignin-lir-rust.workspace = true

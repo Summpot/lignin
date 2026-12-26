@@ -1,0 +1,37 @@
+;; Lignin 第 0 号自举语言文法：纯 S 表达式静态声明式 DSL（规格 02 §1.1 & 07 §3）
+(grammar lig
+  (lexer
+    (mode default
+      (trivia WS      #rx"[ \t\r\n]+")
+      (trivia COMMENT #rx";[^\n]*")
+      (token LPAREN     "(")
+      (token RPAREN     ")")
+      (token KEYWORD    #rx":[a-zA-Z0-9_@.-]+")
+      (token RAW_REGEX  (delimited :open #rx#"#rx(#+)""# :close #rx#""$1"#))
+      (token REGEX      #rx"#rx\"([^\"\\]|\\.)*\"")
+      (token STRING     #rx"\"([^\"\\]|\\.)*\"")
+      (token BOOL_TRUE  "true")
+      (token BOOL_FALSE "false")
+      (token INT        #rx"-?[0-9]+")
+      (token SYMBOL     #rx"[a-zA-Z_@+*/?<>=!.-][a-zA-Z0-9_@+*/?<>=!.-]*")))
+
+  (node SourceFile
+    (field forms (* SExpr)))
+
+  (choice SExpr
+    List
+    Atom)
+
+  (node List
+    (@recover :until (RPAREN) :consume false)
+    "(" (field items (* SExpr)) ")")
+
+  (choice Atom
+    KEYWORD
+    RAW_REGEX
+    REGEX
+    STRING
+    BOOL_TRUE
+    BOOL_FALSE
+    INT
+    SYMBOL))

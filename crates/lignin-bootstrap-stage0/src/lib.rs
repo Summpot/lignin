@@ -1,0 +1,285 @@
+//! Stage 0 极简手写 S 表达式 Reader（规格 07 §3.1）
+//! 仅覆盖 02 §1.1 的 6 类基础 Reader Token（含 #rx"..." 与 #rx#+"..."#+ 计数定界原始正则），
+//! 零表单语义解码、零正则->DFA、零模板展开重复。
+
+use std::path::Path;
+
+use lignin_base::{TextRange, TextSize};
+use lignin_grammar_ir::{SExprView, SurfaceGrammarIr, decode_grammar};
+use lignin_grammar_lower::lower_grammar;
+use lignin_lir_rust::emit_parser_lir;
+use lignin_schema_emit::{emit_ast, emit_sem_tables};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RawSExprKind {
+    List(Vec<RawSExpr>),
+    Symbol(String),
+    Keyword(String),
+    Str(String),
+    Regex(String),
+    Int(i64),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawSExpr {
+    pub span: TextRange,
+    pub kind: RawSExprKind,
+}
+
+impl SExprView for RawSExpr {
+    fn span(&self) -> TextRange {
+        self.span
+    }
+    fn as_list(&self) -> Option<&[Self]> {
+        match &self.kind {
+            RawSExprKind::List(v) => Some(v),
+            _ => None,
+        }
+    }
+    fn as_symbol(&self) -> Option<&str> {
+        match &self.kind {
+            RawSExprKind::Symbol(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_keyword(&self) -> Option<&str> {
+        match &self.kind {
+            RawSExprKind::Keyword(k) => Some(k),
+            _ => None,
+        }
+    }
+    fn as_string(&self) -> Option<&str> {
+        match &self.kind {
+            RawSExprKind::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_regex(&self) -> Option<&str> {
+        match &self.kind {
+            RawSExprKind::Regex(r) => Some(r),
+            _ => None,
+        }
+    }
+    fn as_int(&self) -> Option<i64> {
+        match &self.kind {
+            RawSExprKind::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match &self.kind {
+            RawSExprKind::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+pub fn read_sexprs(src: &str) -> Result<Vec<RawSExpr>, String> {
+    let mut r = Reader {
+        src,
+        bytes: src.as_bytes(),
+        pos: 0,
+    };
+    let mut forms = Vec::new();
+    loop {
+        r.skip_ws_and_comments();
+        if r.pos >= r.bytes.len() {
+            break;
+        }
+        forms.push(r.read_expr()?);
+    }
+    Ok(forms)
+}
+
+struct Reader<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn skip_ws_and_comments(&mut self) {
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+                self.pos += 1;
+            } else if b == b';' {
+                while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn read_expr(&mut self) -> Result<RawSExpr, String> {
+        self.skip_ws_and_comments();
+        let start = self.pos;
+        let b = *self
+            .bytes
+            .get(self.pos)
+            .ok_or_else(|| "unexpected EOF".to_string())?;
+        if b == b'(' {
+            self.pos += 1;
+            let mut items = Vec::new();
+            loop {
+                self.skip_ws_and_comments();
+                if self.pos >= self.bytes.len() {
+                    return Err(format!("unclosed `(` at byte {start}"));
+                }
+                if self.bytes[self.pos] == b')' {
+                    self.pos += 1;
+                    break;
+                }
+                items.push(self.read_expr()?);
+            }
+            return Ok(RawSExpr {
+                span: TextRange::new(TextSize(start as u32), TextSize(self.pos as u32)),
+                kind: RawSExprKind::List(items),
+            });
+        }
+        if b == b'"' {
+            let s = self.read_quoted_string()?;
+            return Ok(RawSExpr {
+                span: TextRange::new(TextSize(start as u32), TextSize(self.pos as u32)),
+                kind: RawSExprKind::Str(s),
+            });
+        }
+        if self.bytes[self.pos..].starts_with(b"#rx") {
+            let rx = self.read_regex()?;
+            return Ok(RawSExpr {
+                span: TextRange::new(TextSize(start as u32), TextSize(self.pos as u32)),
+                kind: RawSExprKind::Regex(rx),
+            });
+        }
+        // Symbol / Keyword / Int / Bool
+        while self.pos < self.bytes.len() {
+            let c = self.bytes[self.pos];
+            if matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b';' | b'"') {
+                break;
+            }
+            self.pos += 1;
+        }
+        let text = &self.src[start..self.pos];
+        let kind = if text == "true" {
+            RawSExprKind::Bool(true)
+        } else if text == "false" {
+            RawSExprKind::Bool(false)
+        } else if text.starts_with(':') {
+            RawSExprKind::Keyword(text.to_string())
+        } else if let Ok(v) = text.parse::<i64>() {
+            RawSExprKind::Int(v)
+        } else {
+            RawSExprKind::Symbol(text.to_string())
+        };
+        Ok(RawSExpr {
+            span: TextRange::new(TextSize(start as u32), TextSize(self.pos as u32)),
+            kind,
+        })
+    }
+
+    fn read_quoted_string(&mut self) -> Result<String, String> {
+        let start = self.pos;
+        self.pos += 1; // opening '"'
+        let mut out = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            self.pos += 1;
+            if b == b'"' {
+                return Ok(out);
+            }
+            if b == b'\\' {
+                let esc = *self
+                    .bytes
+                    .get(self.pos)
+                    .ok_or_else(|| "unterminated escape".to_string())?;
+                self.pos += 1;
+                match esc {
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'\\' => out.push('\\'),
+                    b'"' => out.push('"'),
+                    other => out.push(other as char),
+                }
+            } else {
+                out.push(b as char);
+            }
+        }
+        Err(format!("unclosed string at byte {start}"))
+    }
+
+    fn read_regex(&mut self) -> Result<String, String> {
+        let start = self.pos;
+        self.pos += 3; // "#rx"
+        let mut hashes = 0usize;
+        while self.pos < self.bytes.len() && self.bytes[self.pos] == b'#' {
+            hashes += 1;
+            self.pos += 1;
+        }
+        if self.bytes.get(self.pos).copied() != Some(b'"') {
+            return Err(format!("expected `\"` after #rx at byte {start}"));
+        }
+        self.pos += 1;
+        let body_start = self.pos;
+        if hashes == 0 {
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b == b'\\' {
+                    self.pos += 2;
+                    continue;
+                }
+                if b == b'"' {
+                    let body = self.src[body_start..self.pos].to_string();
+                    self.pos += 1;
+                    return Ok(body);
+                }
+                self.pos += 1;
+            }
+        } else {
+            while self.pos < self.bytes.len() {
+                if self.bytes[self.pos] == b'"' {
+                    let mut h = 0usize;
+                    let mut j = self.pos + 1;
+                    while j < self.bytes.len() && self.bytes[j] == b'#' && h < hashes {
+                        h += 1;
+                        j += 1;
+                    }
+                    if h == hashes {
+                        let body = self.src[body_start..self.pos].to_string();
+                        self.pos = j;
+                        return Ok(body);
+                    }
+                }
+                self.pos += 1;
+            }
+        }
+        Err(format!("unclosed regex at byte {start}"))
+    }
+}
+
+pub fn decode_stage0(src: &str) -> Result<SurfaceGrammarIr, String> {
+    let forms = read_sexprs(src)?;
+    decode_grammar(&forms).map_err(|e| format!("{e:?}"))
+}
+
+pub fn compile_stage0(src: &str) -> Result<(String, String, String), String> {
+    let ir = decode_stage0(src)?;
+    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    let ast_rs = emit_ast(&out.compiled);
+    let parser_rs = emit_parser_lir(&out.lir, &out.compiled);
+    let sem_rs = emit_sem_tables(&out.compiled);
+    Ok((ast_rs, parser_rs, sem_rs))
+}
+
+pub fn compile_stage0_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), String> {
+    let src = std::fs::read_to_string(input_path).map_err(|e| e.to_string())?;
+    let (ast_rs, parser_rs, sem_rs) = compile_stage0(&src)?;
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("ast.rs"), ast_rs).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("parser_lir.rs"), parser_rs).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("sem_tables.rs"), sem_rs).map_err(|e| e.to_string())?;
+    Ok(())
+}

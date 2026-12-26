@@ -1,0 +1,11 @@
+[package]
+name = "lignin-grammar-lower"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lignin-base.workspace = true
+lignin-grammar-ir.workspace = true
+sha2.workspace = true
+thiserror.workspace = true

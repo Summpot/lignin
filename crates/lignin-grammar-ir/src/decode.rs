@@ -1,0 +1,1057 @@
+//! 唯一共享完整表单解码器：SExprView -> SurfaceGrammarIr（规格 07 §3.1）
+
+use crate::sexpr::{DecodeError, SExprView};
+use crate::surface::*;
+
+pub fn decode_grammar<V: SExprView>(forms: &[V]) -> Result<SurfaceGrammarIr, Vec<DecodeError>> {
+    let mut ir = SurfaceGrammarIr::default();
+    let mut errors = Vec::new();
+    for form in forms {
+        if let Err(e) = decode_top_form(form, &mut ir) {
+            errors.push(e);
+        }
+    }
+    if errors.is_empty() {
+        Ok(ir)
+    } else {
+        Err(errors)
+    }
+}
+
+fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<(), DecodeError> {
+    let list = form
+        .as_list()
+        .ok_or_else(|| DecodeError::new(form.span(), "top-level form must be a list"))?;
+    let head = list
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "top-level form must start with a symbol"))?;
+    let rest = &list[1..];
+
+    match head {
+        "grammar" => {
+            if let Some(name) = rest.first().and_then(|v| v.as_symbol()) {
+                ir.name = Some(name.to_string());
+            }
+            for item in rest.iter().skip(1) {
+                if let Some(sub) = item.as_list()
+                    && let Some("pipeline") = sub.first().and_then(|v| v.as_symbol())
+                {
+                    for p in &sub[1..] {
+                        if let Some(s) = p.as_symbol() {
+                            ir.pipelines.push(s.to_string());
+                        }
+                    }
+                } else {
+                    decode_top_form(item, ir)?;
+                }
+            }
+        }
+        "import" => {
+            let path = rest
+                .first()
+                .and_then(|v| v.as_symbol().or_else(|| v.as_string()))
+                .ok_or_else(|| DecodeError::new(form.span(), "import requires module path"))?
+                .to_string();
+            let mut items = Vec::new();
+            for item in &rest[1..] {
+                if let Some(s) = item.as_symbol() {
+                    items.push(s.to_string());
+                }
+            }
+            ir.imports.push(ImportForm { path, items });
+        }
+        "lexer" => {
+            ir.lexers.push(decode_lexer(rest)?);
+        }
+        "pipeline" => {
+            for p in rest {
+                if let Some(s) = p.as_symbol() {
+                    ir.pipelines.push(s.to_string());
+                }
+            }
+        }
+        "filter" => {
+            ir.filters.push(decode_filter(form, rest)?);
+        }
+        "node" => {
+            ir.nodes.push(decode_node(form, rest)?);
+        }
+        "choice" => {
+            ir.choices.push(decode_choice(form, rest)?);
+        }
+        "pratt" => {
+            ir.pratts.push(decode_pratt(form, rest)?);
+        }
+        "template" => {
+            ir.templates.push(decode_template(form, rest)?);
+        }
+        "impl" => {
+            ir.trait_impls.push(decode_impl(form, rest)?);
+        }
+        "scope" => {
+            let name = rest
+                .first()
+                .and_then(|v| v.as_symbol())
+                .unwrap_or("default")
+                .to_string();
+            let raw_entries = rest.iter().skip(1).map(render_sexpr).collect();
+            ir.scopes.push(ScopeForm { name, raw_entries });
+        }
+        "typing" => {
+            let name = rest
+                .first()
+                .and_then(|v| v.as_symbol())
+                .unwrap_or("default")
+                .to_string();
+            let raw_entries = rest.iter().skip(1).map(render_sexpr).collect();
+            ir.typings.push(TypingForm { name, raw_entries });
+        }
+        other => {
+            return Err(DecodeError::new(
+                form.span(),
+                format!("unknown top-level form `{other}`"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn decode_lexer<V: SExprView>(forms: &[V]) -> Result<LexerForm, DecodeError> {
+    let mut lex = LexerForm::default();
+    for item in forms {
+        let list = item
+            .as_list()
+            .ok_or_else(|| DecodeError::new(item.span(), "lexer entry must be a list"))?;
+        let head = list
+            .first()
+            .and_then(|v| v.as_symbol())
+            .ok_or_else(|| DecodeError::new(item.span(), "lexer entry must start with symbol"))?;
+        match head {
+            "mode" => lex.modes.push(decode_mode(item, &list[1..])?),
+            "trivia" => {
+                for t in &list[1..] {
+                    lex.trivia.push(decode_token(t, true)?);
+                }
+            }
+            "token" => {
+                if lex.modes.is_empty() {
+                    lex.modes.push(ModeForm {
+                        name: "default".to_string(),
+                        extends: None,
+                        tokens: Vec::new(),
+                        trivia: Vec::new(),
+                    });
+                }
+                lex.modes[0].tokens.push(decode_token(item, false)?);
+            }
+            other => {
+                return Err(DecodeError::new(
+                    item.span(),
+                    format!("unknown lexer entry `{other}`"),
+                ));
+            }
+        }
+    }
+    Ok(lex)
+}
+
+fn decode_mode<V: SExprView>(form: &V, rest: &[V]) -> Result<ModeForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "mode requires name"))?
+        .to_string();
+    let mut extends = None;
+    let mut tokens = Vec::new();
+    let mut trivia = Vec::new();
+    let mut i = 1;
+    while i < rest.len() {
+        if let Some(":extends") = rest[i].as_keyword() {
+            if let Some(p) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                extends = Some(p.to_string());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(list) = rest[i].as_list() {
+            match list.first().and_then(|v| v.as_symbol()) {
+                Some("token") => tokens.push(decode_token(&rest[i], false)?),
+                Some("trivia") => {
+                    // 支持 (trivia NAME pattern) 和 (trivia (token ...) ...)
+                    if list.len() >= 2 && list[1].as_symbol().is_some() {
+                        trivia.push(decode_token_inner(&rest[i], &list[1..], true)?);
+                    } else {
+                        for t in &list[1..] {
+                            trivia.push(decode_token(t, true)?);
+                        }
+                    }
+                }
+                _ => {
+                    return Err(DecodeError::new(
+                        rest[i].span(),
+                        "expected `token` or `trivia` inside mode",
+                    ));
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(ModeForm {
+        name,
+        extends,
+        tokens,
+        trivia,
+    })
+}
+
+fn decode_token<V: SExprView>(form: &V, is_trivia: bool) -> Result<TokenForm, DecodeError> {
+    let list = form
+        .as_list()
+        .ok_or_else(|| DecodeError::new(form.span(), "token declaration must be a list"))?;
+    let head = list.first().and_then(|v| v.as_symbol());
+    let rest = if matches!(head, Some("token" | "trivia")) {
+        &list[1..]
+    } else {
+        list
+    };
+    decode_token_inner(form, rest, is_trivia)
+}
+
+fn decode_token_inner<V: SExprView>(
+    form: &V,
+    rest: &[V],
+    is_trivia: bool,
+) -> Result<TokenForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "token requires name"))?
+        .to_string();
+    let pat_expr = rest
+        .get(1)
+        .ok_or_else(|| DecodeError::new(form.span(), "token requires pattern"))?;
+    let pattern = if let Some(s) = pat_expr.as_string() {
+        TokenPattern::Literal(s.to_string())
+    } else if let Some(rx) = pat_expr.as_regex() {
+        TokenPattern::Regex(rx.to_string())
+    } else if let Some(l) = pat_expr.as_list() {
+        if l.first().and_then(|v| v.as_symbol()) == Some("delimited") {
+            let mut open = None;
+            let mut close = None;
+            let mut j = 1;
+            while j < l.len() {
+                match l[j].as_keyword() {
+                    Some(":open") => {
+                        if let Some(v) = l.get(j + 1) {
+                            open = v.as_regex().or_else(|| v.as_string()).map(str::to_string);
+                        }
+                        j += 2;
+                    }
+                    Some(":close") => {
+                        if let Some(v) = l.get(j + 1) {
+                            close = v.as_regex().or_else(|| v.as_string()).map(str::to_string);
+                        }
+                        j += 2;
+                    }
+                    _ => j += 1,
+                }
+            }
+            TokenPattern::Delimited {
+                open: open.ok_or_else(|| {
+                    DecodeError::new(pat_expr.span(), "delimited requires :open pattern")
+                })?,
+                close: close.ok_or_else(|| {
+                    DecodeError::new(pat_expr.span(), "delimited requires :close pattern")
+                })?,
+            }
+        } else {
+            return Err(DecodeError::new(
+                pat_expr.span(),
+                "unsupported token pattern list",
+            ));
+        }
+    } else {
+        return Err(DecodeError::new(
+            pat_expr.span(),
+            "token pattern must be string, regex, or (delimited ...)",
+        ));
+    };
+
+    let mut push_mode = None;
+    let mut pop_mode = false;
+    let mut switch_mode = None;
+    let mut i = 2;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":push") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    push_mode = Some(m.to_string());
+                }
+                i += 2;
+            }
+            Some(":pop") => {
+                pop_mode = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(true);
+                i += 2;
+            }
+            Some(":switch") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    switch_mode = Some(m.to_string());
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    Ok(TokenForm {
+        name,
+        pattern,
+        push_mode,
+        pop_mode,
+        switch_mode,
+        is_trivia,
+    })
+}
+
+fn decode_filter<V: SExprView>(form: &V, rest: &[V]) -> Result<FilterForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "filter requires name"))?
+        .to_string();
+    let mut states = Vec::new();
+    let mut consts = Vec::new();
+    let mut rules = Vec::new();
+
+    for item in &rest[1..] {
+        let Some(list) = item.as_list() else {
+            continue;
+        };
+        match list.first().and_then(|v| v.as_symbol()) {
+            Some("state") => {
+                for sv in &list[1..] {
+                    if let Some(sl) = sv.as_list()
+                        && sl.len() >= 3
+                    {
+                        states.push(FilterStateVar {
+                            name: sl[0].as_symbol().unwrap_or("").to_string(),
+                            ty: render_sexpr(&sl[1]),
+                            init: render_sexpr(&sl[2]),
+                        });
+                    }
+                }
+            }
+            Some("const") => {
+                if list.len() >= 4 {
+                    let cname = list[1].as_symbol().unwrap_or("").to_string();
+                    let cty = render_sexpr(&list[2]);
+                    let mut items = Vec::new();
+                    if let Some(ll) = list[3].as_list() {
+                        for elem in ll.iter().skip(1) {
+                            items.push(render_sexpr(elem));
+                        }
+                    }
+                    consts.push(FilterConst {
+                        name: cname,
+                        ty: cty,
+                        items,
+                    });
+                }
+            }
+            Some("demote") => {
+                let mut token = String::new();
+                let mut has_when = false;
+                let mut i = 1;
+                let mut body = Vec::new();
+                while i < list.len() {
+                    match list[i].as_keyword() {
+                        Some(":on") => {
+                            if let Some(v) = list.get(i + 1) {
+                                token = render_sexpr(v);
+                            }
+                            i += 2;
+                        }
+                        Some(":when") => {
+                            has_when = true;
+                            i += 2;
+                        }
+                        _ => {
+                            body.push(render_sexpr(&list[i]));
+                            i += 1;
+                        }
+                    }
+                }
+                rules.push(FilterRule {
+                    kind: FilterRuleKind::Demote { token, has_when },
+                    body_forms: body,
+                });
+            }
+            Some("before-emit") => {
+                let mut has_when = false;
+                let mut i = 1;
+                let mut body = Vec::new();
+                while i < list.len() {
+                    if list[i].as_keyword() == Some(":when") {
+                        has_when = true;
+                        i += 2;
+                    } else {
+                        body.push(render_sexpr(&list[i]));
+                        i += 1;
+                    }
+                }
+                rules.push(FilterRule {
+                    kind: FilterRuleKind::BeforeEmit { has_when },
+                    body_forms: body,
+                });
+            }
+            Some("on") => {
+                let pattern = list.get(1).map(render_sexpr).unwrap_or_default();
+                let mut has_when = false;
+                let mut i = 2;
+                let mut body = Vec::new();
+                while i < list.len() {
+                    if list[i].as_keyword() == Some(":when") {
+                        has_when = true;
+                        i += 2;
+                    } else {
+                        body.push(render_sexpr(&list[i]));
+                        i += 1;
+                    }
+                }
+                rules.push(FilterRule {
+                    kind: FilterRuleKind::On { pattern, has_when },
+                    body_forms: body,
+                });
+            }
+            Some("default") => {
+                let body = list[1..].iter().map(render_sexpr).collect();
+                rules.push(FilterRule {
+                    kind: FilterRuleKind::Default,
+                    body_forms: body,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    Ok(FilterForm {
+        name,
+        states,
+        consts,
+        rules,
+    })
+}
+
+fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "node requires name"))?
+        .to_string();
+    let mut ctx_params = Vec::new();
+    let mut boundary = None;
+    let mut contributes_interface = false;
+    let mut recover = None;
+    let mut validate_lhs = None;
+    let mut items = Vec::new();
+
+    for expr in &rest[1..] {
+        if let Some(list) = expr.as_list() {
+            match list.first().and_then(|v| v.as_keyword()) {
+                Some(":ctx") => {
+                    for p in &list[1..] {
+                        if let Some(pl) = p.as_list()
+                            && pl.len() >= 3
+                        {
+                            ctx_params.push(CtxParam {
+                                name: pl[0].as_symbol().unwrap_or("").to_string(),
+                                ty: render_sexpr(&pl[1]),
+                                default: render_sexpr(&pl[2]),
+                            });
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            match list.first().and_then(|v| v.as_symbol()) {
+                Some("@boundary") => {
+                    boundary = Some(decode_boundary(expr, &list[1..])?);
+                    continue;
+                }
+                Some("@contributes-interface") => {
+                    contributes_interface = true;
+                    continue;
+                }
+                Some("@recover") => {
+                    recover = Some(decode_recover(&list[1..]));
+                    continue;
+                }
+                Some("@validate-lhs") => {
+                    validate_lhs = Some(decode_validate_lhs(&list[1..]));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        items.push(decode_rule_item(expr)?);
+    }
+
+    Ok(NodeForm {
+        name,
+        ctx_params,
+        boundary,
+        contributes_interface,
+        recover,
+        validate_lhs,
+        items,
+    })
+}
+
+fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "choice requires name"))?
+        .to_string();
+    let mut ctx_params = Vec::new();
+    let mut boundary = None;
+    let mut recover = None;
+    let mut branches = Vec::new();
+
+    for expr in &rest[1..] {
+        if let Some(list) = expr.as_list() {
+            if list.first().and_then(|v| v.as_keyword()) == Some(":ctx") {
+                for p in &list[1..] {
+                    if let Some(pl) = p.as_list()
+                        && pl.len() >= 3
+                    {
+                        ctx_params.push(CtxParam {
+                            name: pl[0].as_symbol().unwrap_or("").to_string(),
+                            ty: render_sexpr(&pl[1]),
+                            default: render_sexpr(&pl[2]),
+                        });
+                    }
+                }
+                continue;
+            }
+            match list.first().and_then(|v| v.as_symbol()) {
+                Some("@boundary") => {
+                    boundary = Some(decode_boundary(expr, &list[1..])?);
+                    continue;
+                }
+                Some("@recover") => {
+                    recover = Some(decode_recover(&list[1..]));
+                    continue;
+                }
+                Some("guard") => {
+                    if list.len() >= 3 {
+                        let pred = &list[1];
+                        let (peek, ctx_cond) = decode_guard_pred(pred)?;
+                        let item = if list.len() == 3 {
+                            decode_rule_item(&list[2])?
+                        } else {
+                            let mut seq = Vec::new();
+                            for b in &list[2..] {
+                                seq.push(decode_rule_item(b)?);
+                            }
+                            RuleItem::Seq(seq)
+                        };
+                        branches.push(ChoiceBranch {
+                            kind: ChoiceBranchKind::Guard { peek, ctx_cond },
+                            item,
+                        });
+                        continue;
+                    }
+                }
+                Some("try") => {
+                    let mut seq = Vec::new();
+                    for b in &list[1..] {
+                        seq.push(decode_rule_item(b)?);
+                    }
+                    let item = if seq.len() == 1 {
+                        seq.pop().unwrap()
+                    } else {
+                        RuleItem::Seq(seq)
+                    };
+                    branches.push(ChoiceBranch {
+                        kind: ChoiceBranchKind::Try,
+                        item,
+                    });
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        branches.push(ChoiceBranch {
+            kind: ChoiceBranchKind::Default,
+            item: decode_rule_item(expr)?,
+        });
+    }
+
+    Ok(ChoiceForm {
+        name,
+        ctx_params,
+        boundary,
+        recover,
+        branches,
+    })
+}
+
+fn decode_guard_pred<V: SExprView>(pred: &V) -> Result<(Vec<PeekPat>, Option<String>), DecodeError> {
+    if let Some(list) = pred.as_list()
+        && list.first().and_then(|v| v.as_symbol()) == Some("peek")
+    {
+        let mut pats = Vec::new();
+        for p in &list[1..] {
+            pats.push(decode_peek_pat(p)?);
+        }
+        return Ok((pats, None));
+    }
+    Ok((Vec::new(), Some(render_sexpr(pred))))
+}
+
+fn decode_peek_pat<V: SExprView>(p: &V) -> Result<PeekPat, DecodeError> {
+    if let Some(s) = p.as_string() {
+        Ok(PeekPat::Literal(s.to_string()))
+    } else if let Some("_") = p.as_symbol() {
+        Ok(PeekPat::Wildcard)
+    } else if let Some(sym) = p.as_symbol() {
+        Ok(PeekPat::TokenKind(sym.to_string()))
+    } else if let Some(list) = p.as_list()
+        && list.first().and_then(|v| v.as_symbol()) == Some("tok")
+        && list.len() >= 3
+    {
+        let kind = list[1]
+            .as_symbol()
+            .ok_or_else(|| DecodeError::new(list[1].span(), "tok requires TokenKind symbol"))?
+            .to_string();
+        let text = list[2]
+            .as_string()
+            .ok_or_else(|| DecodeError::new(list[2].span(), "tok requires string text"))?
+            .to_string();
+        Ok(PeekPat::TokText { kind, text })
+    } else {
+        Err(DecodeError::new(p.span(), "invalid peek pattern"))
+    }
+}
+
+fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "pratt requires name"))?
+        .to_string();
+    let mut ctx_params = Vec::new();
+    let mut atoms = Vec::new();
+    let mut precs = Vec::new();
+
+    for expr in &rest[1..] {
+        if let Some(list) = expr.as_list() {
+            if list.first().and_then(|v| v.as_keyword()) == Some(":ctx") {
+                for p in &list[1..] {
+                    if let Some(pl) = p.as_list()
+                        && pl.len() >= 3
+                    {
+                        ctx_params.push(CtxParam {
+                            name: pl[0].as_symbol().unwrap_or("").to_string(),
+                            ty: render_sexpr(&pl[1]),
+                            default: render_sexpr(&pl[2]),
+                        });
+                    }
+                }
+                continue;
+            }
+            match list.first().and_then(|v| v.as_symbol()) {
+                Some("atom") => {
+                    for a in &list[1..] {
+                        if let Some(al) = a.as_list()
+                            && al.first().and_then(|v| v.as_symbol()) == Some("guard")
+                            && al.len() >= 3
+                        {
+                            let (peek, ctx_cond) = decode_guard_pred(&al[1])?;
+                            atoms.push(ChoiceBranch {
+                                kind: ChoiceBranchKind::Guard { peek, ctx_cond },
+                                item: decode_rule_item(&al[2])?,
+                            });
+                        } else {
+                            atoms.push(ChoiceBranch {
+                                kind: ChoiceBranchKind::Default,
+                                item: decode_rule_item(a)?,
+                            });
+                        }
+                    }
+                }
+                Some("prec") => {
+                    for p in &list[1..] {
+                        if let Some(pl) = p.as_list()
+                            && pl.len() >= 3
+                        {
+                            let fixity = pl[0].as_symbol().unwrap_or("infix").to_string();
+                            let bp = pl[1].as_int().unwrap_or(0) as u32;
+                            let mut idx = 2;
+                            let mut assoc = None;
+                            if pl.get(idx).and_then(|v| v.as_keyword()) == Some(":assoc") {
+                                assoc = pl.get(idx + 1).and_then(|v| v.as_symbol()).map(str::to_string);
+                                idx += 2;
+                            }
+                            let op_name = pl.get(idx).and_then(|v| v.as_symbol()).unwrap_or("").to_string();
+                            let tokens = pl
+                                .iter()
+                                .skip(idx + 1)
+                                .filter_map(|v| v.as_string().or_else(|| v.as_symbol()).map(str::to_string))
+                                .collect();
+                            precs.push(PrattPrec {
+                                fixity,
+                                bp,
+                                assoc,
+                                op_name,
+                                tokens,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(PrattForm {
+        name,
+        ctx_params,
+        atoms,
+        precs,
+    })
+}
+
+fn decode_template<V: SExprView>(form: &V, rest: &[V]) -> Result<TemplateForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "template requires name"))?
+        .to_string();
+    let mut params = Vec::new();
+    if let Some(plist) = rest.get(1).and_then(|v| v.as_list()) {
+        for p in plist {
+            if let Some(sym) = p.as_symbol() {
+                params.push(TemplateParam {
+                    name: sym.to_string(),
+                    ty: None,
+                    default: None,
+                });
+            } else if let Some(pl) = p.as_list() {
+                params.push(TemplateParam {
+                    name: pl.first().and_then(|v| v.as_symbol()).unwrap_or("").to_string(),
+                    ty: pl.get(1).map(render_sexpr),
+                    default: pl.get(2).map(render_sexpr),
+                });
+            }
+        }
+    }
+    let mut is_pub = false;
+    let mut body = Vec::new();
+    let mut i = 2;
+    while i < rest.len() {
+        if rest[i].as_keyword() == Some(":pub") {
+            is_pub = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(true);
+            i += 2;
+            continue;
+        }
+        body.push(decode_rule_item(&rest[i])?);
+        i += 1;
+    }
+    Ok(TemplateForm {
+        name,
+        params,
+        is_pub,
+        body,
+    })
+}
+
+fn decode_impl<V: SExprView>(form: &V, rest: &[V]) -> Result<TraitImplForm, DecodeError> {
+    let trait_name = rest
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(form.span(), "impl requires trait name"))?
+        .to_string();
+    let mut target_node = String::new();
+    let mut methods = Vec::new();
+    let mut i = 1;
+    while i < rest.len() {
+        if rest[i].as_keyword() == Some(":for") {
+            if let Some(n) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                target_node = n.to_string();
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(list) = rest[i].as_list()
+            && list.first().and_then(|v| v.as_symbol()) == Some("fn")
+            && list.len() >= 3
+        {
+            let mname = list[1].as_symbol().unwrap_or("").to_string();
+            let mut ret_type = String::new();
+            let mut j = 3;
+            if list.get(j).and_then(|v| v.as_keyword()) == Some(":ret") {
+                if let Some(rt) = list.get(j + 1) {
+                    ret_type = render_sexpr(rt);
+                }
+                j += 2;
+            }
+            let body_expr = list[j..].iter().map(render_sexpr).collect::<Vec<_>>().join(" ");
+            methods.push(TraitMethodForm {
+                name: mname,
+                ret_type,
+                body_expr,
+            });
+        }
+        i += 1;
+    }
+    Ok(TraitImplForm {
+        trait_name,
+        target_node,
+        methods,
+    })
+}
+
+fn decode_boundary<V: SExprView>(form: &V, rest: &[V]) -> Result<BoundaryAnnotation, DecodeError> {
+    let mut mode = BoundaryMode::Erased;
+    let mut target = String::new();
+    let mut anchor = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":mode") => {
+                if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    mode = match m {
+                        "erased" => BoundaryMode::Erased,
+                        "interface-container" => BoundaryMode::InterfaceContainer,
+                        other => {
+                            return Err(DecodeError::new(
+                                rest[i + 1].span(),
+                                format!("unknown boundary mode `{other}`"),
+                            ));
+                        }
+                    };
+                }
+                i += 2;
+            }
+            Some(":target") => {
+                if let Some(t) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    target = t.to_string();
+                }
+                i += 2;
+            }
+            Some(":anchor") => {
+                if let Some(a) = rest.get(i + 1) {
+                    if let Some(s) = a.as_symbol() {
+                        anchor.push(s.to_string());
+                    } else if let Some(l) = a.as_list() {
+                        for elem in l {
+                            if let Some(s) = elem.as_symbol() {
+                                anchor.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    if target.is_empty() {
+        return Err(DecodeError::new(form.span(), "@boundary requires :target"));
+    }
+    Ok(BoundaryAnnotation {
+        mode,
+        target,
+        anchor,
+    })
+}
+
+fn decode_recover<V: SExprView>(rest: &[V]) -> RecoverAnnotation {
+    let mut until = Vec::new();
+    let mut consume = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":until") => {
+                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
+                    for u in list {
+                        if let Some(s) = u.as_symbol() {
+                            until.push(s.to_string());
+                        }
+                    }
+                }
+                i += 2;
+            }
+            Some(":consume") => {
+                consume = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(false);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    RecoverAnnotation { until, consume }
+}
+
+fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {
+    let mut field = String::new();
+    let mut allowed = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i].as_keyword() {
+            Some(":field") => {
+                if let Some(f) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    field = f.to_string();
+                }
+                i += 2;
+            }
+            Some(":allowed") => {
+                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
+                    for a in list {
+                        if let Some(s) = a.as_symbol() {
+                            allowed.push(s.to_string());
+                        }
+                    }
+                }
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    ValidateLhsAnnotation { field, allowed }
+}
+
+fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
+    if let Some(s) = expr.as_string() {
+        return Ok(RuleItem::Literal(s.to_string()));
+    }
+    if let Some(sym) = expr.as_symbol() {
+        return Ok(RuleItem::TokenOrRule(sym.to_string()));
+    }
+    let list = expr
+        .as_list()
+        .ok_or_else(|| DecodeError::new(expr.span(), "invalid rule item"))?;
+    let head = list
+        .first()
+        .and_then(|v| v.as_symbol())
+        .ok_or_else(|| DecodeError::new(expr.span(), "rule item list must start with symbol"))?;
+
+    match head {
+        "field" => {
+            if list.len() < 3 {
+                return Err(DecodeError::new(expr.span(), "field requires name and rule"));
+            }
+            let name = list[1]
+                .as_symbol()
+                .ok_or_else(|| DecodeError::new(list[1].span(), "field name must be symbol"))?
+                .to_string();
+            let rule = decode_rule_item(&list[2])?;
+            Ok(RuleItem::Field {
+                name,
+                rule: Box::new(rule),
+            })
+        }
+        "tok" => {
+            if list.len() < 3 {
+                return Err(DecodeError::new(expr.span(), "tok requires kind and text"));
+            }
+            let kind = list[1]
+                .as_symbol()
+                .ok_or_else(|| DecodeError::new(list[1].span(), "tok kind must be symbol"))?
+                .to_string();
+            let text = list[2]
+                .as_string()
+                .ok_or_else(|| DecodeError::new(list[2].span(), "tok text must be string"))?
+                .to_string();
+            Ok(RuleItem::TokText { kind, text })
+        }
+        "?" => {
+            let inner = list
+                .get(1)
+                .ok_or_else(|| DecodeError::new(expr.span(), "? requires inner rule"))?;
+            Ok(RuleItem::Optional(Box::new(decode_rule_item(inner)?)))
+        }
+        "*" => {
+            let inner = list
+                .get(1)
+                .ok_or_else(|| DecodeError::new(expr.span(), "* requires inner rule"))?;
+            Ok(RuleItem::RepeatZero(Box::new(decode_rule_item(inner)?)))
+        }
+        "+" => {
+            let inner = list
+                .get(1)
+                .ok_or_else(|| DecodeError::new(expr.span(), "+ requires inner rule"))?;
+            Ok(RuleItem::RepeatOne(Box::new(decode_rule_item(inner)?)))
+        }
+        "seq" => {
+            let mut items = Vec::new();
+            for sub in &list[1..] {
+                items.push(decode_rule_item(sub)?);
+            }
+            Ok(RuleItem::Seq(items))
+        }
+        "alt" => {
+            let mut items = Vec::new();
+            for sub in &list[1..] {
+                items.push(decode_rule_item(sub)?);
+            }
+            Ok(RuleItem::Alt(items))
+        }
+        "when-ct" => {
+            let flag = list
+                .get(1)
+                .and_then(|v| v.as_symbol())
+                .ok_or_else(|| DecodeError::new(expr.span(), "when-ct requires flag"))?
+                .to_string();
+            let mut items = Vec::new();
+            for sub in &list[2..] {
+                items.push(decode_rule_item(sub)?);
+            }
+            Ok(RuleItem::WhenCt { flag, items })
+        }
+        other => {
+            let mut args = Vec::new();
+            let mut named = Vec::new();
+            let mut i = 1;
+            while i < list.len() {
+                if let Some(kw) = list[i].as_keyword() {
+                    let val = list.get(i + 1).map(render_sexpr).unwrap_or_default();
+                    named.push((kw.to_string(), val));
+                    i += 2;
+                } else {
+                    args.push(decode_rule_item(&list[i])?);
+                    i += 1;
+                }
+            }
+            Ok(RuleItem::Call {
+                name: other.to_string(),
+                args,
+                named,
+            })
+        }
+    }
+}
+
+fn render_sexpr<V: SExprView>(v: &V) -> String {
+    if let Some(s) = v.as_symbol() {
+        s.to_string()
+    } else if let Some(k) = v.as_keyword() {
+        k.to_string()
+    } else if let Some(s) = v.as_string() {
+        format!("{s:?}")
+    } else if let Some(r) = v.as_regex() {
+        format!("#rx{r:?}")
+    } else if let Some(i) = v.as_int() {
+        i.to_string()
+    } else if let Some(b) = v.as_bool() {
+        b.to_string()
+    } else if let Some(list) = v.as_list() {
+        let parts: Vec<String> = list.iter().map(render_sexpr).collect();
+        format!("({})", parts.join(" "))
+    } else {
+        String::new()
+    }
+}

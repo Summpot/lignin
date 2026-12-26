@@ -1,0 +1,18 @@
+[package]
+name = "lignin-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lignin-base.workspace = true
+lignin-syntax.workspace = true
+lignin-std.workspace = true
+lignin-sem.workspace = true
+lignin-ql.workspace = true
+arc-swap.workspace = true
+blake3.workspace = true
+dashmap.workspace = true
+parking_lot.workspace = true
+redb.workspace = true
+thiserror.workspace = true

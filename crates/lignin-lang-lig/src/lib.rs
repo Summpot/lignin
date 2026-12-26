@@ -1,0 +1,87 @@
+//! L3 `.lig` 自举语言前端包（纯 Rust 签入 src/generated/，零 build.rs，无循环依赖）
+
+pub mod generated;
+
+use lignin_base::{Digest32, EncodedLexState, LanguageId, RuleId};
+use lignin_std::{
+    AstNode, BoundaryParseOutput, BoundaryReuseCtx, StaticSyntaxLanguage, TemplateError,
+    TemplateGreenArena, TemplateSigil,
+};
+use lignin_syntax::{BoundaryTermination, LigninFileTree};
+
+pub use generated::ast;
+pub use generated::sem_tables;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LigLanguage;
+
+impl StaticSyntaxLanguage for LigLanguage {
+    type SyntaxKind = ast::SyntaxKind;
+    type LexState = EncodedLexState;
+    type RootNode = ast::SourceFile;
+
+    fn language_id() -> LanguageId {
+        LanguageId(0)
+    }
+
+    fn grammar_digest() -> Digest32 {
+        let h = blake3::hash(generated::parser_lir::GRAMMAR_HASH_HEX.as_bytes());
+        Digest32(*h.as_bytes())
+    }
+
+    fn encode_lex_state(state: &Self::LexState) -> EncodedLexState {
+        state.clone()
+    }
+
+    fn decode_lex_state(raw: &EncodedLexState) -> Self::LexState {
+        raw.clone()
+    }
+
+    fn parse_file(source: &str, _reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree {
+        generated::parser_lir::parse_file(source)
+    }
+
+    fn parse_boundary(
+        rule_id: RuleId,
+        slice: &str,
+        entry_state: &Self::LexState,
+        termination: BoundaryTermination,
+    ) -> BoundaryParseOutput<Self::LexState> {
+        let tree = generated::parser_lir::parse_file(slice);
+        BoundaryParseOutput {
+            subtree: tree.live_root,
+            ast_ids: tree.skeleton_ast_ids,
+            new_end: lignin_base::TextSize(slice.len() as u32),
+            exit_state: entry_state.clone(),
+            termination,
+            popped_col_8: None,
+            has_self_attr_write: false,
+            local_imports: Box::new([]),
+            diagnostics: tree.diagnostics.iter().cloned().collect(),
+            boundary_id: lignin_base::BoundaryId::ROOT,
+            rule_id,
+        }
+    }
+
+    fn parse_template_fragment(
+        _rule_id: RuleId,
+        snippet: &str,
+        _sigil: TemplateSigil,
+    ) -> Result<TemplateGreenArena, TemplateError> {
+        let tree = generated::parser_lir::parse_file(snippet);
+        Ok(TemplateGreenArena {
+            root: tree.live_root,
+            meta_var_slots: Box::new([]),
+        })
+    }
+}
+
+pub fn parse_lig(source: &str) -> LigninFileTree {
+    generated::parser_lir::parse_file(source)
+}
+
+pub fn parse_lig_root(source: &str) -> Option<ast::SourceFile> {
+    let tree = parse_lig(source);
+    let root = lignin_syntax::SyntaxNode::new_root(tree.live_root);
+    ast::SourceFile::cast(root)
+}

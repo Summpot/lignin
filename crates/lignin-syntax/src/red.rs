@@ -1,0 +1,311 @@
+use std::sync::Arc;
+
+use lignin_base::{TextRange, TextSize};
+
+use crate::green::{DecodedSlot, GreenSubtree, NodeHeader, TaggedSlot};
+
+#[derive(Clone, Debug)]
+struct RedParent {
+    node: SyntaxNode,
+    slot_index: usize,
+}
+
+/// 不可变 Red 节点句柄（'static + Send + Sync）
+#[derive(Clone, Debug)]
+pub struct SyntaxNode {
+    green: GreenSubtree,
+    offset: TextSize,
+    parent: Option<Arc<RedParent>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SyntaxToken {
+    green: GreenSubtree,
+    tok_idx: u32,
+    offset: TextSize,
+    parent: SyntaxNode,
+}
+
+#[derive(Clone, Debug)]
+pub enum SyntaxElement {
+    Node(SyntaxNode),
+    Token(SyntaxToken),
+}
+
+impl SyntaxNode {
+    #[inline]
+    pub fn new_root(green: GreenSubtree) -> Self {
+        Self {
+            green,
+            offset: TextSize(0),
+            parent: None,
+        }
+    }
+
+    #[inline]
+    pub fn new_child(green: GreenSubtree, offset: TextSize, parent: SyntaxNode, slot_index: usize) -> Self {
+        Self {
+            green,
+            offset,
+            parent: Some(Arc::new(RedParent {
+                node: parent,
+                slot_index,
+            })),
+        }
+    }
+
+    #[inline]
+    pub fn green(&self) -> &GreenSubtree {
+        &self.green
+    }
+
+    #[inline]
+    pub fn header(&self) -> NodeHeader {
+        self.green.header()
+    }
+
+    #[inline]
+    pub fn kind(&self) -> u16 {
+        self.green.kind()
+    }
+
+    #[inline]
+    pub fn text_range(&self) -> TextRange {
+        TextRange::new(self.offset, self.offset + self.green.text_len())
+    }
+
+    #[inline]
+    pub fn has_errors(&self) -> bool {
+        self.header().has_error()
+    }
+
+    #[inline]
+    pub fn is_incomplete(&self) -> bool {
+        self.header().is_incomplete()
+    }
+
+    #[inline]
+    pub fn parent(&self) -> Option<SyntaxNode> {
+        self.parent.as_ref().map(|p| p.node.clone())
+    }
+
+    #[inline]
+    pub fn parent_slot_index(&self) -> Option<usize> {
+        self.parent.as_ref().map(|p| p.slot_index)
+    }
+
+    #[inline]
+    pub fn slot_count(&self) -> usize {
+        self.green.arena.node_slots(self.green.node).len()
+    }
+
+    #[inline]
+    pub fn slot(&self, idx: usize) -> TaggedSlot {
+        self.green
+            .arena
+            .node_slots(self.green.node)
+            .get(idx)
+            .copied()
+            .unwrap_or_else(TaggedSlot::empty)
+    }
+
+    fn slot_offset(&self, idx: usize, static_text: fn(u16) -> Option<&'static str>) -> TextSize {
+        let slots = self.green.arena.node_slots(self.green.node);
+        let mut off = self.offset.0;
+        for s in slots.iter().take(idx) {
+            match s.decode() {
+                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::LocalNode(n) => {
+                    off += self.green.arena.nodes[n as usize].text_len;
+                }
+                DecodedSlot::LocalToken(t) => {
+                    off += self.green.arena.token_byte_len(t, static_text).0;
+                }
+                DecodedSlot::External(e) => {
+                    off += self.green.arena.externals[e as usize].text_len().0;
+                }
+            }
+        }
+        TextSize(off)
+    }
+
+    pub fn child_at_slot(
+        &self,
+        idx: usize,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Option<SyntaxNode> {
+        let slot = self.slot(idx);
+        let green = match slot.decode() {
+            DecodedSlot::LocalNode(n) => GreenSubtree {
+                arena: Arc::clone(&self.green.arena),
+                node: lignin_base::NodeId(n),
+            },
+            DecodedSlot::External(e) => self.green.arena.externals[e as usize].clone(),
+            _ => return None,
+        };
+        let off = self.slot_offset(idx, static_text);
+        Some(SyntaxNode::new_child(green, off, self.clone(), idx))
+    }
+
+    pub fn token_at_slot(
+        &self,
+        idx: usize,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Option<SyntaxToken> {
+        match self.slot(idx).decode() {
+            DecodedSlot::LocalToken(tok_idx) => {
+                let off = self.slot_offset(idx, static_text);
+                Some(SyntaxToken {
+                    green: self.green.clone(),
+                    tok_idx,
+                    offset: off,
+                    parent: self.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub fn children(
+        &self,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Vec<SyntaxNode> {
+        let slots = self.green.arena.node_slots(self.green.node);
+        let mut out = Vec::new();
+        let mut off = self.offset.0;
+        for (idx, s) in slots.iter().enumerate() {
+            match s.decode() {
+                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::LocalNode(n) => {
+                    let g = GreenSubtree {
+                        arena: Arc::clone(&self.green.arena),
+                        node: lignin_base::NodeId(n),
+                    };
+                    let len = g.text_len().0;
+                    out.push(SyntaxNode::new_child(g, TextSize(off), self.clone(), idx));
+                    off += len;
+                }
+                DecodedSlot::LocalToken(t) => {
+                    off += self.green.arena.token_byte_len(t, static_text).0;
+                }
+                DecodedSlot::External(e) => {
+                    let g = self.green.arena.externals[e as usize].clone();
+                    let len = g.text_len().0;
+                    out.push(SyntaxNode::new_child(g, TextSize(off), self.clone(), idx));
+                    off += len;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn children_with_tokens(
+        &self,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Vec<SyntaxElement> {
+        let slots = self.green.arena.node_slots(self.green.node);
+        let mut out = Vec::new();
+        let mut off = self.offset.0;
+        for (idx, s) in slots.iter().enumerate() {
+            match s.decode() {
+                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::LocalNode(n) => {
+                    let g = GreenSubtree {
+                        arena: Arc::clone(&self.green.arena),
+                        node: lignin_base::NodeId(n),
+                    };
+                    let len = g.text_len().0;
+                    out.push(SyntaxElement::Node(SyntaxNode::new_child(
+                        g,
+                        TextSize(off),
+                        self.clone(),
+                        idx,
+                    )));
+                    off += len;
+                }
+                DecodedSlot::LocalToken(t) => {
+                    let len = self.green.arena.token_byte_len(t, static_text).0;
+                    out.push(SyntaxElement::Token(SyntaxToken {
+                        green: self.green.clone(),
+                        tok_idx: t,
+                        offset: TextSize(off),
+                        parent: self.clone(),
+                    }));
+                    off += len;
+                }
+                DecodedSlot::External(e) => {
+                    let g = self.green.arena.externals[e as usize].clone();
+                    let len = g.text_len().0;
+                    out.push(SyntaxElement::Node(SyntaxNode::new_child(
+                        g,
+                        TextSize(off),
+                        self.clone(),
+                        idx,
+                    )));
+                    off += len;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn text(&self, static_text: fn(u16) -> Option<&'static str>) -> String {
+        self.green.text(static_text)
+    }
+}
+
+impl PartialEq for SyntaxToken {
+    fn eq(&self, other: &Self) -> bool {
+        self.tok_idx == other.tok_idx && self.offset == other.offset && self.kind() == other.kind()
+    }
+}
+
+impl Eq for SyntaxToken {}
+
+impl core::hash::Hash for SyntaxToken {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.tok_idx.hash(state);
+        self.offset.hash(state);
+        self.kind().hash(state);
+    }
+}
+
+impl SyntaxToken {
+    #[inline]
+    pub fn kind(&self) -> u16 {
+        self.green.arena.tokens[self.tok_idx as usize].kind()
+    }
+
+    #[inline]
+    pub fn is_virtual(&self) -> bool {
+        self.green.arena.tokens[self.tok_idx as usize].is_virtual()
+    }
+
+    #[inline]
+    pub fn text<'a>(&'a self, static_text: fn(u16) -> Option<&'static str>) -> &'a str {
+        self.green.arena.token_str(self.tok_idx, static_text)
+    }
+
+    #[inline]
+    pub fn text_range(&self, static_text: fn(u16) -> Option<&'static str>) -> TextRange {
+        let len = self.green.arena.token_byte_len(self.tok_idx, static_text);
+        TextRange::new(self.offset, self.offset + len)
+    }
+
+    /// 返回不包含 Leading/Trailing Trivia 的纯 Token 字节区间
+    #[inline]
+    pub fn token_text_range(&self, static_text: fn(u16) -> Option<&'static str>) -> TextRange {
+        let (lead, _) = self.green.arena.split_token_trivia(self.tok_idx);
+        let mut start = self.offset.0;
+        for i in lead {
+            start += self.green.arena.trivia_str(i).len() as u32;
+        }
+        let len = self.text(static_text).len() as u32;
+        TextRange::new(TextSize(start), TextSize(start + len))
+    }
+
+    #[inline]
+    pub fn parent(&self) -> &SyntaxNode {
+        &self.parent
+    }
+}

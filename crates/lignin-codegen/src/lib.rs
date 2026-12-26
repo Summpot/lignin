@@ -1,0 +1,221 @@
+//! 正式 `.lig` 编译器前端（规格 07 §3.1）
+//! 通过 lignin-lang-lig 解析无损 CST，再经极薄 CstSExprAdapter (impl SExprView) 复用共享解码器与降低器。
+
+use std::path::Path;
+
+use lignin_base::TextRange;
+use lignin_grammar_ir::{SExprView, SurfaceGrammarIr, decode_grammar};
+use lignin_grammar_lower::lower_grammar;
+use lignin_lang_lig::ast::{SyntaxKind, static_token_text};
+use lignin_lir_rust::emit_parser_lir;
+use lignin_schema_emit::{emit_ast, emit_sem_tables};
+use lignin_syntax::{SyntaxElement, SyntaxNode};
+
+#[derive(Clone, Debug)]
+pub struct CstSExpr {
+    pub span: TextRange,
+    pub kind: CstSExprKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum CstSExprKind {
+    List(Vec<CstSExpr>),
+    Symbol(String),
+    Keyword(String),
+    Str(String),
+    Regex(String),
+    Int(i64),
+    Bool(bool),
+}
+
+impl SExprView for CstSExpr {
+    fn span(&self) -> TextRange {
+        self.span
+    }
+    fn as_list(&self) -> Option<&[Self]> {
+        match &self.kind {
+            CstSExprKind::List(v) => Some(v),
+            _ => None,
+        }
+    }
+    fn as_symbol(&self) -> Option<&str> {
+        match &self.kind {
+            CstSExprKind::Symbol(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_keyword(&self) -> Option<&str> {
+        match &self.kind {
+            CstSExprKind::Keyword(k) => Some(k),
+            _ => None,
+        }
+    }
+    fn as_string(&self) -> Option<&str> {
+        match &self.kind {
+            CstSExprKind::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn as_regex(&self) -> Option<&str> {
+        match &self.kind {
+            CstSExprKind::Regex(r) => Some(r),
+            _ => None,
+        }
+    }
+    fn as_int(&self) -> Option<i64> {
+        match &self.kind {
+            CstSExprKind::Int(i) => Some(*i),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match &self.kind {
+            CstSExprKind::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+pub fn adapt_cst_to_sexprs(source: &str) -> Result<Vec<CstSExpr>, String> {
+    let tree = lignin_lang_lig::parse_lig(source);
+    if !tree.diagnostics.is_empty() {
+        return Err(format!("parse diagnostics: {:?}", tree.diagnostics));
+    }
+    let root = SyntaxNode::new_root(tree.live_root);
+    let mut forms = Vec::new();
+    for elem in root.children_with_tokens(static_token_text) {
+        match elem {
+            SyntaxElement::Node(n) => {
+                // SourceFile 的 list 子节点
+                collect_sexprs(&n, &mut forms)?;
+            }
+            SyntaxElement::Token(_) => {}
+        }
+    }
+    Ok(forms)
+}
+
+fn collect_sexprs(node: &SyntaxNode, out: &mut Vec<CstSExpr>) -> Result<(), String> {
+    for elem in node.children_with_tokens(static_token_text) {
+        match elem {
+            SyntaxElement::Node(child) => {
+                if child.kind() == SyntaxKind::List as u16 {
+                    let mut items = Vec::new();
+                    for list_elem in child.children_with_tokens(static_token_text) {
+                        if let SyntaxElement::Node(sub) = list_elem {
+                            collect_sexprs(&sub, &mut items)?;
+                        }
+                    }
+                    out.push(CstSExpr {
+                        span: child.text_range(),
+                        kind: CstSExprKind::List(items),
+                    });
+                } else {
+                    collect_sexprs(&child, out)?;
+                }
+            }
+            SyntaxElement::Token(tok) => {
+                let kind = tok.kind();
+                if kind == SyntaxKind::LPAREN as u16 || kind == SyntaxKind::RPAREN as u16 {
+                    continue;
+                }
+                let text = tok.text(static_token_text);
+                let span = tok.token_text_range(static_token_text);
+                let k = if kind == SyntaxKind::KEYWORD as u16 {
+                    CstSExprKind::Keyword(text.to_string())
+                } else if kind == SyntaxKind::RawRegex as u16 {
+                    CstSExprKind::Regex(unescape_raw_regex(text)?)
+                } else if kind == SyntaxKind::REGEX as u16 {
+                    CstSExprKind::Regex(unescape_std_regex(text)?)
+                } else if kind == SyntaxKind::STRING as u16 {
+                    CstSExprKind::Str(unescape_string(text)?)
+                } else if kind == SyntaxKind::BoolTrue as u16 {
+                    CstSExprKind::Bool(true)
+                } else if kind == SyntaxKind::BoolFalse as u16 {
+                    CstSExprKind::Bool(false)
+                } else if kind == SyntaxKind::INT as u16 {
+                    CstSExprKind::Int(text.parse::<i64>().map_err(|e| e.to_string())?)
+                } else if kind == SyntaxKind::SYMBOL as u16 {
+                    CstSExprKind::Symbol(text.to_string())
+                } else {
+                    continue;
+                };
+                out.push(CstSExpr { span, kind: k });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn unescape_string(s: &str) -> Result<String, String> {
+    let inner = s
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .ok_or_else(|| format!("invalid string token: {s}"))?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some(other) => out.push(other),
+                None => return Err("trailing escape in string".into()),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+fn unescape_std_regex(s: &str) -> Result<String, String> {
+    let inner = s
+        .strip_prefix("#rx\"")
+        .and_then(|x| x.strip_suffix('"'))
+        .ok_or_else(|| format!("invalid regex token: {s}"))?;
+    Ok(inner.to_string())
+}
+
+fn unescape_raw_regex(s: &str) -> Result<String, String> {
+    let rest = s
+        .strip_prefix("#rx")
+        .ok_or_else(|| format!("invalid raw regex token: {s}"))?;
+    let hashes = rest.bytes().take_while(|&b| b == b'#').count();
+    let after_open = rest
+        .get(hashes..)
+        .and_then(|x| x.strip_prefix('"'))
+        .ok_or_else(|| format!("invalid raw regex open: {s}"))?;
+    let close_suffix = format!("\"{}", "#".repeat(hashes));
+    let body = after_open
+        .strip_suffix(&close_suffix)
+        .ok_or_else(|| format!("invalid raw regex close: {s}"))?;
+    Ok(body.to_string())
+}
+
+pub fn decode_codegen(src: &str) -> Result<SurfaceGrammarIr, String> {
+    let forms = adapt_cst_to_sexprs(src)?;
+    decode_grammar(&forms).map_err(|e| format!("{e:?}"))
+}
+
+pub fn compile_codegen(src: &str) -> Result<(String, String, String), String> {
+    let ir = decode_codegen(src)?;
+    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    let ast_rs = emit_ast(&out.compiled);
+    let parser_rs = emit_parser_lir(&out.lir, &out.compiled);
+    let sem_rs = emit_sem_tables(&out.compiled);
+    Ok((ast_rs, parser_rs, sem_rs))
+}
+
+pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), String> {
+    let src = std::fs::read_to_string(input_path).map_err(|e| e.to_string())?;
+    let (ast_rs, parser_rs, sem_rs) = compile_codegen(&src)?;
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("ast.rs"), ast_rs).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("parser_lir.rs"), parser_rs).map_err(|e| e.to_string())?;
+    std::fs::write(out_dir.join("sem_tables.rs"), sem_rs).map_err(|e| e.to_string())?;
+    Ok(())
+}

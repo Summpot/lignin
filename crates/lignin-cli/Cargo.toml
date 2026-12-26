@@ -1,0 +1,19 @@
+[package]
+name = "lignin-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lignin"
+path = "src/main.rs"
+
+[dependencies]
+lignin-base.workspace = true
+lignin-syntax.workspace = true
+lignin-std.workspace = true
+lignin-lang-lig.workspace = true
+lignin-codegen.workspace = true
+lignin-db.workspace = true
+lignin-ql.workspace = true
+clap.workspace = true
