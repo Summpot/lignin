@@ -141,6 +141,10 @@ pub enum LirExpr {
     Scan { op: SimdScanOp, pos: Box<LirExpr> },
     // 4. 上下文词法与作用域布局查询
     LexModeOp(LexModeAction),
+    /// 读取当前静态上下文标志位掩码 `ctx_mask`（U32）
+    CtxMaskGet,
+    /// 获取当前事件缓冲长度作为 `StartNode` 标记（供 Pratt `Precede` 与 Cover Grammar `ReshapeEvents` 使用）
+    EventMark,
     /// 进入 `(@layout-block)`：返回 1 表示成功压栈并发射 `VirtualAtToken(open_kind)`，0 表示失败/Trap
     LayoutEnter {
         metric: LirLayoutMetric,
@@ -178,6 +182,10 @@ pub enum LirStmt {
     Trap(u32),
     // 4. 上下文词法与作用域布局动作
     LexModeSet(u16),
+    /// 从指定局部寄存器恢复先前的 `lex_mode`（支持任意深度嵌套 `with-lex-mode`）
+    LexModeRestore(u16),
+    /// 更新当前静态上下文标志位掩码 `ctx_mask`
+    CtxMaskSet(LirExpr),
     LayoutExit { close_kind: u16 },
     // 5. 事件流与 Cover Grammar
     Bump { expected_kind: Option<u16>, required: bool },
@@ -211,26 +219,47 @@ pub enum LirVerifyError {
     InvalidLexMode { func: String, mode: u16 },
     #[error("missing root function `{0}`")]
     MissingRootFunc(String),
+    #[error("function `{func}` type mismatch: expected {expected:?}, got {found:?}")]
+    TypeMismatch {
+        func: String,
+        expected: LirType,
+        found: LirType,
+    },
+    #[error("function `{func}` call to `{callee}` arity mismatch: expected {expected}, got {found}")]
+    ArityMismatch {
+        func: String,
+        callee: String,
+        expected: usize,
+        found: usize,
+    },
+    #[error("function `{func}` uses void callee `{callee}` in expression position")]
+    VoidCalleeInExpr { func: String, callee: String },
 }
 
-/// 内部 IR 健全性断言（规格 09 §1.3）
+/// 内部 IR 健全性断言（规格 09 §1.3：含索引封闭、结构化控制流、寄存器 U32/U64 类型闭环）
 pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyError>> {
     let mut errors = Vec::new();
-    let func_names: std::collections::BTreeSet<&str> =
-        module.functions.iter().map(|f| f.name.as_str()).collect();
-    if !func_names.contains(module.root_func.as_str()) {
+    let func_sigs: std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), (f.params.as_slice(), f.ret)))
+        .collect();
+    if !func_sigs.contains_key(module.root_func.as_str()) {
         errors.push(LirVerifyError::MissingRootFunc(module.root_func.clone()));
     }
     let max_mode = module.mode_count.max(1);
     for f in &module.functions {
-        let local_limit = (f.params.len() + f.locals.len()) as u16;
+        let mut local_types = Vec::with_capacity(f.params.len() + f.locals.len());
+        local_types.extend_from_slice(&f.params);
+        local_types.extend_from_slice(&f.locals);
         let mut active_labels = Vec::new();
         for stmt in &f.body {
             verify_stmt(
                 module,
-                &func_names,
+                &func_sigs,
                 &f.name,
-                local_limit,
+                &local_types,
+                f.ret,
                 max_mode,
                 &mut active_labels,
                 stmt,
@@ -248,28 +277,50 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
 #[allow(clippy::too_many_arguments)]
 fn verify_stmt(
     module: &LirModule,
-    funcs: &std::collections::BTreeSet<&str>,
+    funcs: &std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)>,
     fname: &str,
-    local_limit: u16,
+    local_types: &[LirType],
+    fn_ret: Option<LirType>,
     max_mode: u16,
     active_labels: &mut Vec<u32>,
     stmt: &LirStmt,
     errors: &mut Vec<LirVerifyError>,
 ) {
+    let local_limit = local_types.len() as u16;
     match stmt {
         LirStmt::LocalSet(idx, expr) => {
-            if *idx >= local_limit {
+            let expr_ty = verify_expr(module, funcs, fname, local_types, max_mode, expr, errors);
+            if let Some(&expected) = local_types.get(*idx as usize) {
+                if let Some(found) = expr_ty
+                    && found != expected
+                {
+                    errors.push(LirVerifyError::TypeMismatch {
+                        func: fname.to_string(),
+                        expected,
+                        found,
+                    });
+                }
+            } else {
                 errors.push(LirVerifyError::InvalidLocal {
                     func: fname.to_string(),
                     index: *idx,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, max_mode, expr, errors);
         }
         LirStmt::Block { label, body } | LirStmt::Loop { label, body } => {
             active_labels.push(*label);
             for s in body {
-                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
+                verify_stmt(
+                    module,
+                    funcs,
+                    fname,
+                    local_types,
+                    fn_ret,
+                    max_mode,
+                    active_labels,
+                    s,
+                    errors,
+                );
             }
             active_labels.pop();
         }
@@ -278,9 +329,27 @@ fn verify_stmt(
             then_body,
             else_body,
         } => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, cond, errors);
+            if let Some(cty) = verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
+                && cty != LirType::U32
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U32,
+                    found: cty,
+                });
+            }
             for s in then_body.iter().chain(else_body.iter()) {
-                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
+                verify_stmt(
+                    module,
+                    funcs,
+                    fname,
+                    local_types,
+                    fn_ret,
+                    max_mode,
+                    active_labels,
+                    s,
+                    errors,
+                );
             }
         }
         LirStmt::Switch {
@@ -288,14 +357,43 @@ fn verify_stmt(
             arms,
             default,
         } => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, scrutinee, errors);
+            if let Some(sty) =
+                verify_expr(module, funcs, fname, local_types, max_mode, scrutinee, errors)
+                && sty != LirType::U32
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U32,
+                    found: sty,
+                });
+            }
             for (_, body) in arms {
                 for s in body {
-                    verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
+                    verify_stmt(
+                        module,
+                        funcs,
+                        fname,
+                        local_types,
+                        fn_ret,
+                        max_mode,
+                        active_labels,
+                        s,
+                        errors,
+                    );
                 }
             }
             for s in default {
-                verify_stmt(module, funcs, fname, local_limit, max_mode, active_labels, s, errors);
+                verify_stmt(
+                    module,
+                    funcs,
+                    fname,
+                    local_types,
+                    fn_ret,
+                    max_mode,
+                    active_labels,
+                    s,
+                    errors,
+                );
             }
         }
         LirStmt::Br(label) => {
@@ -313,27 +411,84 @@ fn verify_stmt(
                     label: *label,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, max_mode, cond, errors);
+            if let Some(cty) = verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
+                && cty != LirType::U32
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U32,
+                    found: cty,
+                });
+            }
         }
         LirStmt::Call { func_name, args } => {
-            if !funcs.contains(func_name.as_str()) {
+            if let Some(&(params, _)) = funcs.get(func_name.as_str()) {
+                if params.len() != args.len() {
+                    errors.push(LirVerifyError::ArityMismatch {
+                        func: fname.to_string(),
+                        callee: func_name.clone(),
+                        expected: params.len(),
+                        found: args.len(),
+                    });
+                }
+                for (idx, a) in args.iter().enumerate() {
+                    let aty = verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+                    if let (Some(&expected), Some(found)) = (params.get(idx), aty)
+                        && found != expected
+                    {
+                        errors.push(LirVerifyError::TypeMismatch {
+                            func: fname.to_string(),
+                            expected,
+                            found,
+                        });
+                    }
+                }
+            } else {
                 errors.push(LirVerifyError::UnknownCallee {
                     func: fname.to_string(),
                     callee: func_name.clone(),
                 });
-            }
-            for a in args {
-                verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
+                for a in args {
+                    verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+                }
             }
         }
         LirStmt::Return(Some(e)) => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, e, errors);
+            let rty = verify_expr(module, funcs, fname, local_types, max_mode, e, errors);
+            if let (Some(expected), Some(found)) = (fn_ret, rty)
+                && found != expected
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected,
+                    found,
+                });
+            }
         }
         LirStmt::LexModeSet(mode_id) => {
             if *mode_id >= max_mode {
                 errors.push(LirVerifyError::InvalidLexMode {
                     func: fname.to_string(),
                     mode: *mode_id,
+                });
+            }
+        }
+        LirStmt::LexModeRestore(local_idx) => {
+            if *local_idx >= local_limit {
+                errors.push(LirVerifyError::InvalidLocal {
+                    func: fname.to_string(),
+                    index: *local_idx,
+                });
+            }
+        }
+        LirStmt::CtxMaskSet(e) => {
+            if let Some(ty) = verify_expr(module, funcs, fname, local_types, max_mode, e, errors)
+                && ty != LirType::U32
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U32,
+                    found: ty,
                 });
             }
         }
@@ -362,7 +517,7 @@ fn verify_stmt(
             }
         }
         LirStmt::RecoveryOp { arg: Some(e), .. } => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, e, errors);
+            verify_expr(module, funcs, fname, local_types, max_mode, e, errors);
         }
         LirStmt::EmitDiag { msg_id, .. } => {
             if *msg_id as usize >= module.strings.len() {
@@ -378,49 +533,105 @@ fn verify_stmt(
 
 fn verify_expr(
     module: &LirModule,
-    funcs: &std::collections::BTreeSet<&str>,
+    funcs: &std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)>,
     fname: &str,
-    local_limit: u16,
+    local_types: &[LirType],
     max_mode: u16,
     expr: &LirExpr,
     errors: &mut Vec<LirVerifyError>,
-) {
+) -> Option<LirType> {
     match expr {
+        LirExpr::Const32(_) => Some(LirType::U32),
+        LirExpr::Const64(_) => Some(LirType::U64),
         LirExpr::LocalGet(idx) => {
-            if *idx >= local_limit {
+            if let Some(&ty) = local_types.get(*idx as usize) {
+                Some(ty)
+            } else {
                 errors.push(LirVerifyError::InvalidLocal {
                     func: fname.to_string(),
                     index: *idx,
                 });
+                None
             }
         }
-        LirExpr::Alu(_, a, b) | LirExpr::Cmp(_, a, b) => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
-            verify_expr(module, funcs, fname, local_limit, max_mode, b, errors);
+        LirExpr::Alu(_, a, b) => {
+            let ta = verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+            let tb = verify_expr(module, funcs, fname, local_types, max_mode, b, errors);
+            if let (Some(la), Some(lb)) = (ta, tb)
+                && la != lb
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: la,
+                    found: lb,
+                });
+            }
+            ta.or(tb)
         }
-        LirExpr::Widen(a)
-        | LirExpr::Trunc(a)
-        | LirExpr::SrcByte(a)
+        LirExpr::Cmp(_, a, b) => {
+            let ta = verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+            let tb = verify_expr(module, funcs, fname, local_types, max_mode, b, errors);
+            if let (Some(la), Some(lb)) = (ta, tb)
+                && la != lb
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: la,
+                    found: lb,
+                });
+            }
+            Some(LirType::U32)
+        }
+        LirExpr::Widen(a) => {
+            if let Some(ta) = verify_expr(module, funcs, fname, local_types, max_mode, a, errors)
+                && ta != LirType::U32
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U32,
+                    found: ta,
+                });
+            }
+            Some(LirType::U64)
+        }
+        LirExpr::Trunc(a) => {
+            if let Some(ta) = verify_expr(module, funcs, fname, local_types, max_mode, a, errors)
+                && ta != LirType::U64
+            {
+                errors.push(LirVerifyError::TypeMismatch {
+                    func: fname.to_string(),
+                    expected: LirType::U64,
+                    found: ta,
+                });
+            }
+            Some(LirType::U32)
+        }
+        LirExpr::SrcByte(a)
         | LirExpr::Scan { pos: a, .. }
         | LirExpr::RecoveryContains { kind_expr: a } => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
+            verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+            Some(LirType::U32)
         }
         LirExpr::SrcSliceEq { offset, str_id } => {
-            verify_expr(module, funcs, fname, local_limit, max_mode, offset, errors);
+            verify_expr(module, funcs, fname, local_types, max_mode, offset, errors);
             if *str_id as usize >= module.strings.len() {
                 errors.push(LirVerifyError::InvalidStringId {
                     func: fname.to_string(),
                     id: *str_id,
                 });
             }
+            Some(LirType::U32)
         }
-        LirExpr::Peek(PeekQuery::TextEq { str_id, .. }) => {
-            if *str_id as usize >= module.strings.len() {
+        LirExpr::Peek(q) => {
+            if let PeekQuery::TextEq { str_id, .. } = q
+                && *str_id as usize >= module.strings.len()
+            {
                 errors.push(LirVerifyError::InvalidStringId {
                     func: fname.to_string(),
                     id: *str_id,
                 });
             }
+            Some(LirType::U32)
         }
         LirExpr::TableLoad { table_id, index } => {
             if *table_id as usize >= module.tables.len() {
@@ -429,15 +640,22 @@ fn verify_expr(
                     id: *table_id,
                 });
             }
-            verify_expr(module, funcs, fname, local_limit, max_mode, index, errors);
+            verify_expr(module, funcs, fname, local_types, max_mode, index, errors);
+            Some(LirType::U32)
         }
-        LirExpr::LexModeOp(LexModeAction::Set(mode_id)) => {
-            if *mode_id >= max_mode {
+        LirExpr::LexModeOp(action) => {
+            if let LexModeAction::Set(mode_id) = action
+                && *mode_id >= max_mode
+            {
                 errors.push(LirVerifyError::InvalidLexMode {
                     func: fname.to_string(),
                     mode: *mode_id,
                 });
             }
+            Some(LirType::U32)
+        }
+        LirExpr::CtxMaskGet | LirExpr::EventMark | LirExpr::LayoutEnter { .. } | LirExpr::Checkpoint => {
+            Some(LirType::U32)
         }
         LirExpr::LayoutCheck {
             close_on_table: Some(tid),
@@ -449,18 +667,51 @@ fn verify_expr(
                     id: *tid,
                 });
             }
+            Some(LirType::U32)
         }
+        LirExpr::LayoutCheck {
+            close_on_table: None,
+            ..
+        } => Some(LirType::U32),
         LirExpr::CallExpr { func_name, args } => {
-            if !funcs.contains(func_name.as_str()) {
+            if let Some(&(params, ret)) = funcs.get(func_name.as_str()) {
+                if params.len() != args.len() {
+                    errors.push(LirVerifyError::ArityMismatch {
+                        func: fname.to_string(),
+                        callee: func_name.clone(),
+                        expected: params.len(),
+                        found: args.len(),
+                    });
+                }
+                for (idx, a) in args.iter().enumerate() {
+                    let aty = verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+                    if let (Some(&expected), Some(found)) = (params.get(idx), aty)
+                        && found != expected
+                    {
+                        errors.push(LirVerifyError::TypeMismatch {
+                            func: fname.to_string(),
+                            expected,
+                            found,
+                        });
+                    }
+                }
+                if ret.is_none() {
+                    errors.push(LirVerifyError::VoidCalleeInExpr {
+                        func: fname.to_string(),
+                        callee: func_name.clone(),
+                    });
+                }
+                ret
+            } else {
                 errors.push(LirVerifyError::UnknownCallee {
                     func: fname.to_string(),
                     callee: func_name.clone(),
                 });
-            }
-            for a in args {
-                verify_expr(module, funcs, fname, local_limit, max_mode, a, errors);
+                for a in args {
+                    verify_expr(module, funcs, fname, local_types, max_mode, a, errors);
+                }
+                None
             }
         }
-        _ => {}
     }
 }

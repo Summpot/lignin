@@ -88,11 +88,37 @@ pub struct TargetProfile {
     pub tags: Vec<Box<str>>,
 }
 
+fn normalize_goos(rust_os: &str) -> &'static str {
+    match rust_os {
+        "macos" => "darwin",
+        "linux" => "linux",
+        "windows" => "windows",
+        "freebsd" => "freebsd",
+        "openbsd" => "openbsd",
+        "netbsd" => "netbsd",
+        "android" => "android",
+        "ios" => "ios",
+        _ => "linux",
+    }
+}
+
+fn normalize_goarch(rust_arch: &str) -> &'static str {
+    match rust_arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        "arm" => "arm",
+        "riscv64" => "riscv64",
+        "wasm32" | "wasm64" => "wasm",
+        _ => "amd64",
+    }
+}
+
 impl Default for TargetProfile {
     fn default() -> Self {
         Self {
-            goos: std::env::consts::OS.into(),
-            goarch: std::env::consts::ARCH.into(),
+            goos: normalize_goos(std::env::consts::OS).into(),
+            goarch: normalize_goarch(std::env::consts::ARCH).into(),
             cgo: true,
             tags: Vec::new(),
         }
@@ -183,9 +209,9 @@ pub struct WorkspaceLayout {
 
 impl WorkspaceLayout {
     pub fn resolve_import(&self, req: &ImportRequest) -> ImportResolution {
-        // Go `internal/` 精确路径段可见性守卫（规格 08 §3.1）
+        // Go `internal/` 最内层精确路径段可见性守卫（Go 规范要求匹配最后一个 `internal` 段，规格 08 §3.1）
         let segments: Vec<&str> = req.specifier.split('/').collect();
-        if let Some(internal_idx) = segments.iter().position(|&s| s == "internal") {
+        if let Some(internal_idx) = segments.iter().rposition(|&s| s == "internal") {
             let allowed_prefix = segments[..internal_idx].join("/");
             if let Some(origin_unit) = self.units.get(&req.origin_unit) {
                 let origin_name = origin_unit.canonical_name.0.as_ref();
@@ -710,14 +736,40 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             ..Default::default()
         };
 
-        // 检测 src/ 布局与 __init__.py 集合
+        // 检测 pyproject.toml（真实 TOML 解析）与 setup.cfg 的 src/ 布局及 __init__.py 集合
         let mut has_src_layout = false;
         let mut init_dirs: BTreeSet<String> = BTreeSet::new();
         for (_, entry) in vfs.files() {
             let p = entry.path.as_str();
             if p.ends_with("pyproject.toml")
                 && let Some(text) = &entry.text
-                && text.contains("src")
+            {
+                if let Ok(doc) = toml::from_str::<toml::Value>(text) {
+                    let find_where = doc
+                        .get("tool")
+                        .and_then(|t| t.get("setuptools"))
+                        .and_then(|s| s.get("packages"))
+                        .and_then(|p| p.get("find"))
+                        .and_then(|f| f.get("where"));
+                    if let Some(w) = find_where
+                        && w.to_string().contains("src")
+                    {
+                        has_src_layout = true;
+                    }
+                    if let Some(pd) = doc
+                        .get("tool")
+                        .and_then(|t| t.get("setuptools"))
+                        .and_then(|s| s.get("package-dir"))
+                        && pd.to_string().contains("src")
+                    {
+                        has_src_layout = true;
+                    }
+                } else if text.contains("src") {
+                    has_src_layout = true;
+                }
+            } else if p.ends_with("setup.cfg")
+                && let Some(text) = &entry.text
+                && text.contains("= src")
             {
                 has_src_layout = true;
             }

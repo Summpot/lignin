@@ -174,43 +174,112 @@ impl VfsSnapshot {
     }
 }
 
-fn load_gitignore_patterns(root: &Path) -> Vec<String> {
-    let mut patterns = vec![
-        ".git".to_string(),
-        "target".to_string(),
-        ".lignin-cache".to_string(),
-        "node_modules".to_string(),
-        "__pycache__".to_string(),
-    ];
-    let gi = root.join(".gitignore");
-    if let Ok(content) = std::fs::read_to_string(gi) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('!') {
-                continue;
-            }
-            patterns.push(trimmed.trim_end_matches('/').to_string());
-        }
-    }
-    patterns
+#[derive(Clone, Debug)]
+struct IgnoreRule {
+    negated: bool,
+    base_prefix: String,
+    pattern: String,
 }
 
-fn is_ignored(rel: &str, patterns: &[String]) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    for pat in patterns {
-        let p = pat.trim_start_matches('/');
-        if p.is_empty() {
+fn parse_gitignore_rules(dir: &Path, base_prefix: &str, out: &mut Vec<IgnoreRule>) {
+    let gi = dir.join(".gitignore");
+    let Ok(content) = std::fs::read_to_string(gi) else {
+        return;
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        if let Some(suffix) = p.strip_prefix('*') {
-            if name.ends_with(suffix) || rel.ends_with(suffix) {
-                return true;
-            }
-        } else if name == p || rel == p || rel.starts_with(&format!("{p}/")) {
-            return true;
+        let (negated, pat) = if let Some(rest) = trimmed.strip_prefix('!') {
+            (true, rest.trim())
+        } else {
+            (false, trimmed)
+        };
+        let cleaned = pat.trim_end_matches('/').to_string();
+        if !cleaned.is_empty() {
+            out.push(IgnoreRule {
+                negated,
+                base_prefix: base_prefix.to_string(),
+                pattern: cleaned,
+            });
         }
     }
-    false
+}
+
+fn default_ignore_rules(root: &Path, extra_ignores: &[String]) -> Vec<IgnoreRule> {
+    let mut rules = Vec::new();
+    for d in [".git", "target", ".lignin-cache", "node_modules", "__pycache__"] {
+        rules.push(IgnoreRule {
+            negated: false,
+            base_prefix: String::new(),
+            pattern: d.to_string(),
+        });
+    }
+    parse_gitignore_rules(root, "", &mut rules);
+    for ex in extra_ignores {
+        let trimmed = ex.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (negated, pat) = if let Some(rest) = trimmed.strip_prefix('!') {
+            (true, rest.trim())
+        } else {
+            (false, trimmed)
+        };
+        rules.push(IgnoreRule {
+            negated,
+            base_prefix: String::new(),
+            pattern: pat.trim_end_matches('/').to_string(),
+        });
+    }
+    rules
+}
+
+fn glob_match_segment(pat: &str, text: &str) -> bool {
+    if pat == "*" || pat == "**" {
+        return true;
+    }
+    if let Some((pre, suf)) = pat.split_once('*') {
+        text.starts_with(pre) && text.ends_with(suf) && text.len() >= pre.len() + suf.len()
+    } else {
+        pat == text
+    }
+}
+
+fn match_ignore_rule(rel: &str, rule: &IgnoreRule) -> bool {
+    let local_rel = if rule.base_prefix.is_empty() {
+        rel
+    } else if let Some(stripped) = rel.strip_prefix(&format!("{}/", rule.base_prefix)) {
+        stripped
+    } else {
+        return false;
+    };
+    let name = local_rel.rsplit('/').next().unwrap_or(local_rel);
+    let p = rule.pattern.trim_start_matches('/');
+    if let Some(sub) = p.strip_prefix("**/") {
+        return local_rel == sub
+            || local_rel.ends_with(&format!("/{sub}"))
+            || glob_match_segment(sub, name);
+    }
+    if let Some(pre) = p.strip_suffix("/**") {
+        return local_rel == pre || local_rel.starts_with(&format!("{pre}/"));
+    }
+    if p.contains('/') {
+        local_rel == p || local_rel.starts_with(&format!("{p}/"))
+    } else {
+        glob_match_segment(p, name) || local_rel == p || local_rel.starts_with(&format!("{p}/"))
+    }
+}
+
+fn is_ignored_rules(rel: &str, rules: &[IgnoreRule]) -> bool {
+    let mut ignored = false;
+    for r in rules {
+        if match_ignore_rule(rel, r) {
+            ignored = !r.negated;
+        }
+    }
+    ignored
 }
 
 #[derive(Debug, Default)]
@@ -276,7 +345,44 @@ impl Vfs {
         Ok(self.set_file_bytes_with_os_path(vpath, Some(canon), root_kind, &bytes))
     }
 
-    /// 扫描目录并加载文件（软链接去重 + `.gitignore` + 额外忽略规则）
+    /// 惰性冷态注册磁盘文件：仅计算 BLAKE3 摘要并保留 `text: None`，按需回盘校验物化（规格 06 §3.1）
+    pub fn register_cold_file(
+        &mut self,
+        os_path: &Path,
+        root_kind: RootKind,
+    ) -> std::io::Result<FileId> {
+        let canon = std::fs::canonicalize(os_path)?;
+        let bytes = std::fs::read(&canon)?;
+        let hash = Digest32(*blake3::hash(&bytes).as_bytes());
+        let (_, encoding) = decode_bytes(&bytes);
+        let vpath = VfsPath::from_os_path(&canon);
+
+        let file_id = if let Some(&existing) = self.by_path.get(&vpath) {
+            existing
+        } else {
+            let id = FileId(self.next_file_id);
+            self.next_file_id += 1;
+            self.by_path.insert(vpath.clone(), id);
+            id
+        };
+
+        self.entries.insert(
+            file_id,
+            VfsFileEntry {
+                file_id,
+                path: vpath,
+                os_path: Some(canon),
+                root_kind,
+                encoding,
+                content_hash: hash,
+                text: None,
+            },
+        );
+        self.revision = VfsRevision(self.revision.0 + 1);
+        Ok(file_id)
+    }
+
+    /// 扫描目录并加载文件（软链接去重 + 嵌套 `.gitignore`（含 `!` 取反与 `**`）+ 额外忽略规则）
     pub fn load_directory(
         &mut self,
         root: &Path,
@@ -284,14 +390,16 @@ impl Vfs {
         extra_ignores: &[String],
     ) -> std::io::Result<Vec<FileId>> {
         let canon_root = std::fs::canonicalize(root)?;
-        let mut patterns = load_gitignore_patterns(&canon_root);
-        patterns.extend(extra_ignores.iter().cloned());
+        let mut rules = default_ignore_rules(&canon_root, extra_ignores);
 
         let mut seen_canon: BTreeSet<PathBuf> = BTreeSet::new();
-        let mut stack: Vec<PathBuf> = vec![canon_root.clone()];
+        let mut stack: Vec<(PathBuf, String)> = vec![(canon_root.clone(), String::new())];
         let mut loaded = Vec::new();
 
-        while let Some(dir) = stack.pop() {
+        while let Some((dir, rel_dir)) = stack.pop() {
+            if !rel_dir.is_empty() {
+                parse_gitignore_rules(&dir, &rel_dir, &mut rules);
+            }
             let Ok(rd) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -310,11 +418,11 @@ impl Vfs {
                     .unwrap_or(&raw_path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                if is_ignored(&rel, &patterns) {
+                if is_ignored_rules(&rel, &rules) {
                     continue;
                 }
                 if canon.is_dir() {
-                    stack.push(canon);
+                    stack.push((canon, rel));
                 } else if canon.is_file()
                     && let Ok(bytes) = std::fs::read(&canon)
                 {

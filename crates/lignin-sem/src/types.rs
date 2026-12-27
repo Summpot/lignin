@@ -1,8 +1,12 @@
 //! Type-as-Scope 统一归约模型、多维封顶 TypeTerm 与 Narrowing Scope（规格 04 §3–4）
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
 
-use lignin_base::{DeclId, ScopeId, SymbolId, TypeTermDigest128, TypeTermId};
+use lignin_base::{
+    BoundaryId, CanonicalUnitKey, DeclId, LocalNodeIndex, ScopeId, SymbolId, TypeTermDigest128,
+    TypeTermId,
+};
 
 use crate::scope::{EdgeLabel, EntityKind, Namespace, Resolution, ScopeGraph, ScopeLanguageConfig};
 
@@ -92,7 +96,7 @@ impl TypeTerm {
     /// 跨进程/跨线程确定性规范摘要（使用 `(CanonicalUnitKey, BoundaryId, LocalNodeIndex)` 而非瞬态 DeclId）
     pub fn digest128_canonical<F>(&self, decl_key: &F) -> TypeTermDigest128
     where
-        F: Fn(DeclId) -> (&'static str, lignin_base::BoundaryId, lignin_base::LocalNodeIndex),
+        F: Fn(DeclId) -> (CanonicalUnitKey, BoundaryId, LocalNodeIndex),
     {
         let mut h = blake3::Hasher::new();
         h.update(b"lignin.typeterm.canonical.v1\0");
@@ -105,13 +109,13 @@ impl TypeTerm {
 
     fn hash_canonical_into<F>(&self, h: &mut blake3::Hasher, decl_key: &F)
     where
-        F: Fn(DeclId) -> (&'static str, lignin_base::BoundaryId, lignin_base::LocalNodeIndex),
+        F: Fn(DeclId) -> (CanonicalUnitKey, BoundaryId, LocalNodeIndex),
     {
         match self {
             TypeTerm::Nominal { type_decl, args } => {
                 let (unit, bid, local) = decl_key(*type_decl);
                 h.update(&[1]);
-                h.update(unit.as_bytes());
+                h.update(unit.as_str().as_bytes());
                 h.update(b"\0");
                 h.update(&bid.0.to_le_bytes());
                 h.update(&local.0.to_le_bytes());
@@ -135,7 +139,7 @@ impl TypeTerm {
             TypeTerm::TypeParam(d) => {
                 let (unit, bid, local) = decl_key(*d);
                 h.update(&[4]);
-                h.update(unit.as_bytes());
+                h.update(unit.as_str().as_bytes());
                 h.update(b"\0");
                 h.update(&bid.0.to_le_bytes());
                 h.update(&local.0.to_le_bytes());
@@ -159,7 +163,7 @@ impl TypeTerm {
         }
     }
 
-    /// 归一化与防发散截断：深度、节点数、Union 基数及构造器重入拓宽
+    /// 归一化与防发散截断：深度、节点数、Union 基数及构造器重入拓宽（截断时保留外层 Nominal 壳，规格 04 §3.2）
     pub fn normalize_bounded(&self, max_depth: u8) -> TypeTerm {
         let mut nodes_used = 0usize;
         let mut ancestors = BTreeSet::new();
@@ -174,6 +178,17 @@ impl TypeTerm {
         ancestors: &mut BTreeSet<DeclId>,
     ) -> TypeTerm {
         if depth >= max_depth || *nodes_used >= MAX_TYPE_TERM_NODES {
+            // 规格 04 §3.2：深度或节点数触及上界时保留外层 Nominal 壳，内层实参拓宽为 Dynamic
+            if let TypeTerm::Nominal { type_decl, args } = self {
+                return TypeTerm::Nominal {
+                    type_decl: *type_decl,
+                    args: args
+                        .iter()
+                        .map(|_| TypeTerm::Dynamic)
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                };
+            }
             return TypeTerm::Dynamic;
         }
         *nodes_used += 1;
@@ -215,14 +230,25 @@ impl TypeTerm {
             },
             TypeTerm::TypeParam(d) => TypeTerm::TypeParam(*d),
             TypeTerm::Union(elems) => {
-                if elems.len() > MAX_UNION_ARITY {
-                    return TypeTerm::Dynamic;
-                }
+                // 拍平嵌套 Union 并去重（超过 MAX_UNION_ARITY 拓宽为 Dynamic）
                 let mut set = BTreeSet::new();
                 for e in elems.iter() {
-                    set.insert(e.norm_inner(depth + 1, max_depth, nodes_used, ancestors));
+                    let ne = e.norm_inner(depth + 1, max_depth, nodes_used, ancestors);
+                    if let TypeTerm::Union(sub) = ne {
+                        for se in sub {
+                            set.insert(se);
+                            if set.len() > MAX_UNION_ARITY {
+                                return TypeTerm::Dynamic;
+                            }
+                        }
+                    } else {
+                        set.insert(ne);
+                        if set.len() > MAX_UNION_ARITY {
+                            return TypeTerm::Dynamic;
+                        }
+                    }
                 }
-                if set.len() > MAX_UNION_ARITY {
+                if set.is_empty() {
                     return TypeTerm::Dynamic;
                 }
                 if set.len() == 1 {
@@ -235,11 +261,25 @@ impl TypeTerm {
     }
 }
 
-/// 单调递增 TypeTerm 驻留表（缓存 TypeTermDigest128）
 #[derive(Clone, Debug, Default)]
-pub struct TypeInterner {
+struct TypeInternerInner {
     by_digest: BTreeMap<TypeTermDigest128, TypeTermId>,
     terms: Vec<(TypeTerm, TypeTermDigest128)>,
+}
+
+/// 并发安全单调递增 TypeTerm 驻留表（同步缓存跨运行确定性 TypeTermDigest128，规格 04 §3.2）
+#[derive(Debug, Default)]
+pub struct TypeInterner {
+    inner: RwLock<TypeInternerInner>,
+}
+
+impl Clone for TypeInterner {
+    fn clone(&self) -> Self {
+        let g = self.inner.read().unwrap();
+        Self {
+            inner: RwLock::new(g.clone()),
+        }
+    }
 }
 
 impl TypeInterner {
@@ -247,24 +287,65 @@ impl TypeInterner {
         Self::default()
     }
 
-    pub fn intern(&mut self, term: TypeTerm) -> TypeTermId {
+    pub fn intern(&self, term: TypeTerm) -> TypeTermId {
         let bounded = term.normalize_bounded(MAX_TYPE_TERM_DEPTH);
         let digest = bounded.digest128();
-        if let Some(&id) = self.by_digest.get(&digest) {
+        if let Some(&id) = self.inner.read().unwrap().by_digest.get(&digest) {
             return id;
         }
-        let id = TypeTermId(self.terms.len() as u32);
-        self.terms.push((bounded, digest));
-        self.by_digest.insert(digest, id);
+        let mut g = self.inner.write().unwrap();
+        if let Some(&id) = g.by_digest.get(&digest) {
+            return id;
+        }
+        let id = TypeTermId(g.terms.len() as u32);
+        g.terms.push((bounded, digest));
+        g.by_digest.insert(digest, id);
         id
     }
 
-    pub fn term(&self, id: TypeTermId) -> Option<&TypeTerm> {
-        self.terms.get(id.0 as usize).map(|(t, _)| t)
+    pub fn intern_canonical<F>(&self, term: TypeTerm, decl_key: &F) -> TypeTermId
+    where
+        F: Fn(DeclId) -> (CanonicalUnitKey, BoundaryId, LocalNodeIndex),
+    {
+        let bounded = term.normalize_bounded(MAX_TYPE_TERM_DEPTH);
+        let digest = bounded.digest128_canonical(decl_key);
+        if let Some(&id) = self.inner.read().unwrap().by_digest.get(&digest) {
+            return id;
+        }
+        let mut g = self.inner.write().unwrap();
+        if let Some(&id) = g.by_digest.get(&digest) {
+            return id;
+        }
+        let id = TypeTermId(g.terms.len() as u32);
+        g.terms.push((bounded, digest));
+        g.by_digest.insert(digest, id);
+        id
+    }
+
+    pub fn term(&self, id: TypeTermId) -> Option<TypeTerm> {
+        self.inner
+            .read()
+            .unwrap()
+            .terms
+            .get(id.0 as usize)
+            .map(|(t, _)| t.clone())
     }
 
     pub fn digest(&self, id: TypeTermId) -> Option<TypeTermDigest128> {
-        self.terms.get(id.0 as usize).map(|(_, d)| *d)
+        self.inner
+            .read()
+            .unwrap()
+            .terms
+            .get(id.0 as usize)
+            .map(|(_, d)| *d)
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.read().unwrap().terms.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
@@ -368,7 +449,7 @@ pub fn resolve_member_access(
     }
 }
 
-/// 词法 Narrowing Scope 感知的成员访问解析（规格 04 §4）
+/// 词法 Narrowing Scope 感知的成员访问解析（沿外层 LEX 链查找有效收窄覆写，规格 04 §4）
 pub fn resolve_member_access_in_scope(
     graph: &ScopeGraph,
     scope: ScopeId,
@@ -378,7 +459,7 @@ pub fn resolve_member_access_in_scope(
     narrowing: Option<&NarrowingScopeTracker>,
 ) -> Resolution {
     if let Some(tracker) = narrowing
-        && let Some(ty) = tracker.narrowed_type(scope, lhs_decl)
+        && let Some(ty) = tracker.narrowed_type_in_graph(graph, scope, lhs_decl)
     {
         return resolve_member_on_type(graph, ty, member_name, cfg);
     }
@@ -425,7 +506,7 @@ fn resolve_member_on_type(
     }
 }
 
-/// 预裁剪有效成员表构建器（完成 INHERIT*/EMBED* 偏序裁决供 Datalog 单调 Join，规格 04 §3.4）
+/// 预裁剪有效成员表构建器（完成 INHERIT*/EMBED* 偏序裁决与 auto_deref 展开供 Datalog 单调 Join，规格 04 §3.4）
 pub fn build_effective_type_members(
     graph: &ScopeGraph,
     cfg: &ScopeLanguageConfig,
@@ -451,6 +532,25 @@ pub fn build_effective_type_members(
                         && d.namespace == Namespace::Value
                     {
                         names.insert(d.name);
+                        // 若该成员为 auto_deref 包装的嵌入字段（如 Go `*Base`），展开其关联作用域成员
+                        if graph.decl_member_edges.get(did) == Some(&EdgeLabel::Embed)
+                            && let Some(ty) = &d.meta.type_term
+                        {
+                            let mut cur = ty;
+                            while let TypeTerm::Wrapper { kind, inner } = cur {
+                                if cfg.auto_deref_wrappers.contains(kind) {
+                                    cur = inner;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if let TypeTerm::Nominal { type_decl: emb_td, .. } = cur
+                                && let Some(emb_assoc) =
+                                    graph.decls.get(emb_td).and_then(|ed| ed.meta.assoc_scope)
+                            {
+                                stack.push(emb_assoc);
+                            }
+                        }
                     }
                 }
             }
@@ -505,12 +605,13 @@ pub fn build_effective_type_members(
     out
 }
 
-/// 单次递归 SCC Functor 预算控制器（规格 04 §3.2 & 05 §2.3）
+/// 单次递归 SCC Functor 预算控制器（按不同新生成 TypeTerm 摘要计数，规格 04 §3.2 & 05 §2.3）
 #[derive(Clone, Debug)]
 pub struct FunctorBudget {
     pub created: usize,
     pub max_terms: usize,
     pub exceeded: bool,
+    pub seen_terms: BTreeSet<TypeTermDigest128>,
 }
 
 impl Default for FunctorBudget {
@@ -519,6 +620,7 @@ impl Default for FunctorBudget {
             created: 0,
             max_terms: MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL,
             exceeded: false,
+            seen_terms: BTreeSet::new(),
         }
     }
 }
@@ -527,6 +629,7 @@ impl FunctorBudget {
     pub fn reset(&mut self) {
         self.created = 0;
         self.exceeded = false;
+        self.seen_terms.clear();
     }
 
     #[inline]
@@ -535,6 +638,22 @@ impl FunctorBudget {
             self.exceeded = true;
             return false;
         }
+        self.created += 1;
+        true
+    }
+
+    /// 仅对尚未在当前 SCC 求值中出现过的不同 TypeTerm 扣减预算（重复产出同一项不虚耗预算）
+    #[inline]
+    pub fn record_term(&mut self, term: &TypeTerm) -> bool {
+        let d = term.digest128();
+        if self.seen_terms.contains(&d) {
+            return true;
+        }
+        if self.created >= self.max_terms {
+            self.exceeded = true;
+            return false;
+        }
+        self.seen_terms.insert(d);
         self.created += 1;
         true
     }
@@ -574,6 +693,64 @@ fn substitute_type_params(term: &TypeTerm, subst: &BTreeMap<DeclId, TypeTerm>) -
     }
 }
 
+fn unify_single_level(pattern: &TypeTerm, actual: &TypeTerm, subst: &mut BTreeMap<DeclId, TypeTerm>) {
+    match (pattern, actual) {
+        (TypeTerm::TypeParam(tp), act) => {
+            subst.entry(*tp).or_insert_with(|| act.clone());
+        }
+        (
+            TypeTerm::Nominal {
+                type_decl: pd,
+                args: pargs,
+            },
+            TypeTerm::Nominal {
+                type_decl: ad,
+                args: aargs,
+            },
+        ) if pd == ad => {
+            for (pa, aa) in pargs.iter().zip(aargs.iter()) {
+                if let TypeTerm::TypeParam(tp) = pa {
+                    subst.entry(*tp).or_insert_with(|| aa.clone());
+                }
+            }
+        }
+        (
+            TypeTerm::Wrapper {
+                kind: pk,
+                inner: pi,
+            },
+            TypeTerm::Wrapper {
+                kind: ak,
+                inner: ai,
+            },
+        ) if pk == ak => {
+            if let TypeTerm::TypeParam(tp) = pi.as_ref() {
+                subst.entry(*tp).or_insert_with(|| ai.as_ref().clone());
+            }
+        }
+        (
+            TypeTerm::Callable {
+                params: pp,
+                ret: pr,
+            },
+            TypeTerm::Callable {
+                params: ap,
+                ret: ar,
+            },
+        ) => {
+            for (p, a) in pp.iter().zip(ap.iter()) {
+                if let TypeTerm::TypeParam(tp) = p {
+                    subst.entry(*tp).or_insert_with(|| a.clone());
+                }
+            }
+            if let TypeTerm::TypeParam(tp) = pr.as_ref() {
+                subst.entry(*tp).or_insert_with(|| ar.as_ref().clone());
+            }
+        }
+        _ => {}
+    }
+}
+
 fn unwrap_nominal_args(ty: &TypeTerm) -> Option<&[TypeTerm]> {
     let mut cur = ty;
     while let TypeTerm::Wrapper { inner, .. } = cur {
@@ -592,7 +769,7 @@ pub fn subst_member_type(
     recv_type: &TypeTerm,
     budget: &mut FunctorBudget,
 ) -> TypeTerm {
-    if !budget.consume() {
+    if budget.exceeded {
         return TypeTerm::Dynamic;
     }
     let mut subst = BTreeMap::new();
@@ -601,7 +778,11 @@ pub fn subst_member_type(
             subst.insert(*tp, arg.clone());
         }
     }
-    substitute_type_params(member_type, &subst).normalize_bounded(MAX_FUNCTOR_TYPE_DEPTH)
+    let out = substitute_type_params(member_type, &subst).normalize_bounded(MAX_FUNCTOR_TYPE_DEPTH);
+    if !budget.record_term(&out) {
+        return TypeTerm::Dynamic;
+    }
+    out
 }
 
 /// 跨函数受控泛型调用返回类型归约 Functor（规格 04 §3.4 & 05 §2.3）
@@ -613,7 +794,7 @@ pub fn subst_call_return_type(
     call_arg_types: &[TypeTerm],
     budget: &mut FunctorBudget,
 ) -> TypeTerm {
-    if !budget.consume() {
+    if budget.exceeded {
         return TypeTerm::Dynamic;
     }
     let TypeTerm::Callable { params, ret } = callable_type else {
@@ -634,36 +815,19 @@ pub fn subst_call_return_type(
             subst.entry(*tp).or_insert_with(|| arg.clone());
         }
     }
-    // 优先级 3：单层实参结构匹配推导
+    // 优先级 3：单层实参结构匹配推导（覆盖 TypeParam / Nominal / Wrapper / Callable）
     for (p, a) in params.iter().zip(call_arg_types.iter()) {
-        match (p, a) {
-            (TypeTerm::TypeParam(tp), actual) => {
-                subst.entry(*tp).or_insert_with(|| actual.clone());
-            }
-            (
-                TypeTerm::Nominal {
-                    type_decl: pd,
-                    args: pargs,
-                },
-                TypeTerm::Nominal {
-                    type_decl: ad,
-                    args: aargs,
-                },
-            ) if pd == ad => {
-                for (pa, aa) in pargs.iter().zip(aargs.iter()) {
-                    if let TypeTerm::TypeParam(tp) = pa {
-                        subst.entry(*tp).or_insert_with(|| aa.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
+        unify_single_level(p, a, &mut subst);
     }
-    substitute_type_params(ret, &subst).normalize_bounded(MAX_FUNCTOR_TYPE_DEPTH)
+    let out = substitute_type_params(ret, &subst).normalize_bounded(MAX_FUNCTOR_TYPE_DEPTH);
+    if !budget.record_term(&out) {
+        return TypeTerm::Dynamic;
+    }
+    out
 }
 
-/// 词法 Narrowing Scope 覆写表（含块内重赋值失效守卫，规格 04 §4）
-#[derive(Clone, Debug, Default)]
+/// 词法 Narrowing Scope 覆写表（含外层 LEX 继承与块内重赋值失效守卫，规格 04 §4）
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NarrowingScopeTracker {
     overrides: BTreeMap<(ScopeId, DeclId), TypeTerm>,
     reassigned_in_scope: BTreeSet<(ScopeId, DeclId)>,
@@ -687,7 +851,39 @@ impl NarrowingScopeTracker {
     }
 
     pub fn narrowed_type(&self, scope: ScopeId, decl: DeclId) -> Option<&TypeTerm> {
+        if self.reassigned_in_scope.contains(&(scope, decl)) {
+            return None;
+        }
         self.overrides.get(&(scope, decl))
+    }
+
+    /// 沿词法 `LEX` 链向上查找有效收窄类型；若沿途任一作用域存在重赋值则失效（规格 04 §4）
+    pub fn narrowed_type_in_graph(
+        &self,
+        graph: &ScopeGraph,
+        start: ScopeId,
+        decl: DeclId,
+    ) -> Option<&TypeTerm> {
+        let mut cur = start;
+        let mut visited = BTreeSet::new();
+        while visited.insert(cur) {
+            if self.reassigned_in_scope.contains(&(cur, decl)) {
+                return None;
+            }
+            if let Some(ty) = self.overrides.get(&(cur, decl)) {
+                return Some(ty);
+            }
+            if let Some(edges) = graph.edges.get(&cur)
+                && let Some(&(_, parent)) = edges
+                    .iter()
+                    .find(|(lbl, _)| matches!(lbl, EdgeLabel::Lex | EdgeLabel::TargetHost))
+            {
+                cur = parent;
+                continue;
+            }
+            break;
+        }
+        None
     }
 }
 
@@ -698,7 +894,7 @@ mod tests {
     use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex};
 
     #[test]
-    fn type_term_reentry_widening_and_digest() {
+    fn type_term_reentry_widening_shell_preservation_and_union_flattening() {
         let list_decl = DeclId(1);
         let nested = TypeTerm::Nominal {
             type_decl: list_decl,
@@ -722,7 +918,44 @@ mod tests {
             other => panic!("expected Nominal, got {other:?}"),
         }
 
-        let mut interner = TypeInterner::new();
+        // 深度截断保留外层 Nominal 壳
+        let deep = TypeTerm::Nominal {
+            type_decl: DeclId(10),
+            args: Box::new([TypeTerm::Nominal {
+                type_decl: DeclId(11),
+                args: Box::new([TypeTerm::Nominal {
+                    type_decl: DeclId(12),
+                    args: Box::new([TypeTerm::TypeParam(DeclId(13))]),
+                }]),
+            }]),
+        };
+        let trunc = deep.normalize_bounded(1);
+        match trunc {
+            TypeTerm::Nominal { type_decl, args } => {
+                assert_eq!(type_decl, DeclId(10));
+                assert!(matches!(
+                    &args[0],
+                    TypeTerm::Nominal { type_decl: DeclId(11), args: a } if a.len() == 1 && a[0] == TypeTerm::Dynamic
+                ));
+            }
+            other => panic!("expected outer Nominal shell preserved, got {other:?}"),
+        }
+
+        // 嵌套 Union 拍平与去重
+        let t1 = TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) };
+        let t2 = TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) };
+        let t3 = TypeTerm::Nominal { type_decl: DeclId(3), args: Box::new([]) };
+        let nested_union = TypeTerm::Union(Box::new([
+            t1.clone(),
+            TypeTerm::Union(Box::new([t2.clone(), t3.clone(), t1.clone()])),
+        ]));
+        let flat = nested_union.normalize_bounded(MAX_TYPE_TERM_DEPTH);
+        match flat {
+            TypeTerm::Union(elems) => assert_eq!(elems.len(), 3),
+            other => panic!("expected flattened 3-elem Union, got {other:?}"),
+        }
+
+        let interner = TypeInterner::new();
         let id1 = interner.intern(nested.clone());
         let id2 = interner.intern(nested);
         assert_eq!(id1, id2);
@@ -730,20 +963,25 @@ mod tests {
     }
 
     #[test]
-    fn narrowing_scope_invalidates_on_reassignment() {
+    fn narrowing_scope_walks_lex_and_invalidates_on_reassignment() {
+        let mut g = ScopeGraph::new();
+        let outer = g.new_scope();
+        let inner = g.new_scope();
+        g.add_edge(inner, EdgeLabel::Lex, outer);
+
         let mut tracker = NarrowingScopeTracker::new();
-        let s = ScopeId(1);
         let d = DeclId(5);
         let ty = TypeTerm::Nominal {
             type_decl: DeclId(10),
             args: Box::new([]),
         };
-        tracker.add_narrowing(s, d, ty.clone());
-        assert_eq!(tracker.narrowed_type(s, d), Some(&ty));
-        tracker.record_reassignment(s, d);
-        assert_eq!(tracker.narrowed_type(s, d), None);
-        tracker.add_narrowing(s, d, ty);
-        assert_eq!(tracker.narrowed_type(s, d), None);
+        tracker.add_narrowing(outer, d, ty.clone());
+        assert_eq!(tracker.narrowed_type_in_graph(&g, inner, d), Some(&ty));
+        tracker.record_reassignment(inner, d);
+        assert_eq!(tracker.narrowed_type_in_graph(&g, inner, d), None);
+        assert_eq!(tracker.narrowed_type_in_graph(&g, outer, d), Some(&ty));
+        tracker.record_reassignment(outer, d);
+        assert_eq!(tracker.narrowed_type_in_graph(&g, outer, d), None);
     }
 
     #[test]
@@ -804,7 +1042,7 @@ mod tests {
 
     #[test]
     fn canonical_digest_and_effective_members_and_functors() {
-        let key_fn = |d: DeclId| ("pkg.mod", BoundaryId::ROOT, LocalNodeIndex(d.0));
+        let key_fn = |d: DeclId| (CanonicalUnitKey::from("pkg.mod"), BoundaryId::ROOT, LocalNodeIndex(d.0));
         let u1 = TypeTerm::Union(Box::new([
             TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) },
             TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) },
@@ -824,24 +1062,38 @@ mod tests {
             subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv, &mut budget),
             int_ty
         );
-        let call_ty = TypeTerm::Callable {
-            params: Box::new([TypeTerm::TypeParam(t_param)]),
+        let after_first = budget.created;
+        assert_eq!(
+            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv, &mut budget),
+            int_ty
+        );
+        assert_eq!(budget.created, after_first);
+
+        let call_ptr = TypeTerm::Callable {
+            params: Box::new([TypeTerm::Wrapper {
+                kind: WrapperKind::Ptr,
+                inner: Box::new(TypeTerm::TypeParam(t_param)),
+            }]),
             ret: Box::new(TypeTerm::TypeParam(t_param)),
         };
+        let ptr_int = TypeTerm::Wrapper {
+            kind: WrapperKind::Ptr,
+            inner: Box::new(int_ty.clone()),
+        };
         assert_eq!(
-            subst_call_return_type(&call_ty, &[t_param], None, &[], &[int_ty.clone()], &mut budget),
+            subst_call_return_type(&call_ptr, &[t_param], None, &[], &[ptr_int], &mut budget),
             int_ty
         );
 
-        // Budget exhaustion
+        let str_ty = TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) };
+        let recv_str = TypeTerm::Nominal { type_decl: box_decl, args: Box::new([str_ty]) };
         budget.max_terms = budget.created;
         assert_eq!(
-            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv, &mut budget),
+            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv_str, &mut budget),
             TypeTerm::Dynamic
         );
         assert!(budget.exceeded);
 
-        // Effective members with direct override over embedded base
         let mut g = ScopeGraph::new();
         let pkg = g.new_scope();
         let base_sc = g.new_scope();

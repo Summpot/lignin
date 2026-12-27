@@ -274,7 +274,10 @@ impl SyntaxNode {
 
 impl PartialEq for SyntaxToken {
     fn eq(&self, other: &Self) -> bool {
-        self.tok_idx == other.tok_idx && self.offset == other.offset && self.kind() == other.kind()
+        self.green.arena.structural_digest == other.green.arena.structural_digest
+            && self.tok_idx == other.tok_idx
+            && self.offset == other.offset
+            && self.kind() == other.kind()
     }
 }
 
@@ -282,6 +285,7 @@ impl Eq for SyntaxToken {}
 
 impl core::hash::Hash for SyntaxToken {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.green.arena.structural_digest.hash(state);
         self.tok_idx.hash(state);
         self.offset.hash(state);
         self.kind().hash(state);

@@ -26,7 +26,7 @@ pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
 "#;
 
 pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
-;; 规格 05 §2.3：原子化类型流传播与成员决议
+;; 规格 05 §2.3：原子化类型流传播、成员决议与受控泛型 Functor 归约
 (rule (flow_type_of ?expr ?tid)
   (local_type_of ?expr ?tid)
   (not (type_union_member ?tid _)))
@@ -40,10 +40,33 @@ pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
   (flow_type_of ?recv ?recv_tid)
   (type_nominal ?recv_tid ?type_decl)
   (effective_type_member ?type_decl ?member_name ?member_decl "Exact"))
+
+(rule (flow_type_of ?node ?member_tid)
+  (unresolved_member_access ?node ?recv ?member_name)
+  (flow_resolves_to ?node ?member_decl)
+  (flow_type_of ?recv ?recv_tid)
+  (functor subst_member_type ?member_decl ?recv_tid -> ?member_tid))
+
+(rule (flow_type_of ?call ?ret_tid)
+  (call_callee ?call ?callee)
+  (call_receiver ?call ?recv)
+  (flow_type_of ?callee ?callee_tid)
+  (flow_type_of ?recv ?recv_tid)
+  (functor subst_call_return_type ?callee_tid ?recv_tid ?call -> ?ret_tid))
 "#;
 
 pub const STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ: &str = r#"
-;; 规格 05 §4.3：可组合后置清理阶段
+;; 规格 05 §4.3：可组合后置清理阶段（含完整 unused_import 推导规则）
+(rule (import_used ?imp)
+  (resolves_to _ ?imp))
+
+(rule (import_used ?imp)
+  (flow_resolves_to _ ?imp))
+
+(rule (unused_import ?imp)
+  (u_import_decl ?imp)
+  (not (import_used ?imp)))
+
 (rewrite cleanup-unused-imports
   (when
     (unused_import ?imp))
@@ -97,6 +120,8 @@ pub enum RewriteActionSpec {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LigqRewrite {
     pub name: String,
+    pub priority: i32,
+    pub head_vars: Vec<String>,
     pub when_rule: CoreRule,
     pub actions: Vec<RewriteActionSpec>,
     pub include_incomplete: bool,
@@ -238,6 +263,99 @@ fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
 }
 
 pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
+    parse_ligq_with_resolver(src, &|_| None)
+}
+
+/// 解析 `.ligq` 源码并展开所有 `(import ...)`（内建标准库 + 可选外部模块加载器，规格 05 §1）
+pub fn parse_ligq_with_resolver(
+    src: &str,
+    resolver: &dyn Fn(&str) -> Option<String>,
+) -> Result<LigqProgram, String> {
+    let mut visited = std::collections::BTreeSet::new();
+    parse_ligq_inner(src, resolver, &mut visited)
+}
+
+fn resolve_stdlib_module(name: &str) -> Option<&'static str> {
+    match name.trim_matches('"') {
+        "std/may-leak" | "std::may-leak" | "may-leak" => Some(STDLIB_MAY_LEAK_LIGQ),
+        "std/flow-type" | "std::flow-type" | "flow-type" => Some(STDLIB_FLOW_TYPE_LIGQ),
+        "std/cleanup-unused-imports" | "std::cleanup-unused-imports" | "cleanup-unused-imports" => {
+            Some(STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ)
+        }
+        _ => None,
+    }
+}
+
+fn collect_template_vars(tpl: &TemplateSpec, out: &mut Vec<String>) {
+    let mut push_var = |v: String| {
+        let canonical = if v.starts_with('?') {
+            v
+        } else {
+            format!("?{v}")
+        };
+        if !out.contains(&canonical) {
+            out.push(canonical);
+        }
+    };
+    match tpl {
+        TemplateSpec::Var(v) => {
+            if v.starts_with('?') {
+                push_var(v.clone());
+            }
+        }
+        TemplateSpec::Native { sigil, body, .. } => match sigil {
+            Some((open, close)) => {
+                let mut rest = body.as_str();
+                while let Some(s) = rest.find(open.as_str()) {
+                    let after = &rest[s + open.len()..];
+                    if let Some(e) = after.find(close.as_str()) {
+                        let vn = after[..e].trim();
+                        if !vn.is_empty() {
+                            push_var(vn.to_string());
+                        }
+                        rest = &after[e + close.len()..];
+                    } else {
+                        break;
+                    }
+                }
+            }
+            None => {
+                let bytes = body.as_bytes();
+                let mut i = 0;
+                while i + 2 < bytes.len() {
+                    if bytes[i] == b'$' && bytes[i + 1] == b'?' {
+                        let start = i + 2;
+                        let mut end = start;
+                        while end < bytes.len()
+                            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                        {
+                            end += 1;
+                        }
+                        if end > start {
+                            push_var(body[start..end].to_string());
+                        }
+                        i = end;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        },
+        TemplateSpec::SExpr(src) => {
+            for tok in src.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"')) {
+                if tok.starts_with('?') && tok.len() > 1 {
+                    push_var(tok.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn parse_ligq_inner(
+    src: &str,
+    resolver: &dyn Fn(&str) -> Option<String>,
+    visited_imports: &mut std::collections::BTreeSet<String>,
+) -> Result<LigqProgram, String> {
     let forms = read_sx(src)?;
     let mut prog = LigqProgram::default();
     let mut q_idx = 0usize;
@@ -254,6 +372,18 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
             "import" => {
                 if let Some(Sx::Atom(p) | Sx::Str(p)) = items.get(1) {
                     prog.imports.push(p.clone());
+                    if visited_imports.insert(p.clone()) {
+                        let imported_src = resolve_stdlib_module(p)
+                            .map(str::to_string)
+                            .or_else(|| resolver(p));
+                        if let Some(isrc) = imported_src {
+                            let sub = parse_ligq_inner(&isrc, resolver, visited_imports)?;
+                            prog.rules.extend(sub.rules);
+                            prog.queries.extend(sub.queries);
+                            prog.rewrites.extend(sub.rewrites);
+                            prog.pipelines.extend(sub.pipelines);
+                        }
+                    }
                 }
             }
             "rule" => {
@@ -261,7 +391,7 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                     return Err("rule requires head and body".into());
                 }
                 let head_atom = parse_atom(&items[1])?;
-                let body = parse_body(&items[2..], &mut fresh)?;
+                let body = parse_body(&items[2..], &mut fresh, &mut prog.rules)?;
                 prog.rules.push(CoreRule {
                     head: head_atom,
                     positive_body: body.pos,
@@ -299,7 +429,7 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                         body_items.push(it.clone());
                     }
                 }
-                let mut body = parse_body(&body_items, &mut fresh)?;
+                let mut body = parse_body(&body_items, &mut fresh, &mut prog.rules)?;
                 if !body.include_incomplete
                     && let Some(ref nv) = emit.node_var
                 {
@@ -333,45 +463,57 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
                     Some(Sx::Atom(n)) => n.clone(),
                     _ => return Err("rewrite requires name".into()),
                 };
+                let mut priority = 0i32;
+                let mut idx = 2usize;
+                if matches!(items.get(idx), Some(Sx::Atom(s)) if s == ":priority") {
+                    if let Some(Sx::Atom(p)) = items.get(idx + 1) {
+                        priority = p.parse::<i32>().unwrap_or(0);
+                    }
+                    idx += 2;
+                }
                 let mut body = ParsedBody::default();
                 let mut actions = Vec::new();
-                for it in &items[2..] {
+                for it in &items[idx..] {
                     if let Sx::List(sub) = it
                         && let Some(Sx::Atom(h)) = sub.first()
                     {
                         if h == "when" {
-                            body = parse_body(&sub[1..], &mut fresh)?;
+                            body = parse_body(&sub[1..], &mut fresh, &mut prog.rules)?;
                         } else {
                             actions.push(parse_rewrite_action(sub)?);
                         }
                     }
                 }
-                if !body.include_incomplete {
-                    for act in &actions {
-                        let tv = match act {
-                            RewriteActionSpec::Replace { target_var, .. }
-                            | RewriteActionSpec::Delete { target_var } => target_var,
-                            RewriteActionSpec::InsertBefore { anchor_var, .. }
-                            | RewriteActionSpec::InsertAfter { anchor_var, .. } => anchor_var,
-                        };
-                        if tv.starts_with('?') {
+                let mut head_vars: Vec<String> = Vec::new();
+                for act in &actions {
+                    let tv = match act {
+                        RewriteActionSpec::Replace { target_var, .. }
+                        | RewriteActionSpec::Delete { target_var } => target_var,
+                        RewriteActionSpec::InsertBefore { anchor_var, .. }
+                        | RewriteActionSpec::InsertAfter { anchor_var, .. } => anchor_var,
+                    };
+                    if tv.starts_with('?') {
+                        if !body.include_incomplete {
                             push_incomplete_guard(&mut body.neg, tv);
                         }
+                        if !head_vars.contains(tv) {
+                            head_vars.push(tv.clone());
+                        }
+                    }
+                    match act {
+                        RewriteActionSpec::Replace { template, .. }
+                        | RewriteActionSpec::InsertBefore { template, .. }
+                        | RewriteActionSpec::InsertAfter { template, .. } => {
+                            collect_template_vars(template, &mut head_vars);
+                        }
+                        RewriteActionSpec::Delete { .. } => {}
                     }
                 }
-                let head_terms: Vec<Term> = actions
-                    .iter()
-                    .map(|a| {
-                        let v = match a {
-                            RewriteActionSpec::Replace { target_var, .. }
-                            | RewriteActionSpec::Delete { target_var } => target_var,
-                            RewriteActionSpec::InsertBefore { anchor_var, .. }
-                            | RewriteActionSpec::InsertAfter { anchor_var, .. } => anchor_var,
-                        };
-                        Term::Var(v.clone())
-                    })
-                    .collect();
+                let head_terms: Vec<Term> =
+                    head_vars.iter().map(|v| Term::Var(v.clone())).collect();
                 prog.rewrites.push(LigqRewrite {
+                    priority,
+                    head_vars,
                     when_rule: CoreRule {
                         head: Atom {
                             predicate: format!("__rewrite_{name}"),
@@ -433,7 +575,11 @@ fn fresh_var(prefix: &str, counter: &mut usize) -> String {
     format!("?_{prefix}_{id}")
 }
 
-fn parse_body(items: &[Sx], fresh: &mut usize) -> Result<ParsedBody, String> {
+fn parse_body(
+    items: &[Sx],
+    fresh: &mut usize,
+    aux_rules: &mut Vec<CoreRule>,
+) -> Result<ParsedBody, String> {
     let mut out = ParsedBody::default();
     let mut match_nodes: Vec<String> = Vec::new();
     for it in items {
@@ -447,11 +593,69 @@ fn parse_body(items: &[Sx], fresh: &mut usize) -> Result<ParsedBody, String> {
             "include-incomplete" => {
                 out.include_incomplete = true;
             }
+            "incomplete" if sub.len() == 2 => {
+                // 规格 05 §1.2：显式查询 `(incomplete ?node)` 自动脱糖为 `(is_incomplete ?node)` 并放行残缺节点
+                out.include_incomplete = true;
+                out.pos.push(Atom {
+                    predicate: "is_incomplete".into(),
+                    terms: vec![parse_term(&sub[1])],
+                });
+            }
+            "syntax-error" if sub.len() >= 3 => {
+                out.include_incomplete = true;
+                out.pos.push(Atom {
+                    predicate: "syntax_error".into(),
+                    terms: vec![parse_term(&sub[1]), parse_term(&sub[2])],
+                });
+            }
             "not" => {
-                let Some(inner) = sub.get(1) else {
+                if sub.len() < 2 {
                     return Err("`not` requires an inner form".into());
+                }
+                // 复合否定 `(not (and a b))` 或 `(not a b ...)`：合成辅助谓词规则
+                let compound_items: Option<&[Sx]> = if sub.len() > 2 {
+                    Some(&sub[1..])
+                } else if let Sx::List(il) = &sub[1]
+                    && matches!(il.first(), Some(Sx::Atom(ih)) if ih == "and")
+                {
+                    Some(&il[1..])
+                } else {
+                    None
                 };
-                if let Sx::List(il) = inner
+                if let Some(c_items) = compound_items {
+                    let sub_body = parse_body(c_items, fresh, aux_rules)?;
+                    let mut shared_vars: Vec<String> = Vec::new();
+                    for a in &sub_body.pos {
+                        for t in &a.terms {
+                            if let Term::Var(v) = t
+                                && v != "_"
+                                && !shared_vars.contains(v)
+                            {
+                                shared_vars.push(v.clone());
+                            }
+                        }
+                    }
+                    let helper_pred = format!("__neg_aux_{}", *fresh);
+                    *fresh += 1;
+                    let head_terms: Vec<Term> =
+                        shared_vars.iter().map(|v| Term::Var(v.clone())).collect();
+                    aux_rules.push(CoreRule {
+                        head: Atom {
+                            predicate: helper_pred.clone(),
+                            terms: head_terms.clone(),
+                        },
+                        positive_body: sub_body.pos,
+                        negated_body: sub_body.neg,
+                        comparisons: sub_body.cmps,
+                        aggregate: sub_body.agg,
+                        functors: sub_body.functors,
+                    });
+                    out.neg.push(NegatedAtom {
+                        predicate: helper_pred,
+                        terms: head_terms,
+                        is_ne_constraint: false,
+                    });
+                } else if let Sx::List(il) = &sub[1]
                     && let Some(Sx::Atom(ih)) = il.first()
                     && ih == "="
                     && il.len() == 3
@@ -462,7 +666,7 @@ fn parse_body(items: &[Sx], fresh: &mut usize) -> Result<ParsedBody, String> {
                         rhs: parse_term(&il[2]),
                     });
                 } else {
-                    let a = parse_atom(inner)?;
+                    let a = parse_atom(&sub[1])?;
                     out.neg.push(NegatedAtom {
                         predicate: a.predicate,
                         terms: a.terms,
@@ -541,6 +745,16 @@ fn parse_body(items: &[Sx], fresh: &mut usize) -> Result<ParsedBody, String> {
                 let tout_a = fresh_var("tout_a", fresh);
                 let tin_b = fresh_var("tin_b", fresh);
                 let tout_b = fresh_var("tout_b", fresh);
+                let bnd = fresh_var("cfg_bnd", fresh);
+                // 同块守卫：确保不跨不同函数边界误比 Euler 时间戳（规格 05 §2.4）
+                out.pos.push(Atom {
+                    predicate: "cfg_node_boundary".into(),
+                    terms: vec![parse_term(&sub[1]), Term::Var(bnd.clone())],
+                });
+                out.pos.push(Atom {
+                    predicate: "cfg_node_boundary".into(),
+                    terms: vec![parse_term(&sub[2]), Term::Var(bnd)],
+                });
                 out.pos.push(Atom {
                     predicate: pred.into(),
                     terms: vec![
@@ -602,9 +816,10 @@ fn is_pattern_form(items: &[Sx]) -> bool {
     }
     let starts_upper = head.chars().next().is_some_and(|c| c.is_ascii_uppercase());
     starts_upper
-        && items[1..]
-            .iter()
-            .any(|x| matches!(x, Sx::Atom(s) if s.ends_with(':')))
+        && (items.len() == 1
+            || items[1..]
+                .iter()
+                .any(|x| matches!(x, Sx::Atom(s) if s.ends_with(':'))))
 }
 
 fn desugar_match(

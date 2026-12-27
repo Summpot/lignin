@@ -57,17 +57,17 @@ impl StaticSyntaxLanguage for PythonLanguage {
         entry_state: &Self::BoundaryState,
         termination: BoundaryTermination,
     ) -> BoundaryParseOutput<Self::BoundaryState> {
-        let (tree, exit_state, popped_col) =
+        let (tree, new_end, exit_state, actual_term, popped_col, has_self_attr_write, local_imports) =
             generated::parser_lir::parse_boundary(rule_id, slice, entry_state, termination);
         BoundaryParseOutput {
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
-            new_end: lignin_base::TextSize(slice.len() as u32),
+            new_end,
             exit_state,
-            termination,
+            termination: actual_term,
             popped_col,
-            has_self_attr_write: false,
-            local_imports: Box::new([]),
+            has_self_attr_write,
+            local_imports,
             diagnostics: tree.diagnostics.iter().cloned().collect(),
             boundary_id: lignin_base::BoundaryId::ROOT,
             rule_id,
@@ -75,15 +75,11 @@ impl StaticSyntaxLanguage for PythonLanguage {
     }
 
     fn parse_template_fragment(
-        _rule_id: RuleId,
+        rule_id: RuleId,
         snippet: &str,
-        _sigil: TemplateSigil,
+        sigil: TemplateSigil,
     ) -> Result<TemplateGreenArena, TemplateError> {
-        let tree = generated::parser_lir::parse_file(snippet);
-        Ok(TemplateGreenArena {
-            root: tree.live_root,
-            meta_var_slots: Box::new([]),
-        })
+        generated::parser_lir::parse_template_fragment(rule_id, snippet, sigil)
     }
 }
 
@@ -179,10 +175,25 @@ mod tests {
     }
 
     #[test]
-    fn embedded_typeshed_contains_core_stubs() {
+    fn embedded_typeshed_contains_core_stubs_and_parses_cleanly() {
         let stubs = embedded_typeshed_stubs();
+        assert!(stubs.len() >= 16);
         assert!(stubs.iter().any(|(name, _)| *name == "builtins.pyi"));
         assert!(stubs.iter().any(|(name, _)| *name == "os.pyi"));
         assert!(stubs.iter().any(|(name, _)| *name == "io.pyi"));
+        assert!(stubs.iter().any(|(name, _)| *name == "asyncio.pyi"));
+        for (name, src) in stubs {
+            let tree = parse_python(src);
+            assert_eq!(
+                tree.live_root.text(ast::static_token_text),
+                *src,
+                "typeshed stub {name} lossless failed"
+            );
+            assert!(
+                tree.diagnostics.is_empty(),
+                "typeshed stub {name} had parse diagnostics: {:?}",
+                tree.diagnostics
+            );
+        }
     }
 }

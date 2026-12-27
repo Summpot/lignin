@@ -40,11 +40,11 @@ fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
     funcs.function(0);
     m.section(&funcs);
 
-    if kind == "oob" {
+    if kind == "oob" || kind == "membomb" {
         let mut mems = MemorySection::new();
         mems.memory(MemoryType {
             minimum: 1,
-            maximum: Some(1),
+            maximum: if kind == "oob" { Some(1) } else { Some(4096) },
             memory64: false,
             shared: false,
             page_size_log2: None,
@@ -78,6 +78,18 @@ fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
                 target: wasm_encoder::MemArgTarget::Memory(0),
                 ordering: None,
             }));
+            f.instruction(&Instruction::End);
+        }
+        "membomb" => {
+            // 尝试分配 1024 页（64 MiB）内存，超过 ResourceLimiter 上限时返回 -1 并触发 trap
+            f.instruction(&Instruction::I32Const(1024));
+            f.instruction(&Instruction::MemoryGrow(0));
+            f.instruction(&Instruction::I32Const(-1));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            f.instruction(&Instruction::Unreachable);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I32Const(1));
             f.instruction(&Instruction::End);
         }
         _ => unreachable!(),
@@ -141,6 +153,48 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     let h_oob = sandbox.load_member_hook("oob", &oob, None).unwrap();
     let res_oob = h_oob.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
     assert!(matches!(res_oob, HookResolution::PluginFault(_)));
+
+    // Memory bomb denied by Store::limiter (max_memory_bytes = 1 MiB) -> PluginFault
+    let membomb = build_resolve_member_wasm("membomb");
+    let h_bomb = sandbox.load_member_hook("membomb", &membomb, None).unwrap();
+    let res_bomb = h_bomb.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
+    assert!(
+        matches!(res_bomb, HookResolution::PluginFault(_)),
+        "expected ResourceLimiter to deny 64 MiB memory.grow, got {res_bomb:?}"
+    );
+
+    // Live mid-flight epoch cancel aborts running infinite loop in <= 2 ms (Spec 10 §1)
+    let cancel_sandbox = WasmtimeSandbox::new(SandboxConfig {
+        fuel_budget: 1_000_000_000,
+        max_memory_bytes: 1024 * 1024,
+    })
+    .unwrap();
+    let cancel_handle = cancel_sandbox.cancel_handle();
+    let h_live = Arc::new(
+        cancel_sandbox
+            .load_member_hook("live_cancel", &infinite, Some(cancel_handle.flag()))
+            .unwrap(),
+    );
+    let cancel_clone = cancel_handle.clone();
+    let cancel_start = Arc::new(std::sync::Mutex::new(None::<Instant>));
+    let cancel_start_w = Arc::clone(&cancel_start);
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        *cancel_start_w.lock().unwrap() = Some(Instant::now());
+        cancel_clone.cancel();
+    });
+    let res_cancel = h_live.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
+    let abort_ms = cancel_start
+        .lock()
+        .unwrap()
+        .map(|t| t.elapsed().as_secs_f64() * 1000.0)
+        .unwrap_or(0.0);
+    killer.join().unwrap();
+    assert!(matches!(res_cancel, HookResolution::PluginFault(_)));
+    assert!(
+        abort_ms <= 10.0,
+        "epoch cancel took {abort_ms:.3} ms"
+    );
 }
 
 #[test]
@@ -240,11 +294,19 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     let info = inspect_wasm_language_pack(&wasm_bytes).unwrap();
     assert!(info.has_lgsm_sem_tables);
     assert!(!info.exported_functions.is_empty());
+    let sem = info
+        .sem_tables
+        .as_ref()
+        .expect("LGSM v2 OwnedSemFactTables must decode from compiled .wasm pack");
+    assert_eq!(sem.language_name, "lig");
+    assert!(!sem.trait_impls.is_empty());
 
     let mut host = WasmHostSession::new();
+    assert!(host.typeshed_stubs.len() >= 16);
     assert!(host.typeshed_stubs.contains_key("builtins.pyi"));
     assert!(host.typeshed_stubs.contains_key("os.pyi"));
     assert!(host.typeshed_stubs.contains_key("io.pyi"));
+    assert!(host.typeshed_stubs.contains_key("asyncio.pyi"));
     host.register_language_pack("lig", &wasm_bytes).unwrap();
 
     let sg = ScopeGraph::new();

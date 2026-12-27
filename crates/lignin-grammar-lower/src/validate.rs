@@ -55,7 +55,7 @@ pub fn validate_surface_grammar(ir: &SurfaceGrammarIr) -> Result<(), Vec<Validat
     }
 }
 
-/// 1. LL(1) 冲突校验（忽略显式 guard / try 分支）
+/// 1. LL(1) 冲突校验（传递 FIRST 计算 + 忽略显式 guard / try 分支）
 fn check_ll1_conflicts(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut token_names = BTreeSet::new();
     for lex in &ir.lexers {
@@ -71,14 +71,68 @@ fn check_ll1_conflicts(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
             }
         }
     }
-    let mut direct_firsts: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut rule_firsts: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for n in &ir.nodes {
-        if let Some(first) = n.items.first() {
-            let mut s = BTreeSet::new();
-            collect_item_head_tokens(first, &token_names, &mut s);
-            direct_firsts.insert(&n.name, s);
+        rule_firsts.insert(&n.name, BTreeSet::new());
+    }
+    for c in &ir.choices {
+        rule_firsts.insert(&c.name, BTreeSet::new());
+    }
+    for p in &ir.pratts {
+        rule_firsts.insert(&p.name, BTreeSet::new());
+    }
+    // Fixed-point transitive FIRST propagation through nullable prefixes
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for n in &ir.nodes {
+            let mut add = BTreeSet::new();
+            for it in &n.items {
+                collect_item_first_transitive(it, &token_names, &rule_firsts, &mut add);
+                if !is_surface_nullable(it) {
+                    break;
+                }
+            }
+            let entry = rule_firsts.get_mut(n.name.as_str()).unwrap();
+            let before = entry.len();
+            entry.extend(add);
+            if entry.len() != before {
+                changed = true;
+            }
+        }
+        for c in &ir.choices {
+            let mut add = BTreeSet::new();
+            for b in &c.branches {
+                collect_item_first_transitive(&b.item, &token_names, &rule_firsts, &mut add);
+            }
+            let entry = rule_firsts.get_mut(c.name.as_str()).unwrap();
+            let before = entry.len();
+            entry.extend(add);
+            if entry.len() != before {
+                changed = true;
+            }
+        }
+        for p in &ir.pratts {
+            let mut add = BTreeSet::new();
+            for a in &p.atoms {
+                collect_item_first_transitive(&a.item, &token_names, &rule_firsts, &mut add);
+            }
+            for pr in &p.precs {
+                if pr.fixity == "prefix" {
+                    for tok in &pr.tokens {
+                        add.insert(format!("LIT:{tok}"));
+                    }
+                }
+            }
+            let entry = rule_firsts.get_mut(p.name.as_str()).unwrap();
+            let before = entry.len();
+            entry.extend(add);
+            if entry.len() != before {
+                changed = true;
+            }
         }
     }
+
     for c in &ir.choices {
         let mut seen = BTreeSet::new();
         let mut conflicted = false;
@@ -87,12 +141,7 @@ fn check_ll1_conflicts(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
                 continue;
             }
             let mut heads = BTreeSet::new();
-            collect_item_head_tokens(&b.item, &token_names, &mut heads);
-            if let RuleItem::TokenOrRule(r) = &b.item
-                && let Some(sub) = direct_firsts.get(r.as_str())
-            {
-                heads.extend(sub.iter().cloned());
-            }
+            collect_item_first_transitive(&b.item, &token_names, &rule_firsts, &mut heads);
             for h in heads {
                 if !seen.insert(h) {
                     conflicted = true;
@@ -105,11 +154,47 @@ fn check_ll1_conflicts(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
             });
         }
     }
+    for p in &ir.pratts {
+        let mut seen = BTreeSet::new();
+        let mut conflicted = false;
+        for a in &p.atoms {
+            if !matches!(a.kind, ChoiceBranchKind::Default) {
+                continue;
+            }
+            let mut heads = BTreeSet::new();
+            collect_item_first_transitive(&a.item, &token_names, &rule_firsts, &mut heads);
+            for h in heads {
+                if !seen.insert(h) {
+                    conflicted = true;
+                }
+            }
+        }
+        if conflicted {
+            errors.push(ValidationError::Ll1Conflict {
+                rule: p.name.clone(),
+            });
+        }
+    }
 }
 
-fn collect_item_head_tokens(
+fn is_surface_nullable(item: &RuleItem) -> bool {
+    match item {
+        RuleItem::Optional(_) | RuleItem::RepeatZero(_) | RuleItem::Virtual { .. } => true,
+        RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => {
+            is_surface_nullable(rule)
+        }
+        RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
+            items.iter().all(is_surface_nullable)
+        }
+        RuleItem::Alt(items) => items.iter().any(is_surface_nullable),
+        _ => false,
+    }
+}
+
+fn collect_item_first_transitive(
     item: &RuleItem,
     token_names: &BTreeSet<&str>,
+    rule_firsts: &BTreeMap<&str, BTreeSet<String>>,
     out: &mut BTreeSet<String>,
 ) {
     match item {
@@ -119,43 +204,58 @@ fn collect_item_head_tokens(
         RuleItem::TokText { kind, text } => {
             out.insert(format!("TOK:{kind}:{text}"));
         }
-        RuleItem::TokenOrRule(n) if token_names.contains(n.as_str()) => {
-            out.insert(format!("TK:{n}"));
+        RuleItem::TokenOrRule(n) => {
+            if token_names.contains(n.as_str()) {
+                out.insert(format!("TK:{n}"));
+            } else if let Some(sub) = rule_firsts.get(n.as_str()) {
+                out.extend(sub.iter().cloned());
+            }
         }
-        RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => {
-            collect_item_head_tokens(rule, token_names, out)
+        RuleItem::Call { name, .. } => {
+            if let Some(sub) = rule_firsts.get(name.as_str()) {
+                out.extend(sub.iter().cloned());
+            }
+        }
+        RuleItem::Field { rule, .. }
+        | RuleItem::Guard { item: rule, .. }
+        | RuleItem::Optional(rule)
+        | RuleItem::RepeatZero(rule)
+        | RuleItem::RepeatOne(rule) => {
+            collect_item_first_transitive(rule, token_names, rule_firsts, out)
         }
         RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
-            if let Some(first) = items.first() {
-                collect_item_head_tokens(first, token_names, out);
+            for it in items {
+                collect_item_first_transitive(it, token_names, rule_firsts, out);
+                if !is_surface_nullable(it) {
+                    break;
+                }
             }
         }
         RuleItem::Alt(items) => {
             for it in items {
-                collect_item_head_tokens(it, token_names, out);
+                collect_item_first_transitive(it, token_names, rule_firsts, out);
             }
         }
         _ => {}
     }
 }
 
-/// 2. 直接与间接左递归校验
+/// 2. 直接与间接左递归校验（穿透可空前缀、Alt 与 Repeat）
 fn check_left_recursion(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for n in &ir.nodes {
         let entry = adj.entry(n.name.as_str()).or_default();
-        if let Some(first) = n.items.first()
-            && let Some(r) = leading_rule_ref(first)
-        {
-            entry.insert(r);
+        for it in &n.items {
+            collect_leading_rule_refs(it, entry);
+            if !is_surface_nullable(it) {
+                break;
+            }
         }
     }
     for c in &ir.choices {
         let entry = adj.entry(c.name.as_str()).or_default();
         for b in &c.branches {
-            if let Some(r) = leading_rule_ref(&b.item) {
-                entry.insert(r);
-            }
+            collect_leading_rule_refs(&b.item, entry);
         }
     }
     let mut reported = BTreeSet::new();
@@ -180,14 +280,30 @@ fn check_left_recursion(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>
     }
 }
 
-fn leading_rule_ref(item: &RuleItem) -> Option<&str> {
+fn collect_leading_rule_refs<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
     match item {
-        RuleItem::TokenOrRule(s) => Some(s.as_str()),
-        RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => leading_rule_ref(rule),
-        RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
-            items.first().and_then(leading_rule_ref)
+        RuleItem::TokenOrRule(s) => {
+            out.insert(s.as_str());
         }
-        _ => None,
+        RuleItem::Field { rule, .. }
+        | RuleItem::Guard { item: rule, .. }
+        | RuleItem::Optional(rule)
+        | RuleItem::RepeatZero(rule)
+        | RuleItem::RepeatOne(rule) => collect_leading_rule_refs(rule, out),
+        RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
+            for it in items {
+                collect_leading_rule_refs(it, out);
+                if !is_surface_nullable(it) {
+                    break;
+                }
+            }
+        }
+        RuleItem::Alt(items) => {
+            for it in items {
+                collect_leading_rule_refs(it, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -197,9 +313,17 @@ fn leading_rule_ref(item: &RuleItem) -> Option<&str> {
 ///    - 校验所有 (with-lex-mode <m> ...) 引用目标存在
 fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut declared = BTreeSet::new();
+    let mut extends_map: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut first_mode: Option<&str> = None;
     for lex in &ir.lexers {
         for m in &lex.modes {
+            if first_mode.is_none() {
+                first_mode = Some(m.name.as_str());
+            }
             declared.insert(m.name.as_str());
+            if let Some(parent) = &m.extends {
+                extends_map.insert(m.name.as_str(), parent.as_str());
+            }
             for t in m.trivia.iter().chain(m.tokens.iter()) {
                 if t.forbidden_stack_action {
                     errors.push(ValidationError::LexerMode {
@@ -215,12 +339,32 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
                             message: format!("token `{}` has empty literal match", t.name),
                         });
                     }
-                    TokenPattern::Delimited { open, close }
-                        if open.is_empty() || close.is_empty() =>
-                    {
-                        errors.push(ValidationError::LexerMode {
-                            message: format!("delimited token `{}` has empty open/close pattern", t.name),
-                        });
+                    TokenPattern::Regex(rx) => {
+                        if crate::regex_dfa::is_regex_nullable(rx).unwrap_or(false) {
+                            errors.push(ValidationError::LexerMode {
+                                message: format!(
+                                    "token `{}` has nullable zero-consumption regex `{rx}`",
+                                    t.name
+                                ),
+                            });
+                        }
+                    }
+                    TokenPattern::Delimited { open, close, .. } => {
+                        if open.is_empty() || close.is_empty() {
+                            errors.push(ValidationError::LexerMode {
+                                message: format!(
+                                    "delimited token `{}` has empty open/close pattern",
+                                    t.name
+                                ),
+                            });
+                        } else if close.contains("$1") && !open.contains('(') {
+                            errors.push(ValidationError::LexerMode {
+                                message: format!(
+                                    "delimited token `{}` uses `$1` backreference without capture group in :open",
+                                    t.name
+                                ),
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -235,6 +379,27 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
                     ),
                 });
             }
+        }
+    }
+
+    // Check `:extends` targets exist and have no inheritance cycle
+    for (&child, &parent) in &extends_map {
+        if !declared.contains(parent) {
+            errors.push(ValidationError::LexerMode {
+                message: format!("mode `{child}` extends undeclared mode `{parent}`"),
+            });
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        let mut cur = child;
+        while let Some(&p) = extends_map.get(cur) {
+            if !seen.insert(cur) {
+                errors.push(ValidationError::LexerMode {
+                    message: format!("cyclic mode :extends chain involving `{child}`"),
+                });
+                break;
+            }
+            cur = p;
         }
     }
 
@@ -259,10 +424,23 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             collect_with_lex_modes(it, &mut referenced);
         }
     }
-    for target in referenced {
-        if !declared.contains(target) {
+    for target in &referenced {
+        if !declared.contains(*target) {
             errors.push(ValidationError::LexerMode {
                 message: format!("with-lex-mode references undeclared mode `{target}`"),
+            });
+        }
+    }
+    // Check unreachable modes (all modes other than the initial default mode must be reachable via with-lex-mode or :extends)
+    let parent_targets: BTreeSet<&str> = extends_map.values().copied().collect();
+    for &m in &declared {
+        if Some(m) != first_mode
+            && m != "default"
+            && !referenced.contains(m)
+            && !parent_targets.contains(m)
+        {
+            errors.push(ValidationError::LexerMode {
+                message: format!("unreachable lexer mode `{m}` (not referenced by any with-lex-mode)"),
             });
         }
     }
@@ -319,20 +497,28 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
         }
     }
 
-    // Check ASI token exists (as real or virtual token)
-    if let Some(asi) = &ir.asi
-        && !virtual_tokens.contains(asi.token.as_str())
-        && !real_tokens.contains(asi.token.as_str())
-    {
-        errors.push(ValidationError::VirtualLayout {
-            message: format!(
-                "asi references undeclared token `{}` (declare via virtual-token or token)",
-                asi.token
-            ),
-        });
+    // Check ASI token and triggers exist
+    if let Some(asi) = &ir.asi {
+        if !virtual_tokens.contains(asi.token.as_str())
+            && !real_tokens.contains(asi.token.as_str())
+        {
+            errors.push(ValidationError::VirtualLayout {
+                message: format!(
+                    "asi references undeclared token `{}` (declare via virtual-token or token)",
+                    asi.token
+                ),
+            });
+        }
+        for trig in &asi.triggers {
+            if !real_tokens.contains(trig.as_str()) && !virtual_tokens.contains(trig.as_str()) {
+                errors.push(ValidationError::VirtualLayout {
+                    message: format!("asi :triggers references undeclared token `{trig}`"),
+                });
+            }
+        }
     }
 
-    // Check (@layout-block ...) open/close are declared virtual tokens and no leaked allow-nl=true
+    // Check (@layout-block ...) open/close/close-on are declared and no leaked allow-nl=true
     for n in &ir.nodes {
         if let Some(lb) = &n.layout_block {
             if !virtual_tokens.contains(lb.open.as_str()) {
@@ -351,12 +537,33 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
                     ),
                 });
             }
+            for co in &lb.close_on {
+                if !real_tokens.contains(co.as_str()) && !virtual_tokens.contains(co.as_str()) {
+                    errors.push(ValidationError::VirtualLayout {
+                        message: format!(
+                            "node `{}` @layout-block :close-on references undeclared token `{co}`",
+                            n.name
+                        ),
+                    });
+                }
+            }
             // Check no top-level :ctx allow-nl default = true on layout block itself
             for cp in &n.ctx_params {
                 if cp.name == "allow-nl" && cp.default == "true" {
                     errors.push(ValidationError::VirtualLayout {
                         message: format!(
                             "node `{}` @layout-block must not default `:ctx (allow-nl bool true)`",
+                            n.name
+                        ),
+                    });
+                }
+            }
+            // Also check no direct child call inside layout block leaks `:allow-nl true`
+            for it in &n.items {
+                if item_leaks_allow_nl(it) {
+                    errors.push(ValidationError::VirtualLayout {
+                        message: format!(
+                            "node `{}` @layout-block leaks `:allow-nl true` at top level",
                             n.name
                         ),
                     });
@@ -371,6 +578,34 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
         for it in &t.body {
             check_virtual_items(it, &virtual_tokens, false, errors);
         }
+    }
+}
+
+fn item_leaks_allow_nl(item: &RuleItem) -> bool {
+    match item {
+        RuleItem::Call { named, .. } => named
+            .iter()
+            .any(|(k, v)| k.trim_start_matches(':') == "allow-nl" && v == "true"),
+        RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => {
+            item_leaks_allow_nl(rule)
+        }
+        _ => false,
+    }
+}
+
+fn item_is_zero_consume_virtual(item: &RuleItem) -> bool {
+    match item {
+        RuleItem::Virtual { .. } => true,
+        RuleItem::Field { rule, .. } | RuleItem::Optional(rule) | RuleItem::Guard { item: rule, .. } => {
+            item_is_zero_consume_virtual(rule)
+        }
+        RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
+            !items.is_empty()
+                && items.iter().all(is_surface_nullable)
+                && items.iter().any(item_is_zero_consume_virtual)
+        }
+        RuleItem::Alt(items) => items.iter().any(item_is_zero_consume_virtual),
+        _ => false,
     }
 }
 
@@ -392,14 +627,14 @@ fn check_virtual_items(
             if in_loop {
                 errors.push(ValidationError::VirtualLayout {
                     message: format!(
-                        "bare (virtual `{kind}`) directly inside a loop can spin with zero consumption"
+                        "zero-consumption (virtual `{kind}`) inside a loop can spin indefinitely"
                     ),
                 });
             }
         }
         RuleItem::RepeatZero(inner) | RuleItem::RepeatOne(inner) => {
-            let direct_virtual = matches!(inner.as_ref(), RuleItem::Virtual { .. });
-            check_virtual_items(inner, virtual_tokens, direct_virtual, errors);
+            let zero_virt = item_is_zero_consume_virtual(inner);
+            check_virtual_items(inner, virtual_tokens, zero_virt, errors);
         }
         RuleItem::Field { rule, .. }
         | RuleItem::Optional(rule)
@@ -411,7 +646,7 @@ fn check_virtual_items(
         | RuleItem::WithLexMode { items, .. }
         | RuleItem::WhenCt { items, .. } => {
             for it in items {
-                check_virtual_items(it, virtual_tokens, false, errors);
+                check_virtual_items(it, virtual_tokens, in_loop, errors);
             }
         }
         RuleItem::Call { args, .. } => {
@@ -486,6 +721,28 @@ fn collect_template_calls<'a>(
     }
 }
 
+const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
+    "SymbolDecl",
+    "FunctionDecl",
+    "TypeDecl",
+    "VarDecl",
+    "ParamDecl",
+    "ImportDecl",
+    "ExportDecl",
+    "CallExpr",
+    "MemberAccess",
+    "AssignExpr",
+    "IdentifierRef",
+    "Literal",
+    "Block",
+    "Branch",
+    "Loop",
+    "ReturnLike",
+    "Jump",
+    "CleanupScope",
+    "ExceptionEdge",
+];
+
 /// 6. Universal Trait (impl ...) 契约校验
 fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let nodes: BTreeMap<&str, BTreeSet<&str>> = ir
@@ -500,6 +757,13 @@ fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
         })
         .collect();
     for ti in &ir.trait_impls {
+        if !KNOWN_UNIVERSAL_TRAITS.contains(&ti.trait_name.as_str()) {
+            errors.push(ValidationError::TraitImpl {
+                trait_name: ti.trait_name.clone(),
+                node: ti.target_node.clone(),
+                message: format!("unknown Universal AST trait `{}`", ti.trait_name),
+            });
+        }
         let Some(fields) = nodes.get(ti.target_node.as_str()) else {
             errors.push(ValidationError::TraitImpl {
                 trait_name: ti.trait_name.clone(),
@@ -542,11 +806,18 @@ fn collect_field_names<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// 7. 上下文标志 `:ctx` 有界性校验
+/// 7. 上下文标志 `:ctx` 有界性校验（严格仅允许 `bool` 或有限静态 `(enum ...)`，规格 02 §6 #7）
 fn check_ctx_boundedness(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let check_params = |rule: &str, params: &[lignin_grammar_ir::CtxParam], errs: &mut Vec<ValidationError>| {
         for p in params {
-            let ok = p.ty == "bool" || p.ty == "u8" || p.ty.starts_with("(enum ");
+            let ok = if p.ty == "bool" {
+                matches!(p.default.as_str(), "true" | "false")
+            } else if let Some(inner) = p.ty.strip_prefix("(enum ").and_then(|s| s.strip_suffix(')')) {
+                let variants: Vec<&str> = inner.split_whitespace().collect();
+                !variants.is_empty() && variants.contains(&p.default.as_str())
+            } else {
+                false
+            };
             if !ok {
                 errs.push(ValidationError::UnboundedCtx {
                     rule: rule.to_string(),
@@ -579,9 +850,13 @@ fn check_boundary_leak(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
     }
     for sc in &ir.scopes {
         for entry in &sc.raw_entries {
-            if entry.contains("export") {
+            let is_interface_rule =
+                entry.contains("export") || entry.contains("module-interface") || entry.contains("module_interface");
+            if is_interface_rule {
                 for &(rule, field) in &erased_fields {
-                    if entry.contains(&format!("{rule}.{field}")) {
+                    let dot_form = format!("{rule}.{field}");
+                    let sexpr_form = format!("{rule} {field}");
+                    if entry.contains(&dot_form) || entry.contains(&sexpr_form) {
                         errors.push(ValidationError::BoundaryLeak {
                             rule: rule.to_string(),
                             field: field.to_string(),

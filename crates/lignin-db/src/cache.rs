@@ -11,6 +11,7 @@ use lignin_base::{
 use lignin_ql::{SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue};
 use lignin_sem::{TypeInterner, TypeTerm, WrapperKind};
 use parking_lot::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use redb::{Database, ReadableDatabase, TableDefinition};
 use rkyv::{Archive, Deserialize, Serialize};
 use smallvec::SmallVec;
@@ -18,9 +19,13 @@ use smallvec::SmallVec;
 use crate::project::CanonicalUnitKey;
 use crate::vfs::{VfsPath, VfsSnapshot};
 
+#[cfg(not(target_arch = "wasm32"))]
 const L1_CORE_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l1_core");
+#[cfg(not(target_arch = "wasm32"))]
 const L1_SLICE_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l1_slice");
+#[cfg(not(target_arch = "wasm32"))]
 const L2_SCC_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l2_scc");
+#[cfg(not(target_arch = "wasm32"))]
 const L2_BODY_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l2_body");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -390,8 +395,8 @@ pub fn pack_fact_slice_envelope(
         if let Some(&i) = type_map.get(&tid.0) {
             i
         } else {
-            let term = type_interner.term(tid).unwrap_or(&TypeTerm::Dynamic);
-            let i = SerializedTypeTerm::intern_from_type_term(term, &mut local_type_terms);
+            let term = type_interner.term(tid).unwrap_or(TypeTerm::Dynamic);
+            let i = SerializedTypeTerm::intern_from_type_term(&term, &mut local_type_terms);
             type_map.insert(tid.0, i);
             i
         }
@@ -604,8 +609,65 @@ impl HydratedPackCache {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DiskCache {
     db: Database,
+}
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub struct DiskCache {
+    l1_core: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+    l1_slice: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+    l2_scc: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+    l2_body: Mutex<BTreeMap<Vec<u8>, Vec<u8>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl DiskCache {
+    pub fn open(_path: &Path) -> Result<Self, std::io::Error> {
+        Ok(Self::default())
+    }
+    pub fn put_l1_header(&self, key: L1CoreKey, header: &L1FileHeader) -> Result<(), std::io::Error> {
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header).expect("rkyv encode L1FileHeader");
+        self.l1_core.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        Ok(())
+    }
+    pub fn put_l1_headers_batch(&self, items: &[(L1CoreKey, L1FileHeader)]) -> Result<(), std::io::Error> {
+        let mut g = self.l1_core.lock();
+        for (k, h) in items {
+            let vb = rkyv::to_bytes::<rkyv::rancor::Error>(h).expect("rkyv encode L1FileHeader");
+            g.insert(k.to_bytes().to_vec(), vb.to_vec());
+        }
+        Ok(())
+    }
+    pub fn get_l1_header(&self, key: L1CoreKey) -> Result<Option<L1FileHeader>, std::io::Error> {
+        Ok(self.l1_core.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    }
+    pub fn put_l1_fact_pack(&self, key: L1FactSliceKey, env: &CachedArtifactEnvelope<FileFactSlicePack>) -> Result<(), std::io::Error> {
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode");
+        self.l1_slice.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        Ok(())
+    }
+    pub fn get_l1_fact_pack(&self, key: L1FactSliceKey) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
+        Ok(self.l1_slice.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    }
+    pub fn put_l2_scc_interface(&self, key: L2SccInterfaceKey, iface: &SerializedSccInterface) -> Result<(), std::io::Error> {
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(iface).expect("rkyv encode");
+        self.l2_scc.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        Ok(())
+    }
+    pub fn get_l2_scc_interface(&self, key: L2SccInterfaceKey) -> Result<Option<SerializedSccInterface>, std::io::Error> {
+        Ok(self.l2_scc.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    }
+    pub fn put_l2_body_fact_pack(&self, key: L2BodyFactsKey, env: &CachedArtifactEnvelope<FileFactSlicePack>) -> Result<(), std::io::Error> {
+        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode");
+        self.l2_body.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        Ok(())
+    }
+    pub fn get_l2_body_fact_pack(&self, key: L2BodyFactsKey) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
+        Ok(self.l2_body.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    }
 }
 
 fn decode_rkyv<T>(bytes: &[u8]) -> Option<T>
@@ -620,6 +682,7 @@ where
     rkyv::from_bytes::<T, rkyv::rancor::Error>(&aligned).ok()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DiskCache {
     pub fn open(path: &Path) -> Result<Self, redb::Error> {
         if let Some(parent) = path.parent() {
@@ -644,6 +707,24 @@ impl DiskCache {
         {
             let mut tbl = txn.open_table(L1_CORE_TABLE)?;
             tbl.insert(kb.as_slice(), vb.as_slice())?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    /// 批量单事务写入 L1FileHeader（避免大仓库逐文件 fsync）
+    pub fn put_l1_headers_batch(&self, items: &[(L1CoreKey, L1FileHeader)]) -> Result<(), redb::Error> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let txn = self.db.begin_write()?;
+        {
+            let mut tbl = txn.open_table(L1_CORE_TABLE)?;
+            for (key, header) in items {
+                let kb = key.to_bytes();
+                let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header).expect("rkyv encode L1FileHeader");
+                tbl.insert(kb.as_slice(), vb.as_slice())?;
+            }
         }
         txn.commit()?;
         Ok(())

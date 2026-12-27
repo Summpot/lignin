@@ -33,25 +33,61 @@ fn go_cfg_kinds() -> CfgSyntaxKinds {
         ],
         loop_kinds: vec![go_ast::SyntaxKind::ForStmt as u16],
         return_kinds: vec![go_ast::SyntaxKind::ReturnStmt as u16],
+        jump_kinds: vec![go_ast::SyntaxKind::BranchStmt as u16],
         unconditional_cleanup_kinds: vec![go_ast::SyntaxKind::DeferStmt as u16],
-        conditional_cleanup_kinds: vec![],
-        exception_kinds: vec![],
+        case_kinds: vec![go_ast::SyntaxKind::CaseClause as u16],
+        fallthrough_token_kinds: vec![go_ast::SyntaxKind::KwFallthrough as u16],
+        break_token_kinds: vec![go_ast::SyntaxKind::KwBreak as u16],
+        continue_token_kinds: vec![go_ast::SyntaxKind::KwContinue as u16],
+        stmt_kinds: vec![
+            go_ast::SyntaxKind::SimpleStmt as u16,
+            go_ast::SyntaxKind::VarDecl as u16,
+            go_ast::SyntaxKind::CallExpr as u16,
+        ],
+        ..Default::default()
     }
 }
 
 fn py_cfg_kinds() -> CfgSyntaxKinds {
     CfgSyntaxKinds {
-        block_kinds: vec![py_ast::SyntaxKind::BlockSuite as u16],
-        branch_kinds: vec![py_ast::SyntaxKind::IfStmt as u16],
+        block_kinds: vec![
+            py_ast::SyntaxKind::BlockSuite as u16,
+            py_ast::SyntaxKind::SingleLineSuite as u16,
+        ],
+        branch_kinds: vec![
+            py_ast::SyntaxKind::IfStmt as u16,
+            py_ast::SyntaxKind::MatchStmt as u16,
+        ],
         loop_kinds: vec![
             py_ast::SyntaxKind::ForStmt as u16,
             py_ast::SyntaxKind::WhileStmt as u16,
         ],
-        return_kinds: vec![py_ast::SyntaxKind::ReturnStmt as u16],
-        unconditional_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
-        conditional_cleanup_kinds: vec![],
+        return_kinds: vec![
+            py_ast::SyntaxKind::ReturnStmt as u16,
+            py_ast::SyntaxKind::RaiseStmt as u16,
+        ],
+        scoped_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
         exception_kinds: vec![py_ast::SyntaxKind::TryStmt as u16],
+        else_kinds: vec![
+            py_ast::SyntaxKind::ElifClause as u16,
+            py_ast::SyntaxKind::ElseClause as u16,
+        ],
+        except_kinds: vec![py_ast::SyntaxKind::ExceptClause as u16],
+        finally_kinds: vec![py_ast::SyntaxKind::FinallyClause as u16],
+        case_kinds: vec![py_ast::SyntaxKind::CaseBlock as u16],
+        break_kinds: vec![py_ast::SyntaxKind::BreakStmt as u16],
+        continue_kinds: vec![py_ast::SyntaxKind::ContinueStmt as u16],
+        stmt_kinds: vec![
+            py_ast::SyntaxKind::SimpleOrAssignStmt as u16,
+            py_ast::SyntaxKind::CallExpr as u16,
+        ],
+        ..Default::default()
     }
+}
+
+fn vnode(interns: &mut BoundaryInternTable, file: FileId, bnd: BoundaryId, cid: CfgNodeId) -> FactValue {
+    let bi = interns.intern(file, bnd);
+    FactValue::Ast(SessionAstId::pack(bi, LocalNodeIndex(0x8000_0000 | cid.0)))
 }
 
 fn run_may_leak_engine(cfg: &BodyCfg, extra_setup: impl FnOnce(&mut DatalogEngine, &mut BoundaryInternTable)) -> usize {
@@ -71,9 +107,9 @@ fn run_may_leak_engine(cfg: &BodyCfg, extra_setup: impl FnOnce(&mut DatalogEngin
     }
 
     let mut interns = BoundaryInternTable::new();
-    for pred_name in ["cfg_entry", "cfg_exit", "cfg_succ", "cfg_branch"] {
+    for pred_name in ["cfg_entry", "cfg_exit", "cfg_succ", "cfg_branch", "cfg_node_boundary"] {
         let arity = match pred_name {
-            "cfg_entry" | "cfg_exit" => 2,
+            "cfg_entry" | "cfg_exit" | "cfg_node_boundary" => 2,
             _ => 3,
         };
         let key = pred_key(pred_name, arity);
@@ -107,11 +143,11 @@ func safe(path string) error {
     assert_eq!(tree.live_root.text(go_ast::static_token_text), go_src);
 
     let interner = ConcurrentInterner::new();
-    let ast_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
+    let b = &tree.boundaries.entries[0];
     let ctx = SemanticBuildCtx {
         file_id: FileId(1),
-        boundary_id: BoundaryId::ROOT,
-        ast_ids: &ast_ids,
+        boundary_id: b.id,
+        ast_ids: &b.ast_ids,
         interner: &interner,
     };
     let mut active = plan_active_predicates(
@@ -120,15 +156,15 @@ func safe(path string) error {
     );
     active.insert(pred_key("node_kind", 2));
     let mut sink = SessionAgnosticFactSink::default();
-    go_fact_projector().project_boundary_facts(&ctx, &tree.live_root, &active, &mut sink);
+    go_fact_projector().project_boundary_facts(&ctx, &b.subtree, &active, &mut sink);
     let facts = sink.finalize();
     assert!(
         facts.contains_key(&pred_key("u_cleanup_scope", 1)),
         "Go DeferStmt must project as Universal Trait u_cleanup_scope"
     );
 
-    // 2. Build real CFG from parsed Go green tree and verify UnconditionalCleanup edge
-    let cfg = BodyCfg::build_from_green(BoundaryId::ROOT, &tree.live_root, &ast_ids, &go_cfg_kinds());
+    // 2. Build real CFG from parsed Go boundary green tree and verify UnconditionalCleanup edge
+    let cfg = BodyCfg::build_from_green(b.id, &b.subtree, &b.ast_ids, &go_cfg_kinds());
     assert!(
         cfg.edges
             .iter()
@@ -146,8 +182,8 @@ func condDefer(cond bool) {
 "#;
     let ctree = parse_go(cond_src);
     assert!(ctree.diagnostics.is_empty(), "diags: {:?}", ctree.diagnostics);
-    let cids = LocalAstIdMap::build(BoundaryId::ROOT, &ctree.live_root);
-    let ccfg = BodyCfg::build_from_green(BoundaryId::ROOT, &ctree.live_root, &cids, &go_cfg_kinds());
+    let cb = &ctree.boundaries.entries[0];
+    let ccfg = BodyCfg::build_from_green(cb.id, &cb.subtree, &cb.ast_ids, &go_cfg_kinds());
     assert!(
         ccfg.edges
             .iter()
@@ -155,7 +191,7 @@ func condDefer(cond bool) {
         "expected ConditionalCleanup edge for defer inside if"
     );
 
-    // 4. All 5 Spec 10 #5 Go May-Leak cases evaluated through STDLIB_MAY_LEAK_LIGQ
+    // 4. All 5 Spec 10 #5 Go May-Leak cases evaluated through STDLIB_MAY_LEAK_LIGQ + switch fallthrough
     let s = |x: &str| FactValue::Str(x.into());
     // Case A: if err != nil { return err }; defer f.Close() -> 0 leaks
     let cfg_a = BodyCfg::build(
@@ -169,9 +205,11 @@ func condDefer(cond bool) {
             CfgEdge { from: CfgNodeId(2), to: CfgNodeId(3), kind: CfgEdgeKind::Normal },
         ],
     );
-    let leaks_a = run_may_leak_engine(&cfg_a, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_ok"), FactValue::Int(-2)]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![FactValue::Int(-3), s("f_ok")]));
+    let leaks_a = run_may_leak_engine(&cfg_a, |eng, interns| {
+        let n1 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+        let n2 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(2));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_ok"), n1]));
+        eng.insert_edb("closes_res", FactTuple(smallvec![n2, s("f_ok")]));
     });
     assert_eq!(leaks_a, 0, "defer f.Close() must produce 0 leaks");
 
@@ -187,9 +225,11 @@ func condDefer(cond bool) {
             CfgEdge { from: CfgNodeId(0), to: CfgNodeId(3), kind: CfgEdgeKind::Normal },
         ],
     );
-    let leaks_b = run_may_leak_engine(&cfg_b, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_cond"), FactValue::Int(-1)]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![FactValue::Int(-2), s("f_cond")]));
+    let leaks_b = run_may_leak_engine(&cfg_b, |eng, interns| {
+        let n0 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+        let n1 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_cond"), n0]));
+        eng.insert_edb("closes_res", FactTuple(smallvec![n1, s("f_cond")]));
     });
     assert_eq!(leaks_b, 1, "conditional defer MUST be reported as resource-leak");
 
@@ -219,10 +259,13 @@ func condDefer(cond bool) {
             CfgEdge { from: CfgNodeId(2), to: CfgNodeId(4), kind: CfgEdgeKind::Normal },
         ],
     );
-    let leaks_d = run_may_leak_engine(&cfg_d, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_multi"), FactValue::Int(-1)]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![FactValue::Int(-2), s("f_multi")]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![FactValue::Int(-3), s("f_multi")]));
+    let leaks_d = run_may_leak_engine(&cfg_d, |eng, interns| {
+        let n0 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+        let n1 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+        let n2 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(2));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_multi"), n0]));
+        eng.insert_edb("closes_res", FactTuple(smallvec![n1, s("f_multi")]));
+        eng.insert_edb("closes_res", FactTuple(smallvec![n2, s("f_multi")]));
     });
     assert_eq!(leaks_d, 0, "multi-branch close must produce 0 leaks");
 
@@ -237,11 +280,40 @@ func condDefer(cond bool) {
             CfgEdge { from: CfgNodeId(1), to: CfgNodeId(2), kind: CfgEdgeKind::Normal },
         ],
     );
-    let leaks_e = run_may_leak_engine(&cfg_e, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_esc"), FactValue::Int(-1)]));
-        eng.insert_edb("escapes_res", FactTuple(smallvec![FactValue::Int(-2), s("f_esc")]));
+    let leaks_e = run_may_leak_engine(&cfg_e, |eng, interns| {
+        let n0 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+        let n1 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_esc"), n0]));
+        eng.insert_edb("escapes_res", FactTuple(smallvec![n1, s("f_esc")]));
     });
     assert_eq!(leaks_e, 0, "return f ownership escape must produce 0 leaks");
+
+    // Case F: Go switch explicit `fallthrough` emits Fallthrough branch edge from real parsed Go tree
+    let sw_src = "package p\nfunc sw(x int) {\n\tswitch x {\n\tcase 1:\n\t\tfallthrough\n\tcase 2:\n\t\treturn\n\t}\n}\n";
+    let sw_tree = parse_go(sw_src);
+    assert!(sw_tree.diagnostics.is_empty(), "diags: {:?}", sw_tree.diagnostics);
+    let sw_b = &sw_tree.boundaries.entries[0];
+    let sw_cfg = BodyCfg::build_from_green(sw_b.id, &sw_b.subtree, &sw_b.ast_ids, &go_cfg_kinds());
+    assert!(
+        sw_cfg
+            .branch_edges
+            .iter()
+            .any(|b| b.kind == lignin_sem::CfgBranchKind::Fallthrough),
+        "Go switch with explicit fallthrough must produce Fallthrough CFG branch edge"
+    );
+
+    // Case G: 550-statement real parsed Go function O(N) CFG build + May-Leak check
+    let mut big_go = String::from("package p\nfunc big() {\n");
+    for i in 0..550 {
+        big_go.push_str(&format!("\tx{i} := {i}\n"));
+    }
+    big_go.push_str("\treturn\n}\n");
+    let big_tree = parse_go(&big_go);
+    assert!(big_tree.diagnostics.is_empty());
+    let big_b = &big_tree.boundaries.entries[0];
+    let big_cfg = BodyCfg::build_from_green(big_b.id, &big_b.subtree, &big_b.ast_ids, &go_cfg_kinds());
+    assert!(big_cfg.node_count >= 550);
+    assert_eq!(big_cfg.dom_intervals.len(), big_cfg.node_count);
 }
 
 #[test]
@@ -252,11 +324,11 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
     assert_eq!(tree.live_root.text(py_ast::static_token_text), py_with);
 
     let interner = ConcurrentInterner::new();
-    let ast_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
+    let pb = &tree.boundaries.entries[0];
     let ctx = SemanticBuildCtx {
         file_id: FileId(2),
-        boundary_id: BoundaryId::ROOT,
-        ast_ids: &ast_ids,
+        boundary_id: pb.id,
+        ast_ids: &pb.ast_ids,
         interner: &interner,
     };
     let active = plan_active_predicates(
@@ -264,14 +336,14 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
             .unwrap(),
     );
     let mut sink = SessionAgnosticFactSink::default();
-    py_fact_projector().project_boundary_facts(&ctx, &tree.live_root, &active, &mut sink);
+    py_fact_projector().project_boundary_facts(&ctx, &pb.subtree, &active, &mut sink);
     let facts = sink.finalize();
     assert!(
         facts.contains_key(&pred_key("u_cleanup_scope", 1)),
         "Python WithStmt must project as Universal Trait u_cleanup_scope"
     );
 
-    let cfg = BodyCfg::build_from_green(BoundaryId::ROOT, &tree.live_root, &ast_ids, &py_cfg_kinds());
+    let cfg = BodyCfg::build_from_green(pb.id, &pb.subtree, &pb.ast_ids, &py_cfg_kinds());
     assert!(
         cfg.edges
             .iter()
@@ -290,8 +362,9 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
             CfgEdge { from: CfgNodeId(1), to: CfgNodeId(2), kind: CfgEdgeKind::Normal },
         ],
     );
-    let leaks = run_may_leak_engine(&cfg_leak, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("py_f"), FactValue::Int(-1)]));
+    let leaks = run_may_leak_engine(&cfg_leak, |eng, interns| {
+        let n0 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("py_f"), n0]));
     });
     assert_eq!(leaks, 1, "bare open(p) without close MUST report leak");
 
@@ -305,12 +378,45 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
             CfgEdge { from: CfgNodeId(1), to: CfgNodeId(2), kind: CfgEdgeKind::Normal },
         ],
     );
-    let no_leaks = run_may_leak_engine(&cfg_finally, |eng, _| {
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("py_f"), FactValue::Int(-1)]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![FactValue::Int(-2), s("py_f")]));
+    let no_leaks = run_may_leak_engine(&cfg_finally, |eng, interns| {
+        let n0 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+        let n1 = vnode(interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("py_f"), n0]));
+        eng.insert_edb("closes_res", FactTuple(smallvec![n1, s("py_f")]));
     });
     assert_eq!(no_leaks, 0, "try/finally close must produce 0 leaks");
-    let _ = SessionAstId::pack(lignin_base::BoundaryInternId(0), LocalNodeIndex(0));
+
+    // Verify DRed incrementally retracts a leak when `closes_res` receives `+Added`
+    let prog = parse_ligq("(import \"std/may-leak\")").unwrap();
+    let active = plan_active_predicates(&prog);
+    let mut sink = SessionAgnosticFactSink::default();
+    project_cfg_facts(&cfg_finally, &active, &mut sink);
+    let finalized = sink.finalize();
+    let mut eng = DatalogEngine::new();
+    for r in prog.rules {
+        eng.add_rule(r);
+    }
+    for q in &prog.queries {
+        eng.add_rule(q.rule.clone());
+    }
+    let mut interns = BoundaryInternTable::new();
+    for (p, a) in [("cfg_exit", 2), ("cfg_succ", 3)] {
+        if let Some(sl) = finalized.get(&pred_key(p, a)) {
+            load_slice_into_engine(&mut eng, &mut interns, FileId(1), BoundaryId::ROOT, p, sl);
+        }
+    }
+    let n0 = vnode(&mut interns, FileId(1), BoundaryId::ROOT, CfgNodeId(0));
+    let n1 = vnode(&mut interns, FileId(1), BoundaryId::ROOT, CfgNodeId(1));
+    eng.insert_edb("acquire_ok", FactTuple(smallvec![s("py_inc"), n0]));
+    eng.evaluate_all().unwrap();
+    assert_eq!(eng.relation(&prog.queries[0].rule.head.predicate).len(), 1);
+    eng.apply_delta(&[("closes_res".into(), FactTuple(smallvec![n1, s("py_inc")]))], &[])
+        .unwrap();
+    assert_eq!(
+        eng.relation(&prog.queries[0].rule.head.predicate).len(),
+        0,
+        "DRed must retract live_res when negated predicate closes_res receives +Added"
+    );
 }
 
 #[test]
@@ -392,6 +498,7 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
         hygiene_verifier: Some(&|_t: &GreenSubtree, _ids: &LocalAstIdMap, om: &RewriteOriginMap| {
             bad.verify_hygiene(om)
         }),
+        raw_lex_probe: None,
     };
     let plan = RewritePlan {
         actions: vec![RewriteAction::Replace {

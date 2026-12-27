@@ -36,6 +36,12 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
 pub trait SyntaxDriver: Send + Sync + 'static {
     fn language_id(&self) -> LanguageId;
     fn digest(&self) -> Digest32;
+    fn static_token_text(&self, _kind: u16) -> Option<&str> {
+        None
+    }
+    fn static_token_text_fn(&self) -> fn(u16) -> Option<&'static str> {
+        |_| None
+    }
     fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree;
     fn parse_boundary(
         &self,
@@ -67,6 +73,14 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
 
     fn digest(&self) -> Digest32 {
         L::grammar_digest()
+    }
+
+    fn static_token_text(&self, kind: u16) -> Option<&str> {
+        L::SyntaxKind::from_raw(kind).static_text()
+    }
+
+    fn static_token_text_fn(&self) -> fn(u16) -> Option<&'static str> {
+        |raw| L::SyntaxKind::from_raw(raw).static_text()
     }
 
     fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {

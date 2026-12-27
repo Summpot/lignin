@@ -365,6 +365,78 @@ impl DatalogEngine {
         self.canonical_key = Some(f);
     }
 
+    /// 一次性注册 04 ↔ 05 双向协议的两个标准受控泛型 Functor（`subst_member_type` / `subst_call_return_type`）
+    /// 与基于 `TypeTermDigest128` 的跨运行确定性规范排序键（规格 04 §3.4 & 05 §2.3）
+    pub fn register_sem_type_functors(
+        &mut self,
+        type_interner: Arc<lignin_sem::TypeInterner>,
+        member_types: Arc<BTreeMap<lignin_base::DeclId, (lignin_sem::TypeTerm, Vec<lignin_base::DeclId>)>>,
+        callable_params: Arc<BTreeMap<lignin_base::TypeTermId, Vec<lignin_base::DeclId>>>,
+    ) {
+        let ti_key = Arc::clone(&type_interner);
+        self.set_canonical_key_fn(Arc::new(move |val: &FactValue| {
+            let mut buf = Vec::with_capacity(20);
+            match val {
+                FactValue::Type(tid) => {
+                    buf.push(2);
+                    if let Some(d) = ti_key.digest(*tid) {
+                        buf.extend_from_slice(&d.0);
+                    } else {
+                        buf.extend_from_slice(&tid.0.to_be_bytes());
+                    }
+                }
+                other => default_canonical_bytes(other, &mut buf),
+            }
+            buf
+        }));
+
+        let ti_mem = Arc::clone(&type_interner);
+        let mem_map = Arc::clone(&member_types);
+        self.register_functor(
+            "subst_member_type",
+            Arc::new(move |args: &[FactValue]| {
+                let (FactValue::Int(decl_raw), FactValue::Type(recv_tid)) =
+                    (args.first()?, args.get(1)?)
+                else {
+                    return None;
+                };
+                let (mty, tparams) = mem_map.get(&lignin_base::DeclId(*decl_raw as u32))?;
+                let recv_ty = ti_mem.term(*recv_tid)?;
+                let mut budget = lignin_sem::FunctorBudget::default();
+                let res = lignin_sem::subst_member_type(mty, tparams, &recv_ty, &mut budget);
+                Some(FactValue::Type(ti_mem.intern(res)))
+            }),
+        );
+
+        let ti_call = Arc::clone(&type_interner);
+        self.register_functor(
+            "subst_call_return_type",
+            Arc::new(move |args: &[FactValue]| {
+                let (FactValue::Type(callee_tid), FactValue::Type(recv_tid)) =
+                    (args.first()?, args.get(1)?)
+                else {
+                    return None;
+                };
+                let callee_ty = ti_call.term(*callee_tid)?;
+                let recv_ty = ti_call.term(*recv_tid)?;
+                let tparams = callable_params
+                    .get(callee_tid)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let mut budget = lignin_sem::FunctorBudget::default();
+                let res = lignin_sem::subst_call_return_type(
+                    &callee_ty,
+                    tparams,
+                    Some(&recv_ty),
+                    &[],
+                    &[],
+                    &mut budget,
+                );
+                Some(FactValue::Type(ti_call.intern(res)))
+            }),
+        );
+    }
+
     pub fn insert_edb(&mut self, pred: &str, tuple: FactTuple) {
         let entry = self
             .edb_counts
@@ -743,6 +815,50 @@ impl DatalogEngine {
                         }
                     }
                 }
+                // 1a-neg. 当否定依赖的底层谓词新增元组（`+Added`）时，同样种子化过删集合（保证分层否定下 DRed 完备性）
+                for neg in &r.negated_body {
+                    if neg.is_ne_constraint {
+                        continue;
+                    }
+                    if let Some(added_neg) = pred_added.get(&neg.predicate)
+                        && !added_neg.is_empty()
+                    {
+                        let mut flipped = r.clone();
+                        flipped.negated_body.retain(|n| n != neg);
+                        let pos = flipped.positive_body.len();
+                        flipped.positive_body.push(Atom {
+                            predicate: neg.predicate.clone(),
+                            terms: neg.terms.clone(),
+                        });
+                        let derived = self.eval_rule_with_overrides(
+                            &flipped,
+                            pos,
+                            added_neg,
+                            &|p| {
+                                old_rel_snapshot
+                                    .get(p)
+                                    .cloned()
+                                    .unwrap_or_else(|| self.relation(p))
+                            },
+                            &mut budget,
+                        );
+                        for t in derived {
+                            if old_scc_tuples
+                                .get(&r.head.predicate)
+                                .is_some_and(|s| s.contains(&t))
+                                && over_deleted
+                                    .entry(r.head.predicate.clone())
+                                    .or_default()
+                                    .insert(t.clone())
+                            {
+                                del_frontier
+                                    .entry(r.head.predicate.clone())
+                                    .or_default()
+                                    .insert(t);
+                            }
+                        }
+                    }
+                }
             }
 
             // 1b. Propagate over-delete wave through recursive rules
@@ -1051,6 +1167,12 @@ impl DatalogEngine {
     fn eval_scc_clean(&mut self, scc_idx: usize) {
         let preds = self.sccs[scc_idx].predicates.clone();
         self.sccs[scc_idx].was_budget_exceeded = false;
+        // 清理该 SCC 此前遗留的熔断诊断（确保坏边删除恢复后诊断清零）
+        self.diagnostics.retain(|d| match d {
+            EngineDiagnostic::TypeFlowBudgetExceeded { scc_predicates, .. } => {
+                !scc_predicates.iter().any(|p| preds.contains(p))
+            }
+        });
         for p in &preds {
             if self.rules.iter().any(|r| &r.head.predicate == p) {
                 self.idb_counts.remove(p);
@@ -1304,18 +1426,40 @@ impl DatalogEngine {
                 }
                 let rel = provider(&neg.predicate);
                 let mut tuple = SmallVec::with_capacity(neg.terms.len());
-                let mut complete = true;
+                let mut has_wildcard = false;
                 for t in &neg.terms {
+                    if matches!(t, Term::Var(v) if v == "_") {
+                        has_wildcard = true;
+                        break;
+                    }
                     match eval_term(t, &b) {
                         Some(v) => tuple.push(v),
                         None => {
-                            complete = false;
+                            has_wildcard = true;
                             break;
                         }
                     }
                 }
-                if complete && rel.contains(&FactTuple(tuple)) {
-                    continue 'b;
+                if !has_wildcard {
+                    if rel.contains(&FactTuple(tuple)) {
+                        continue 'b;
+                    }
+                } else {
+                    // 支持否定原子中的通配符 `_`（如 `(not (type_union_member ?tid _))`）：
+                    // 只要关系中存在任意与已绑定列匹配的元组即判定否定不成立
+                    let matched = rel.iter().any(|cand| {
+                        if cand.0.len() != neg.terms.len() {
+                            return false;
+                        }
+                        neg.terms.iter().zip(cand.0.iter()).all(|(term, val)| match term {
+                            Term::Var(v) if v == "_" => true,
+                            Term::Var(v) => b.get(v).is_none_or(|bound| bound == val),
+                            Term::Const(c) => c == val,
+                        })
+                    });
+                    if matched {
+                        continue 'b;
+                    }
                 }
             }
             for cmp in &rule.comparisons {

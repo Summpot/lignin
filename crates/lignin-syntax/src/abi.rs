@@ -297,27 +297,117 @@ pub struct BoundaryEventMeta {
     pub rule_id: lignin_base::RuleId,
     pub is_erased: bool,
     pub has_self_attr_write: bool,
+    pub is_single_line: bool,
     pub start_pos: u32,
     pub end_pos: u32,
     pub entry_state: crate::ast_id::ParseBoundaryState,
     pub exit_state: crate::ast_id::ParseBoundaryState,
     pub popped_col: Option<u32>,
+    pub local_imports: Box<[crate::ast_id::RawImportSpec]>,
     /// Tier 2 复用索引：非 `u32::MAX` 时指向 `HostRuntime::reused_boundaries`
     pub reused_idx: u32,
 }
 
+/// Cover Grammar 重塑操作码（高 4 位表示模式，低 12 位表示目标 SyntaxKind）
+pub const RESHAPE_MODE_RETAG: u16 = 0;
+pub const RESHAPE_MODE_PARAM_LIST: u16 = 1;
+pub const RESHAPE_MODE_UNWRAP_COND: u16 = 2;
+
 /// Cover Grammar 有界事件原地重塑（规格 03 §5.1）
 #[inline]
 pub fn reshape_events_slice(events: &mut [FlatEvent], start: usize, op_id: u16) {
+    let mode = op_id >> 12;
+    let target_kind = (op_id & 0x0FFF) as u32;
     if let Some(ev) = events.get_mut(start)
         && ev.tag() == EventTag::Start
     {
         let tag_bits = ev.tag_and_kind & !FlatEvent::KIND_MASK;
-        ev.tag_and_kind = tag_bits | (op_id as u32 & FlatEvent::KIND_MASK);
+        ev.tag_and_kind = tag_bits | (target_kind & FlatEvent::KIND_MASK);
+    } else {
+        return;
+    }
+    match mode {
+        RESHAPE_MODE_PARAM_LIST => {
+            // Find matching Finish of `start` and mark direct child ParamItem slots uniformly
+            let mut depth = 0usize;
+            for ev in &mut events[start + 1..] {
+                match ev.tag() {
+                    EventTag::Start => {
+                        if depth == 0 {
+                            // Tag direct param entries with elevated param flag in extra bit 16
+                            ev.extra |= 1 << 16;
+                        }
+                        depth += 1;
+                    }
+                    EventTag::Finish => {
+                        if depth == 0 {
+                            break;
+                        }
+                        depth -= 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        RESHAPE_MODE_UNWRAP_COND => {
+            // If `start` wraps a single redundant inner Start/Finish pair, tombstone the inner wrapper
+            if let Some(inner_start_idx) = (start + 1..events.len()).find(|&i| {
+                !matches!(
+                    events[i].tag(),
+                    EventTag::Trivia | EventTag::Tombstone | EventTag::Empty
+                )
+            }) && events[inner_start_idx].tag() == EventTag::Start
+            {
+                let mut depth = 1usize;
+                let mut j = inner_start_idx + 1;
+                while j < events.len() && depth > 0 {
+                    match events[j].tag() {
+                        EventTag::Start => depth += 1,
+                        EventTag::Finish => depth -= 1,
+                        _ => {}
+                    }
+                    if depth > 0 {
+                        j += 1;
+                    }
+                }
+                if depth == 0 && j + 1 < events.len() && events[j + 1].tag() == EventTag::Finish {
+                    events[inner_start_idx] = FlatEvent::new(EventTag::Tombstone, 0, 0, 0, 0);
+                    events[j] = FlatEvent::new(EventTag::Tombstone, 0, 0, 0, 0);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
-/// Safe Rust 宿主运行时，持有扁平事件/诊断/作用域布局栈/扫描缓存/恢复集/边界元数据/Fuel 缓冲
+/// 512-bit 定宽恢复集合位图（规格 03 §5.3：沿调用栈合并，O(1) 判定）
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryBitmap(pub [u64; 8]);
+
+impl RecoveryBitmap {
+    #[inline]
+    pub fn insert(&mut self, kind: u16) {
+        let idx = (kind as usize) >> 6;
+        if idx < 8 {
+            self.0[idx] |= 1u64 << (kind & 63);
+        }
+    }
+
+    #[inline]
+    pub fn union_with(&mut self, other: &Self) {
+        for i in 0..8 {
+            self.0[i] |= other.0[i];
+        }
+    }
+
+    #[inline]
+    pub fn contains(&self, kind: u16) -> bool {
+        let idx = (kind as usize) >> 6;
+        idx < 8 && (self.0[idx] & (1u64 << (kind & 63))) != 0
+    }
+}
+
+/// Safe Rust 宿主运行时，持有扁平事件/诊断/作用域布局栈/扫描缓存/恢复位图栈/边界元数据/Fuel 缓冲
 #[derive(Debug, Default)]
 pub struct HostRuntime {
     pub events: Vec<FlatEvent>,
@@ -327,7 +417,7 @@ pub struct HostRuntime {
     pub prev_kind: u16,
     pub ctx_mask: u8,
     pub scan_cache: [ScanCacheEntry; SCAN_CACHE_SLOTS],
-    pub recovery_stack: Vec<Vec<u16>>,
+    pub recovery_stack: Vec<RecoveryBitmap>,
     pub boundary_metas: Vec<BoundaryEventMeta>,
     pub reused_boundaries: Vec<crate::ast_id::BoundaryEntry>,
     pub call_depth: u32,
@@ -424,11 +514,13 @@ impl HostRuntime {
             rule_id,
             is_erased,
             has_self_attr_write,
+            is_single_line: false,
             start_pos,
             end_pos: start_pos,
             exit_state: entry_state.clone(),
             entry_state,
             popped_col: None,
+            local_imports: Box::new([]),
             reused_idx: u32::MAX,
         });
         self.events.push(FlatEvent::new(
@@ -458,6 +550,11 @@ impl HostRuntime {
             crate::ast_id::BoundaryTermination::LayoutDedent { body_min_col } => Some(body_min_col),
             _ => None,
         };
+        let is_single_line = matches!(
+            entry.termination,
+            crate::ast_id::BoundaryTermination::SingleLineSuite
+        );
+        let local_imports = entry.local_imports.clone();
         self.reused_boundaries.push(entry);
         let meta_idx = self.boundary_metas.len() as u32;
         self.boundary_metas.push(BoundaryEventMeta {
@@ -465,11 +562,13 @@ impl HostRuntime {
             rule_id,
             is_erased: true,
             has_self_attr_write,
+            is_single_line,
             start_pos: new_start,
             end_pos: new_end,
             entry_state: es,
             exit_state: xs,
             popped_col,
+            local_imports,
             reused_idx,
         });
         self.events.push(FlatEvent::new(
@@ -507,16 +606,18 @@ impl HostRuntime {
 
     #[inline]
     pub fn recovery_push(&mut self, kind: u16) {
-        if let Some(top) = self.recovery_stack.last_mut() {
-            top.push(kind);
-        } else {
-            self.recovery_stack.push(vec![kind]);
-        }
+        let mut bm = self.recovery_stack.last().copied().unwrap_or_default();
+        bm.insert(kind);
+        self.recovery_stack.push(bm);
     }
 
     #[inline]
     pub fn recovery_push_frame(&mut self, kinds: Vec<u16>) {
-        self.recovery_stack.push(kinds);
+        let mut bm = self.recovery_stack.last().copied().unwrap_or_default();
+        for k in kinds {
+            bm.insert(k);
+        }
+        self.recovery_stack.push(bm);
     }
 
     #[inline]
@@ -527,9 +628,8 @@ impl HostRuntime {
     #[inline]
     pub fn recovery_contains(&self, kind: u16) -> bool {
         self.recovery_stack
-            .iter()
-            .rev()
-            .any(|frame| frame.contains(&kind))
+            .last()
+            .is_some_and(|bm| bm.contains(kind))
     }
 
     #[inline]

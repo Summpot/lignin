@@ -56,7 +56,11 @@ pub struct TokenForm {
 pub enum TokenPattern {
     Literal(String),
     Regex(String),
-    Delimited { open: String, close: String },
+    Delimited {
+        open: String,
+        close: String,
+        nested: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

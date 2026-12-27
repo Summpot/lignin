@@ -17,8 +17,11 @@ pub use db::{
     BoundaryBlockInput, DbSharedState, FileSkeletonInput, LanguageBundle, LigninDatabase,
     LigninDb, RawImportSpec, SkeletonBoundaryMeta, WorkspaceLayoutInput,
     body_scope_graph_query, body_semantic_resolution_query, boundary_cfg_query,
-    boundary_edb_facts_query, boundary_interface_summary, materialize_ast_ids, materialize_green,
-    module_interface_query,
+    boundary_edb_facts_query, boundary_interface_summary, file_import_edges_query,
+    materialize_ast_ids, materialize_body_resolution, materialize_body_scope_graph,
+    materialize_green, module_interface_graph_query, module_interface_query,
+    package_scope_graph_query, resolve_scc_interfaces_query, unit_scc_key_query,
+    workspace_scc_graph_query,
 };
 pub use handle::{
     ArenaBudgetLru, Evictable, EvictableAstIdMapHandle, EvictableBodySemHandle,

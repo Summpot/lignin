@@ -1147,6 +1147,10 @@ dependencies = [
  "blake3",
  "dashmap",
  "lignin-base",
+ "lignin-bootstrap-stage0",
+ "lignin-grammar-ir",
+ "lignin-grammar-lower",
+ "lignin-lir-cranelift",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
@@ -1229,6 +1233,7 @@ dependencies = [
  "lignin-grammar-ir",
  "lignin-std",
  "lignin-syntax",
+ "sha2",
  "thiserror",
 ]
 
@@ -1245,6 +1250,7 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-grammar-ir",
+ "lignin-std",
  "thiserror",
  "wasm-encoder",
 ]
@@ -1306,7 +1312,6 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-lang-python",
- "lignin-ql",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",
@@ -2758,6 +2763,7 @@ dependencies = [
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "lignin-base",
  "lignin-bootstrap-stage0",
  "lignin-codegen",
@@ -2770,10 +2776,12 @@ dependencies = [
  "lignin-lir-cranelift",
  "lignin-lir-rust",
  "lignin-lir-wasm",
+ "lignin-ql",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",
  "lignin-wasm",
+ "rayon",
  "sha2",
  "wasm-encoder",
  "wasmtime",

@@ -361,12 +361,19 @@ impl FactProjector for TableDrivenFactProjector {
                 );
             }
 
-            if want_syntax_error && is_err {
+            if want_syntax_error && (is_err || has_missing) {
+                let err_code = if hdr.is_bogus() {
+                    1i64
+                } else if has_missing {
+                    2i64
+                } else {
+                    3i64
+                };
                 out.push(
                     k_syntax_error,
                     SessionAgnosticRow(smallvec![
                         SessionAgnosticValue::LocalNode(local),
-                        SessionAgnosticValue::Int(hdr.kind as i64),
+                        SessionAgnosticValue::Int(err_code),
                     ]),
                 );
             }
@@ -449,7 +456,7 @@ impl FactProjector for TableDrivenFactProjector {
                         );
                     }
                 }
-                if want_list_len && !list_buf.is_empty() {
+                if want_list_len && (hdr.is_list() || !list_buf.is_empty()) {
                     out.push(
                         k_list_len,
                         SessionAgnosticRow(smallvec![
@@ -613,7 +620,7 @@ pub fn project_sem_facts(
     if active_preds.contains(k_effective_member) {
         for m in effective_members {
             let name = interner.resolve(m.member_name);
-            let status = if m.status == 0 { "Exact" } else { "Ambiguous" };
+            let status = if m.status <= 1 { "Exact" } else { "Ambiguous" };
             out.push(
                 k_effective_member,
                 SessionAgnosticRow(smallvec![
@@ -632,7 +639,7 @@ pub fn project_sem_facts(
     let want_tu = active_preds.contains(k_type_union_member);
     if want_tn || want_ta || want_tw || want_tu {
         for &tid in type_ids {
-            let Some(term) = type_interner.term(tid).cloned() else {
+            let Some(term) = type_interner.term(tid) else {
                 continue;
             };
             match term {
@@ -702,8 +709,8 @@ fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticV
     if let Some(&local) = cfg.node_to_local.get(&cid) {
         SessionAgnosticValue::LocalNode(local)
     } else {
-        // Negative ints represent virtual entry/exit nodes so they never collide with token indices >= 0
-        SessionAgnosticValue::Int(-(cid.0 as i64) - 1)
+        // 高位置位 0x8000_0000 编码虚拟入口/出口/汇合节点，打包为边界作用域隔离的 SessionAstId，跨函数永不碰撞
+        SessionAgnosticValue::LocalNode(LocalNodeIndex(0x8000_0000 | cid.0))
     }
 }
 
@@ -720,8 +727,19 @@ pub fn project_cfg_facts(
     let k_dom = pred_key("cfg_dom_interval", 3);
     let k_pdom = pred_key("cfg_pdom_interval", 3);
     let k_npdom = pred_key("cfg_normal_pdom_interval", 3);
+    let k_node_bnd = pred_key("cfg_node_boundary", 2);
 
     let bval = SessionAgnosticValue::Int(cfg.boundary_id.0 as i64);
+
+    if active_preds.contains(k_node_bnd) {
+        for raw_id in 0..cfg.node_count as u32 {
+            let cid = lignin_sem::CfgNodeId(raw_id);
+            out.push(
+                k_node_bnd,
+                SessionAgnosticRow(smallvec![cfg_node_value(cfg, cid), bval.clone()]),
+            );
+        }
+    }
 
     if active_preds.contains(k_entry) {
         out.push(

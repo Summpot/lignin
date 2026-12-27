@@ -350,12 +350,16 @@ impl FileHandleRegistry {
         vec.push((handle.boundary_id, handle.digest, handle.downgrade()));
     }
 
-    /// 批量回填同文件所有摘要匹配的存活绿树弱引用句柄
+    /// 批量回填同文件所有摘要匹配的存活绿树弱引用句柄（O(K log K)）
     pub fn backfill_file(
         &self,
         file_id: FileId,
         rebuilt: &[(BoundaryId, GreenSubtree)],
     ) -> usize {
+        let mut by_bid: BTreeMap<BoundaryId, usize> = BTreeMap::new();
+        for (idx, (bid, _)) in rebuilt.iter().enumerate() {
+            by_bid.insert(*bid, idx);
+        }
         let mut guard = self.shards[Self::shard_idx(file_id)].lock();
         let Some(entries) = guard.greens.get_mut(&file_id) else {
             return 0;
@@ -365,10 +369,10 @@ impl FileHandleRegistry {
             let Some(slot) = weak.upgrade() else {
                 return false;
             };
-            if let Some((_, tree)) = rebuilt.iter().find(|(b, _)| b == bid)
-                && tree.arena.structural_digest == *expected_digest
+            if let Some(&idx) = by_bid.get(bid)
+                && rebuilt[idx].1.arena.structural_digest == *expected_digest
             {
-                slot.store(Some(Arc::new(tree.clone())));
+                slot.store(Some(Arc::new(rebuilt[idx].1.clone())));
                 filled += 1;
             }
             true
@@ -376,12 +380,16 @@ impl FileHandleRegistry {
         filled
     }
 
-    /// 单次 O(N) 重物化同时回填同文件的 `EvictableGreenHandle` 与 `EvictableAstIdMapHandle`
+    /// 单次 O(K log K) 重物化同时回填同文件的 `EvictableGreenHandle` 与 `EvictableAstIdMapHandle`
     pub fn backfill_file_full(
         &self,
         file_id: FileId,
         rebuilt: &[(BoundaryId, GreenSubtree, LocalAstIdMap)],
     ) -> usize {
+        let mut by_bid: BTreeMap<BoundaryId, usize> = BTreeMap::new();
+        for (idx, (bid, _, _)) in rebuilt.iter().enumerate() {
+            by_bid.insert(*bid, idx);
+        }
         let mut guard = self.shards[Self::shard_idx(file_id)].lock();
         let mut filled = 0usize;
         if let Some(entries) = guard.greens.get_mut(&file_id) {
@@ -389,10 +397,10 @@ impl FileHandleRegistry {
                 let Some(slot) = weak.upgrade() else {
                     return false;
                 };
-                if let Some((_, tree, _)) = rebuilt.iter().find(|(b, _, _)| b == bid)
-                    && tree.arena.structural_digest == *expected_digest
+                if let Some(&idx) = by_bid.get(bid)
+                    && rebuilt[idx].1.arena.structural_digest == *expected_digest
                 {
-                    slot.store(Some(Arc::new(tree.clone())));
+                    slot.store(Some(Arc::new(rebuilt[idx].1.clone())));
                     filled += 1;
                 }
                 true
@@ -403,10 +411,10 @@ impl FileHandleRegistry {
                 let Some(slot) = weak.upgrade() else {
                     return false;
                 };
-                if let Some((_, tree, ids)) = rebuilt.iter().find(|(b, _, _)| b == bid)
-                    && tree.arena.structural_digest == *expected_digest
+                if let Some(&idx) = by_bid.get(bid)
+                    && rebuilt[idx].1.arena.structural_digest == *expected_digest
                 {
-                    slot.store(Some(Arc::new(ids.clone())));
+                    slot.store(Some(Arc::new(rebuilt[idx].2.clone())));
                     filled += 1;
                 }
                 true
@@ -428,9 +436,11 @@ struct LruState {
     used_bytes: usize,
     clock: u64,
     entries: BTreeMap<LruSlotKey, LruEntry>,
+    /// 按单调访问时间戳索引的有序淘汰队列（O(log N) record / touch / evict）
+    by_access: BTreeMap<u64, LruSlotKey>,
 }
 
-/// 真 LRU 全栈预算驱逐器（统一管理 GreenArena、LocalAstIdMap 与 Layer 3 语义句柄）
+/// 真 LRU 全栈预算驱逐器（O(log N)，统一管理 GreenArena、LocalAstIdMap 与 Layer 3 语义句柄）
 pub struct ArenaBudgetLru {
     budget_bytes: usize,
     state: Mutex<LruState>,
@@ -444,6 +454,7 @@ impl ArenaBudgetLru {
                 used_bytes: 0,
                 clock: 0,
                 entries: BTreeMap::new(),
+                by_access: BTreeMap::new(),
             }),
         }
     }
@@ -460,8 +471,10 @@ impl ArenaBudgetLru {
                 last_access: seq,
             },
         ) {
+            st.by_access.remove(&prev.last_access);
             st.used_bytes = st.used_bytes.saturating_sub(prev.approx_bytes);
         }
+        st.by_access.insert(seq, key);
         st.used_bytes += approx_bytes;
         self.evict_excess(&mut st);
     }
@@ -470,19 +483,22 @@ impl ArenaBudgetLru {
         let mut st = self.state.lock();
         st.clock += 1;
         let seq = st.clock;
-        if let Some(entry) = st.entries.get_mut(&key) {
+        let prev_access = if let Some(entry) = st.entries.get_mut(&key) {
+            let old = entry.last_access;
             entry.last_access = seq;
+            Some(old)
+        } else {
+            None
+        };
+        if let Some(old) = prev_access {
+            st.by_access.remove(&old);
+            st.by_access.insert(seq, key);
         }
     }
 
     fn evict_excess(&self, st: &mut LruState) {
-        while st.used_bytes > self.budget_bytes && !st.entries.is_empty() {
-            let victim_key = st
-                .entries
-                .iter()
-                .min_by_key(|(_, e)| e.last_access)
-                .map(|(&k, _)| k);
-            let Some(vk) = victim_key else {
+        while st.used_bytes > self.budget_bytes {
+            let Some((_, vk)) = st.by_access.pop_first() else {
                 break;
             };
             if let Some(victim) = st.entries.remove(&vk) {
@@ -492,11 +508,29 @@ impl ArenaBudgetLru {
         }
     }
 
+    /// 精确驱逐单个文件的全部已登记句柄（不误伤其余文件，O(K log N)）
+    pub fn evict_file(&self, file_id: FileId) {
+        let mut st = self.state.lock();
+        let keys: Vec<LruSlotKey> = st
+            .entries
+            .range((file_id, BoundaryId(0), 0)..=(file_id, BoundaryId(u64::MAX), u8::MAX))
+            .map(|(&k, _)| k)
+            .collect();
+        for k in keys {
+            if let Some(entry) = st.entries.remove(&k) {
+                st.by_access.remove(&entry.last_access);
+                entry.slot.evict_now();
+                st.used_bytes = st.used_bytes.saturating_sub(entry.approx_bytes);
+            }
+        }
+    }
+
     pub fn evict_all(&self) {
         let mut st = self.state.lock();
         for (_, entry) in std::mem::take(&mut st.entries) {
             entry.slot.evict_now();
         }
+        st.by_access.clear();
         st.used_bytes = 0;
     }
 

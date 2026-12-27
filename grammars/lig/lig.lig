@@ -34,4 +34,14 @@
     BOOL_TRUE
     BOOL_FALSE
     INT
-    SYMBOL))
+    SYMBOL)
+
+  ;; `.lig` 语义元数据与通用 Trait 映射（规格 01 §3.1 & 07 §4）
+  (impl Block :for List
+    (fn items () :ret (List SExpr) (. self items)))
+
+  (scope lig
+    (export List.items))
+
+  (typing lig
+    (rule List.items)))

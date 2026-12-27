@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lignin_base::{BoundaryId, CanonicalAstId, DeclId, Digest32, ScopeId, SymbolId};
+use lignin_base::{
+    BoundaryId, CanonicalAstId, ConcurrentInterner, DeclId, Digest32, FileId, LocalNodeIndex,
+    ScopeId, SymbolId,
+};
 use smallvec::SmallVec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -195,6 +198,16 @@ pub enum BuiltinTypeKind {
     None,
 }
 
+/// Go 1.18+ `IndexOrTypeArgsExpr`（`f[T]` / `f[*T]` / `f[pkg.T]`）语义消歧结果（规格 04 §3.1）
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GoIndexDisambiguation {
+    GenericInstantiation(DeclId),
+    IndexExpr(DeclId),
+    Ambiguous(Vec<DeclId>),
+    DynamicUnknown,
+    Unresolved,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeGraph {
     pub next_scope_id: u32,
@@ -203,6 +216,8 @@ pub struct ScopeGraph {
     pub scope_tags: BTreeMap<ScopeId, ScopeTag>,
     pub decls: BTreeMap<DeclId, Decl>,
     pub decls_by_scope: BTreeMap<ScopeId, Vec<DeclId>>,
+    /// 开放式成员声明的边标签索引（区分 Field / Method / Static / Embed）
+    pub decl_member_edges: BTreeMap<DeclId, EdgeLabel>,
     pub refs: Vec<Ref>,
 }
 
@@ -225,17 +240,225 @@ impl ScopeGraph {
         id
     }
 
-    /// 开放式成员作用域挂载：向类型 `assoc_scope` 注入 Go 跨文件接收者方法或 Python Layer 2b `self.*` 属性
+    /// 开放式成员作用域挂载：向类型 `assoc_scope` 注入 Go 跨文件接收者方法或 Python Layer 2b `self.*` 属性，
+    /// 精确记录边标签（`Field` / `Method` / `Static` / `Embed`）以供 Type-as-Scope 成员分派过滤。
     pub fn inject_open_member_decl(
         &mut self,
         type_decl: DeclId,
-        _label: EdgeLabel,
+        label: EdgeLabel,
         name: SymbolId,
         canonical_ast_id: CanonicalAstId,
         meta: DeclMeta,
     ) -> Option<DeclId> {
         let assoc = self.decls.get(&type_decl)?.meta.assoc_scope?;
-        Some(self.add_decl(assoc, Namespace::Value, name, canonical_ast_id, meta))
+        let did = self.add_decl(assoc, Namespace::Value, name, canonical_ast_id, meta);
+        self.decl_member_edges.insert(did, label);
+        Some(did)
+    }
+
+    /// 沿 Python 推导式 `TARGET_HOST` 边解析海象运算符（`:=`）的目标宿主作用域（规格 04 §2.3）
+    pub fn resolve_walrus_host(&self, start: ScopeId) -> ScopeId {
+        let mut cur = start;
+        let mut seen = BTreeSet::new();
+        while seen.insert(cur) {
+            if let Some(edges) = self.edges.get(&cur)
+                && let Some(&(_, host)) = edges.iter().find(|(lbl, _)| *lbl == EdgeLabel::TargetHost)
+            {
+                cur = host;
+                continue;
+            }
+            break;
+        }
+        cur
+    }
+
+    /// 构造并填充 Go 内置 `UNIVERSE` 作用域（类型、常量、内置函数，规格 04 §2.3）
+    pub fn populate_go_universe(&mut self, interner: &ConcurrentInterner) -> ScopeId {
+        let uni = self.new_tagged_scope(ScopeTag::Package);
+        let synthetic_file = FileId(u32::MAX - 1);
+        let mut idx = 0u32;
+        let builtin_types = [
+            "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
+            "int", "int8", "int16", "int32", "int64", "rune", "string",
+            "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
+        ];
+        for name in builtin_types {
+            let sym = interner.intern(name);
+            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+            idx += 1;
+            let member_sc = self.new_tagged_scope(ScopeTag::MemberScope);
+            let meta = DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Type,
+                assoc_scope: Some(member_sc),
+                type_term: None,
+            };
+            self.add_decl(uni, Namespace::Type, sym, cid, meta.clone());
+            self.add_decl(uni, Namespace::Value, sym, cid, meta);
+        }
+        let builtin_values = [
+            "true", "false", "iota", "nil", "append", "cap", "clear", "close", "complex",
+            "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic", "print",
+            "println", "real", "recover",
+        ];
+        for name in builtin_values {
+            let sym = interner.intern(name);
+            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+            idx += 1;
+            self.add_decl(
+                uni,
+                Namespace::Value,
+                sym,
+                cid,
+                DeclMeta {
+                    visibility: Visibility::Public,
+                    entity_kind: EntityKind::Value,
+                    assoc_scope: None,
+                    type_term: None,
+                },
+            );
+        }
+        uni
+    }
+
+    /// 构造并填充 Python 内置 `BUILTIN` 作用域（核心内建类型、成员方法与函数，规格 04 §2.3）
+    pub fn populate_python_builtins(&mut self, interner: &ConcurrentInterner) -> ScopeId {
+        let bi = self.new_tagged_scope(ScopeTag::Module);
+        let synthetic_file = FileId(u32::MAX - 2);
+        let mut idx = 0u32;
+        let builtin_types: &[(&str, &[&str])] = &[
+            ("object", &["__init__", "__str__", "__repr__", "__eq__", "__hash__"]),
+            ("int", &["bit_length", "to_bytes", "from_bytes"]),
+            ("float", &["is_integer", "hex"]),
+            ("bool", &[]),
+            ("str", &["strip", "split", "join", "replace", "startswith", "endswith", "lower", "upper", "format", "encode"]),
+            ("bytes", &["decode", "split", "strip", "startswith", "endswith"]),
+            ("list", &["append", "extend", "pop", "insert", "remove", "clear", "sort", "copy"]),
+            ("dict", &["get", "keys", "values", "items", "pop", "update", "setdefault", "clear"]),
+            ("set", &["add", "remove", "discard", "union", "intersection", "clear"]),
+            ("tuple", &["count", "index"]),
+            ("BaseException", &["args", "add_note"]),
+            ("Exception", &["args", "add_note"]),
+            ("ValueError", &[]),
+            ("TypeError", &[]),
+            ("KeyError", &[]),
+            ("RuntimeError", &[]),
+            ("OSError", &[]),
+            ("FileNotFoundError", &[]),
+        ];
+        for (name, methods) in builtin_types {
+            let sym = interner.intern(name);
+            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+            idx += 1;
+            let assoc = self.new_tagged_scope(ScopeTag::MemberScope);
+            for m in *methods {
+                let mcid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+                idx += 1;
+                let md = self.add_decl(
+                    assoc,
+                    Namespace::Value,
+                    interner.intern(m),
+                    mcid,
+                    DeclMeta {
+                        visibility: Visibility::Public,
+                        entity_kind: EntityKind::Value,
+                        assoc_scope: None,
+                        type_term: None,
+                    },
+                );
+                self.decl_member_edges.insert(md, EdgeLabel::Method);
+            }
+            let meta = DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Type,
+                assoc_scope: Some(assoc),
+                type_term: None,
+            };
+            self.add_decl(bi, Namespace::Type, sym, cid, meta.clone());
+            self.add_decl(bi, Namespace::Value, sym, cid, meta);
+        }
+        let builtin_fns = [
+            "None", "True", "False", "len", "print", "open", "range", "enumerate", "zip",
+            "isinstance", "issubclass", "getattr", "setattr", "hasattr", "delattr", "super",
+            "type", "id", "repr", "sorted", "reversed", "min", "max", "sum", "any", "all",
+            "iter", "next", "map", "filter", "abs", "round", "chr", "ord", "hex", "bin",
+            "oct", "hash", "callable", "dir", "vars", "locals", "globals", "input",
+        ];
+        for name in builtin_fns {
+            let sym = interner.intern(name);
+            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+            idx += 1;
+            self.add_decl(
+                bi,
+                Namespace::Value,
+                sym,
+                cid,
+                DeclMeta {
+                    visibility: Visibility::Public,
+                    entity_kind: EntityKind::Value,
+                    assoc_scope: None,
+                    type_term: None,
+                },
+            );
+        }
+        bi
+    }
+
+    /// 合并 Go 同包多个文件作用域到共享 `PKG` 作用域（支持跨文件包内符号共享与跨文件接收者方法挂载）
+    pub fn merge_go_package_files(
+        &mut self,
+        file_scopes: &[ScopeId],
+        universe_scope: Option<ScopeId>,
+    ) -> ScopeId {
+        let pkg = self.new_tagged_scope(ScopeTag::Package);
+        if let Some(uni) = universe_scope {
+            self.add_edge(pkg, EdgeLabel::Universe, uni);
+        }
+        // 将各文件顶层声明复制到共享 PKG 作用域，并为每个文件作用域挂接 PKG 边
+        for &fs in file_scopes {
+            self.add_edge(fs, EdgeLabel::Pkg, pkg);
+            let decl_ids: Vec<DeclId> = self.decls_by_scope.get(&fs).cloned().unwrap_or_default();
+            for did in decl_ids {
+                if let Some(d) = self.decls.get(&did).cloned() {
+                    let existing = self.lookup_local(pkg, d.namespace, d.name);
+                    if existing.is_empty() {
+                        self.decls_by_scope.entry(pkg).or_default().push(did);
+                    }
+                }
+            }
+        }
+        pkg
+    }
+
+    /// Go 1.18+ `IndexOrTypeArgsExpr`（`f[T]` / `f[*T]` / `f[pkg.T]`）按 `EntityKind` 语义消歧（规格 04 §3.1）
+    pub fn disambiguate_go_index_or_type_args(
+        &self,
+        scope: ScopeId,
+        callee: SymbolId,
+        cfg: &ScopeLanguageConfig,
+    ) -> GoIndexDisambiguation {
+        let type_res = self.resolve_in_scope(scope, Namespace::Type, callee, cfg, None);
+        if let Resolution::Exact(did) = type_res {
+            return GoIndexDisambiguation::GenericInstantiation(did);
+        }
+        match self.resolve_in_scope(scope, Namespace::Value, callee, cfg, None) {
+            Resolution::Exact(did) => {
+                if let Some(d) = self.decls.get(&did) {
+                    if d.meta.entity_kind == EntityKind::Type {
+                        GoIndexDisambiguation::GenericInstantiation(did)
+                    } else {
+                        GoIndexDisambiguation::IndexExpr(did)
+                    }
+                } else {
+                    GoIndexDisambiguation::Unresolved
+                }
+            }
+            Resolution::Ambiguous(ds) => GoIndexDisambiguation::Ambiguous(ds),
+            Resolution::DynamicUnknown => GoIndexDisambiguation::DynamicUnknown,
+            Resolution::Unresolved | Resolution::PluginFault(_) => {
+                GoIndexDisambiguation::Unresolved
+            }
+        }
     }
 
     pub fn add_edge(&mut self, from: ScopeId, label: EdgeLabel, to: ScopeId) {
@@ -315,6 +538,7 @@ impl ScopeGraph {
                 _ => DfaMode::General,
             }
         };
+        let entered_from_fn = self.scope_tags.get(&start) == Some(&ScopeTag::Function);
         let dfa_step = |state: u8, label: EdgeLabel| -> Option<u8> {
             match dfa_mode {
                 DfaMode::Override => {
@@ -324,19 +548,25 @@ impl ScopeGraph {
                         None
                     }
                 }
-                // Go: LEX* (PKG | IMP)? UNIVERSE?
+                // Go: LEX* PKG? UNIVERSE? | LEX* IMP EXP
                 DfaMode::Go => match (state, label) {
                     (0, EdgeLabel::Lex) => Some(0),
-                    (0, EdgeLabel::Pkg | EdgeLabel::Imp) => Some(1),
-                    (0 | 1, EdgeLabel::Universe) => Some(2),
+                    (0, EdgeLabel::Pkg) => Some(1),
+                    (0, EdgeLabel::Imp) => Some(2),
+                    (2, EdgeLabel::Exp) => Some(3),
+                    (0 | 1, EdgeLabel::Universe) => Some(3),
                     _ => None,
                 },
-                // Python: (GLOBAL_JMP | NONLOCAL_JMP | LEX* | CLASS_LEX | TARGET_HOST) STAR_IMP? BUILTIN?
+                // Python: (GLOBAL_JMP | NONLOCAL_JMP | LEX* | CLASS_LEX(非方法直属) | TARGET_HOST) (IMP EXP? | STAR_IMP)? BUILTIN?
                 DfaMode::Python => match (state, label) {
-                    (0, EdgeLabel::Lex | EdgeLabel::ClassLex | EdgeLabel::TargetHost) => Some(0),
-                    (0, EdgeLabel::GlobalJmp | EdgeLabel::NonlocalJmp | EdgeLabel::Imp) => Some(1),
+                    (0, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(0),
+                    (0, EdgeLabel::ClassLex) if !entered_from_fn => Some(0),
+                    (0, EdgeLabel::GlobalJmp | EdgeLabel::NonlocalJmp) => Some(1),
+                    (0, EdgeLabel::Imp) => Some(4),
+                    (4, EdgeLabel::Exp) => Some(1),
                     (1, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(1),
                     (0 | 1, EdgeLabel::StarImp) => Some(2),
+                    (2, EdgeLabel::Exp) => Some(2),
                     (0 | 1 | 2, EdgeLabel::Builtin) => Some(3),
                     _ => None,
                 },
@@ -354,24 +584,48 @@ impl ScopeGraph {
             }
         };
 
-        let entered_from_fn = self.scope_tags.get(&start) == Some(&ScopeTag::Function);
-        let mut best_rank: Option<(u8, u32)> = None;
-        let mut best_decls: Vec<DeclId> = Vec::new();
-        let mut visited: BTreeSet<(ScopeId, u8, u8)> = BTreeSet::new();
+        // 真正偏序遮蔽（规格 04 §2.3）：
+        // (tier, depth) 上定义偏序：
+        // - 同类边（如两条同深度的 STAR_IMP 或两条同深度的 EMBED/INHERIT）不可比较，产生 Ambiguous；
+        // - 不同层级满足严格遮蔽：Empty(0) < DirectMember/Imp/Global/Nonlocal(1) < StarImp/Embed/Inherit(2) < Lex(3) < Pkg(4) < Universe/Builtin(5)。
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct PathOrder {
+            rank: u8,
+            depth: u32,
+        }
+        // 判定候选 a 是否严格遮蔽候选 b
+        let strictly_shadows = |a: PathOrder, b: PathOrder| -> bool {
+            a.rank < b.rank || (a.rank == b.rank && a.depth < b.depth)
+        };
+
+        // 状态去重按 (scope, dfa_state, rank) 保留最短 depth，防止同深多路被过早剪枝
+        let mut best_visited: BTreeMap<(ScopeId, u8, u8), u32> = BTreeMap::new();
+        let mut frontier: Vec<(PathOrder, DeclId)> = Vec::new();
 
         // BFS 队列：(scope, dfa_state, max_rank_on_path, step_depth, seen_terminal)
         let mut queue = std::collections::VecDeque::new();
         queue.push_back((start, 0u8, 0u8, 0u32, false));
 
         while let Some((scope, dfa_state, path_rank, depth, seen_terminal)) = queue.pop_front() {
-            if !visited.insert((scope, dfa_state, path_rank)) {
-                continue;
-            }
-            if let Some((br, bd)) = best_rank
-                && (path_rank > br || (path_rank == br && depth > bd))
+            let key = (scope, dfa_state, path_rank);
+            if let Some(&prev_d) = best_visited.get(&key)
+                && depth > prev_d
             {
                 continue;
             }
+            best_visited.insert(key, depth);
+
+            let cur_order = PathOrder {
+                rank: path_rank,
+                depth,
+            };
+            // 若当前前沿已有严格遮蔽该路径的候选，则直接剪枝
+            if frontier.iter().any(|(fo, _)| strictly_shadows(*fo, cur_order)) {
+                continue;
+            }
+
+            // Go/Python 经过 IMP 后必须再经 EXP 到达目标导出作用域，不能直接命中中间导入节点
+            let in_imp_transit = matches!(dfa_mode, DfaMode::Go | DfaMode::Python) && dfa_state == 2 && dfa_mode == DfaMode::Go;
 
             // Python 类作用域跳过：嵌套函数跨越类体直属作用域
             let skip_class_body = cfg.skip_class_lex_for_nested_fn
@@ -379,27 +633,23 @@ impl ScopeGraph {
                 && scope != start
                 && self.scope_tags.get(&scope) == Some(&ScopeTag::Class);
 
-            if !skip_class_body {
-                let locals = self.lookup_local(scope, namespace, name);
+            if !skip_class_body && !in_imp_transit {
+                let mut locals = self.lookup_local(scope, namespace, name);
+                // 若通过 allowed_override 查成员（Field/Method/Static），过滤不匹配的开放式成员边标签
+                if let Some(allowed) = allowed_override {
+                    locals.retain(|did| {
+                        self.decl_member_edges
+                            .get(did)
+                            .is_none_or(|lbl| allowed.contains(lbl))
+                    });
+                }
                 if !locals.is_empty() {
-                    let candidate = (path_rank, depth);
-                    match best_rank {
-                        None => {
-                            best_rank = Some(candidate);
-                            best_decls = locals;
+                    // 移除被新候选严格遮蔽的旧候选，保留不可比较的同级候选（触发 Ambiguous）
+                    frontier.retain(|(fo, _)| !strictly_shadows(cur_order, *fo));
+                    for d in locals {
+                        if !frontier.iter().any(|(_, fd)| *fd == d) {
+                            frontier.push((cur_order, d));
                         }
-                        Some(prev) if candidate < prev => {
-                            best_rank = Some(candidate);
-                            best_decls = locals;
-                        }
-                        Some(prev) if candidate == prev => {
-                            for d in locals {
-                                if !best_decls.contains(&d) {
-                                    best_decls.push(d);
-                                }
-                            }
-                        }
-                        _ => {}
                     }
                     continue;
                 }
@@ -421,13 +671,13 @@ impl ScopeGraph {
             }
         }
 
+        let mut best_decls: Vec<DeclId> = frontier.into_iter().map(|(_, d)| d).collect();
+        best_decls.sort();
+        best_decls.dedup();
         match best_decls.len() {
             0 => Resolution::Unresolved,
             1 => Resolution::Exact(best_decls[0]),
-            _ => {
-                best_decls.sort();
-                Resolution::Ambiguous(best_decls)
-            }
+            _ => Resolution::Ambiguous(best_decls),
         }
     }
 

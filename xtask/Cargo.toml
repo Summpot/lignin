@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+blake3.workspace = true
 lignin-base.workspace = true
 lignin-bootstrap-stage0.workspace = true
 lignin-codegen.workspace = true
@@ -17,10 +18,12 @@ lignin-lang-python.workspace = true
 lignin-lir-cranelift.workspace = true
 lignin-lir-rust.workspace = true
 lignin-lir-wasm.workspace = true
+lignin-ql.workspace = true
 lignin-sem.workspace = true
 lignin-std.workspace = true
 lignin-syntax.workspace = true
 lignin-wasm.workspace = true
+rayon.workspace = true
 sha2.workspace = true
 wasm-encoder.workspace = true
 wasmtime.workspace = true

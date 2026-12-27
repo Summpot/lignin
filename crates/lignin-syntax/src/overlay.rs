@@ -28,12 +28,21 @@ pub struct RewriteOriginMap {
     pub renamed_boundaries: Box<[(BoundaryId, BoundaryId)]>,
 }
 
+/// 默认 Overlay 链自动压实深度阈值（规格 03 §1.4）
+pub const OVERLAY_COMPACT_THRESHOLD: usize = 4;
+
 /// 轻量 Overlay 构建器：仅对修改路径分配新节点，未修改兄弟通过 External 零拷贝复用
 pub struct OverlayBuilder {
     pub file_id: FileId,
     pub boundary_id: BoundaryId,
     pub replacements: BTreeMap<LocalNodeIndex, (GreenSubtree, bool)>,
     pub renamed_boundaries: Vec<(BoundaryId, BoundaryId)>,
+    /// 可选的 ctx 重置节点判定（压实时自底向上重算 `ctx_hazard_mask`）
+    pub is_ctx_reset_kind: fn(u16) -> bool,
+    /// 可选外部子树 ID 映射（供 External 零拷贝搬运节点保留 `Preserved` 血缘）
+    pub external_ast_ids: BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
+    /// Overlay 链叠加深度（超过阈值触发线性压实）
+    pub overlay_depth: usize,
 }
 
 impl OverlayBuilder {
@@ -43,6 +52,9 @@ impl OverlayBuilder {
             boundary_id,
             replacements: BTreeMap::new(),
             renamed_boundaries: Vec::new(),
+            is_ctx_reset_kind: |_| false,
+            external_ast_ids: BTreeMap::new(),
+            overlay_depth: 0,
         }
     }
 
@@ -52,6 +64,240 @@ impl OverlayBuilder {
 
     pub fn record_boundary_rename(&mut self, old_id: BoundaryId, new_id: BoundaryId) {
         self.renamed_boundaries.push((old_id, new_id));
+    }
+
+    pub fn register_external_ast_ids(
+        &mut self,
+        digest: lignin_base::StructuralDigest128,
+        boundary_id: BoundaryId,
+        ast_ids: Arc<LocalAstIdMap>,
+    ) {
+        self.external_ast_ids.insert(digest, (boundary_id, ast_ids));
+    }
+
+    /// 构造轻量 CoW Overlay GreenArena（未修改兄弟经 TaggedSlot::External 零拷贝复用，规格 03 §1.4）
+    pub fn build_cow_overlay(
+        &mut self,
+        root: &GreenSubtree,
+        old_ast_ids: &LocalAstIdMap,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> GreenSubtree {
+        if self.replacements.is_empty() {
+            return root.clone();
+        }
+        self.overlay_depth += 1;
+        if self.overlay_depth >= OVERLAY_COMPACT_THRESHOLD {
+            let (compacted, _, _) = compact_with_origin_map(root, old_ast_ids, self, static_text);
+            self.overlay_depth = 0;
+            return compacted;
+        }
+        let mut nodes = Vec::new();
+        let mut slots = Vec::new();
+        let mut externals = Vec::new();
+        let mut tokens = Vec::new();
+        let mut trivia = Vec::new();
+        let mut token_text = String::new();
+        let mut trivia_text = String::new();
+        let mut boundary_stubs = Vec::new();
+
+        #[allow(clippy::too_many_arguments)]
+        fn copy_path(
+            sub: &GreenSubtree,
+            old_ast_ids: &LocalAstIdMap,
+            reps: &BTreeMap<LocalNodeIndex, (GreenSubtree, bool)>,
+            is_ctx_reset_kind: fn(u16) -> bool,
+            static_text: fn(u16) -> Option<&'static str>,
+            nodes: &mut Vec<NodeHeader>,
+            slots: &mut Vec<TaggedSlot>,
+            externals: &mut Vec<GreenSubtree>,
+            tokens: &mut Vec<TokenData>,
+            trivia: &mut Vec<TriviaData>,
+            token_text: &mut String,
+            trivia_text: &mut String,
+            boundary_stubs: &mut Vec<BoundaryStubData>,
+        ) -> (TaggedSlot, u32, u8) {
+            if let Some(local) = old_ast_ids.local_of(sub.node)
+                && let Some((rep, _)) = reps.get(&local)
+            {
+                let ext_idx = externals.len() as u32;
+                let len = rep.text_len().0;
+                let haz = rep.header().ctx_hazard_mask();
+                externals.push(rep.clone());
+                return (TaggedSlot::external(ext_idx), len, haz);
+            }
+            // Check if any descendant has a replacement
+            let mut has_dirty_desc = false;
+            let mut stack = vec![sub.node];
+            while let Some(nid) = stack.pop() {
+                if let Some(l) = old_ast_ids.local_of(nid)
+                    && reps.contains_key(&l)
+                {
+                    has_dirty_desc = true;
+                    break;
+                }
+                for s in sub.arena.node_slots(nid) {
+                    if let DecodedSlot::LocalNode(c) = s.decode() {
+                        stack.push(NodeId(c));
+                    }
+                }
+            }
+            if !has_dirty_desc {
+                let ext_idx = externals.len() as u32;
+                let len = sub.text_len().0;
+                let haz = sub.header().ctx_hazard_mask();
+                externals.push(sub.clone());
+                return (TaggedSlot::external(ext_idx), len, haz);
+            }
+            let arena = &sub.arena;
+            let hdr = arena.nodes[sub.node.0 as usize];
+            let mut child_slots = Vec::new();
+            let mut text_len = 0u32;
+            let mut child_haz = 0u8;
+            for s in arena.node_slots(sub.node) {
+                match s.decode() {
+                    DecodedSlot::Empty => child_slots.push(TaggedSlot::empty()),
+                    DecodedSlot::MissingRequired => child_slots.push(TaggedSlot::missing_required()),
+                    DecodedSlot::LocalNode(c) => {
+                        let csub = GreenSubtree {
+                            arena: Arc::clone(arena),
+                            node: NodeId(c),
+                        };
+                        let (cs, clen, chaz) = copy_path(
+                            &csub,
+                            old_ast_ids,
+                            reps,
+                            is_ctx_reset_kind,
+                            static_text,
+                            nodes,
+                            slots,
+                            externals,
+                            tokens,
+                            trivia,
+                            token_text,
+                            trivia_text,
+                            boundary_stubs,
+                        );
+                        child_slots.push(cs);
+                        text_len += clen;
+                        child_haz |= chaz;
+                    }
+                    DecodedSlot::External(e) => {
+                        let ext = &arena.externals[e as usize];
+                        let ext_idx = externals.len() as u32;
+                        text_len += ext.text_len().0;
+                        child_haz |= ext.header().ctx_hazard_mask();
+                        externals.push(ext.clone());
+                        child_slots.push(TaggedSlot::external(ext_idx));
+                    }
+                    DecodedSlot::LocalToken(tok_idx) => {
+                        let tok = arena.tokens[tok_idx as usize];
+                        let (lead, trail) = arena.split_token_trivia(tok_idx);
+                        for i in lead {
+                            let td = arena.trivia[i];
+                            let s_txt = arena.trivia_str(i);
+                            trivia_text.push_str(s_txt);
+                            text_len += s_txt.len() as u32;
+                            trivia.push(TriviaData::new(
+                                crate::green::TriviaKind::from_u8(td.kind()),
+                                false,
+                                trivia_text.len() as u32,
+                            ));
+                        }
+                        let tok_txt = arena.token_str(tok_idx, static_text);
+                        if tok.has_dynamic_text() {
+                            token_text.push_str(tok_txt);
+                        }
+                        text_len += tok_txt.len() as u32;
+                        for i in trail {
+                            let td = arena.trivia[i];
+                            let s_txt = arena.trivia_str(i);
+                            trivia_text.push_str(s_txt);
+                            text_len += s_txt.len() as u32;
+                            trivia.push(TriviaData::new(
+                                crate::green::TriviaKind::from_u8(td.kind()),
+                                true,
+                                trivia_text.len() as u32,
+                            ));
+                        }
+                        let new_tok_idx = tokens.len() as u32;
+                        tokens.push(TokenData::new(
+                            tok.kind(),
+                            tok.flags(),
+                            token_text.len() as u32,
+                            trivia.len() as u32,
+                        ));
+                        child_slots.push(TaggedSlot::local_token(new_tok_idx));
+                    }
+                    DecodedSlot::BoundaryStub(st) => {
+                        let idx = boundary_stubs.len() as u32;
+                        boundary_stubs.push(arena.boundary_stubs[st as usize]);
+                        child_slots.push(TaggedSlot::boundary_stub(idx));
+                    }
+                }
+            }
+            let ctx_haz = if is_ctx_reset_kind(hdr.kind) {
+                0
+            } else {
+                child_haz
+            };
+            let nid = NodeId(nodes.len() as u32);
+            slots.extend_from_slice(&child_slots);
+            nodes.push(NodeHeader::new(
+                hdr.kind,
+                (hdr.flags & 0x00FF) as u8,
+                ctx_haz,
+                text_len,
+                slots.len() as u32,
+            ));
+            (TaggedSlot::local_node(nid.0), text_len, ctx_haz)
+        }
+
+        let (root_slot, _, _) = copy_path(
+            root,
+            old_ast_ids,
+            &self.replacements,
+            self.is_ctx_reset_kind,
+            static_text,
+            &mut nodes,
+            &mut slots,
+            &mut externals,
+            &mut tokens,
+            &mut trivia,
+            &mut token_text,
+            &mut trivia_text,
+            &mut boundary_stubs,
+        );
+        if let DecodedSlot::External(ext_idx) = root_slot.decode() {
+            return externals[ext_idx as usize].clone();
+        }
+        let root_node = match root_slot.decode() {
+            DecodedSlot::LocalNode(n) => NodeId(n),
+            _ => NodeId(0),
+        };
+        let digest = compute_structural_digest(
+            &nodes,
+            &slots,
+            &tokens,
+            &trivia,
+            &token_text,
+            &trivia_text,
+            &externals,
+            &boundary_stubs,
+        );
+        GreenSubtree {
+            arena: Arc::new(GreenArena {
+                structural_digest: digest,
+                nodes: nodes.into_boxed_slice(),
+                slots: slots.into_boxed_slice(),
+                tokens: tokens.into_boxed_slice(),
+                trivia: trivia.into_boxed_slice(),
+                token_text: token_text.into_boxed_str(),
+                trivia_text: trivia_text.into_boxed_str(),
+                externals: externals.into_boxed_slice(),
+                boundary_stubs: boundary_stubs.into_boxed_slice(),
+            }),
+            node: root_node,
+        }
     }
 }
 
@@ -66,6 +312,8 @@ pub fn compact_with_origin_map(
         file_id: overlay.file_id,
         boundary_id: overlay.boundary_id,
         static_text,
+        is_ctx_reset_kind: overlay.is_ctx_reset_kind,
+        external_ast_ids: &overlay.external_ast_ids,
         nodes: Vec::new(),
         slots: Vec::new(),
         tokens: Vec::new(),
@@ -76,7 +324,12 @@ pub fn compact_with_origin_map(
         node_origins: Vec::new(),
     };
 
-    let root_id = c.copy_node(root, Some(old_ast_ids), Some(&overlay.replacements), None);
+    let root_id = c.copy_node(
+        root,
+        Some((overlay.boundary_id, old_ast_ids)),
+        Some(&overlay.replacements),
+        None,
+    );
     let digest = compute_structural_digest(
         &c.nodes,
         &c.slots,
@@ -116,10 +369,12 @@ pub fn compact_with_origin_map(
     (subtree, ast_ids, origin_map)
 }
 
-struct Compactor {
+struct Compactor<'a> {
     file_id: FileId,
     boundary_id: BoundaryId,
     static_text: fn(u16) -> Option<&'static str>,
+    is_ctx_reset_kind: fn(u16) -> bool,
+    external_ast_ids: &'a BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
     nodes: Vec<NodeHeader>,
     slots: Vec<TaggedSlot>,
     tokens: Vec<TokenData>,
@@ -130,23 +385,34 @@ struct Compactor {
     node_origins: Vec<NodeOrigin>,
 }
 
-impl Compactor {
+impl<'a> Compactor<'a> {
     fn copy_node(
         &mut self,
         subtree: &GreenSubtree,
-        old_ast_ids: Option<&LocalAstIdMap>,
+        old_ast_ids: Option<(BoundaryId, &LocalAstIdMap)>,
         replacements: Option<&BTreeMap<LocalNodeIndex, (GreenSubtree, bool)>>,
         override_origin: Option<NodeOrigin>,
     ) -> NodeId {
-        let local_idx = old_ast_ids.and_then(|m| m.local_of(subtree.node));
-        if let (Some(reps), Some(local)) = (replacements, local_idx)
+        let local_idx = old_ast_ids.and_then(|(bid, m)| m.local_of(subtree.node).map(|l| (bid, l)));
+        if let (Some(reps), Some((bid, local))) = (replacements, local_idx)
+            && bid == self.boundary_id
             && let Some((rep_tree, allow_rebind)) = reps.get(&local)
         {
             let old_id = CanonicalAstId::new(self.file_id, self.boundary_id, local);
+            // If replacement subtree shares the original arena, pass `old_ast_ids` + `reps`
+            // excluding `local` so nested child replacements compose bottom-up (Spec 05 §4.4).
+            let same_arena = Arc::ptr_eq(&rep_tree.arena, &subtree.arena);
+            let nested_old = if same_arena {
+                old_ast_ids
+            } else {
+                self.external_ast_ids
+                    .get(&rep_tree.arena.structural_digest)
+                    .map(|(ebid, map)| (*ebid, map.as_ref()))
+            };
             return self.copy_node(
                 rep_tree,
-                None,
-                None,
+                nested_old,
+                if same_arena { replacements } else { None },
                 Some(NodeOrigin::ReplacedFrom {
                     old_id,
                     allow_rebind: *allow_rebind,
@@ -155,9 +421,7 @@ impl Compactor {
         }
 
         let origin = override_origin.unwrap_or_else(|| match local_idx {
-            Some(local) => {
-                NodeOrigin::Preserved(CanonicalAstId::new(self.file_id, self.boundary_id, local))
-            }
+            Some((bid, local)) => NodeOrigin::Preserved(CanonicalAstId::new(self.file_id, bid, local)),
             None => NodeOrigin::Synthesized,
         });
 
@@ -165,6 +429,7 @@ impl Compactor {
         let hdr = arena.nodes[subtree.node.0 as usize];
         let mut child_slots = Vec::new();
         let mut text_len = 0u32;
+        let mut child_ctx_hazard = 0u8;
 
         for slot in arena.node_slots(subtree.node) {
             match slot.decode() {
@@ -176,13 +441,30 @@ impl Compactor {
                         node: NodeId(child_id),
                     };
                     let new_child = self.copy_node(&child_sub, old_ast_ids, replacements, None);
-                    text_len += self.nodes[new_child.0 as usize].text_len;
+                    let chdr = self.nodes[new_child.0 as usize];
+                    text_len += chdr.text_len;
+                    child_ctx_hazard |= chdr.ctx_hazard_mask();
                     child_slots.push(TaggedSlot::local_node(new_child.0));
                 }
                 DecodedSlot::External(ext_idx) => {
                     let ext = &arena.externals[ext_idx as usize];
-                    let new_child = self.copy_node(ext, None, None, None);
-                    text_len += self.nodes[new_child.0 as usize].text_len;
+                    let ext_old = self
+                        .external_ast_ids
+                        .get(&ext.arena.structural_digest)
+                        .map(|(ebid, map)| (*ebid, map.as_ref()))
+                        .or_else(|| {
+                            if let Some((bid, m)) = old_ast_ids
+                                && ext.arena.structural_digest == arena.structural_digest
+                            {
+                                Some((bid, m))
+                            } else {
+                                None
+                            }
+                        });
+                    let new_child = self.copy_node(ext, ext_old, None, None);
+                    let chdr = self.nodes[new_child.0 as usize];
+                    text_len += chdr.text_len;
+                    child_ctx_hazard |= chdr.ctx_hazard_mask();
                     child_slots.push(TaggedSlot::local_node(new_child.0));
                 }
                 DecodedSlot::LocalToken(tok_idx) => {
@@ -233,12 +515,17 @@ impl Compactor {
             }
         }
 
+        let recomputed_hazard = if (self.is_ctx_reset_kind)(hdr.kind) {
+            0
+        } else {
+            hdr.ctx_hazard_mask() | child_ctx_hazard
+        };
         let new_node_id = NodeId(self.nodes.len() as u32);
         self.slots.extend_from_slice(&child_slots);
         self.nodes.push(NodeHeader::new(
             hdr.kind,
             (hdr.flags & 0x00FF) as u8,
-            hdr.ctx_hazard_mask(),
+            recomputed_hazard,
             text_len,
             self.slots.len() as u32,
         ));

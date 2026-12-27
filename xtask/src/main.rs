@@ -1,4 +1,5 @@
 mod bench_report;
+mod verify_corpus;
 mod verify_lir;
 
 use std::path::{Path, PathBuf};
@@ -50,6 +51,17 @@ fn main() {
             let s1_dir = root.join("target/bootstrap/stage1");
             let s2_dir = root.join("target/bootstrap/stage2");
 
+            // 1. Structural Stage 0 audit (Spec 07 §3.1): Stage 0 must NOT duplicate DFA / FIRST-FOLLOW / form decoding
+            let stage0_src = std::fs::read_to_string(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"))
+                .expect("read stage0 lib.rs");
+            for forbidden in ["CompiledDfa", "first_sets", "follow_sets", "lower_pratt", "LirStmt::"] {
+                if stage0_src.contains(forbidden) {
+                    eprintln!("Stage 0 structural violation: found `{forbidden}` in lignin-bootstrap-stage0/src/lib.rs");
+                    std::process::exit(1);
+                }
+            }
+            println!("Stage 0 structural purity (zero DFA/FIRST-FOLLOW/form-decoding duplication): OK");
+
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &s0_dir)
                 .expect("stage0 failed");
             lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir)
@@ -73,6 +85,25 @@ fn main() {
                     eprintln!("MISMATCH in {f}");
                     ok = false;
                 }
+            }
+
+            // Also verify Python and Go `src/generated/` are byte-identical to fresh codegen output
+            for (name, gpath, gdir) in [
+                ("python", "grammars/python/python.lig", "crates/lignin-lang-python/src/generated"),
+                ("go", "grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
+            ] {
+                let tmp_dir = root.join(format!("target/bootstrap/verify_{name}"));
+                lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &tmp_dir)
+                    .unwrap_or_else(|e| panic!("codegen verify failed for {name}: {e}"));
+                for f in files {
+                    let h_fresh = sha256_file(&tmp_dir.join(f));
+                    let h_checked = sha256_file(&root.join(gdir).join(f));
+                    if h_fresh != h_checked {
+                        eprintln!("MISMATCH in {name}/{f}: checked-in {h_checked} != fresh {h_fresh}");
+                        ok = false;
+                    }
+                }
+                println!("Checked-in generated parity ({name}): OK");
             }
 
             // 100% lossless round-trip & 0 diagnostics on grammars/lig/lig.lig
@@ -163,11 +194,17 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "verify-corpus" => {
+            let filter = args.get(2).map(String::as_str);
+            if !verify_corpus::run_verify_corpus(&root, filter) {
+                std::process::exit(1);
+            }
+        }
         "bench-report" => {
             bench_report::run_bench_report();
         }
         other => {
-            eprintln!("unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | bench-report");
+            eprintln!("unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | verify-corpus | bench-report");
             std::process::exit(1);
         }
     }

@@ -18,8 +18,8 @@ pub use hooks::{
 };
 pub use scope::{
     BodyScopeGraph, BoundaryInterfaceSummary, BuiltinTypeKind, Decl, DeclMeta, EdgeLabel,
-    EntityKind, ModuleInterfaceGraph, Namespace, RawModuleInterface, Ref, Resolution,
-    ResolvedBody, ScopeEdge, ScopeGraph, ScopeLanguageConfig, ScopeTag,
+    EntityKind, GoIndexDisambiguation, ModuleInterfaceGraph, Namespace, RawModuleInterface, Ref,
+    Resolution, ResolvedBody, ScopeEdge, ScopeGraph, ScopeLanguageConfig, ScopeTag,
     UnresolvedAttrContribution, UnresolvedTypeHint, Visibility,
 };
 pub use types::{

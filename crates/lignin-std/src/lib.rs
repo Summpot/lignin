@@ -16,6 +16,7 @@ pub use layout::{
     check_layout_next, measure_layout_col, visual_cols_dual,
 };
 pub use sem_table::{
-    StaticScopeAction, StaticScopeRule, StaticSemFactTables, StaticTraitImpl, StaticTraitMethod,
-    StaticTypingAction, StaticTypingRule,
+    OwnedScopeAction, OwnedScopeRule, OwnedSemFactTables, OwnedTraitImpl, OwnedTraitMethod,
+    OwnedTypingAction, OwnedTypingRule, StaticScopeAction, StaticScopeRule, StaticSemFactTables,
+    StaticTraitImpl, StaticTraitMethod, StaticTypingAction, StaticTypingRule,
 };

@@ -1,22 +1,148 @@
 //! 7 条批量 SIMD 扫描原语（规格 03 §5.2）
-//! 三目标共享完全一致的单调推进与停机语义；原生端提供 SWAR 快路径与 C ABI 导出供 Cranelift JIT 链接。
+//! 三目标共享完全一致的单调推进与停机语义；原生端提供 AVX2 / NEON / 无分支 SWAR 快路径与 C ABI 导出供 Cranelift JIT 链接。
+
+#[inline(always)]
+fn swar_eq_byte(word: u64, byte: u8) -> u64 {
+    let splat = (byte as u64).wrapping_mul(0x0101_0101_0101_0101);
+    let x = word ^ splat;
+    // 无跨字节借位/进位的逐通道判零：低 7 位加 0x7F 至多得 0xFE，绝不向下一字节进位
+    let low7 = x & 0x7F7F_7F7F_7F7F_7F7F;
+    let non_zero = (low7.wrapping_add(0x7F7F_7F7F_7F7F_7F7F) | x) & 0x8080_8080_8080_8080;
+    non_zero ^ 0x8080_8080_8080_8080
+}
+
+/// 检查 8 字节中每字节是否落在 `[lo, hi]` 闭区间内（要求 `word` 高位均为 0，即纯 ASCII）
+#[inline(always)]
+fn swar_in_ascii_range(word: u64, lo: u8, hi: u8) -> u64 {
+    let ge_lo = word.wrapping_add((128u8 - lo) as u64 * 0x0101_0101_0101_0101);
+    let le_hi = word.wrapping_add((127u8 - hi) as u64 * 0x0101_0101_0101_0101);
+    ge_lo & !le_hi & 0x8080_8080_8080_8080
+}
+
+#[inline(always)]
+fn first_zero_lane(ok_mask: u64) -> usize {
+    let fail = !ok_mask & 0x8080_8080_8080_8080;
+    #[cfg(target_endian = "little")]
+    {
+        (fail.trailing_zeros() as usize) >> 3
+    }
+    #[cfg(target_endian = "big")]
+    {
+        (fail.leading_zeros() as usize) >> 3
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_ascii_ws_avx2(bytes: &[u8], mut pos: usize) -> usize {
+    use core::arch::x86_64::*;
+    let len = bytes.len();
+    let v_sp = _mm256_set1_epi8(b' ' as i8);
+    let v_tb = _mm256_set1_epi8(b'\t' as i8);
+    while pos + 32 <= len {
+        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
+        let ok = _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_sp), _mm256_cmpeq_epi8(chunk, v_tb));
+        let mask = _mm256_movemask_epi8(ok) as u32;
+        if mask == u32::MAX {
+            pos += 32;
+        } else {
+            return pos + (!mask).trailing_zeros() as usize;
+        }
+    }
+    pos
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_ascii_ws_nl_avx2(bytes: &[u8], mut pos: usize) -> usize {
+    use core::arch::x86_64::*;
+    let len = bytes.len();
+    let v_sp = _mm256_set1_epi8(b' ' as i8);
+    let v_tb = _mm256_set1_epi8(b'\t' as i8);
+    let v_cr = _mm256_set1_epi8(b'\r' as i8);
+    let v_lf = _mm256_set1_epi8(b'\n' as i8);
+    while pos + 32 <= len {
+        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
+        let ok = _mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_sp), _mm256_cmpeq_epi8(chunk, v_tb)),
+            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_cr), _mm256_cmpeq_epi8(chunk, v_lf)),
+        );
+        let mask = _mm256_movemask_epi8(ok) as u32;
+        if mask == u32::MAX {
+            pos += 32;
+        } else {
+            return pos + (!mask).trailing_zeros() as usize;
+        }
+    }
+    pos
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_ascii_ident_avx2(bytes: &[u8], mut pos: usize) -> usize {
+    use core::arch::x86_64::*;
+    let len = bytes.len();
+    let v_0_m1 = _mm256_set1_epi8((b'0' - 1) as i8);
+    let v_9_p1 = _mm256_set1_epi8((b'9' + 1) as i8);
+    let v_a_m1 = _mm256_set1_epi8((b'a' - 1) as i8);
+    let v_z_p1 = _mm256_set1_epi8((b'z' + 1) as i8);
+    let v_ua_m1 = _mm256_set1_epi8((b'A' - 1) as i8);
+    let v_uz_p1 = _mm256_set1_epi8((b'Z' + 1) as i8);
+    let v_us = _mm256_set1_epi8(b'_' as i8);
+    while pos + 32 <= len {
+        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
+        let is_dig = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_0_m1), _mm256_cmpgt_epi8(v_9_p1, chunk));
+        let is_lo = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_a_m1), _mm256_cmpgt_epi8(v_z_p1, chunk));
+        let is_hi = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_ua_m1), _mm256_cmpgt_epi8(v_uz_p1, chunk));
+        let is_us = _mm256_cmpeq_epi8(chunk, v_us);
+        let ok = _mm256_or_si256(_mm256_or_si256(is_dig, is_us), _mm256_or_si256(is_lo, is_hi));
+        let mask = _mm256_movemask_epi8(ok) as u32;
+        if mask == u32::MAX {
+            pos += 32;
+        } else {
+            return pos + (!mask).trailing_zeros() as usize;
+        }
+    }
+    pos
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn scan_ascii_digits_avx2(bytes: &[u8], mut pos: usize) -> usize {
+    use core::arch::x86_64::*;
+    let len = bytes.len();
+    let v_0_m1 = _mm256_set1_epi8((b'0' - 1) as i8);
+    let v_9_p1 = _mm256_set1_epi8((b'9' + 1) as i8);
+    let v_us = _mm256_set1_epi8(b'_' as i8);
+    while pos + 32 <= len {
+        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
+        let is_dig = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_0_m1), _mm256_cmpgt_epi8(v_9_p1, chunk));
+        let ok = _mm256_or_si256(is_dig, _mm256_cmpeq_epi8(chunk, v_us));
+        let mask = _mm256_movemask_epi8(ok) as u32;
+        if mask == u32::MAX {
+            pos += 32;
+        } else {
+            return pos + (!mask).trailing_zeros() as usize;
+        }
+    }
+    pos
+}
 
 /// 1. 连续跳过水平空白 `[ \t]`（不越过 `\r` / `\n`）
 #[inline(always)]
 pub fn scan_ascii_ws(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
+    #[cfg(target_arch = "x86_64")]
+    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        pos = unsafe { scan_ascii_ws_avx2(bytes, pos) };
+    }
     while pos + 8 <= len {
         let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        // Check if every byte is either ' ' (0x20) or '\t' (0x09)
-        let eq_sp = word ^ 0x2020_2020_2020_2020;
-        let eq_tb = word ^ 0x0909_0909_0909_0909;
-        let zero_sp = eq_sp.wrapping_sub(0x0101_0101_0101_0101) & !eq_sp & 0x8080_8080_8080_8080;
-        let zero_tb = eq_tb.wrapping_sub(0x0101_0101_0101_0101) & !eq_tb & 0x8080_8080_8080_8080;
-        let ok = zero_sp | zero_tb;
+        let ok = swar_eq_byte(word, b' ') | swar_eq_byte(word, b'\t');
         if ok == 0x8080_8080_8080_8080 {
             pos += 8;
         } else {
-            break;
+            return pos + first_zero_lane(ok);
         }
     }
     while pos < len {
@@ -34,23 +160,20 @@ pub fn scan_ascii_ws(bytes: &[u8], mut pos: usize) -> usize {
 #[inline(always)]
 pub fn scan_ascii_ws_nl(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
+    #[cfg(target_arch = "x86_64")]
+    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        pos = unsafe { scan_ascii_ws_nl_avx2(bytes, pos) };
+    }
     while pos + 8 <= len {
         let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        // Fast reject: all whitespace bytes are <= 0x20
-        if (word & 0xC0C0_C0C0_C0C0_C0C0) != 0 {
-            break;
-        }
-        let mut all = true;
-        for &b in &bytes[pos..pos + 8] {
-            if !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-                all = false;
-                break;
-            }
-        }
-        if all {
+        let ok = swar_eq_byte(word, b' ')
+            | swar_eq_byte(word, b'\t')
+            | swar_eq_byte(word, b'\r')
+            | swar_eq_byte(word, b'\n');
+        if ok == 0x8080_8080_8080_8080 {
             pos += 8;
         } else {
-            break;
+            return pos + first_zero_lane(ok);
         }
     }
     while pos < len {
@@ -68,23 +191,23 @@ pub fn scan_ascii_ws_nl(bytes: &[u8], mut pos: usize) -> usize {
 #[inline(always)]
 pub fn scan_ascii_ident(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
+    #[cfg(target_arch = "x86_64")]
+    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        pos = unsafe { scan_ascii_ident_avx2(bytes, pos) };
+    }
     while pos + 8 <= len {
         let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        // Fast stop on any non-ASCII byte (>= 0x80)
-        if (word & 0x8080_8080_8080_8080) != 0 {
-            break;
-        }
-        let mut all = true;
-        for &b in &bytes[pos..pos + 8] {
-            if !(b.is_ascii_alphanumeric() || b == b'_') {
-                all = false;
-                break;
-            }
-        }
-        if all {
+        let non_ascii = word & 0x8080_8080_8080_8080;
+        let ascii_word = word & 0x7F7F_7F7F_7F7F_7F7F;
+        let ok = (swar_in_ascii_range(ascii_word, b'a', b'z')
+            | swar_in_ascii_range(ascii_word, b'A', b'Z')
+            | swar_in_ascii_range(ascii_word, b'0', b'9')
+            | swar_eq_byte(ascii_word, b'_'))
+            & !non_ascii;
+        if ok == 0x8080_8080_8080_8080 {
             pos += 8;
         } else {
-            break;
+            return pos + first_zero_lane(ok);
         }
     }
     while pos < len {
@@ -102,18 +225,20 @@ pub fn scan_ascii_ident(bytes: &[u8], mut pos: usize) -> usize {
 #[inline(always)]
 pub fn scan_ascii_digits(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
+    #[cfg(target_arch = "x86_64")]
+    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        pos = unsafe { scan_ascii_digits_avx2(bytes, pos) };
+    }
     while pos + 8 <= len {
-        let mut all = true;
-        for &b in &bytes[pos..pos + 8] {
-            if !(b.is_ascii_digit() || b == b'_') {
-                all = false;
-                break;
-            }
-        }
-        if all {
+        let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
+        let non_ascii = word & 0x8080_8080_8080_8080;
+        let ascii_word = word & 0x7F7F_7F7F_7F7F_7F7F;
+        let ok = (swar_in_ascii_range(ascii_word, b'0', b'9') | swar_eq_byte(ascii_word, b'_'))
+            & !non_ascii;
+        if ok == 0x8080_8080_8080_8080 {
             pos += 8;
         } else {
-            break;
+            return pos + first_zero_lane(ok);
         }
     }
     while pos < len {

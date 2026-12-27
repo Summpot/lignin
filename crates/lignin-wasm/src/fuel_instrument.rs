@@ -249,11 +249,33 @@ pub fn instrument_wasm_fuel(
                     Operator::BrIf { relative_depth } => {
                         func.instruction(&Instruction::BrIf(relative_depth));
                     }
+                    Operator::BrTable { targets } => {
+                        let ls: Vec<u32> = targets
+                            .targets()
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(|e| InstrumentError::Parse(e.to_string()))?;
+                        func.instruction(&Instruction::BrTable(ls.into(), targets.default()));
+                    }
                     Operator::Return => {
                         func.instruction(&Instruction::Return);
                     }
                     Operator::Call { function_index } => {
                         func.instruction(&Instruction::Call(function_index));
+                    }
+                    Operator::CallIndirect {
+                        type_index,
+                        table_index,
+                    } => {
+                        func.instruction(&Instruction::CallIndirect {
+                            type_index,
+                            table_index,
+                        });
+                    }
+                    Operator::MemorySize { mem } => {
+                        func.instruction(&Instruction::MemorySize(mem));
+                    }
+                    Operator::MemoryGrow { mem } => {
+                        func.instruction(&Instruction::MemoryGrow(mem));
                     }
                     Operator::Unreachable => {
                         func.instruction(&Instruction::Unreachable);
@@ -291,78 +313,77 @@ pub fn instrument_wasm_fuel(
                     Operator::I32Load { memarg } => {
                         func.instruction(&Instruction::I32Load(map_mem_arg(memarg)));
                     }
+                    Operator::I32Load8U { memarg } => {
+                        func.instruction(&Instruction::I32Load8U(map_mem_arg(memarg)));
+                    }
+                    Operator::I32Load8S { memarg } => {
+                        func.instruction(&Instruction::I32Load8S(map_mem_arg(memarg)));
+                    }
+                    Operator::I32Load16U { memarg } => {
+                        func.instruction(&Instruction::I32Load16U(map_mem_arg(memarg)));
+                    }
+                    Operator::I32Load16S { memarg } => {
+                        func.instruction(&Instruction::I32Load16S(map_mem_arg(memarg)));
+                    }
                     Operator::I64Load { memarg } => {
                         func.instruction(&Instruction::I64Load(map_mem_arg(memarg)));
                     }
                     Operator::I32Store { memarg } => {
                         func.instruction(&Instruction::I32Store(map_mem_arg(memarg)));
                     }
+                    Operator::I32Store8 { memarg } => {
+                        func.instruction(&Instruction::I32Store8(map_mem_arg(memarg)));
+                    }
+                    Operator::I32Store16 { memarg } => {
+                        func.instruction(&Instruction::I32Store16(map_mem_arg(memarg)));
+                    }
                     Operator::I64Store { memarg } => {
                         func.instruction(&Instruction::I64Store(map_mem_arg(memarg)));
                     }
-                    Operator::I32Add => {
-                        func.instruction(&Instruction::I32Add);
-                    }
-                    Operator::I32Sub => {
-                        func.instruction(&Instruction::I32Sub);
-                    }
-                    Operator::I32Mul => {
-                        func.instruction(&Instruction::I32Mul);
-                    }
-                    Operator::I32And => {
-                        func.instruction(&Instruction::I32And);
-                    }
-                    Operator::I32Or => {
-                        func.instruction(&Instruction::I32Or);
-                    }
-                    Operator::I32Xor => {
-                        func.instruction(&Instruction::I32Xor);
-                    }
-                    Operator::I32Eq => {
-                        func.instruction(&Instruction::I32Eq);
-                    }
-                    Operator::I32Ne => {
-                        func.instruction(&Instruction::I32Ne);
-                    }
-                    Operator::I32LtS => {
-                        func.instruction(&Instruction::I32LtS);
-                    }
-                    Operator::I32LtU => {
-                        func.instruction(&Instruction::I32LtU);
-                    }
-                    Operator::I32LeS => {
-                        func.instruction(&Instruction::I32LeS);
-                    }
-                    Operator::I32LeU => {
-                        func.instruction(&Instruction::I32LeU);
-                    }
-                    Operator::I32GtS => {
-                        func.instruction(&Instruction::I32GtS);
-                    }
-                    Operator::I32GtU => {
-                        func.instruction(&Instruction::I32GtU);
-                    }
-                    Operator::I32GeS => {
-                        func.instruction(&Instruction::I32GeS);
-                    }
-                    Operator::I32GeU => {
-                        func.instruction(&Instruction::I32GeU);
-                    }
-                    Operator::I32Eqz => {
-                        func.instruction(&Instruction::I32Eqz);
-                    }
-                    Operator::I64Add => {
-                        func.instruction(&Instruction::I64Add);
-                    }
-                    Operator::I64Sub => {
-                        func.instruction(&Instruction::I64Sub);
-                    }
-                    Operator::I64LeS => {
-                        func.instruction(&Instruction::I64LeS);
-                    }
-                    Operator::I64Eqz => {
-                        func.instruction(&Instruction::I64Eqz);
-                    }
+                    Operator::I32Add => { func.instruction(&Instruction::I32Add); }
+                    Operator::I32Sub => { func.instruction(&Instruction::I32Sub); }
+                    Operator::I32Mul => { func.instruction(&Instruction::I32Mul); }
+                    Operator::I32DivS => { func.instruction(&Instruction::I32DivS); }
+                    Operator::I32DivU => { func.instruction(&Instruction::I32DivU); }
+                    Operator::I32RemS => { func.instruction(&Instruction::I32RemS); }
+                    Operator::I32RemU => { func.instruction(&Instruction::I32RemU); }
+                    Operator::I32And => { func.instruction(&Instruction::I32And); }
+                    Operator::I32Or => { func.instruction(&Instruction::I32Or); }
+                    Operator::I32Xor => { func.instruction(&Instruction::I32Xor); }
+                    Operator::I32Shl => { func.instruction(&Instruction::I32Shl); }
+                    Operator::I32ShrS => { func.instruction(&Instruction::I32ShrS); }
+                    Operator::I32ShrU => { func.instruction(&Instruction::I32ShrU); }
+                    Operator::I32Eq => { func.instruction(&Instruction::I32Eq); }
+                    Operator::I32Ne => { func.instruction(&Instruction::I32Ne); }
+                    Operator::I32LtS => { func.instruction(&Instruction::I32LtS); }
+                    Operator::I32LtU => { func.instruction(&Instruction::I32LtU); }
+                    Operator::I32LeS => { func.instruction(&Instruction::I32LeS); }
+                    Operator::I32LeU => { func.instruction(&Instruction::I32LeU); }
+                    Operator::I32GtS => { func.instruction(&Instruction::I32GtS); }
+                    Operator::I32GtU => { func.instruction(&Instruction::I32GtU); }
+                    Operator::I32GeS => { func.instruction(&Instruction::I32GeS); }
+                    Operator::I32GeU => { func.instruction(&Instruction::I32GeU); }
+                    Operator::I32Eqz => { func.instruction(&Instruction::I32Eqz); }
+                    Operator::I64Add => { func.instruction(&Instruction::I64Add); }
+                    Operator::I64Sub => { func.instruction(&Instruction::I64Sub); }
+                    Operator::I64Mul => { func.instruction(&Instruction::I64Mul); }
+                    Operator::I64And => { func.instruction(&Instruction::I64And); }
+                    Operator::I64Or => { func.instruction(&Instruction::I64Or); }
+                    Operator::I64Xor => { func.instruction(&Instruction::I64Xor); }
+                    Operator::I64Shl => { func.instruction(&Instruction::I64Shl); }
+                    Operator::I64ShrU => { func.instruction(&Instruction::I64ShrU); }
+                    Operator::I64Eq => { func.instruction(&Instruction::I64Eq); }
+                    Operator::I64Ne => { func.instruction(&Instruction::I64Ne); }
+                    Operator::I64LtS => { func.instruction(&Instruction::I64LtS); }
+                    Operator::I64LtU => { func.instruction(&Instruction::I64LtU); }
+                    Operator::I64LeS => { func.instruction(&Instruction::I64LeS); }
+                    Operator::I64LeU => { func.instruction(&Instruction::I64LeU); }
+                    Operator::I64GtS => { func.instruction(&Instruction::I64GtS); }
+                    Operator::I64GeS => { func.instruction(&Instruction::I64GeS); }
+                    Operator::I64Eqz => { func.instruction(&Instruction::I64Eqz); }
+                    Operator::I32WrapI64 => { func.instruction(&Instruction::I32WrapI64); }
+                    Operator::I64ExtendI32S => { func.instruction(&Instruction::I64ExtendI32S); }
+                    Operator::I64ExtendI32U => { func.instruction(&Instruction::I64ExtendI32U); }
                     other => {
                         return Err(InstrumentError::Unsupported(format!("{other:?}")));
                     }

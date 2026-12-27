@@ -1,19 +1,21 @@
 //! Real Salsa 0.29 增量管线数据库（Layer 1 Inputs + Layer 2a/2b/3/4 Tracked Queries + 协同取消，规格 06 §1, §3）
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arc_swap::ArcSwap;
 use lignin_base::{
-    BoundaryId, CanonicalPredicateKey, ConcurrentInterner, FileId, LanguageId, StructuralDigest128,
+    BoundaryId, CanonicalPredicateKey, ConcurrentInterner, Digest32, FileId, LanguageId,
+    StructuralDigest128, UnitId,
 };
 use lignin_ql::{
     FactProjector, RematerializeError, SessionAgnosticFactSink, SessionAgnosticFactSlice,
 };
 use lignin_sem::{
-    BodyCfg, BodyScopeGraph, BoundaryInterfaceSummary, CfgSyntaxKinds, RawModuleInterface,
-    ResolvedBody, SemanticBuildCtx, SemanticDriver,
+    BodyCfg, BodyScopeGraph, BoundaryInterfaceSummary, CfgSyntaxKinds, MacroExpansionHook,
+    MemberResolutionHook, ModuleInterfaceGraph, PreprocessSourceHook, RawModuleInterface,
+    ResolvedBody, ScopeGraph, SemanticBuildCtx, SemanticDriver, TypeReductionHook,
 };
 use lignin_std::SyntaxDriver;
 use lignin_syntax::{GreenSubtree, LocalAstIdMap};
@@ -23,7 +25,8 @@ use crate::handle::{
     ArenaBudgetLru, EvictableAstIdMapHandle, EvictableBodySemHandle, EvictableGreenHandle,
     FileHandleRegistry,
 };
-use crate::project::WorkspaceLayout;
+use crate::project::{ImportKind, ImportRequest, ImportResolution, WorkspaceLayout};
+use crate::scc::{CanonicalSccKey, SccInterfaceResult, condense_sccs, resolve_scc_interfaces};
 use crate::vfs::VfsSnapshot;
 
 /// 顶层骨架中的轻量块元信息（不含块体长度与哈希）
@@ -55,9 +58,16 @@ pub struct DbSharedState {
     pub registry: Arc<FileHandleRegistry>,
     pub lru: Arc<ArenaBudgetLru>,
     pub interner: Arc<ConcurrentInterner>,
-    pub disk_cache: Option<Arc<DiskCache>>,
+    pub disk_cache: parking_lot::RwLock<Option<Arc<DiskCache>>>,
     pub hydrated_cache: Arc<HydratedPackCache>,
     pub parse_counter: Arc<AtomicUsize>,
+    /// Tier B 插件聚合 SHA-256 摘要（穿透 L2 缓存键，规格 09 §4）
+    pub tier_b_plugin_digest: parking_lot::RwLock<Digest32>,
+    /// Tier B 四类受控纯函数扩展槽（规格 09 §2）
+    pub member_hooks: parking_lot::RwLock<Vec<Arc<dyn MemberResolutionHook>>>,
+    pub type_hooks: parking_lot::RwLock<Vec<Arc<dyn TypeReductionHook>>>,
+    pub macro_hooks: parking_lot::RwLock<Vec<Arc<dyn MacroExpansionHook>>>,
+    pub preprocess_hooks: parking_lot::RwLock<Vec<Arc<dyn PreprocessSourceHook>>>,
 }
 
 impl DbSharedState {
@@ -68,9 +78,14 @@ impl DbSharedState {
             registry: Arc::new(FileHandleRegistry::new()),
             lru: Arc::new(ArenaBudgetLru::new(lru_budget_bytes)),
             interner: Arc::new(ConcurrentInterner::new()),
-            disk_cache: None,
+            disk_cache: parking_lot::RwLock::new(None),
             hydrated_cache: Arc::new(HydratedPackCache::default()),
             parse_counter: Arc::new(AtomicUsize::new(0)),
+            tier_b_plugin_digest: parking_lot::RwLock::new(Digest32([0u8; 32])),
+            member_hooks: parking_lot::RwLock::new(Vec::new()),
+            type_hooks: parking_lot::RwLock::new(Vec::new()),
+            macro_hooks: parking_lot::RwLock::new(Vec::new()),
+            preprocess_hooks: parking_lot::RwLock::new(Vec::new()),
         }
     }
 
@@ -341,6 +356,236 @@ pub fn module_interface_query(
         interner: &db.shared().interner,
     };
     Arc::new(sem.extract_module_interface(&ctx, &erased))
+}
+
+/// 透明物化 Layer 3 `EvictableBodySemHandle<BodyScopeGraph>`（若被 LRU 驱逐则原地重算回填，零 Revision 推进）
+pub fn materialize_body_scope_graph(
+    db: &dyn LigninDb,
+    block: BoundaryBlockInput,
+    handle: &EvictableBodySemHandle<BodyScopeGraph>,
+) -> Arc<BodyScopeGraph> {
+    if let Some(g) = handle.load() {
+        db.shared()
+            .lru
+            .touch((handle.file_id, handle.boundary_id, 2));
+        return g;
+    }
+    let fid = *block.file_id(db);
+    let bid = *block.boundary_id(db);
+    let lang = *block.language(db);
+    let Some(sem) = db
+        .shared()
+        .languages
+        .read()
+        .get(&lang)
+        .and_then(|b| b.semantic.clone())
+    else {
+        return Arc::new(BodyScopeGraph::default());
+    };
+    let sub = materialize_green(db, block.subtree(db));
+    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let ctx = SemanticBuildCtx {
+        file_id: fid,
+        boundary_id: bid,
+        ast_ids: &ids,
+        interner: &db.shared().interner,
+    };
+    let body = sem.build_body_scope_graph(&ctx, &sub);
+    let approx = body.graph.decls.len() * 64 + body.graph.refs.len() * 48 + 64;
+    handle.store(body);
+    db.shared()
+        .lru
+        .record((fid, bid, 2), Arc::new(handle.clone()), approx);
+    handle.load().unwrap_or_else(|| Arc::new(BodyScopeGraph::default()))
+}
+
+/// 透明物化 Layer 3 `EvictableBodySemHandle<ResolvedBody>`
+pub fn materialize_body_resolution(
+    db: &dyn LigninDb,
+    block: BoundaryBlockInput,
+    handle: &EvictableBodySemHandle<ResolvedBody>,
+) -> Arc<ResolvedBody> {
+    if let Some(r) = handle.load() {
+        db.shared()
+            .lru
+            .touch((handle.file_id, handle.boundary_id, 3));
+        return r;
+    }
+    let fid = *block.file_id(db);
+    let bid = *block.boundary_id(db);
+    let lang = *block.language(db);
+    let Some(sem) = db
+        .shared()
+        .languages
+        .read()
+        .get(&lang)
+        .and_then(|b| b.semantic.clone())
+    else {
+        return Arc::new(ResolvedBody::default());
+    };
+    let sg_h = body_scope_graph_query(db, block);
+    let sg = materialize_body_scope_graph(db, block, &sg_h);
+    let mut resolutions = BTreeMap::new();
+    for r in &sg.graph.refs {
+        let res = sg.graph.resolve_ref(r, sem.scope_config());
+        resolutions.insert(r.canonical_ast_id, res);
+    }
+    let approx = resolutions.len() * 32 + 32;
+    handle.store(ResolvedBody {
+        boundary_id: bid,
+        resolutions,
+    });
+    db.shared()
+        .lru
+        .record((fid, bid, 3), Arc::new(handle.clone()), approx);
+    handle.load().unwrap_or_else(|| Arc::new(ResolvedBody::default()))
+}
+
+/// Layer 2b: 单文件纯语法导入解析边查询（规格 06 §1）
+#[salsa::tracked]
+pub fn file_import_edges_query(
+    db: &dyn LigninDb,
+    skel: FileSkeletonInput,
+    layout: WorkspaceLayoutInput,
+) -> Arc<[ImportResolution]> {
+    let fid = *skel.file_id(db);
+    let wl = layout.layout(db);
+    let origin_unit = wl
+        .units
+        .values()
+        .find(|u| u.files.contains(&fid) || u.test_overlay_files.contains(&fid))
+        .map(|u| u.id)
+        .unwrap_or(UnitId(0));
+    let mut out = Vec::new();
+    for raw in skel.raw_imports(db).iter() {
+        let req = ImportRequest {
+            origin_file: fid,
+            origin_unit,
+            specifier: raw.specifier.to_string(),
+            specifier_sym: db.shared().interner.intern(&raw.specifier),
+            relative_level: raw.relative_level,
+            kind: ImportKind::Module,
+        };
+        out.push(wl.resolve_import(&req));
+    }
+    out.into()
+}
+
+/// Layer 2b: 工作区 Tarjan SCC 分区凝聚查询（入口顺序无关，规格 06 §1.1）
+#[salsa::tracked]
+pub fn workspace_scc_graph_query(
+    db: &dyn LigninDb,
+    layout: WorkspaceLayoutInput,
+    unit_edges: Arc<BTreeMap<UnitId, BTreeSet<UnitId>>>,
+) -> Arc<[CanonicalSccKey]> {
+    let units: Vec<UnitId> = layout.layout(db).units.keys().copied().collect();
+    condense_sccs(&units, &unit_edges).into()
+}
+
+/// Layer 2b: 查询单个编译单元所属的规范升序 `CanonicalSccKey`
+#[salsa::tracked]
+pub fn unit_scc_key_query(
+    db: &dyn LigninDb,
+    layout: WorkspaceLayoutInput,
+    unit_edges: Arc<BTreeMap<UnitId, BTreeSet<UnitId>>>,
+    unit_id: UnitId,
+) -> CanonicalSccKey {
+    let sccs = workspace_scc_graph_query(db, layout, unit_edges);
+    for k in sccs.iter() {
+        if k.0.contains(&unit_id) {
+            return k.clone();
+        }
+    }
+    CanonicalSccKey::from_units(vec![unit_id])
+}
+
+/// Layer 2b: 规范序 SCC 不动点接口求解查询（`MAX_CYCLE_ITERS = 8`，规格 06 §1.1）
+#[salsa::tracked]
+pub fn resolve_scc_interfaces_query(
+    db: &dyn LigninDb,
+    layout: WorkspaceLayoutInput,
+    scc_key: CanonicalSccKey,
+) -> Arc<SccInterfaceResult> {
+    let wl = layout.layout(db);
+    let res = resolve_scc_interfaces(&scc_key, |uid, prev| {
+        let mut h = blake3::Hasher::new();
+        h.update(&uid.0.to_le_bytes());
+        if let Some(u) = wl.units.get(&uid) {
+            h.update(u.canonical_name.0.as_bytes());
+            h.update(&u.unit_layout_hash.to_le_bytes());
+        }
+        for (other_u, d) in prev {
+            h.update(&other_u.0.to_le_bytes());
+            h.update(&d.0);
+        }
+        Digest32(*h.finalize().as_bytes())
+    });
+    Arc::new(res)
+}
+
+/// Layer 2b: 完整模块接口作用域图（含 `stub_entry_scopes` 与内置 UNIVERSE/BUILTIN，规格 04 §5）
+#[salsa::tracked]
+pub fn module_interface_graph_query(
+    db: &dyn LigninDb,
+    skel: FileSkeletonInput,
+) -> Arc<ModuleInterfaceGraph> {
+    let lang = *skel.language(db);
+    let sem = db
+        .shared()
+        .languages
+        .read()
+        .get(&lang)
+        .and_then(|b| b.semantic.clone());
+    let Some(sem) = sem else {
+        return Arc::new(ModuleInterfaceGraph::empty());
+    };
+    let erased = materialize_green(db, skel.erased_skeleton(db));
+    let ids = materialize_ast_ids(db, skel.skeleton_ast_ids(db));
+    let ctx = SemanticBuildCtx {
+        file_id: *skel.file_id(db),
+        boundary_id: BoundaryId::ROOT,
+        ast_ids: &ids,
+        interner: &db.shared().interner,
+    };
+    Arc::new(sem.build_module_interface_graph(&ctx, &erased))
+}
+
+/// Layer 2b: Go 同包多文件共享 `PKG` 作用域图合并查询（规格 04 §2.3 & 06 §1）
+#[salsa::tracked]
+pub fn package_scope_graph_query(
+    db: &dyn LigninDb,
+    _layout: WorkspaceLayoutInput,
+    skels: Arc<[FileSkeletonInput]>,
+) -> Arc<ScopeGraph> {
+    let mut merged = ScopeGraph::new();
+    let uni = merged.populate_go_universe(&db.shared().interner);
+    let mut file_roots = Vec::with_capacity(skels.len());
+    for &sk in skels.iter() {
+        let iface = module_interface_query(db, sk);
+        let froot = merged.new_tagged_scope(lignin_sem::ScopeTag::Package);
+        for (sym, ns, ek, cid) in &iface.exports {
+            let assoc = if *ek == lignin_sem::EntityKind::Type {
+                Some(merged.new_tagged_scope(lignin_sem::ScopeTag::MemberScope))
+            } else {
+                None
+            };
+            merged.add_decl(
+                froot,
+                *ns,
+                *sym,
+                *cid,
+                lignin_sem::DeclMeta {
+                    visibility: lignin_sem::Visibility::Public,
+                    entity_kind: *ek,
+                    assoc_scope: assoc,
+                    type_term: None,
+                },
+            );
+        }
+        file_roots.push(froot);
+    }
+    let _pkg = merged.merge_go_package_files(&file_roots, Some(uni));
+    Arc::new(merged)
 }
 
 /// Layer 3: 块级局部 Scope Graph（纳入 ArenaBudgetLru 统一预算驱逐）

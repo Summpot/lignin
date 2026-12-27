@@ -391,11 +391,10 @@ impl GreenArena {
     }
 
     #[inline]
-    pub fn token_str<'a>(
-        &'a self,
-        tok_idx: u32,
-        static_text: fn(u16) -> Option<&'static str>,
-    ) -> &'a str {
+    pub fn token_str<'a, 's: 'a, F>(&'a self, tok_idx: u32, static_text: F) -> &'a str
+    where
+        F: Fn(u16) -> Option<&'s str>,
+    {
         let tok = self.tokens[tok_idx as usize];
         if tok.is_virtual() {
             return "";
@@ -441,11 +440,10 @@ impl GreenArena {
         &self.trivia_text[start..end]
     }
 
-    pub fn token_byte_len(
-        &self,
-        tok_idx: u32,
-        static_text: fn(u16) -> Option<&'static str>,
-    ) -> TextSize {
+    pub fn token_byte_len<'a, 's: 'a, F>(&'a self, tok_idx: u32, static_text: F) -> TextSize
+    where
+        F: Fn(u16) -> Option<&'s str>,
+    {
         let (lead, trail) = self.split_token_trivia(tok_idx);
         let mut len = self.token_str(tok_idx, static_text).len();
         for i in lead {
@@ -457,12 +455,10 @@ impl GreenArena {
         TextSize(len as u32)
     }
 
-    pub fn write_node_text(
-        &self,
-        node: NodeId,
-        out: &mut String,
-        static_text: fn(u16) -> Option<&'static str>,
-    ) {
+    pub fn write_node_text<'a, 's: 'a, F>(&'a self, node: NodeId, out: &mut String, static_text: &F)
+    where
+        F: Fn(u16) -> Option<&'s str>,
+    {
         for slot in self.node_slots(node) {
             match slot.decode() {
                 DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
@@ -504,13 +500,19 @@ impl GreenSubtree {
         TextSize(self.header().text_len)
     }
 
-    pub fn text(&self, static_text: fn(u16) -> Option<&'static str>) -> String {
+    pub fn text<'a, 's: 'a, F>(&'a self, static_text: F) -> String
+    where
+        F: Fn(u16) -> Option<&'s str>,
+    {
         let mut s = String::with_capacity(self.header().text_len as usize);
-        self.arena.write_node_text(self.node, &mut s, static_text);
+        self.arena.write_node_text(self.node, &mut s, &static_text);
         s
     }
 
-    pub fn write_text(&self, out: &mut String, static_text: fn(u16) -> Option<&'static str>) {
-        self.arena.write_node_text(self.node, out, static_text);
+    pub fn write_text<'a, 's: 'a, F>(&'a self, out: &mut String, static_text: F)
+    where
+        F: Fn(u16) -> Option<&'s str>,
+    {
+        self.arena.write_node_text(self.node, out, &static_text);
     }
 }

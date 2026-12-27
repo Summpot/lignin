@@ -15,12 +15,14 @@ enum RegexAst {
     Opt(Box<RegexAst>),
 }
 
-/// 129 位字节集合：0..=127 为 ASCII，128 表示非 ASCII（>= 0x80）
+/// 131 位字符等价类集合：0..=127 为 ASCII，外加 3 个非 ASCII Unicode 等价类（XID_Start / XID_Continue / OtherNonAscii）
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ByteSet {
     ascii_lo: u64,
     ascii_hi: u64,
     non_ascii: bool,
+    xid_start: bool,
+    xid_continue: bool,
 }
 
 impl ByteSet {
@@ -29,6 +31,8 @@ impl ByteSet {
             ascii_lo: 0,
             ascii_hi: 0,
             non_ascii: false,
+            xid_start: false,
+            xid_continue: false,
         }
     }
 
@@ -37,6 +41,8 @@ impl ByteSet {
             ascii_lo: u64::MAX,
             ascii_hi: u64::MAX,
             non_ascii: true,
+            xid_start: true,
+            xid_continue: true,
         }
     }
 
@@ -47,6 +53,8 @@ impl ByteSet {
             self.ascii_hi |= 1u64 << (b - 64);
         } else {
             self.non_ascii = true;
+            self.xid_start = true;
+            self.xid_continue = true;
         }
     }
 
@@ -60,6 +68,16 @@ impl ByteSet {
         self.ascii_lo = !self.ascii_lo;
         self.ascii_hi = !self.ascii_hi;
         self.non_ascii = !self.non_ascii;
+        self.xid_start = !self.xid_start;
+        self.xid_continue = !self.xid_continue;
+    }
+
+    fn union_with(&mut self, other: &Self) {
+        self.ascii_lo |= other.ascii_lo;
+        self.ascii_hi |= other.ascii_hi;
+        self.non_ascii |= other.non_ascii;
+        self.xid_start |= other.xid_start;
+        self.xid_continue |= other.xid_continue;
     }
 
     fn contains(&self, b: u8) -> bool {
@@ -181,6 +199,7 @@ impl<'a> RegexParser<'a> {
             b'n' => s.add_byte(b'\n'),
             b'r' => s.add_byte(b'\r'),
             b't' => s.add_byte(b'\t'),
+            b'f' => s.add_byte(0x0C),
             b's' => {
                 for c in [b' ', b'\t', b'\r', b'\n'] {
                     s.add_byte(c);
@@ -209,6 +228,42 @@ impl<'a> RegexParser<'a> {
                 s.add_range(b'0', b'9');
                 s.add_byte(b'_');
                 s.negate();
+            }
+            b'p' if self.peek() == Some(b'{') => {
+                self.bump(); // '{'
+                let start = self.pos;
+                while let Some(c) = self.peek() {
+                    self.bump();
+                    if c == b'}' {
+                        break;
+                    }
+                }
+                let end = self.pos.saturating_sub(1);
+                let prop = core::str::from_utf8(&self.bytes[start..end]).unwrap_or("");
+                match prop {
+                    "XID_Start" | "L" | "Lu" | "Ll" => {
+                        s.add_range(b'a', b'z');
+                        s.add_range(b'A', b'Z');
+                        s.xid_start = true;
+                    }
+                    "XID_Continue" => {
+                        s.add_range(b'a', b'z');
+                        s.add_range(b'A', b'Z');
+                        s.add_range(b'0', b'9');
+                        s.add_byte(b'_');
+                        s.xid_start = true;
+                        s.xid_continue = true;
+                    }
+                    "Nd" => {
+                        s.add_range(b'0', b'9');
+                        s.xid_continue = true;
+                    }
+                    _ => {
+                        s.non_ascii = true;
+                        s.xid_start = true;
+                        s.xid_continue = true;
+                    }
+                }
             }
             b'x' => {
                 let h1 = self.bump().ok_or_else(|| "incomplete \\x escape".to_string())?;
@@ -242,9 +297,7 @@ impl<'a> RegexParser<'a> {
             if b == b'\\' {
                 self.bump();
                 let esc = self.parse_escape()?;
-                set.ascii_lo |= esc.ascii_lo;
-                set.ascii_hi |= esc.ascii_hi;
-                set.non_ascii |= esc.non_ascii;
+                set.union_with(&esc);
             } else {
                 self.bump();
                 if self.peek() == Some(b'-')
@@ -408,12 +461,16 @@ impl DfaBuilder {
         let mut queue: VecDeque<BTreeSet<usize>> = VecDeque::new();
         let mut states: Vec<[u16; 128]> = Vec::new();
         let mut non_ascii_next: Vec<u16> = Vec::new();
+        let mut xid_start_next: Vec<u16> = Vec::new();
+        let mut xid_continue_next: Vec<u16> = Vec::new();
         let mut accept: Vec<u16> = Vec::new();
 
         state_map.insert(start_set.clone(), 0);
         queue.push_back(start_set);
         states.push([u16::MAX; 128]);
         non_ascii_next.push(u16::MAX);
+        xid_start_next.push(u16::MAX);
+        xid_continue_next.push(u16::MAX);
         accept.push(u16::MAX);
 
         while let Some(cur_set) = queue.pop_front() {
@@ -452,6 +509,8 @@ impl DfaBuilder {
                         queue.push_back(closure);
                         states.push([u16::MAX; 128]);
                         non_ascii_next.push(u16::MAX);
+                        xid_start_next.push(u16::MAX);
+                        xid_continue_next.push(u16::MAX);
                         accept.push(u16::MAX);
                         nid
                     };
@@ -459,38 +518,69 @@ impl DfaBuilder {
                 }
             }
 
-            // 非 ASCII (>= 0x80)
-            next_seeds.clear();
-            for &ns in &cur_set {
-                for (bs, target) in &self.nfa[ns].trans {
-                    if bs.non_ascii {
-                        next_seeds.push(*target);
+            // 3 个非 ASCII Unicode 等价类：OtherNonAscii / XID_Start / XID_Continue
+            for class_idx in 0..3u8 {
+                next_seeds.clear();
+                for &ns in &cur_set {
+                    for (bs, target) in &self.nfa[ns].trans {
+                        let matched = match class_idx {
+                            0 => bs.non_ascii,
+                            1 => bs.xid_start || bs.non_ascii,
+                            _ => bs.xid_continue || bs.xid_start || bs.non_ascii,
+                        };
+                        if matched {
+                            next_seeds.push(*target);
+                        }
                     }
                 }
-            }
-            if !next_seeds.is_empty() {
-                let closure = self.epsilon_closure(&next_seeds);
-                let next_id = if let Some(&existing) = state_map.get(&closure) {
-                    existing
-                } else {
-                    let nid = state_map.len() as u16;
-                    state_map.insert(closure.clone(), nid);
-                    queue.push_back(closure);
-                    states.push([u16::MAX; 128]);
-                    non_ascii_next.push(u16::MAX);
-                    accept.push(u16::MAX);
-                    nid
-                };
-                non_ascii_next[cur_id] = next_id;
+                if !next_seeds.is_empty() {
+                    let closure = self.epsilon_closure(&next_seeds);
+                    let next_id = if let Some(&existing) = state_map.get(&closure) {
+                        existing
+                    } else {
+                        let nid = state_map.len() as u16;
+                        state_map.insert(closure.clone(), nid);
+                        queue.push_back(closure);
+                        states.push([u16::MAX; 128]);
+                        non_ascii_next.push(u16::MAX);
+                        xid_start_next.push(u16::MAX);
+                        xid_continue_next.push(u16::MAX);
+                        accept.push(u16::MAX);
+                        nid
+                    };
+                    match class_idx {
+                        0 => non_ascii_next[cur_id] = next_id,
+                        1 => xid_start_next[cur_id] = next_id,
+                        _ => xid_continue_next[cur_id] = next_id,
+                    }
+                }
             }
         }
 
         CompiledDfa {
             states,
             non_ascii_next,
+            xid_start_next,
+            xid_continue_next,
             accept,
         }
     }
+}
+
+fn ast_is_nullable(ast: &RegexAst) -> bool {
+    match ast {
+        RegexAst::Empty | RegexAst::Star(_) | RegexAst::Opt(_) => true,
+        RegexAst::ByteClass(_) => false,
+        RegexAst::Seq(items) => items.iter().all(ast_is_nullable),
+        RegexAst::Alt(items) => items.iter().any(ast_is_nullable),
+        RegexAst::Plus(inner) => ast_is_nullable(inner),
+    }
+}
+
+/// 静态判定正则是否可匹配零字节空串（供 8 项静态校验 #3 检测空匹配死循环）
+pub fn is_regex_nullable(pattern: &str) -> Result<bool, String> {
+    let ast = RegexParser::new(pattern).parse_alt()?;
+    Ok(ast_is_nullable(&ast))
 }
 
 /// 自动识别词法正则的 SIMD 批量扫描提示（覆盖 03 §5.2 全部 7 条原语）
@@ -501,15 +591,21 @@ pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
         r"[0-9_]+" | r"[0-9]+" => SimdScanHint::AsciiDigits,
         p if p.starts_with(';') || p.starts_with("//") => SimdScanHint::UntilByte(b'\n'),
         p if p.starts_with('#') && p.contains(r"[^\n]") => SimdScanHint::UntilByte(b'\n'),
+        p if p.contains(r#"[^\"\\{]"#) || p.contains(r#"[^"\\{]"#) => {
+            SimdScanHint::UntilAny3(b'"', b'\\', b'{')
+        }
+        p if p.contains(r"[^'\\{]") => SimdScanHint::UntilAny3(b'\'', b'\\', b'{'),
         p if p.contains(r#"[^\"\\]"#) => SimdScanHint::UntilAny2(b'"', b'\\'),
         p if p.contains(r"[^'\\]") => SimdScanHint::UntilAny2(b'\'', b'\\'),
-        p if p.contains("a-zA-Z") && p.contains("0-9") => SimdScanHint::AsciiIdent,
+        p if (p.contains("a-zA-Z") || p.contains("XID_Start")) && (p.contains("0-9") || p.contains("XID_Continue")) => {
+            SimdScanHint::AsciiIdent
+        }
         _ => SimdScanHint::None,
     }
 }
 
-/// 解析计数定界描述符（支持 `(#+)`、`(#*)`、`(=*)` 等通用定界语法）
-pub fn lower_delimited(open: &str, close: &str) -> Result<CompiledDelimited, String> {
+/// 解析计数/嵌套定界描述符（支持 `(#+)`、`(#*)`、`(=*)` 以及嵌套块注释 `/* ... */`）
+pub fn lower_delimited(open: &str, close: &str, nested: bool) -> Result<CompiledDelimited, String> {
     if let Some(lparen) = open.find('(')
         && let Some(rparen_rel) = open[lparen..].find(')')
     {
@@ -517,23 +613,33 @@ pub fn lower_delimited(open: &str, close: &str) -> Result<CompiledDelimited, Str
         let count_char = group.as_bytes().first().copied().unwrap_or(b'#');
         let min_count = if group.ends_with('+') { 1 } else { 0 };
         let prefix = open[..lparen].to_string();
-        let close_quote = if close.starts_with('"') {
+        let after_paren = &open[lparen + rparen_rel + 1..];
+        let close_quote = if close.contains("$1") {
+            let before_ref = close.split("$1").next().unwrap_or("");
+            if before_ref.is_empty() {
+                after_paren.to_string()
+            } else {
+                before_ref.to_string()
+            }
+        } else if close.starts_with('"') {
             "\"".to_string()
         } else {
-            close.replace("$1", "")
+            close.to_string()
         };
         Ok(CompiledDelimited {
             open_prefix: prefix,
             close_quote,
             count_char,
             min_count,
+            nested,
         })
     } else {
         Ok(CompiledDelimited {
             open_prefix: open.to_string(),
             close_quote: close.replace("$1", ""),
-            count_char: b'#',
-            min_count: 1,
+            count_char: 0,
+            min_count: 0,
+            nested,
         })
     }
 }

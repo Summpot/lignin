@@ -4,9 +4,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use lignin_base::{
-    BoundaryId, CanonicalAstId, LanguageId, LineIndex, LocalNodeIndex, TextSize,
-};
+use lignin_base::{BoundaryId, LanguageId, LineIndex, TextSize};
 use lignin_db::{
     DiskCache, LanguageBundle, LigninConfig, RootKind, Vfs, Workspace,
 };
@@ -14,10 +12,9 @@ use lignin_lang_go::{GoLanguage, ast as go_ast};
 use lignin_lang_lig::{LigLanguage, ast as lig_ast};
 use lignin_lang_python::{PythonLanguage, ast as py_ast};
 use lignin_ql::{
-    BoundaryInternTable, DatalogEngine, FactValue, NewlineFilterKind,
-    RewriteAction, RewriteContext, RewritePlan, SessionAgnosticFactSink, SourceEncodingGuard,
-    execute_rewrite_plan, load_slice_into_engine, plan_active_predicates, pred_key,
-    project_cfg_facts,
+    BoundaryInternTable, DatalogEngine, FactValue, NewlineFilterKind, RewriteContext,
+    SessionAgnosticFactSink, SourceEncodingGuard, execute_rewrite_plan, load_slice_into_engine,
+    plan_active_predicates, pred_key, project_cfg_facts,
 };
 use lignin_sem::{BodyCfg, CfgSyntaxKinds, SemanticBuildCtx, StaticSemanticLanguage, TableDrivenSemanticDriver};
 use lignin_std::StaticSyntaxAdapter;
@@ -73,24 +70,55 @@ fn go_cfg_kinds() -> CfgSyntaxKinds {
         ],
         loop_kinds: vec![go_ast::SyntaxKind::ForStmt as u16],
         return_kinds: vec![go_ast::SyntaxKind::ReturnStmt as u16],
+        jump_kinds: vec![go_ast::SyntaxKind::BranchStmt as u16],
         unconditional_cleanup_kinds: vec![go_ast::SyntaxKind::DeferStmt as u16],
-        conditional_cleanup_kinds: vec![],
-        exception_kinds: vec![],
+        case_kinds: vec![go_ast::SyntaxKind::CaseClause as u16],
+        fallthrough_token_kinds: vec![go_ast::SyntaxKind::KwFallthrough as u16],
+        break_token_kinds: vec![go_ast::SyntaxKind::KwBreak as u16],
+        continue_token_kinds: vec![go_ast::SyntaxKind::KwContinue as u16],
+        stmt_kinds: vec![
+            go_ast::SyntaxKind::SimpleStmt as u16,
+            go_ast::SyntaxKind::VarDecl as u16,
+            go_ast::SyntaxKind::CallExpr as u16,
+        ],
+        ..Default::default()
     }
 }
 
 fn py_cfg_kinds() -> CfgSyntaxKinds {
     CfgSyntaxKinds {
-        block_kinds: vec![py_ast::SyntaxKind::BlockSuite as u16],
-        branch_kinds: vec![py_ast::SyntaxKind::IfStmt as u16],
+        block_kinds: vec![
+            py_ast::SyntaxKind::BlockSuite as u16,
+            py_ast::SyntaxKind::SingleLineSuite as u16,
+        ],
+        branch_kinds: vec![
+            py_ast::SyntaxKind::IfStmt as u16,
+            py_ast::SyntaxKind::MatchStmt as u16,
+        ],
         loop_kinds: vec![
             py_ast::SyntaxKind::ForStmt as u16,
             py_ast::SyntaxKind::WhileStmt as u16,
         ],
-        return_kinds: vec![py_ast::SyntaxKind::ReturnStmt as u16],
-        unconditional_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
-        conditional_cleanup_kinds: vec![],
+        return_kinds: vec![
+            py_ast::SyntaxKind::ReturnStmt as u16,
+            py_ast::SyntaxKind::RaiseStmt as u16,
+        ],
+        scoped_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
         exception_kinds: vec![py_ast::SyntaxKind::TryStmt as u16],
+        else_kinds: vec![
+            py_ast::SyntaxKind::ElifClause as u16,
+            py_ast::SyntaxKind::ElseClause as u16,
+        ],
+        except_kinds: vec![py_ast::SyntaxKind::ExceptClause as u16],
+        finally_kinds: vec![py_ast::SyntaxKind::FinallyClause as u16],
+        case_kinds: vec![py_ast::SyntaxKind::CaseBlock as u16],
+        break_kinds: vec![py_ast::SyntaxKind::BreakStmt as u16],
+        continue_kinds: vec![py_ast::SyntaxKind::ContinueStmt as u16],
+        stmt_kinds: vec![
+            py_ast::SyntaxKind::SimpleOrAssignStmt as u16,
+            py_ast::SyntaxKind::CallExpr as u16,
+        ],
+        ..Default::default()
     }
 }
 
@@ -408,17 +436,96 @@ fn main() {
                     _ => NewlineFilterKind::None,
                 };
                 let ast_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
-                let plan = RewritePlan {
-                    actions: if prog.rewrites.is_empty() {
-                        vec![]
-                    } else {
-                        vec![RewriteAction::Delete {
-                            target: CanonicalAstId::new(fid, BoundaryId::ROOT, LocalNodeIndex(u32::MAX)),
-                        }]
-                    },
+                let active = plan_active_predicates(&prog);
+                let mut pred_names: BTreeMap<lignin_base::CanonicalPredicateKey, String> =
+                    BTreeMap::new();
+                for r in prog
+                    .rules
+                    .iter()
+                    .chain(prog.rewrites.iter().map(|rw| &rw.when_rule))
+                {
+                    for a in &r.positive_body {
+                        let ar = a.terms.len() as u16;
+                        pred_names.insert(pred_key(&a.predicate, ar), a.predicate.clone());
+                    }
+                    for n in &r.negated_body {
+                        if !n.is_ne_constraint {
+                            let ar = n.terms.len() as u16;
+                            pred_names.insert(pred_key(&n.predicate, ar), n.predicate.clone());
+                        }
+                    }
+                }
+
+                let mut engine = DatalogEngine::new();
+                for r in &prog.rules {
+                    engine.add_rule(r.clone());
+                }
+                for rw in &prog.rewrites {
+                    engine.add_rule(rw.when_rule.clone());
+                }
+                let mut interns = BoundaryInternTable::new();
+                let mut sink = SessionAgnosticFactSink::default();
+                let sem_ctx = SemanticBuildCtx {
+                    file_id: fid,
+                    boundary_id: BoundaryId::ROOT,
+                    ast_ids: &ast_ids,
+                    interner: &ws.shared().interner,
                 };
-                let _ = plan;
-                let empty_plan = RewritePlan::default();
+                if let Some(bundle) = ws.shared().languages.read().get(&lang).cloned() {
+                    if let Some(ref projector) = bundle.facts {
+                        projector.project_boundary_facts(
+                            &sem_ctx,
+                            &tree.live_root,
+                            &active,
+                            &mut sink,
+                        );
+                    }
+                    let cfg = BodyCfg::build_from_green(
+                        BoundaryId::ROOT,
+                        &tree.live_root,
+                        &ast_ids,
+                        &bundle.cfg_kinds,
+                    );
+                    project_cfg_facts(&cfg, &active, &mut sink);
+                }
+                for (pk, slice) in sink.finalize() {
+                    if let Some(pname) = pred_names.get(&pk) {
+                        load_slice_into_engine(
+                            &mut engine,
+                            &mut interns,
+                            fid,
+                            BoundaryId::ROOT,
+                            pname,
+                            &slice,
+                        );
+                    }
+                }
+                engine.evaluate_all().unwrap_or_else(|e| {
+                    eprintln!("datalog error during rewrite: {e}");
+                    std::process::exit(1);
+                });
+
+                let parse_snippet = |snippet: &str| -> lignin_syntax::GreenSubtree {
+                    match lang.0 {
+                        1 => lignin_lang_python::parse_python(snippet).live_root,
+                        2 => lignin_lang_go::parse_go(snippet).live_root,
+                        _ => lignin_lang_lig::parse_lig(snippet).live_root,
+                    }
+                };
+                let plan = lignin_ql::build_rewrite_plan_from_engine(
+                    &prog.rewrites,
+                    &engine,
+                    &interns,
+                    &tree.live_root,
+                    &ast_ids,
+                    static_text,
+                    &parse_snippet,
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("rewrite plan error: {e}");
+                    std::process::exit(1);
+                });
+
                 let ctx = RewriteContext {
                     file_id: fid,
                     boundary_id: BoundaryId::ROOT,
@@ -433,8 +540,9 @@ fn main() {
                     node_bps: BTreeMap::new(),
                     expansion_map: None,
                     hygiene_verifier: None,
+                    raw_lex_probe: None,
                 };
-                let res = execute_rewrite_plan(&ctx, &empty_plan).unwrap_or_else(|e| {
+                let res = execute_rewrite_plan(&ctx, &plan).unwrap_or_else(|e| {
                     eprintln!("rewrite error: {e}");
                     std::process::exit(1);
                 });

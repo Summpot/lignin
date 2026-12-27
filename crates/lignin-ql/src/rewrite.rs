@@ -12,7 +12,9 @@ use lignin_syntax::{
 };
 use thiserror::Error;
 
-use crate::lang::PipelineStep;
+use crate::engine::DatalogEngine;
+use crate::fact::{BoundaryInternTable, FactValue};
+use crate::lang::{LigqRewrite, PipelineStep, RewriteActionSpec, TemplateSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotRewriteMeta {
@@ -175,7 +177,7 @@ pub fn check_newline_hazard(
     }
 }
 
-/// 守卫三：缩进语言相对缩进重排（跳过 Python 三引号与 Go 反引号原始字符串内部物理换行，负向平移 saturating_sub）
+/// 守卫三：缩进语言相对缩进重排（跳过 Python 三引号与 Go 反引号原始字符串内部物理换行，正确忽略转义引号与注释，负向平移 saturating_sub）
 pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize) -> String {
     let mut out = String::with_capacity(snippet.len() + 32);
     let mut in_triple_double = false;
@@ -204,22 +206,79 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
             out.push_str(&line[remove..]);
         }
 
-        if !in_backtick && !in_triple_single {
-            let c = line.matches("\"\"\"").count();
-            if c % 2 == 1 {
-                in_triple_double = !in_triple_double;
-            }
-        }
-        if !in_backtick && !in_triple_double {
-            let c = line.matches("'''").count();
-            if c % 2 == 1 {
-                in_triple_single = !in_triple_single;
-            }
-        }
-        if !in_triple_double && !in_triple_single {
-            let c = line.bytes().filter(|&b| b == b'`').count();
-            if c % 2 == 1 {
-                in_backtick = !in_backtick;
+        // 词法感知扫描当前行，精确跟踪多行字符串定界符状态（跳过转义序列、单行字符串与行注释）
+        let bytes = line.as_bytes();
+        let mut i = 0usize;
+        let mut in_single = false;
+        let mut in_double = false;
+        while i < bytes.len() {
+            if in_triple_double {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    in_triple_double = false;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            } else if in_triple_single {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i..].starts_with(b"'''") {
+                    in_triple_single = false;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            } else if in_backtick {
+                if bytes[i] == b'`' {
+                    in_backtick = false;
+                }
+                i += 1;
+            } else if in_double {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    in_double = false;
+                }
+                i += 1;
+            } else if in_single {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    in_single = false;
+                }
+                i += 1;
+            } else {
+                if bytes[i] == b'#' || bytes[i..].starts_with(b"//") {
+                    break;
+                }
+                if bytes[i..].starts_with(b"\"\"\"") {
+                    in_triple_double = true;
+                    i += 3;
+                } else if bytes[i..].starts_with(b"'''") {
+                    in_triple_single = true;
+                    i += 3;
+                } else if bytes[i] == b'`' {
+                    in_backtick = true;
+                    i += 1;
+                } else if bytes[i] == b'"' {
+                    in_double = true;
+                    i += 1;
+                } else if bytes[i] == b'\'' {
+                    in_single = true;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
             }
         }
     }
@@ -574,9 +633,245 @@ pub struct RewriteContext<'a> {
     pub newline_filter: NewlineFilterKind,
     pub target_indent: Option<LayoutIndentFrame>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
+    /// 替换新子树的运算符绑定优先级表（按目标节点键控；未提供时自动静态推断）
     pub node_bps: BTreeMap<LocalNodeIndex, u8>,
     pub expansion_map: Option<&'a ExpansionMap>,
     pub hygiene_verifier: Option<HygieneVerifier<'a>>,
+    /// 可选无状态 Raw Lexer 轻量边界探针：给定 `concat(left, right)` 返回首 Token 字节长度（规格 05 §4.3）
+    pub raw_lex_probe: Option<&'a dyn Fn(&str) -> usize>,
+}
+
+/// 当未显式传入 `node_bps` 时，对替换表达式文本推断顶层运算符绑定优先级（括号内忽略）
+fn infer_replacement_bp(text: &str) -> u8 {
+    let t = text.trim();
+    if t.starts_with('(') && t.ends_with(')') {
+        return 255;
+    }
+    let bytes = t.as_bytes();
+    let mut depth = 0i32;
+    let mut min_bp = 255u8;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            _ if depth == 0 => {
+                if bytes[i..].starts_with(b"||") {
+                    min_bp = min_bp.min(10);
+                    i += 2;
+                    continue;
+                } else if bytes[i..].starts_with(b"&&") {
+                    min_bp = min_bp.min(20);
+                    i += 2;
+                    continue;
+                } else if bytes[i..].starts_with(b"==")
+                    || bytes[i..].starts_with(b"!=")
+                    || bytes[i..].starts_with(b"<=")
+                    || bytes[i..].starts_with(b">=")
+                {
+                    min_bp = min_bp.min(30);
+                    i += 2;
+                    continue;
+                } else if matches!(bytes[i], b'+' | b'-') && i > 0 {
+                    min_bp = min_bp.min(40);
+                } else if matches!(bytes[i], b'*' | b'/' | b'%') && i > 0 {
+                    min_bp = min_bp.min(50);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    min_bp
+}
+
+fn check_token_fusion(
+    left: &str,
+    right: &str,
+    probe: Option<&dyn Fn(&str) -> usize>,
+) -> bool {
+    if let Some(lex_first_len) = probe {
+        let lt = left.trim_end();
+        let rt = right.trim_start();
+        if !lt.is_empty() && !rt.is_empty() {
+            // 取左端最后一个非空白词素与右端第一个非空白词素拼接探测
+            let ltok = lt.split_whitespace().last().unwrap_or(lt);
+            let rtok = rt.split_whitespace().next().unwrap_or(rt);
+            let combined = format!("{ltok}{rtok}");
+            if lex_first_len(&combined) != ltok.len() {
+                return true;
+            }
+        }
+    }
+    needs_token_separator(left, right)
+}
+
+fn subtree_has_macro_descendant(
+    arena: &GreenArena,
+    ast_ids: &LocalAstIdMap,
+    file_id: FileId,
+    boundary_id: BoundaryId,
+    root: NodeId,
+    exp: &ExpansionMap,
+) -> Option<CanonicalAstId> {
+    let mut stack = vec![root];
+    while let Some(nid) = stack.pop() {
+        if let Some(local) = ast_ids.local_of(nid) {
+            let cid = CanonicalAstId::new(file_id, boundary_id, local);
+            if exp.is_macro_synthesized(cid) {
+                return Some(cid);
+            }
+        }
+        for s in arena.node_slots(nid) {
+            if let DecodedSlot::LocalNode(c) = s.decode() {
+                stack.push(NodeId(c));
+            }
+        }
+    }
+    None
+}
+
+/// 将 Datalog `(rewrite ...)` 匹配结果经 `BoundaryInternTable` 与模板插值桥接为可执行 `RewritePlan`（规格 05 §4.2, §4.4）
+#[allow(clippy::too_many_arguments)]
+pub fn build_rewrite_plan_from_engine(
+    rewrites: &[LigqRewrite],
+    engine: &DatalogEngine,
+    interns: &BoundaryInternTable,
+    root: &GreenSubtree,
+    ast_ids: &LocalAstIdMap,
+    static_text: fn(u16) -> Option<&'static str>,
+    parse_snippet: &dyn Fn(&str) -> GreenSubtree,
+) -> Result<RewritePlan, RewriteError> {
+    let mut ordered: Vec<&LigqRewrite> = rewrites.iter().collect();
+    ordered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.name.cmp(&b.name)));
+
+    let mut plan = RewritePlan::default();
+    let mut claimed: BTreeMap<CanonicalAstId, i32> = BTreeMap::new();
+
+    for rw in ordered {
+        let rows = engine.relation(&rw.when_rule.head.predicate);
+        for row in rows {
+            if row.0.len() != rw.head_vars.len() {
+                continue;
+            }
+            let mut ast_bindings: BTreeMap<String, CanonicalAstId> = BTreeMap::new();
+            let mut str_bindings: BTreeMap<String, String> = BTreeMap::new();
+            for (var, val) in rw.head_vars.iter().zip(row.0.iter()) {
+                match val {
+                    FactValue::Ast(sid) => {
+                        if let Some(cid) = interns.resolve_canonical(*sid) {
+                            ast_bindings.insert(var.clone(), cid);
+                            if let Some(&nid) = ast_ids.local_to_node.get(cid.local.0 as usize) {
+                                let sub = GreenSubtree {
+                                    arena: Arc::clone(&root.arena),
+                                    node: nid,
+                                };
+                                str_bindings.insert(var.clone(), sub.text(static_text));
+                            }
+                        }
+                    }
+                    FactValue::Str(s) => {
+                        str_bindings.insert(var.clone(), s.to_string());
+                    }
+                    FactValue::Int(i) => {
+                        str_bindings.insert(var.clone(), i.to_string());
+                    }
+                    _ => {}
+                }
+            }
+
+            let resolve_template = |tpl: &TemplateSpec| -> GreenSubtree {
+                match tpl {
+                    TemplateSpec::Var(v) => {
+                        if let Some(cid) = ast_bindings.get(v)
+                            && let Some(&nid) = ast_ids.local_to_node.get(cid.local.0 as usize)
+                        {
+                            return GreenSubtree {
+                                arena: Arc::clone(&root.arena),
+                                node: nid,
+                            };
+                        }
+                        let txt = str_bindings.get(v).cloned().unwrap_or_default();
+                        parse_snippet(&txt)
+                    }
+                    TemplateSpec::Native { sigil, body, .. } => {
+                        let sig = sigil.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
+                        let rendered = render_native_template(body, sig, &str_bindings);
+                        parse_snippet(&rendered)
+                    }
+                    TemplateSpec::SExpr(sexpr) => {
+                        let mut rendered = sexpr.clone();
+                        for (k, v) in &str_bindings {
+                            rendered = rendered.replace(k, v);
+                        }
+                        parse_snippet(&rendered)
+                    }
+                }
+            };
+
+            for act in &rw.actions {
+                match act {
+                    RewriteActionSpec::Replace {
+                        target_var,
+                        template,
+                        allow_rebind,
+                    } => {
+                        let Some(&target) = ast_bindings.get(target_var) else {
+                            continue;
+                        };
+                        if let Some(&prev_prio) = claimed.get(&target) {
+                            if prev_prio == rw.priority {
+                                return Err(RewriteError::Conflict(target));
+                            }
+                            continue;
+                        }
+                        claimed.insert(target, rw.priority);
+                        plan.actions.push(RewriteAction::Replace {
+                            target,
+                            replacement: resolve_template(template),
+                            allow_rebind: *allow_rebind,
+                        });
+                    }
+                    RewriteActionSpec::Delete { target_var } => {
+                        let Some(&target) = ast_bindings.get(target_var) else {
+                            continue;
+                        };
+                        if let Some(&prev_prio) = claimed.get(&target) {
+                            if prev_prio == rw.priority {
+                                return Err(RewriteError::Conflict(target));
+                            }
+                            continue;
+                        }
+                        claimed.insert(target, rw.priority);
+                        plan.actions.push(RewriteAction::Delete { target });
+                    }
+                    RewriteActionSpec::InsertBefore {
+                        anchor_var,
+                        template,
+                    } => {
+                        if let Some(&anchor) = ast_bindings.get(anchor_var) {
+                            plan.actions.push(RewriteAction::InsertBefore {
+                                anchor,
+                                snippet: resolve_template(template),
+                            });
+                        }
+                    }
+                    RewriteActionSpec::InsertAfter {
+                        anchor_var,
+                        template,
+                    } => {
+                        if let Some(&anchor) = ast_bindings.get(anchor_var) {
+                            plan.actions.push(RewriteAction::InsertAfter {
+                                anchor,
+                                snippet: resolve_template(template),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(plan)
 }
 
 #[derive(Clone, Debug)]
@@ -863,10 +1158,22 @@ pub fn execute_rewrite_plan(
         {
             return Err(RewriteError::Conflict(target));
         }
-        if let Some(exp) = ctx.expansion_map
-            && exp.is_macro_synthesized(target)
-        {
-            return Err(RewriteError::MacroSpanRefused(target));
+        if let Some(exp) = ctx.expansion_map {
+            if exp.is_macro_synthesized(target) {
+                return Err(RewriteError::MacroSpanRefused(target));
+            }
+            if let Some(&nid) = ctx.ast_ids.local_to_node.get(target.local.0 as usize)
+                && let Some(bad_desc) = subtree_has_macro_descendant(
+                    &ctx.root.arena,
+                    ctx.ast_ids,
+                    ctx.file_id,
+                    ctx.boundary_id,
+                    nid,
+                    exp,
+                )
+            {
+                return Err(RewriteError::MacroSpanRefused(bad_desc));
+            }
         }
     }
 
@@ -911,13 +1218,18 @@ pub fn execute_rewrite_plan(
                 let (lead, trail) = extract_outer_trivia(&target_sub);
 
                 let mut rep = replacement.clone();
-                // 守卫一：运算符优先级 + 子树级 ctx 禁令自动加括号
+                // 守卫一：运算符优先级（新替换子树优先级）+ 子树级 ctx 禁令自动加括号
                 if let Some((parent_nid, slot_idx)) =
                     find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
                     && let Some(parent_local) = ctx.ast_ids.local_of(parent_nid)
                     && let Some(&meta) = ctx.slot_metas.get(&(parent_local, slot_idx))
                 {
-                    let child_bp = ctx.node_bps.get(&target.local).copied().unwrap_or(255);
+                    let rep_txt_for_bp = rep.text(ctx.static_text);
+                    let child_bp = ctx
+                        .node_bps
+                        .get(&target.local)
+                        .copied()
+                        .unwrap_or_else(|| infer_replacement_bp(&rep_txt_for_bp));
                     let hazard = rep.arena.nodes[rep.node.0 as usize].ctx_hazard_mask();
                     if needs_parens(child_bp, hazard, meta) {
                         rep = wrap_subtree_in_parens(&rep, ctx.static_text);
@@ -989,14 +1301,14 @@ pub fn execute_rewrite_plan(
                     if !left_txt.is_empty()
                         && !left_txt.ends_with([' ', '\t', '\r', '\n'])
                         && !adjusted.starts_with([' ', '\t', '\r', '\n'])
-                        && needs_token_separator(&left_txt, &adjusted)
+                        && check_token_fusion(&left_txt, &adjusted, ctx.raw_lex_probe)
                     {
                         adjusted.insert(0, ' ');
                     }
                     if !right_txt.is_empty()
                         && !adjusted.ends_with([' ', '\t', '\r', '\n'])
                         && !right_txt.starts_with([' ', '\t', '\r', '\n'])
-                        && needs_token_separator(&adjusted, &right_txt)
+                        && check_token_fusion(&adjusted, &right_txt, ctx.raw_lex_probe)
                     {
                         adjusted.push(' ');
                     }
@@ -1299,6 +1611,7 @@ mod tests {
             node_bps: BTreeMap::new(),
             expansion_map: None,
             hygiene_verifier: None,
+            raw_lex_probe: None,
         };
         let plan = RewritePlan {
             actions: vec![RewriteAction::Replace {
@@ -1399,6 +1712,7 @@ mod tests {
             node_bps: BTreeMap::new(),
             expansion_map: None,
             hygiene_verifier: None,
+            raw_lex_probe: None,
         };
         let plan = RewritePlan {
             actions: vec![RewriteAction::Replace {

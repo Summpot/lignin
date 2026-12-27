@@ -127,6 +127,28 @@ pub struct StructuralDigest128(pub [u8; 16]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Digest32(pub [u8; 32]);
 
+/// 跨进程确定性编译单元规范键（独立于进程内 FileId/UnitId 分配顺序，规格 04 §3.2 & 06 §3.4）
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct CanonicalUnitKey(pub String);
+
+impl CanonicalUnitKey {
+    #[inline]
+    pub fn new(key: impl Into<String>) -> Self {
+        Self(key.into())
+    }
+
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for CanonicalUnitKey {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
 /// 128 位 TypeTerm 规范结构摘要
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct TypeTermDigest128(pub [u8; 16]);

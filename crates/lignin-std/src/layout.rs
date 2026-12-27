@@ -86,6 +86,33 @@ pub fn check_layout_enter(
     indent_slice: &str,
 ) -> (Option<LayoutFrame>, Option<&'static str>) {
     let frame = measure_layout_col(indent_slice, metric);
+    check_layout_enter_frame(metric, rule, parent, frame)
+}
+
+/// 支持按真实首 Token 列宽（含同物理行前缀如 `let x = 1`）执行 `AlignFirstToken` 判定
+#[inline]
+pub fn check_layout_enter_col(
+    metric: LayoutMetric,
+    rule: LayoutRule,
+    parent: LayoutFrame,
+    indent_slice: &str,
+    first_token_line_prefix: Option<&str>,
+) -> (Option<LayoutFrame>, Option<&'static str>) {
+    let slice = match (rule, first_token_line_prefix) {
+        (LayoutRule::AlignFirstToken, Some(prefix)) => prefix,
+        _ => indent_slice,
+    };
+    let frame = measure_layout_col(slice, metric);
+    check_layout_enter_frame(metric, rule, parent, frame)
+}
+
+#[inline]
+fn check_layout_enter_frame(
+    metric: LayoutMetric,
+    rule: LayoutRule,
+    parent: LayoutFrame,
+    frame: LayoutFrame,
+) -> (Option<LayoutFrame>, Option<&'static str>) {
     match rule {
         LayoutRule::StrictGreater => {
             if frame.col_primary > parent.col_primary {

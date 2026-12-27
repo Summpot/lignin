@@ -50,6 +50,7 @@ impl TreeSinkConfig {
 pub struct TreeSinkOutput {
     pub subtree: GreenSubtree,
     pub ast_ids: LocalAstIdMap,
+    pub diagnostics: Vec<lignin_base::Diagnostic>,
 }
 
 pub struct DualViewOutput {
@@ -57,6 +58,7 @@ pub struct DualViewOutput {
     pub erased_skeleton: GreenSubtree,
     pub skeleton_ast_ids: Arc<LocalAstIdMap>,
     pub boundaries: Arc<BoundaryTable>,
+    pub diagnostics: Vec<lignin_base::Diagnostic>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,13 +101,24 @@ pub struct TreeSink<'a> {
     tmp_trivia: Vec<PendingTrivia>,
     tmp_virtuals: Vec<PendingVirtual>,
     tmp_line_groups: Vec<TriviaLineGroup>,
+    /// 已关闭但以最后一个真实 Token 结尾的节点链（用于 trailing trivia 同步更新 text_len，防偏移漂移）
+    last_closed_tail_nodes: Vec<NodeId>,
+    /// 紧邻前一发射槽位是否为 External/BoundaryStub（防止 External 后的 Trivia 错误挂回其前的旧 Token）
+    last_emitted_was_external: bool,
+    /// `@validate-lhs` 等收口阶段产生的诊断
+    sink_diagnostics: Vec<lignin_base::Diagnostic>,
 }
 
 impl<'a> TreeSink<'a> {
     pub fn build(source: &'a str, events: &[FlatEvent], cfg: TreeSinkConfig) -> TreeSinkOutput {
-        let subtree = Self::build_subtree_only(source, events, &[], cfg);
+        let (subtree, diagnostics) =
+            Self::build_subtree_with_diags(source, events, &[], cfg, Vec::new(), Vec::new());
         let ast_ids = LocalAstIdMap::build(cfg.boundary_id, &subtree);
-        TreeSinkOutput { subtree, ast_ids }
+        TreeSinkOutput {
+            subtree,
+            ast_ids,
+            diagnostics,
+        }
     }
 
     pub fn build_subtree_only(
@@ -114,6 +127,17 @@ impl<'a> TreeSink<'a> {
         prebuilt_externals: &[GreenSubtree],
         cfg: TreeSinkConfig,
     ) -> GreenSubtree {
+        Self::build_subtree_with_diags(source, events, prebuilt_externals, cfg, Vec::new(), Vec::new()).0
+    }
+
+    fn build_subtree_with_diags(
+        source: &'a str,
+        events: &[FlatEvent],
+        prebuilt_externals: &[GreenSubtree],
+        cfg: TreeSinkConfig,
+        initial_trivia: Vec<PendingTrivia>,
+        initial_virtuals: Vec<PendingVirtual>,
+    ) -> (GreenSubtree, Vec<lignin_base::Diagnostic>) {
         let est_text = (events.len().saturating_mul(2) + 16).min(source.len().saturating_add(16));
         let mut sink = Self {
             source,
@@ -128,11 +152,14 @@ impl<'a> TreeSink<'a> {
             boundary_stubs: Vec::new(),
             frames: Vec::with_capacity(32),
             frame_slots: Vec::with_capacity(64),
-            pending_trivia: Vec::with_capacity(8),
-            pending_virtuals: Vec::with_capacity(4),
+            pending_trivia: initial_trivia,
+            pending_virtuals: initial_virtuals,
             tmp_trivia: Vec::with_capacity(8),
             tmp_virtuals: Vec::with_capacity(4),
             tmp_line_groups: Vec::with_capacity(4),
+            last_closed_tail_nodes: Vec::with_capacity(8),
+            last_emitted_was_external: false,
+            sink_diagnostics: Vec::new(),
         };
 
         // 预处理 forward_parent 链（Precede）：仅在存在 forward_parent 时分配 consumed_forward 位图
@@ -155,6 +182,56 @@ impl<'a> TreeSink<'a> {
             let ev = events[i];
             match ev.tag() {
                 EventTag::Start => {
+                    // 单块溢出切分守卫（规格 03 §1.1）：列表元素边界超过 8 MiB / 8M 条 Trivia 时切入合成子 GreenArena
+                    if ev.payload_a == 0
+                        && (sink.token_text.len() >= sink.cfg.max_token_text_bytes
+                            || sink.trivia.len() >= sink.cfg.max_trivia_count)
+                        && sink
+                            .frames
+                            .last()
+                            .is_some_and(|f| (f.low_flags & (NodeFlags::IS_LIST as u8)) != 0)
+                    {
+                        let mut depth = 1usize;
+                        let mut j = i + 1;
+                        while j < n && depth > 0 {
+                            match events[j].tag() {
+                                EventTag::Start => depth += 1,
+                                EventTag::Finish => depth -= 1,
+                                _ => {}
+                            }
+                            if depth > 0 {
+                                j += 1;
+                            }
+                        }
+                        if depth == 0 && j < n {
+                            let child_triv = core::mem::take(&mut sink.pending_trivia);
+                            let child_virt = core::mem::take(&mut sink.pending_virtuals);
+                            let (ext_sub, ext_diags) = Self::build_subtree_with_diags(
+                                source,
+                                &events[i..=j],
+                                prebuilt_externals,
+                                cfg,
+                                child_triv,
+                                child_virt,
+                            );
+                            sink.sink_diagnostics.extend(ext_diags);
+                            let ext_idx = sink.externals.len() as u32;
+                            let ext_len = ext_sub.text_len().0;
+                            let ext_hdr = ext_sub.header();
+                            sink.externals.push(ext_sub);
+                            sink.last_closed_tail_nodes.clear();
+                            sink.last_emitted_was_external = true;
+                            if let Some(f) = sink.frames.last_mut() {
+                                sink.frame_slots.push(TaggedSlot::external(ext_idx));
+                                f.text_len += ext_len;
+                                f.low_flags |= (ext_hdr.flags as u8)
+                                    & (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
+                                f.ctx_hazard |= ext_hdr.ctx_hazard_mask();
+                            }
+                            i = j + 1;
+                            continue;
+                        }
+                    }
                     if has_forward && ev.payload_a != 0 {
                         forward_parents.clear();
                         let mut cur = i;
@@ -242,17 +319,20 @@ impl<'a> TreeSink<'a> {
                     );
                 }
                 EventTag::Missing => {
+                    sink.last_closed_tail_nodes.clear();
                     if let Some(f) = sink.frames.last_mut() {
                         sink.frame_slots.push(TaggedSlot::missing_required());
                         f.low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
                     }
                 }
                 EventTag::Empty => {
+                    sink.last_closed_tail_nodes.clear();
                     if sink.frames.last().is_some() {
                         sink.frame_slots.push(TaggedSlot::empty());
                     }
                 }
                 EventTag::Bogus => {
+                    sink.last_closed_tail_nodes.clear();
                     let offset = ev.payload_a;
                     let len = ev.payload_b;
                     let slots_start = sink.frame_slots.len();
@@ -271,14 +351,24 @@ impl<'a> TreeSink<'a> {
                     sink.finish_node();
                 }
                 EventTag::BoundaryEnter => {
+                    sink.last_closed_tail_nodes.clear();
                     if ev.extra == u32::MAX {
                         if let Some(ext) = prebuilt_externals.get(ev.payload_a as usize) {
+                            // Ensure any trivia/virtuals accumulated BEFORE this External stay before it
+                            if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty() {
+                                sink.flush_trailing_at_eof();
+                            }
                             let ext_idx = sink.externals.len() as u32;
                             let ext_len = ext.text_len().0;
+                            let ext_hdr = ext.header();
                             sink.externals.push(ext.clone());
+                            sink.last_emitted_was_external = true;
                             if let Some(f) = sink.frames.last_mut() {
                                 sink.frame_slots.push(TaggedSlot::external(ext_idx));
                                 f.text_len += ext_len;
+                                f.low_flags |= (ext_hdr.flags as u8)
+                                    & (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
+                                f.ctx_hazard |= ext_hdr.ctx_hazard_mask();
                             }
                         }
                     } else {
@@ -288,6 +378,7 @@ impl<'a> TreeSink<'a> {
                             rule_id: RuleId(ev.payload_b as u16),
                         });
                         let stub_idx = (sink.boundary_stubs.len() - 1) as u32;
+                        sink.last_emitted_was_external = true;
                         if sink.frames.last().is_some() {
                             sink.frame_slots.push(TaggedSlot::boundary_stub(stub_idx));
                         }
@@ -338,25 +429,45 @@ impl<'a> TreeSink<'a> {
             externals: sink.externals.into_boxed_slice(),
             boundary_stubs: sink.boundary_stubs.into_boxed_slice(),
         });
-        GreenSubtree {
-            arena,
-            node: root_node,
-        }
+        (
+            GreenSubtree {
+                arena,
+                node: root_node,
+            },
+            sink.sink_diagnostics,
+        )
     }
 
-    /// 双视图构建（热树 External + Salsa 擦除骨架 BoundaryStub + BoundaryTable，规格 03 §1.1）
-    pub fn build_dual_view(
+    /// 递归拆分扁平事件流：
+    /// - `erased` 边界：热树中以 `TaggedSlot::External` 零拷贝挂载真实子块 `GreenSubtree`（避免二次构建），
+    ///   擦除骨架中投影为 `BoundaryStub`；若内部含嵌套 `erased` 边界则递归提取。
+    /// - `interface-container` 边界：保留容器骨架于双方视图，同时递归擦除其内部 `erased` 方法体。
+    #[allow(clippy::too_many_arguments)]
+    fn split_dual_view_events(
         source: &'a str,
         events: &[FlatEvent],
         boundary_metas: &[BoundaryEventMeta],
         reused_boundaries: &[BoundaryEntry],
         cfg: TreeSinkConfig,
-    ) -> DualViewOutput {
-        let mut live_events = Vec::with_capacity(events.len());
-        let mut erased_events = Vec::with_capacity(events.len());
-        let mut entries = Vec::new();
-        let mut prebuilt_externals = Vec::new();
-
+        live_events: &mut Vec<FlatEvent>,
+        erased_events: &mut Vec<FlatEvent>,
+        entries: &mut Vec<BoundaryEntry>,
+        prebuilt_externals: &mut Vec<GreenSubtree>,
+        diags: &mut Vec<lignin_base::Diagnostic>,
+    ) {
+        let has_forward = events
+            .iter()
+            .any(|e| e.tag() == EventTag::Start && e.payload_a != 0);
+        let mut old_to_live = if has_forward {
+            vec![usize::MAX; events.len()]
+        } else {
+            Vec::new()
+        };
+        let mut old_to_erased = if has_forward {
+            vec![usize::MAX; events.len()]
+        } else {
+            Vec::new()
+        };
         let mut i = 0usize;
         while i < events.len() {
             let ev = events[i];
@@ -368,16 +479,17 @@ impl<'a> TreeSink<'a> {
                         rule_id: RuleId(ev.payload_b as u16),
                         is_erased: ev.kind() != 0,
                         has_self_attr_write: false,
+                        is_single_line: false,
                         start_pos: 0,
                         end_pos: 0,
                         entry_state: ParseBoundaryState::default(),
                         exit_state: ParseBoundaryState::default(),
                         popped_col: None,
+                        local_imports: Box::new([]),
                         reused_idx: u32::MAX,
                     }
                 });
                 let meta = &meta_owned;
-                // Find matching BoundaryExit
                 let mut depth = 1usize;
                 let mut j = i + 1;
                 while j < events.len() && depth > 0 {
@@ -398,9 +510,17 @@ impl<'a> TreeSink<'a> {
                         lignin_base::TextSize(meta.start_pos),
                         lignin_base::TextSize(meta.end_pos),
                     );
+                    let tight_delta_start =
+                        reused.tight_range.start().0.saturating_sub(reused.lex_range.start().0);
+                    let tight_len = reused.tight_range.len().0;
+                    let tight_start = meta.start_pos.saturating_add(tight_delta_start).min(meta.end_pos);
+                    let tight_end = tight_start.saturating_add(tight_len).min(meta.end_pos);
                     let mut entry = reused.clone();
                     entry.lex_range = lex_range;
-                    entry.tight_range = lex_range;
+                    entry.tight_range = lignin_base::TextRange::new(
+                        lignin_base::TextSize(tight_start),
+                        lignin_base::TextSize(tight_end),
+                    );
                     let ext_idx = prebuilt_externals.len() as u32;
                     prebuilt_externals.push(entry.subtree.clone());
                     entries.push(entry);
@@ -424,22 +544,67 @@ impl<'a> TreeSink<'a> {
                 if meta.is_erased {
                     let mut child_cfg = cfg;
                     child_cfg.boundary_id = meta.boundary_id;
-                    let child_out = Self::build(source, inner_slice, child_cfg);
-                    // Use exact parser cursor range when available; fall back to token/trivia span
+                    // Recursively split nested boundaries inside an erased boundary if present
+                    let has_nested = inner_slice.iter().any(|e| e.tag() == EventTag::BoundaryEnter);
+                    let (child_subtree, child_ast_ids) = if has_nested {
+                        let mut sub_live = Vec::with_capacity(inner_slice.len());
+                        let mut sub_erased = Vec::with_capacity(inner_slice.len());
+                        let mut sub_exts = Vec::new();
+                        Self::split_dual_view_events(
+                            source,
+                            inner_slice,
+                            boundary_metas,
+                            reused_boundaries,
+                            child_cfg,
+                            &mut sub_live,
+                            &mut sub_erased,
+                            entries,
+                            &mut sub_exts,
+                            diags,
+                        );
+                        let (sub_tree, sub_diags) = Self::build_subtree_with_diags(
+                            source,
+                            &sub_live,
+                            &sub_exts,
+                            child_cfg,
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                        diags.extend(sub_diags);
+                        let ids = LocalAstIdMap::build(meta.boundary_id, &sub_tree);
+                        (sub_tree, ids)
+                    } else {
+                        let child_out = Self::build(source, inner_slice, child_cfg);
+                        diags.extend(child_out.diagnostics);
+                        (child_out.subtree, child_out.ast_ids)
+                    };
+
+                    // Compute lex_range (exact parser cursor range) and tight_range (first..last real token)
+                    let mut tok_min = u32::MAX;
+                    let mut tok_max = 0u32;
+                    let mut triv_min = u32::MAX;
+                    let mut triv_max = 0u32;
+                    for ie in inner_slice {
+                        match ie.tag() {
+                            EventTag::Token => {
+                                tok_min = tok_min.min(ie.payload_a);
+                                tok_max = tok_max.max(ie.payload_a + ie.payload_b);
+                            }
+                            EventTag::Trivia => {
+                                triv_min = triv_min.min(ie.payload_a);
+                                triv_max = triv_max.max(ie.payload_a + ie.payload_b);
+                            }
+                            _ => {}
+                        }
+                    }
                     let lex_range = if meta.end_pos >= meta.start_pos && meta.end_pos > 0 {
                         lignin_base::TextRange::new(
                             lignin_base::TextSize(meta.start_pos),
                             lignin_base::TextSize(meta.end_pos),
                         )
                     } else {
-                        let mut min_off = u32::MAX;
-                        let mut max_end = 0u32;
-                        for ie in inner_slice {
-                            if matches!(ie.tag(), EventTag::Token | EventTag::Trivia) {
-                                min_off = min_off.min(ie.payload_a);
-                                max_end = max_end.max(ie.payload_a + ie.payload_b);
-                            }
-                        }
+                        let min_off = tok_min.min(triv_min);
+                        let max_end = tok_max.max(triv_max);
                         if min_off == u32::MAX {
                             lignin_base::TextRange::empty(lignin_base::TextSize(0))
                         } else {
@@ -449,25 +614,45 @@ impl<'a> TreeSink<'a> {
                             )
                         }
                     };
+                    let tight_range = if tok_min != u32::MAX && tok_max >= tok_min {
+                        lignin_base::TextRange::new(
+                            lignin_base::TextSize(tok_min),
+                            lignin_base::TextSize(tok_max),
+                        )
+                    } else {
+                        lex_range
+                    };
                     let termination = match meta.popped_col {
                         Some(col) => BoundaryTermination::LayoutDedent { body_min_col: col },
+                        None if meta.is_single_line => BoundaryTermination::SingleLineSuite,
                         None => BoundaryTermination::ExplicitDelimiter,
                     };
+
+                    let ext_idx = prebuilt_externals.len() as u32;
+                    prebuilt_externals.push(child_subtree.clone());
+
                     entries.push(BoundaryEntry {
                         id: meta.boundary_id,
                         rule_id: meta.rule_id,
-                        tight_range: lex_range,
+                        tight_range,
                         lex_range,
                         termination,
                         entry_state: meta.entry_state.clone(),
                         exit_state: meta.exit_state.clone(),
-                        subtree: child_out.subtree,
-                        ast_ids: Arc::new(child_out.ast_ids),
+                        subtree: child_subtree,
+                        ast_ids: Arc::new(child_ast_ids),
                         has_self_attr_write: meta.has_self_attr_write,
-                        local_imports: Box::new([]),
+                        local_imports: meta.local_imports.clone(),
                     });
-                    // Keep full inner events in live tree; emit erased BoundaryStub in skeleton
-                    live_events.extend_from_slice(inner_slice);
+                    // Mount real child subtree via TaggedSlot::External in live_root (Spec 03 §1.1)
+                    // and emit erased BoundaryStub in skeleton
+                    live_events.push(FlatEvent::new(
+                        EventTag::BoundaryEnter,
+                        1,
+                        ext_idx,
+                        meta.rule_id.0 as u32,
+                        u32::MAX,
+                    ));
                     erased_events.push(FlatEvent::new(
                         EventTag::BoundaryEnter,
                         1,
@@ -478,19 +663,92 @@ impl<'a> TreeSink<'a> {
                     i = if j < events.len() { j + 1 } else { events.len() };
                     continue;
                 } else {
-                    // interface-container stays visible in skeleton; inner erased bodies still stub
-                    live_events.extend_from_slice(inner_slice);
-                    erased_events.extend_from_slice(inner_slice);
+                    // interface-container stays visible in skeleton; recurse so inner erased bodies become BoundaryStubs
+                    Self::split_dual_view_events(
+                        source,
+                        inner_slice,
+                        boundary_metas,
+                        reused_boundaries,
+                        cfg,
+                        live_events,
+                        erased_events,
+                        entries,
+                        prebuilt_externals,
+                        diags,
+                    );
                     i = if j < events.len() { j + 1 } else { events.len() };
                     continue;
                 }
+            }
+            if has_forward {
+                old_to_live[i] = live_events.len();
+                old_to_erased[i] = erased_events.len();
             }
             live_events.push(ev);
             erased_events.push(ev);
             i += 1;
         }
+        if has_forward {
+            for (old_i, ev) in events.iter().enumerate() {
+                if ev.tag() == EventTag::Start && ev.payload_a != 0 {
+                    let target_old = old_i + ev.payload_a as usize;
+                    let src_live = old_to_live[old_i];
+                    if src_live != usize::MAX
+                        && let Some(&dst_live) = old_to_live.get(target_old)
+                        && dst_live != usize::MAX
+                        && dst_live >= src_live
+                    {
+                        live_events[src_live].payload_a = (dst_live - src_live) as u32;
+                    }
+                    let src_er = old_to_erased[old_i];
+                    if src_er != usize::MAX
+                        && let Some(&dst_er) = old_to_erased.get(target_old)
+                        && dst_er != usize::MAX
+                        && dst_er >= src_er
+                    {
+                        erased_events[src_er].payload_a = (dst_er - src_er) as u32;
+                    }
+                }
+            }
+        }
+    }
 
-        let live_root = Self::build_subtree_only(source, &live_events, &prebuilt_externals, cfg);
+    /// 双视图构建（热树 External + Salsa 擦除骨架 BoundaryStub + BoundaryTable，规格 03 §1.1）
+    pub fn build_dual_view(
+        source: &'a str,
+        events: &[FlatEvent],
+        boundary_metas: &[BoundaryEventMeta],
+        reused_boundaries: &[BoundaryEntry],
+        cfg: TreeSinkConfig,
+    ) -> DualViewOutput {
+        let mut live_events = Vec::with_capacity(events.len());
+        let mut erased_events = Vec::with_capacity(events.len());
+        let mut entries = Vec::new();
+        let mut prebuilt_externals = Vec::new();
+        let mut diagnostics = Vec::new();
+
+        Self::split_dual_view_events(
+            source,
+            events,
+            boundary_metas,
+            reused_boundaries,
+            cfg,
+            &mut live_events,
+            &mut erased_events,
+            &mut entries,
+            &mut prebuilt_externals,
+            &mut diagnostics,
+        );
+
+        let (live_root, live_diags) = Self::build_subtree_with_diags(
+            source,
+            &live_events,
+            &prebuilt_externals,
+            cfg,
+            Vec::new(),
+            Vec::new(),
+        );
+        diagnostics.extend(live_diags);
         let erased = Self::build(source, &erased_events, cfg);
         entries.sort_by_key(|e| (e.lex_range.start().0, e.lex_range.end().0));
         DualViewOutput {
@@ -500,11 +758,12 @@ impl<'a> TreeSink<'a> {
             boundaries: Arc::new(BoundaryTable {
                 entries: entries.into_boxed_slice(),
             }),
+            diagnostics,
         }
     }
 
     fn finish_node(&mut self) -> NodeId {
-        let frame = self.frames.pop().expect("balanced Finish event");
+        let mut frame = self.frames.pop().expect("balanced Finish event");
         let slot_slice = &self.frame_slots[frame.slots_start..];
         // 空列表节点折叠为 TaggedSlot::empty()，保留父节点固定槽位索引同时节省 12B NodeHeader
         if !self.frames.is_empty()
@@ -515,6 +774,36 @@ impl<'a> TreeSink<'a> {
             self.frame_slots.truncate(frame.slots_start);
             self.frame_slots.push(TaggedSlot::empty());
             return NodeId(u32::MAX);
+        }
+        // `@validate-lhs` 收口阶段静态左值白名单校验（规格 02 §4.5）
+        if let Some(validate_fn) = self.cfg.validate_lhs {
+            for (sidx, &s) in slot_slice.iter().enumerate() {
+                let child_kind = match s.decode() {
+                    crate::green::DecodedSlot::LocalNode(nid) => {
+                        Some(self.nodes[nid as usize].kind)
+                    }
+                    crate::green::DecodedSlot::External(eidx) => {
+                        Some(self.externals[eidx as usize].kind())
+                    }
+                    _ => None,
+                };
+                if let Some(ck) = child_kind
+                    && !validate_fn(frame.kind, sidx, ck)
+                {
+                    frame.low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
+                    self.sink_diagnostics.push(lignin_base::Diagnostic::error(
+                        lignin_base::DiagnosticCode::PARSE_ERROR,
+                        format!(
+                            "invalid assignment left-hand side (node kind {}, slot {}, child kind {})",
+                            frame.kind, sidx, ck
+                        ),
+                        lignin_base::TextRange::new(
+                            lignin_base::TextSize(0),
+                            lignin_base::TextSize(frame.text_len),
+                        ),
+                    ));
+                }
+            }
         }
         let node_id = NodeId(self.nodes.len() as u32);
         let ctx_mask = if (self.cfg.is_ctx_reset_kind)(frame.kind) {
@@ -532,6 +821,9 @@ impl<'a> TreeSink<'a> {
             frame.text_len,
             slots_end,
         ));
+        if frame.text_len > 0 || !self.last_closed_tail_nodes.is_empty() {
+            self.last_closed_tail_nodes.push(node_id);
+        }
         if let Some(parent) = self.frames.last_mut() {
             self.frame_slots.push(TaggedSlot::local_node(node_id.0));
             parent.text_len += frame.text_len;
@@ -589,7 +881,12 @@ impl<'a> TreeSink<'a> {
                     .iter()
                     .any(|v| v.before_trivia && v.threshold_col != u32::MAX);
                 if has_dedent_threshold {
-                    split_trivia_lines_into(&self.tmp_trivia, self.source, &mut self.tmp_line_groups);
+                    split_trivia_lines_into(
+                        &self.tmp_trivia,
+                        self.source,
+                        !self.tokens.is_empty(),
+                        &mut self.tmp_line_groups,
+                    );
                 } else {
                     self.tmp_line_groups.clear();
                 }
@@ -597,7 +894,20 @@ impl<'a> TreeSink<'a> {
                     let v = self.tmp_virtuals[vi];
                     if v.before_trivia {
                         if v.threshold_col == u32::MAX {
-                            self.emit_virtual_with_leading(v.kind, &[]);
+                            // If line 0 is an inline trailing comment/newline on the previous token's line,
+                            // keep it before NEWLINE(u32::MAX) so inner block comments start at col 0.
+                            if let Some(g0) = self.tmp_line_groups.get(g_idx)
+                                && g0.is_inline_tail
+                                && g0.has_comment
+                            {
+                                let slice_end = g0.end;
+                                let lead_bytes = self.append_trivia_range(triv_cursor, slice_end, false);
+                                self.emit_virtual_only(v.kind, lead_bytes);
+                                triv_cursor = slice_end;
+                                g_idx += 1;
+                            } else {
+                                self.emit_virtual_with_leading(v.kind, &[]);
+                            }
                         } else {
                             let end_group = find_dedent_comment_end(
                                 &self.tmp_line_groups[g_idx..],
@@ -626,10 +936,11 @@ impl<'a> TreeSink<'a> {
             }
         }
 
-        // 若未拦截 DEDENT 分层且存在上一真实 Token，则按首个换行拆分 Trailing / Leading Trivia
+        // 若未拦截 DEDENT 分层且存在上一真实 Token（且其后无 External 槽位），则按首个换行拆分 Trailing / Leading Trivia
         if self.tmp_virtuals.is_empty()
             && !self.tmp_trivia.is_empty()
             && !self.tokens.is_empty()
+            && !self.last_emitted_was_external
             && let Some(nl_pos) = self
                 .tmp_trivia
                 .iter()
@@ -645,11 +956,17 @@ impl<'a> TreeSink<'a> {
                     self.trivia.len() as u32,
                 );
             }
+            // 同步更新以 last_tok 结尾的已关闭节点与当前帧的 text_len，消除 NodeHeader::text_len 漂移
+            for &nid in &self.last_closed_tail_nodes {
+                self.nodes[nid.0 as usize].text_len += tail_bytes;
+            }
             if let Some(f) = self.frames.last_mut() {
                 f.text_len += tail_bytes;
             }
             triv_cursor = split_at;
         }
+        self.last_closed_tail_nodes.clear();
+        self.last_emitted_was_external = false;
 
         let triv_len = self.tmp_trivia.len();
         let lead_bytes = self.append_trivia_range(triv_cursor, triv_len, false);
@@ -720,7 +1037,12 @@ impl<'a> TreeSink<'a> {
 
         let mut triv_cursor = 0usize;
         if !self.tmp_virtuals.is_empty() {
-            split_trivia_lines_into(&self.tmp_trivia, self.source, &mut self.tmp_line_groups);
+            split_trivia_lines_into(
+                &self.tmp_trivia,
+                self.source,
+                !self.tokens.is_empty(),
+                &mut self.tmp_line_groups,
+            );
             let mut g_idx = 0usize;
             for vi in 0..self.tmp_virtuals.len() {
                 let v = self.tmp_virtuals[vi];
@@ -739,6 +1061,17 @@ impl<'a> TreeSink<'a> {
                     self.emit_virtual_only(v.kind, lead_bytes);
                     triv_cursor = slice_end;
                     g_idx += end_group;
+                } else if v.before_trivia
+                    && v.threshold_col == u32::MAX
+                    && let Some(g0) = self.tmp_line_groups.get(g_idx)
+                    && g0.is_inline_tail
+                    && g0.has_comment
+                {
+                    let slice_end = g0.end;
+                    let lead_bytes = self.append_trivia_range(triv_cursor, slice_end, false);
+                    self.emit_virtual_only(v.kind, lead_bytes);
+                    triv_cursor = slice_end;
+                    g_idx += 1;
                 } else {
                     self.emit_virtual_with_leading(v.kind, &[]);
                 }
@@ -747,8 +1080,9 @@ impl<'a> TreeSink<'a> {
 
         let triv_len = self.tmp_trivia.len();
         if triv_cursor < triv_len {
-            let tail_bytes = self.append_trivia_range(triv_cursor, triv_len, true);
-            if let Some(last_tok) = self.tokens.last_mut() {
+            let attach_to_prev = !self.last_emitted_was_external && !self.tokens.is_empty();
+            let tail_bytes = self.append_trivia_range(triv_cursor, triv_len, attach_to_prev);
+            if attach_to_prev && let Some(last_tok) = self.tokens.last_mut() {
                 let updated = TokenData::new(
                     last_tok.kind(),
                     last_tok.flags(),
@@ -756,6 +1090,9 @@ impl<'a> TreeSink<'a> {
                     self.trivia.len() as u32,
                 );
                 *last_tok = updated;
+                for &nid in &self.last_closed_tail_nodes {
+                    self.nodes[nid.0 as usize].text_len += tail_bytes;
+                }
                 if let Some(f) = self.frames.last_mut() {
                     f.text_len += tail_bytes;
                 }
@@ -767,6 +1104,7 @@ impl<'a> TreeSink<'a> {
                     self.token_text.len() as u32,
                     self.trivia.len() as u32,
                 ));
+                self.last_emitted_was_external = false;
                 if let Some(f) = self.frames.last_mut() {
                     self.frame_slots.push(TaggedSlot::local_token(tok_idx));
                     f.text_len += tail_bytes;
@@ -782,11 +1120,13 @@ struct TriviaLineGroup {
     end: usize,
     has_comment: bool,
     comment_col_8: u32,
+    is_inline_tail: bool,
 }
 
 fn split_trivia_lines_into(
     triv: &[PendingTrivia],
     source: &str,
+    starts_after_real_token: bool,
     groups: &mut Vec<TriviaLineGroup>,
 ) {
     groups.clear();
@@ -795,6 +1135,7 @@ fn split_trivia_lines_into(
     let mut col_8 = 0u32;
     let mut line_has_non_ws = false;
     let mut comment_col_8 = 0u32;
+    let mut is_first_line = starts_after_real_token;
 
     for (i, t) in triv.iter().enumerate() {
         let s = &source[t.offset as usize..(t.offset + t.len) as usize];
@@ -804,7 +1145,9 @@ fn split_trivia_lines_into(
                     end: i + 1,
                     has_comment,
                     comment_col_8,
+                    is_inline_tail: is_first_line,
                 });
+                is_first_line = false;
                 start = i + 1;
                 has_comment = false;
                 col_8 = 0;
@@ -839,6 +1182,7 @@ fn split_trivia_lines_into(
             end: triv.len(),
             has_comment,
             comment_col_8,
+            is_inline_tail: is_first_line,
         });
     }
 }
@@ -851,6 +1195,9 @@ fn find_dedent_comment_end(
 ) -> usize {
     let mut last_comment_end = 0usize;
     for (i, g) in groups.iter().enumerate() {
+        if g.is_inline_tail {
+            continue;
+        }
         if g.has_comment {
             if g.comment_col_8 >= threshold_col_8 {
                 last_comment_end = i + 1;
@@ -1044,5 +1391,86 @@ mod tests {
         assert_eq!(dv.boundaries.entries.len(), 1);
         assert_eq!(dv.boundaries.entries[0].id, BoundaryId(77));
         assert!(dv.boundaries.entries[0].has_self_attr_write);
+        // Live root must mount the erased boundary via External (Spec 03 §1.1)
+        assert_eq!(dv.live_root.arena.externals.len(), 1);
+    }
+
+    #[test]
+    fn overflow_split_mounts_external_chunks_losslessly() {
+        let src = "aaaaaaaabbbbbbbbcccccccc";
+        let mut rt = HostRuntime::new();
+        rt.start_node(1, true, 0); // List root
+        for i in 0..3u32 {
+            rt.start_node(2, false, 0);
+            rt.push_token(10, i * 8, 8, true);
+            rt.finish_node();
+        }
+        rt.finish_node();
+        let mut cfg = TreeSinkConfig::simple(static_tok);
+        cfg.max_token_text_bytes = 8; // force split after first 8B item
+        let out = TreeSink::build(src, &rt.events, cfg);
+        assert_eq!(out.subtree.text(static_tok), src);
+        assert!(
+            !out.subtree.arena.externals.is_empty(),
+            "expected overflow chunk to spill into External GreenArena"
+        );
+    }
+
+    #[test]
+    fn dedent_inline_comment_does_not_break_inner_block_comment_stratification() {
+        let src = "stmt # inline\n        # inner comment\n    # middle\n# outer\nnext";
+        let mut rt = HostRuntime::new();
+        rt.start_node(1, false, 0);
+        rt.push_token(10, 0, 4, true); // stmt
+        rt.push_trivia(TriviaKind::Space as u8, 4, 1);
+        rt.push_trivia(TriviaKind::LineComment as u8, 5, 8); // # inline
+        rt.push_trivia(TriviaKind::Newline as u8, 13, 1);
+        rt.push_trivia(TriviaKind::Space as u8, 14, 8);
+        rt.push_trivia(TriviaKind::LineComment as u8, 22, 15); // # inner comment
+        rt.push_trivia(TriviaKind::Newline as u8, 37, 1);
+        rt.push_trivia(TriviaKind::Space as u8, 38, 4);
+        rt.push_trivia(TriviaKind::LineComment as u8, 42, 8); // # middle
+        rt.push_trivia(TriviaKind::Newline as u8, 50, 1);
+        rt.push_trivia(TriviaKind::LineComment as u8, 51, 7); // # outer
+        rt.push_trivia(TriviaKind::Newline as u8, 58, 1);
+        rt.push_virtual_before_trivia(98, u32::MAX); // NEWLINE
+        rt.push_virtual_before_trivia(99, 8); // DEDENT(8)
+        rt.push_virtual_before_trivia(99, 4); // DEDENT(4)
+        rt.push_token(10, 59, 4, true); // next
+        rt.finish_node();
+
+        let out = TreeSink::build(src, &rt.events, TreeSinkConfig::simple(static_tok));
+        assert_eq!(out.subtree.text(static_tok), src);
+        let arena = &out.subtree.arena;
+        let d8_text: String = arena
+            .split_token_trivia(2)
+            .0
+            .map(|i| arena.trivia_str(i))
+            .collect();
+        assert!(d8_text.contains("# inner comment"), "d8_text={d8_text:?}");
+        assert!(!d8_text.contains("# middle"));
+        let d4_text: String = arena
+            .split_token_trivia(3)
+            .0
+            .map(|i| arena.trivia_str(i))
+            .collect();
+        assert!(d4_text.contains("# middle"), "d4_text={d4_text:?}");
+        assert!(!d4_text.contains("# outer"));
+    }
+
+    #[test]
+    fn validate_lhs_emits_diagnostic_and_marks_error() {
+        let src = "12";
+        let mut rt = HostRuntime::new();
+        rt.start_node(100, false, 0); // AssignStmt
+        rt.start_node(200, false, 0); // Disallowed LiteralExpr
+        rt.push_token(10, 0, 2, true);
+        rt.finish_node();
+        rt.finish_node();
+        let mut cfg = TreeSinkConfig::simple(static_tok);
+        cfg.validate_lhs = Some(|nk, slot, ck| !(nk == 100 && slot == 0 && ck == 200));
+        let out = TreeSink::build(src, &rt.events, cfg);
+        assert!(out.subtree.header().has_error());
+        assert_eq!(out.diagnostics.len(), 1);
     }
 }

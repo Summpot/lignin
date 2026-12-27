@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 
 use lignin_base::{DeclId, Diagnostic, DiagnosticCode, Digest32, TextRange, TextSize};
-use lignin_sem::{HookResolution, LocalSemanticView, MemberResolutionHook, TypeTerm};
+use lignin_sem::{
+    HookResolution, LocalSemanticView, MemberResolutionHook, TypeReductionHook, TypeTerm,
+};
+use lignin_std::OwnedSemFactTables;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use wasmparser::{Parser, Payload};
@@ -63,14 +66,16 @@ pub struct WasmLanguagePackInfo {
     pub lgsm_data_offset: Option<usize>,
     pub lgsm_data_len: Option<usize>,
     pub exported_functions: Vec<String>,
+    pub sem_tables: Option<OwnedSemFactTables>,
 }
 
-/// 检查 `lignin compile --target wasm` 产出的标准 `.wasm` 语言包（验证 `LGSM` 只读语义表段）
+/// 检查 `lignin compile --target wasm` 产出的标准 `.wasm` 语言包并解码 `LGSM` v2 只读语义表段
 pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackInfo, PluginError> {
     let mut has_lgsm = false;
     let mut lgsm_offset = None;
     let mut lgsm_len = None;
     let mut exports = Vec::new();
+    let mut sem_tables = None;
 
     for payload in Parser::new(0).parse_all(wasm_bytes) {
         let payload = payload.map_err(|e| PluginError::InvalidLanguagePack(e.to_string()))?;
@@ -90,6 +95,9 @@ pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackI
                         has_lgsm = true;
                         lgsm_offset = Some(pos);
                         lgsm_len = Some(data.data.len() - pos);
+                        if let Ok(decoded) = OwnedSemFactTables::decode_lgsm(&data.data[pos..]) {
+                            sem_tables = Some(decoded);
+                        }
                     }
                 }
             }
@@ -108,6 +116,7 @@ pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackI
         lgsm_data_offset: lgsm_offset,
         lgsm_data_len: lgsm_len,
         exported_functions: exports,
+        sem_tables,
     })
 }
 
@@ -147,6 +156,33 @@ impl<B: JsHookBridge> MemberResolutionHook for BridgedMemberHook<B> {
             }
             Ok(None) => HookResolution::Fallback,
             Err(err) => HookResolution::PluginFault(Diagnostic::warning(
+                DiagnosticCode(9001),
+                format!("PLUGIN_FAULT[{}]: {err}", self.plugin_name),
+                TextRange::new(TextSize(0), TextSize(0)),
+            )),
+        }
+    }
+}
+
+/// 将同步 `JsHookBridge` 包装为 `TypeReductionHook`，异常局部降级为 `PluginFault`
+pub struct BridgedTypeHook<B: JsHookBridge> {
+    pub plugin_name: String,
+    pub bridge: B,
+}
+
+impl<B: JsHookBridge> TypeReductionHook for BridgedTypeHook<B> {
+    fn reduce_type(&self, term: &TypeTerm) -> Result<TypeTerm, Diagnostic> {
+        let dig = term.digest128();
+        match self.bridge.invoke_type_hook(&self.plugin_name, &dig.0) {
+            Ok(Some(bytes)) if bytes.len() >= 4 => {
+                let raw = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                Ok(TypeTerm::Nominal {
+                    type_decl: DeclId(raw),
+                    args: Box::new([]),
+                })
+            }
+            Ok(_) => Ok(term.clone()),
+            Err(err) => Err(Diagnostic::warning(
                 DiagnosticCode(9001),
                 format!("PLUGIN_FAULT[{}]: {err}", self.plugin_name),
                 TextRange::new(TextSize(0), TextSize(0)),

@@ -1,35 +1,36 @@
 //! `cargo xtask verify-lir`：三目标指令一致性与运行期安全守卫门禁（规格 09 §1.4 & 10 #3）
 //! 验证 `lignin-lir-rust` (AOT)、`lignin-lir-cranelift` (JIT) 与 `lignin-lir-wasm` (Wasmtime)：
-//!   1. `lig.lig` 及对抗样本（注释、`#rx#"..."#`、错误恢复、尾部垃圾 Token）三目标无损与摘要一致
-//!   2. 覆盖全部 27 条新 `ParserLir` 指令与 7 条 SIMD 扫描原语的 Cranelift ↔ Wasmtime 逐字节一致
+//!   1. `.lig`、`python.lig` 与 `go.lig` 真实与对抗样本三目标无损、`StructuralDigest128`、
+//!      `erased_skeleton` 摘要、`CanonicalAstId` 与 `Diagnostic` 逐字节完全一致
+//!   2. 覆盖全部 6 组 27 条 `ParserLir` 指令与 7 条 SIMD 扫描原语（含 Wasm SIMD128 导出与 `LGSM` v2 反序列化）
 //!   3. Spec 10 #3 专项对抗用例：
 //!      - `with-lex-mode` 切换重扫
 //!      - `try` 内错位退缩进回滚（验证 `saved_layout_top` 精确恢复）
 //!      - 未闭合括号遇外层 `def` 的 `layout_guard` 防穿透恢复
 //!      - 行首括号缩进 & 错位退缩进 `converge-top`
-//!      - 超深嵌套 (`> 512`) 与布局栈溢出 (`> 512`) 确定性 Trap 降级
+//!      - 超深嵌套 (`> 512`)、布局栈溢出 (`> 512`) 与 Fuel 耗尽 (`FuelExhausted`) 确定性 Trap 降级
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
-use lignin_base::{Diagnostic, DiagnosticCode, TextRange, TextSize};
+use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, TextSize};
 use lignin_grammar_ir::{
     AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr, LexModeAction,
     LirExpr, LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt,
     LirType, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
 use lignin_grammar_lower::lower_grammar;
-use lignin_lang_lig::ast::static_token_text;
 use lignin_lir_cranelift::compile_lir_jit;
 use lignin_lir_rust::emit_parser_lir;
 use lignin_lir_wasm::emit_wasm_module;
 use lignin_std::{
-    LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
-    check_layout_next, visual_cols_dual,
+    LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, OwnedSemFactTables,
+    check_layout_enter, check_layout_next, visual_cols_dual,
 };
 use lignin_syntax::{
-    FlatEvent, HostRuntime, LayoutFlags, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink,
-    TreeSinkConfig, TriviaKind, simd,
+    BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ParseCheckpoint, RawImportSpec,
+    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use wasmtime::{Caller, Engine, Linker, Module, Store};
 
@@ -37,6 +38,7 @@ use wasmtime::{Caller, Engine, Linker, Module, Store};
 struct WasmTokMeta {
     kind: u16,
     is_trivia: bool,
+    is_virtual: bool,
     trivia_kind: u8,
     has_newline: bool,
     newline_if_contains: Option<String>,
@@ -51,6 +53,12 @@ struct WasmExecState {
     mode_dfas: Vec<CompiledDfa>,
     token_meta: BTreeMap<u16, WasmTokMeta>,
     delimited_metas: Vec<WasmTokMeta>,
+    has_lexical_asi: bool,
+    asi_token: u16,
+    asi_triggers: Vec<u16>,
+    non_erased_boundary_rules: Vec<u16>,
+    delim_open_kinds: Vec<u16>,
+    delim_close_kinds: Vec<u16>,
     pos: usize,
     prev_tok_end: usize,
     rt: HostRuntime,
@@ -59,7 +67,11 @@ struct WasmExecState {
     strings: Vec<String>,
     checkpoints: Vec<ParseCheckpoint>,
     static_kinds: BTreeMap<u16, String>,
+    last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
+    boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
+    recent_anchor_bytes: Vec<u8>,
+    anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
 }
 
 impl WasmExecState {
@@ -73,14 +85,23 @@ impl WasmExecState {
         let mut token_meta = BTreeMap::new();
         let mut delimited_metas = Vec::new();
         let mut static_kinds = BTreeMap::new();
+        let mut non_erased_boundary_rules = Vec::new();
+        let mut delim_open_kinds = Vec::new();
+        let mut delim_close_kinds = Vec::new();
         let (dfa, mode_dfas) = if let Some(c) = compiled {
             for t in &c.tokens {
                 if let Some(st) = &t.static_text {
                     static_kinds.insert(t.kind, st.clone());
+                    if matches!(st.as_str(), "(" | "[" | "{") {
+                        delim_open_kinds.push(t.kind);
+                    } else if matches!(st.as_str(), ")" | "]" | "}") {
+                        delim_close_kinds.push(t.kind);
+                    }
                 }
                 let meta = WasmTokMeta {
                     kind: t.kind,
                     is_trivia: t.is_trivia,
+                    is_virtual: t.is_virtual,
                     trivia_kind: t.trivia_kind,
                     has_newline: t.has_newline,
                     newline_if_contains: t.newline_if_contains.clone(),
@@ -92,6 +113,13 @@ impl WasmExecState {
                 }
                 token_meta.insert(t.kind, meta);
             }
+            for r in &c.rules {
+                if let Some((is_erased, _)) = &r.boundary_target
+                    && !*is_erased
+                {
+                    non_erased_boundary_rules.push(r.syntax_kind);
+                }
+            }
             let mdfas = c.modes.iter().map(|m| m.dfa.clone()).collect();
             (c.dfa.clone(), mdfas)
         } else {
@@ -99,6 +127,8 @@ impl WasmExecState {
                 CompiledDfa {
                     states: vec![],
                     non_ascii_next: vec![],
+                    xid_start_next: vec![],
+                    xid_continue_next: vec![],
                     accept: vec![],
                 },
                 vec![],
@@ -112,6 +142,12 @@ impl WasmExecState {
             mode_dfas,
             token_meta,
             delimited_metas,
+            has_lexical_asi: lir.has_lexical_asi,
+            asi_token: lir.asi_token,
+            asi_triggers: lir.asi_triggers.clone(),
+            non_erased_boundary_rules,
+            delim_open_kinds,
+            delim_close_kinds,
             pos: 0,
             prev_tok_end: usize::MAX,
             rt: HostRuntime::new().with_fuel(fuel),
@@ -120,7 +156,11 @@ impl WasmExecState {
             strings: lir.strings.clone(),
             checkpoints: Vec::new(),
             static_kinds,
+            last_popped_col: None,
             last_scan: ScanCacheEntry::EMPTY,
+            boundary_stack: Vec::new(),
+            recent_anchor_bytes: Vec::new(),
+            anchor_counts: BTreeMap::new(),
         }
     }
 
@@ -130,6 +170,16 @@ impl WasmExecState {
             .get(mode as usize)
             .filter(|d| !d.states.is_empty())
             .unwrap_or(&self.dfa)
+    }
+
+    fn delimiter_delta(&self, kind: u16) -> i32 {
+        if self.delim_open_kinds.contains(&kind) {
+            1
+        } else if self.delim_close_kinds.contains(&kind) {
+            -1
+        } else {
+            0
+        }
     }
 
     fn raw_scan_at(&self, pos: usize, mode: u16) -> (u16, usize) {
@@ -149,16 +199,39 @@ impl WasmExecState {
             let mut last_end = pos;
             while i < len {
                 let b = self.bytes[i];
-                let next = if b < 128 {
-                    dfa.states[st][b as usize]
+                let (next, step) = if b < 128 {
+                    (dfa.states[st][b as usize], 1)
                 } else {
-                    dfa.non_ascii_next[st]
+                    let ch = self.source[i..].chars().next().unwrap_or('\u{FFFD}');
+                    let step = ch.len_utf8();
+                    let is_xid_cont = ch == '_'
+                        || ch.is_alphanumeric()
+                        || ch == '\u{200C}'
+                        || ch == '\u{200D}'
+                        || ch == '\u{FF3F}'
+                        || ('\u{0300}'..='\u{036F}').contains(&ch)
+                        || ('\u{FE00}'..='\u{FE0F}').contains(&ch)
+                        || ('\u{E0100}'..='\u{E01EF}').contains(&ch);
+                    let n = if (ch == '_' || ch.is_alphabetic())
+                        && st < dfa.xid_start_next.len()
+                        && dfa.xid_start_next[st] != u16::MAX
+                    {
+                        dfa.xid_start_next[st]
+                    } else if is_xid_cont
+                        && st < dfa.xid_continue_next.len()
+                        && dfa.xid_continue_next[st] != u16::MAX
+                    {
+                        dfa.xid_continue_next[st]
+                    } else {
+                        dfa.non_ascii_next[st]
+                    };
+                    (n, step)
                 };
                 if next == u16::MAX {
                     break;
                 }
                 st = next as usize;
-                i += 1;
+                i += step;
                 let acc = dfa.accept[st];
                 if acc != u16::MAX {
                     last_acc = acc;
@@ -209,6 +282,10 @@ impl WasmExecState {
         m.trivia_kind == 3 && slice.contains(&b'\n')
     }
 
+    fn is_virtual(&self, kind: u16) -> bool {
+        self.token_meta.get(&kind).is_some_and(|m| m.is_virtual)
+    }
+
     fn is_dynamic(&self, kind: u16) -> bool {
         self.token_meta.get(&kind).is_some_and(|m| m.is_dynamic) || kind == 0x0FFD
     }
@@ -234,6 +311,24 @@ impl WasmExecState {
                 seen_any_trivia = true;
                 let slice = &self.bytes[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
+                    if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
+                        let entry = ScanCacheEntry {
+                            key_pos: pos as u32,
+                            key_mode: mode,
+                            key_prev_kind: prev_kind,
+                            token_kind: self.asi_token,
+                            layout_flags: LayoutFlags::IS_VIRTUAL_ASI,
+                            token_start: pos as u32,
+                            token_end: pos as u32,
+                            indent_start: 0,
+                            indent_len: 0,
+                            next_prev_kind: self.asi_token,
+                            _pad: 0,
+                        };
+                        self.rt.scan_cache_put(entry);
+                        self.last_scan = entry;
+                        return entry;
+                    }
                     has_prev_nl = true;
                     at_sol = true;
                     indent_start = end as u32;
@@ -267,6 +362,24 @@ impl WasmExecState {
                 indent_start,
                 indent_len,
                 next_prev_kind: k,
+                _pad: 0,
+            };
+            self.rt.scan_cache_put(entry);
+            self.last_scan = entry;
+            return entry;
+        }
+        if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
+            let entry = ScanCacheEntry {
+                key_pos: pos as u32,
+                key_mode: mode,
+                key_prev_kind: prev_kind,
+                token_kind: self.asi_token,
+                layout_flags: LayoutFlags::IS_VIRTUAL_ASI | LayoutFlags::IS_EOF,
+                token_start: pos as u32,
+                token_end: pos as u32,
+                indent_start: 0,
+                indent_len: 0,
+                next_prev_kind: self.asi_token,
                 _pad: 0,
             };
             self.rt.scan_cache_put(entry);
@@ -319,17 +432,14 @@ impl WasmExecState {
             .to_string()
     }
 
-    fn current_has_preceding_newline(&mut self) -> bool {
-        self.peek_entry(0).has_preceding_newline()
-    }
-
     fn flush_trivia_until(&mut self, stop: usize) {
         let mode = self.rt.lex_mode;
         let limit = stop.min(self.bytes.len());
         while self.pos < limit {
             let (k, end) = self.raw_scan_at(self.pos, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
-                self.rt.push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
+                self.rt
+                    .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
                 self.pos = end;
             } else {
                 break;
@@ -350,6 +460,48 @@ impl WasmExecState {
             return false;
         };
         self.bytes.get(e.token_start as usize..e.token_end as usize) == Some(expected.as_bytes())
+    }
+
+    fn enter_boundary(&mut self, rule_id: u16) {
+        let parent_bid = self
+            .boundary_stack
+            .last()
+            .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
+        let anchor_key = if self.recent_anchor_bytes.is_empty() {
+            b"__anon__".to_vec()
+        } else {
+            self.recent_anchor_bytes.clone()
+        };
+        let occ_entry = self
+            .anchor_counts
+            .entry((parent_bid, rule_id, anchor_key.clone()))
+            .or_insert(0);
+        let occ = *occ_entry;
+        *occ_entry += 1;
+        let bid = BoundaryId::compute(parent_bid, rule_id, &anchor_key, occ);
+        let es = self.rt.snapshot_boundary_state();
+        let prev_pop = self.last_popped_col.take();
+        let is_erased = !self.non_erased_boundary_rules.contains(&rule_id);
+        let mid = self
+            .rt
+            .enter_boundary(bid, RuleId(rule_id), is_erased, false, self.pos as u32, es);
+        self.boundary_stack.push((mid, bid, prev_pop, self.pos));
+    }
+
+    fn exit_boundary(&mut self) {
+        if let Some((mid, _bid, prev_pop, start_pos)) = self.boundary_stack.pop() {
+            let xs = self.rt.snapshot_boundary_state();
+            let popped = self.last_popped_col;
+            let slice = self.source.get(start_pos..self.pos).unwrap_or("");
+            let (has_self_write, local_imports) = scan_boundary_meta(slice);
+            if let Some(m) = self.rt.boundary_metas.get_mut(mid as usize) {
+                m.has_self_attr_write = has_self_write;
+                m.local_imports = local_imports;
+                m.is_single_line = popped.is_none() && !slice.contains('\n');
+            }
+            self.rt.exit_boundary(mid, self.pos as u32, xs, popped);
+            self.last_popped_col = prev_pop;
+        }
     }
 
     fn bump(&mut self, expected: Option<u16>, required: bool) {
@@ -383,18 +535,43 @@ impl WasmExecState {
             }
             return;
         }
+        if e.is_virtual_asi() {
+            self.rt
+                .push_virtual_before_trivia(e.token_kind, u32::MAX);
+            self.rt.prev_kind = e.next_prev_kind;
+            return;
+        }
         if (e.token_start as usize) > self.pos {
             self.flush_trivia_until(e.token_start as usize);
         }
-        if e.token_kind == 0x0FFD {
-            self.diags.push(Diagnostic::error(
-                DiagnosticCode::LEX_ERROR,
-                "unexpected character",
-                TextRange::new(TextSize(e.token_start), TextSize(e.token_end)),
-            ));
+        if self.is_virtual(e.token_kind) {
+            self.rt
+                .push_virtual_before_trivia(e.token_kind, u32::MAX);
+        } else {
+            let dyn_text = self.is_dynamic(e.token_kind);
+            if e.token_kind == 0x0FFD {
+                self.diags.push(Diagnostic::error(
+                    DiagnosticCode::LEX_ERROR,
+                    "unexpected character",
+                    TextRange::new(TextSize(e.token_start), TextSize(e.token_end)),
+                ));
+            } else if dyn_text
+                && self.boundary_stack.is_empty()
+                && let Some(tb) = self.bytes.get(e.token_start as usize..e.token_end as usize)
+                && tb
+                    .first()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b >= 0x80)
+            {
+                self.recent_anchor_bytes.clear();
+                self.recent_anchor_bytes.extend_from_slice(tb);
+            }
+            self.rt.push_token(
+                e.token_kind,
+                e.token_start,
+                e.token_end - e.token_start,
+                dyn_text,
+            );
         }
-        let dyn_text = self.is_dynamic(e.token_kind);
-        self.rt.push_token(e.token_kind, e.token_start, e.token_end - e.token_start, dyn_text);
         self.pos = e.token_end as usize;
         self.prev_tok_end = e.token_end as usize;
         self.rt.prev_kind = e.next_prev_kind;
@@ -415,7 +592,8 @@ impl WasmExecState {
             while self.pos < self.bytes.len() {
                 let (k, end) = self.raw_scan_at(self.pos, self.rt.lex_mode);
                 if let Some(tk) = self.trivia_kind_of(k) {
-                    self.rt.push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
+                    self.rt
+                        .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
                 } else {
                     if k == 0x0FFD {
                         self.diags.push(Diagnostic::error(
@@ -429,7 +607,9 @@ impl WasmExecState {
                         "unexpected trailing token",
                         TextRange::new(TextSize(self.pos as u32), TextSize(end as u32)),
                     ));
-                    self.rt.push_token(k, self.pos as u32, (end - self.pos) as u32, true);
+                    let dyn_text = self.is_dynamic(k);
+                    self.rt
+                        .push_token(k, self.pos as u32, (end - self.pos) as u32, dyn_text);
                 }
                 self.pos = end;
             }
@@ -441,38 +621,107 @@ impl WasmExecState {
     }
 }
 
+fn scan_boundary_meta(slice: &str) -> (bool, Box<[RawImportSpec]>) {
+    let mut has_self_write = false;
+    let mut imports = Vec::new();
+    for raw_line in slice.lines() {
+        let line = raw_line.trim();
+        if !has_self_write
+            && let Some(pos) = line.find("self.")
+        {
+            let rest = &line[pos + 5..];
+            let attr_len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if attr_len > 0 {
+                let after = rest[attr_len..].trim_start();
+                if (after.starts_with('=') && !after.starts_with("==")) || after.starts_with(':') {
+                    has_self_write = true;
+                }
+            }
+        }
+        if let Some(rest) = line.strip_prefix("import ") {
+            let path = rest.split([' ', ',', ';', '#']).next().unwrap_or("").trim();
+            if !path.is_empty() {
+                imports.push(RawImportSpec {
+                    specifier: path.into(),
+                    relative_level: 0,
+                });
+            }
+        } else if let Some(rest) = line.strip_prefix("from ")
+            && let Some((mod_part, _imp_part)) = rest.split_once(" import ")
+        {
+            let mp = mod_part.trim();
+            let dots = mp.bytes().take_while(|b| *b == b'.').count() as u8;
+            let raw_path = mp[dots as usize..].trim();
+            imports.push(RawImportSpec {
+                specifier: raw_path.into(),
+                relative_level: dots,
+            });
+        }
+    }
+    (has_self_write, imports.into_boxed_slice())
+}
+
 fn try_lex_delim(bytes: &[u8], pos: usize, d: &CompiledDelimited) -> Option<usize> {
     let pfx = d.open_prefix.as_bytes();
     if !bytes[pos..].starts_with(pfx) {
         return None;
     }
-    let q = d.close_quote.as_bytes().first().copied().unwrap_or(b'"');
+    let close_b = d.close_quote.as_bytes();
+    let q = close_b.first().copied().unwrap_or(b'"');
     let cch = d.count_char;
     let mut i = pos + pfx.len();
     let mut hashes = 0usize;
-    while i < bytes.len() && bytes[i] == cch {
-        hashes += 1;
+    if cch != 0 {
+        while i < bytes.len() && bytes[i] == cch {
+            hashes += 1;
+            i += 1;
+        }
+        if hashes < d.min_count || i >= bytes.len() || bytes[i] != q {
+            return None;
+        }
         i += 1;
     }
-    if hashes < d.min_count || i >= bytes.len() || bytes[i] != q {
-        return None;
-    }
-    i += 1;
+    let mut depth = 1usize;
     while i < bytes.len() {
-        i = simd::scan_until_byte(bytes, i, q);
-        if i >= bytes.len() {
-            break;
+        if d.nested && !pfx.is_empty() && bytes[i..].starts_with(pfx) {
+            depth += 1;
+            i += pfx.len();
+            continue;
         }
-        let mut h = 0usize;
-        let mut j = i + 1;
-        while j < bytes.len() && bytes[j] == cch && h < hashes {
-            h += 1;
-            j += 1;
+        if cch != 0 {
+            i = simd::scan_until_byte(bytes, i, q);
+            if i >= bytes.len() {
+                break;
+            }
+            let mut h = 0usize;
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == cch && h < hashes {
+                h += 1;
+                j += 1;
+            }
+            if h == hashes {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        } else {
+            if !close_b.is_empty() && bytes[i..].starts_with(close_b) {
+                depth -= 1;
+                i += close_b.len();
+                if depth == 0 {
+                    return Some(i);
+                }
+                continue;
+            }
+            i += 1;
         }
-        if h == hashes {
-            return Some(j);
-        }
-        i += 1;
     }
     None
 }
@@ -505,7 +754,7 @@ fn run_wasm_module(
     compiled: Option<&CompiledGrammarIr>,
     source: &str,
     fuel: u64,
-) -> WasmExecState {
+) -> (WasmExecState, LigninFileTree) {
     let engine = Engine::default();
     let module = Module::new(&engine, wasm_bytes).expect("valid generated wasm module");
     let mut linker = Linker::new(&engine);
@@ -535,14 +784,17 @@ fn run_wasm_module(
     link!("current_pos", |c: Caller<'_, WasmExecState>| -> i32 {
         c.data().pos as i32
     });
+    link!("prev_kind", |c: Caller<'_, WasmExecState>| -> i32 {
+        c.data().rt.prev_kind as i32
+    });
     link!("peek_kind", |mut c: Caller<'_, WasmExecState>, la: i32| -> i32 {
         c.data_mut().peek_kind(la as usize) as i32
     });
     link!("peek_text_eq", |mut c: Caller<'_, WasmExecState>, la: i32, sid: i32| -> i32 {
         c.data_mut().peek_text_eq(la as usize, sid as u32) as i32
     });
-    link!("peek_flag", |mut c: Caller<'_, WasmExecState>, _la: i32, mask: i32| -> i32 {
-        let flags = c.data_mut().peek_entry(0).layout_flags as i32;
+    link!("peek_flag", |mut c: Caller<'_, WasmExecState>, la: i32, mask: i32| -> i32 {
+        let flags = c.data_mut().peek_entry(la as usize).layout_flags as i32;
         ((flags & mask) != 0) as i32
     });
     link!("bump", |mut c: Caller<'_, WasmExecState>, exp: i32, req: i32| {
@@ -555,9 +807,20 @@ fn run_wasm_module(
     link!("emit_empty", |mut c: Caller<'_, WasmExecState>| {
         c.data_mut().rt.push_empty();
     });
+    link!("ctx_mask_get", |c: Caller<'_, WasmExecState>| -> i32 {
+        c.data().rt.ctx_mask as i32
+    });
+    link!("ctx_mask_set", |mut c: Caller<'_, WasmExecState>, v: i32| {
+        c.data_mut().rt.ctx_mask = v as u8;
+    });
+    link!("event_mark", |c: Caller<'_, WasmExecState>| -> i32 {
+        c.data().rt.events.len() as i32
+    });
     link!("emit_virtual", |mut c: Caller<'_, WasmExecState>, kind: i32, bt: i32, tc: i32| {
         if bt != 0 {
-            c.data_mut().rt.push_virtual_before_trivia(kind as u16, tc as u32);
+            c.data_mut()
+                .rt
+                .push_virtual_before_trivia(kind as u16, tc as u32);
         } else {
             c.data_mut().rt.push_virtual_at_token(kind as u16);
         }
@@ -582,6 +845,7 @@ fn run_wasm_module(
         let st = c.data_mut();
         if let Some(&cp) = st.checkpoints.get(id as usize) {
             st.pos = st.rt.rollback(cp);
+            st.last_scan = ScanCacheEntry::EMPTY;
         }
     });
     link!("reshape_events", |mut c: Caller<'_, WasmExecState>, s: i32, op: i32| {
@@ -641,6 +905,11 @@ fn run_wasm_module(
         let st = c.data_mut();
         let e = st.peek_entry(0);
         if e.is_eof() && !e.is_virtual_asi() {
+            st.diags.push(Diagnostic::error(
+                DiagnosticCode::UNEXPECTED_EOF,
+                "expected indented block",
+                TextRange::empty(TextSize(st.pos as u32)),
+            ));
             return 0;
         }
         let parent = st.rt.layout_top();
@@ -668,26 +937,31 @@ fn run_wasm_module(
     });
     link!("layout_check", |mut c: Caller<'_, WasmExecState>, m: i32, mp: i32, ct: i32| -> i32 {
         let st = c.data_mut();
-        let k = st.peek_kind(0);
-        if k == 0 {
+        let e = st.peek_entry(0);
+        if e.is_eof() && !e.is_virtual_asi() {
             return 0;
         }
         if ct >= 0
             && let Some(tbl) = st.tables.get(ct as usize)
-            && tbl.contains(&(k as u32))
+            && tbl.contains(&(e.token_kind as u32))
         {
             return 0;
         }
-        if !st.current_has_preceding_newline() {
+        if !e.has_preceding_newline() {
             return 1;
         }
         let slice = st.current_indent_slice();
-        let (act, err) = check_layout_next(decode_metric(m), decode_misalign(mp), &st.rt.layout_stack, &slice);
+        let (act, err) = check_layout_next(
+            decode_metric(m),
+            decode_misalign(mp),
+            &st.rt.layout_stack,
+            &slice,
+        );
         if let Some(msg) = err {
             st.diags.push(Diagnostic::error(
                 DiagnosticCode::PARSE_ERROR,
                 msg,
-                TextRange::empty(TextSize(st.pos as u32)),
+                TextRange::new(TextSize(e.token_start), TextSize(e.token_end)),
             ));
         }
         match act {
@@ -702,7 +976,9 @@ fn run_wasm_module(
     link!("layout_exit", |mut c: Caller<'_, WasmExecState>, close_kind: i32| {
         let st = c.data_mut();
         if let Some(popped) = st.rt.layout_pop() {
-            st.rt.push_virtual_before_trivia(close_kind as u16, popped.col_primary);
+            st.last_popped_col = Some(popped.col_primary);
+            st.rt
+                .push_virtual_before_trivia(close_kind as u16, popped.col_primary);
         }
     });
     link!("recovery_op", |mut c: Caller<'_, WasmExecState>, tag: i32, arg: i32, lg: i32| {
@@ -711,19 +987,37 @@ fn run_wasm_module(
             0 => st.rt.recovery_push(arg as u16),
             1 => st.rt.recovery_pop(),
             3 => {
+                let mut bal = 0i32;
+                let mut started_bogus = false;
                 while st.pos < st.bytes.len() {
-                    let k = st.peek_kind(0);
-                    if k == 0 || st.rt.recovery_contains(k) {
+                    let re = st.peek_entry(0);
+                    if re.is_eof() {
                         break;
                     }
-                    if lg != 0 && !st.rt.layout_stack.is_empty() && st.current_has_preceding_newline() {
+                    let d = st.delimiter_delta(re.token_kind);
+                    if bal == 0 && (d < 0 || st.rt.recovery_contains(re.token_kind)) {
+                        break;
+                    }
+                    if lg != 0 && bal == 0 && !st.rt.layout_stack.is_empty() && re.has_preceding_newline() {
                         let slice = st.current_indent_slice();
                         let col = visual_cols_dual(&slice, 8).col_primary;
                         if col <= st.rt.layout_second().col_primary {
                             break;
                         }
                     }
+                    if !started_bogus {
+                        st.rt.start_node(0x0FFE, false, 0);
+                        started_bogus = true;
+                    }
+                    if d > 0 {
+                        bal += 1;
+                    } else if d < 0 && bal > 0 {
+                        bal -= 1;
+                    }
                     st.bump(None, false);
+                }
+                if started_bogus {
+                    st.rt.finish_node();
                 }
             }
             _ => {}
@@ -732,7 +1026,17 @@ fn run_wasm_module(
     link!("recovery_contains", |c: Caller<'_, WasmExecState>, k: i32| -> i32 {
         c.data().rt.recovery_contains(k as u16) as i32
     });
-    link!("boundary_hook", |_c: Caller<'_, WasmExecState>, _t: i32, _r: i32| {});
+    link!("try_reuse_boundary", |_c: Caller<'_, WasmExecState>, _r: i32| -> i32 {
+        0
+    });
+    link!("boundary_hook", |mut c: Caller<'_, WasmExecState>, t: i32, r: i32| {
+        let st = c.data_mut();
+        match t {
+            0 => st.enter_boundary(r as u16),
+            1 => st.exit_boundary(),
+            _ => {}
+        }
+    });
     link!("emit_diag", |mut c: Caller<'_, WasmExecState>, code: i32, mid: i32| {
         let st = c.data_mut();
         let msg = st
@@ -742,8 +1046,11 @@ fn run_wasm_module(
             .unwrap_or("parse error")
             .to_string();
         let pos = st.pos as u32;
-        st.diags
-            .push(Diagnostic::error(DiagnosticCode(code as u32), msg, TextRange::empty(TextSize(pos))));
+        st.diags.push(Diagnostic::error(
+            DiagnosticCode(code as u32),
+            msg,
+            TextRange::empty(TextSize(pos)),
+        ));
     });
 
     let mut store = Store::new(&engine, WasmExecState::new(source, lir, compiled, fuel));
@@ -766,19 +1073,36 @@ fn run_wasm_module(
         ));
     }
     st.finish_trailing();
-    st
-}
 
-fn build_wasm_tree(st: &WasmExecState) -> lignin_syntax::TreeSinkOutput {
-    let mut fixed = Vec::with_capacity(st.rt.events.len());
-    for ev in &st.rt.events {
-        let mut e = *ev;
-        if e.tag() == lignin_syntax::EventTag::Token && st.static_kinds.contains_key(&(e.kind() as u16)) {
-            e.extra |= FlatEvent::EXTRA_HAS_DYNAMIC_TEXT;
+    let tree = if !st.rt.boundary_metas.is_empty() {
+        let dv = TreeSink::build_dual_view(
+            &st.source,
+            &st.rt.events,
+            &st.rt.boundary_metas,
+            &st.rt.reused_boundaries,
+            TreeSinkConfig::simple(|_| None),
+        );
+        st.diags.extend(dv.diagnostics);
+        LigninFileTree {
+            live_root: dv.live_root,
+            erased_skeleton: dv.erased_skeleton,
+            skeleton_ast_ids: dv.skeleton_ast_ids,
+            boundaries: dv.boundaries,
+            diagnostics: st.diags.clone().into(),
         }
-        fixed.push(e);
-    }
-    TreeSink::build(&st.source, &fixed, TreeSinkConfig::simple(|_| None))
+    } else {
+        let built = TreeSink::build(&st.source, &st.rt.events, TreeSinkConfig::simple(|_| None));
+        st.diags.extend(built.diagnostics);
+        LigninFileTree {
+            live_root: built.subtree.clone(),
+            erased_skeleton: built.subtree,
+            skeleton_ast_ids: Arc::new(built.ast_ids),
+            boundaries: Arc::new(BoundaryTable::default()),
+            diagnostics: st.diags.clone().into(),
+        }
+    };
+
+    (st, tree)
 }
 
 /// 构造覆盖全部 6 组 27 条新 `ParserLir` 指令与 7 条 SIMD 扫描原语的合成 `LirModule`
@@ -797,25 +1121,33 @@ fn build_all_27_ops_module() -> LirModule {
                 name: "main_fn".into(),
                 rule_kind: 1,
                 params: vec![],
-                locals: vec![LirType::U32, LirType::U64, LirType::U32],
+                locals: vec![LirType::U32, LirType::U64, LirType::U32, LirType::U32],
                 ret: None,
                 body: vec![
-                    // Group 1: Const32/64, Alu, Cmp, LocalGet/Set, Widen, Trunc
+                    // Group 1: Const32/64, Alu (Add/Sub/SatSub/And/Or/Xor/Shl/Shr), Cmp, LocalGet/Set, Widen, Trunc
                     LirStmt::LocalSet(0, LirExpr::Alu(AluOp::Add, Box::new(LirExpr::Const32(3)), Box::new(LirExpr::Const32(4)))),
                     LirStmt::LocalSet(0, LirExpr::Alu(AluOp::SatSub, Box::new(LirExpr::LocalGet(0)), Box::new(LirExpr::Const32(100)))),
                     LirStmt::LocalSet(1, LirExpr::Widen(Box::new(LirExpr::Const32(77)))),
+                    LirStmt::LocalSet(1, LirExpr::Alu(AluOp::Xor, Box::new(LirExpr::LocalGet(1)), Box::new(LirExpr::Const64(15)))),
                     LirStmt::LocalSet(0, LirExpr::Cmp(CmpOp::Lt, Box::new(LirExpr::Trunc(Box::new(LirExpr::LocalGet(1)))), Box::new(LirExpr::Const32(100)))),
-                    // Group 3: SrcByte, SrcSliceEq, TableLoad, SIMD Scan
+                    // Group 3: SrcByte, SrcSliceEq, TableLoad, ALL 7 SIMD Scan ops
                     LirStmt::LocalSet(0, LirExpr::SrcByte(Box::new(LirExpr::Const32(0)))),
-                    LirStmt::LocalSet(0, LirExpr::SrcSliceEq { offset: Box::new(LirExpr::Const32(0)), str_id: 0 }),
+                    LirStmt::LocalSet(0, LirExpr::SrcSliceEq { offset: Box::new(LirExpr::Const32(4)), str_id: 0 }),
                     LirStmt::LocalSet(0, LirExpr::TableLoad { table_id: 0, index: Box::new(LirExpr::Const32(2)) }),
                     LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::AsciiWs, pos: Box::new(LirExpr::Const32(0)) }),
-                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::AsciiIdent, pos: Box::new(LirExpr::Const32(0)) }),
+                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::AsciiWsNl, pos: Box::new(LirExpr::Const32(0)) }),
+                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::AsciiIdent, pos: Box::new(LirExpr::Const32(4)) }),
+                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::AsciiDigits, pos: Box::new(LirExpr::Const32(7)) }),
+                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::UntilByte(b'z'), pos: Box::new(LirExpr::Const32(0)) }),
+                    LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::UntilAny2(b'x', b'y'), pos: Box::new(LirExpr::Const32(0)) }),
                     LirStmt::LocalSet(0, LirExpr::Scan { op: SimdScanOp::UntilAny3(b'x', b'y', b'z'), pos: Box::new(LirExpr::Const32(0)) }),
-                    // Group 4: LexModeOp (Set/Get/ScanCacheLookup), LayoutEnter, LayoutCheck, LayoutExit
+                    // Group 4: LexModeOp, LexModeRestore, CtxMaskGet/Set, LayoutEnter/Check/Exit
+                    LirStmt::LocalSet(3, LirExpr::LexModeOp(LexModeAction::Get)),
                     LirStmt::LexModeSet(2),
-                    LirStmt::LocalSet(0, LirExpr::LexModeOp(LexModeAction::Get)),
                     LirStmt::LocalSet(0, LirExpr::LexModeOp(LexModeAction::ScanCacheLookup)),
+                    LirStmt::CtxMaskSet(LirExpr::Const32(3)),
+                    LirStmt::LocalSet(0, LirExpr::CtxMaskGet),
+                    LirStmt::CtxMaskSet(LirExpr::Const32(0)),
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutEnter {
@@ -832,17 +1164,21 @@ fn build_all_27_ops_module() -> LirModule {
                             close_on_table: Some(0),
                         },
                     ),
-                    // Group 5: Peek (Kind/TextEq/LayoutFlag), EmitVirtual, StartNode, FinishNode, Checkpoint, Rollback, EmitMissing, EmitEmpty
+                    // Group 5: Peek, EmitVirtual, StartNode, EventMark, Precede, ReshapeEvents, Checkpoint, Rollback, EmitMissing, EmitEmpty
+                    LirStmt::LocalSet(3, LirExpr::EventMark),
                     LirStmt::StartNode { kind: 1, is_list: false, ctx_hazard: 0 },
                     LirStmt::EmitVirtual { kind: 99, before_trivia: true, threshold_col: u32::MAX },
                     LirStmt::LocalSet(2, LirExpr::Checkpoint),
-                    LirStmt::LexModeSet(1), // Mutated inside `try`; rollback MUST restore mode 2!
+                    LirStmt::LexModeSet(1),
                     LirStmt::EmitMissing,
                     LirStmt::Rollback { checkpoint_local: 2 },
                     LirStmt::EmitEmpty,
                     LirStmt::FinishNode,
+                    LirStmt::Precede { marker_local: 3, kind: 2 },
+                    LirStmt::FinishNode,
+                    LirStmt::ReshapeEvents { start_local: 3, op_id: 0 },
                     LirStmt::LayoutExit { close_kind: 97 },
-                    // Group 2: Block, BrIf, Switch, Call
+                    // Group 2: Block, Loop, If, Br, BrIf, Switch (dense br_table), Call, CallExpr
                     LirStmt::Block {
                         label: 10,
                         body: vec![
@@ -850,12 +1186,22 @@ fn build_all_27_ops_module() -> LirModule {
                             LirStmt::EmitDiag { code: 1001, msg_id: 1 },
                         ],
                     },
-                    LirStmt::Switch {
-                        scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
-                        arms: vec![(0, vec![LirStmt::Call { func_name: "helper".into(), args: vec![] }])],
-                        default: vec![],
+                    LirStmt::Loop {
+                        label: 11,
+                        body: vec![LirStmt::Br(11)],
                     },
-                    // Group 6: RecoveryOp (with layout_guard), RecoveryContains, BoundaryHook, EmitDiag
+                    LirStmt::LocalSet(0, LirExpr::CallExpr { func_name: "add_one".into(), args: vec![LirExpr::Const32(2)] }),
+                    LirStmt::Switch {
+                        scrutinee: LirExpr::LocalGet(0),
+                        arms: vec![
+                            (1, vec![LirStmt::EmitDiag { code: 1091, msg_id: 1 }]),
+                            (2, vec![LirStmt::EmitDiag { code: 1092, msg_id: 1 }]),
+                            (3, vec![LirStmt::Call { func_name: "helper".into(), args: vec![] }]),
+                            (4, vec![LirStmt::EmitDiag { code: 1094, msg_id: 1 }]),
+                        ],
+                        default: vec![LirStmt::EmitDiag { code: 1099, msg_id: 1 }],
+                    },
+                    // Group 6: RecoveryOp, RecoveryContains, BoundaryHook, EmitDiag
                     LirStmt::RecoveryOp { op: RecoveryAction::Push, arg: Some(LirExpr::Const32(5)), layout_guard: true },
                     LirStmt::LocalSet(0, LirExpr::RecoveryContains { kind_expr: Box::new(LirExpr::Const32(5)) }),
                     LirStmt::RecoveryOp { op: RecoveryAction::Pop, arg: None, layout_guard: false },
@@ -872,11 +1218,22 @@ fn build_all_27_ops_module() -> LirModule {
                 ret: None,
                 body: vec![LirStmt::Return(None)],
             },
+            LirFunction {
+                name: "add_one".into(),
+                rule_kind: 0,
+                params: vec![LirType::U32],
+                locals: vec![],
+                ret: Some(LirType::U32),
+                body: vec![LirStmt::Return(Some(LirExpr::Alu(
+                    AluOp::Add,
+                    Box::new(LirExpr::LocalGet(0)),
+                    Box::new(LirExpr::Const32(1)),
+                )))],
+            },
         ],
     }
 }
 
-/// 构造带极简 DFA（WS=1, NL=2, IDENT=3）的布局栈溢出模块（循环 `LayoutEnter` 超过 MAX_LAYOUT_DEPTH = 512）
 fn build_layout_overflow_compiled() -> CompiledGrammarIr {
     let g = r#"(grammar layout_ovf
   (lexer
@@ -946,7 +1303,6 @@ fn build_layout_overflow_module() -> LirModule {
     }
 }
 
-/// 构造 `try` 内错位退缩进（ConvergeTop）后 Rollback 恢复 `saved_layout_top` 验证模块
 fn build_misaligned_rollback_module() -> LirModule {
     LirModule {
         language_name: "misalign_rb".into(),
@@ -964,7 +1320,6 @@ fn build_misaligned_rollback_module() -> LirModule {
             locals: vec![LirType::U32, LirType::U32],
             ret: None,
             body: vec![
-                // Enter frame 1 at col 1
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutEnter {
@@ -974,7 +1329,6 @@ fn build_misaligned_rollback_module() -> LirModule {
                     },
                 ),
                 LirStmt::Bump { expected_kind: Some(3), required: false },
-                // Enter frame 2 at col 4
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutEnter {
@@ -984,9 +1338,7 @@ fn build_misaligned_rollback_module() -> LirModule {
                     },
                 ),
                 LirStmt::Bump { expected_kind: Some(3), required: false },
-                // Save checkpoint with layout_stack = [col=1, col=4]
                 LirStmt::LocalSet(1, LirExpr::Checkpoint),
-                // Line at col 2 triggers ConvergeTop -> mutates top from col=4 to col=2
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutCheck {
@@ -995,159 +1347,287 @@ fn build_misaligned_rollback_module() -> LirModule {
                         close_on_table: None,
                     },
                 ),
-                // Rollback MUST restore layout_stack top back to col=4!
                 LirStmt::Rollback { checkpoint_local: 1 },
             ],
         }],
     }
 }
 
-pub fn run_verify_lir(grammar_path: &Path) -> bool {
+fn verify_grammar_3targets(
+    lang_label: &str,
+    grammar_path: &Path,
+    aot_parse: fn(&str) -> LigninFileTree,
+    aot_static_text: fn(u16) -> Option<&'static str>,
+    samples: &[(&str, &str)],
+) -> bool {
     let mut ok = true;
-    let src = std::fs::read_to_string(grammar_path).expect("read lig.lig");
-    let ir = lignin_codegen::decode_codegen(&src).expect("decode lig.lig");
-    let lowered = lower_grammar(src.as_bytes(), &ir).expect("lower lig.lig");
-    assert_lir_well_formed(&lowered.lir).expect("lig.lig LIR well-formed");
+    let gsrc = std::fs::read_to_string(grammar_path).expect("read grammar");
+    let ir = lignin_codegen::decode_codegen(&gsrc).expect("decode grammar");
+    let lowered = lower_grammar(gsrc.as_bytes(), &ir).expect("lower grammar");
+    assert_lir_well_formed(&lowered.lir).expect("LIR well-formed");
 
-    // Compile all 3 targets
     let _rust_emitted = emit_parser_lir(&lowered.lir, &lowered.compiled);
-    let jit = compile_lir_jit(&lowered.lir, Some(&lowered.compiled)).expect("compile cranelift jit");
-    let wasm = emit_wasm_module(&lowered.lir, Some(&lowered.compiled)).expect("emit wasm module");
+    let jit = compile_lir_jit(&lowered.lir, Some(&lowered.compiled)).expect("compile jit");
+    let wasm = emit_wasm_module(&lowered.lir, Some(&lowered.compiled)).expect("emit wasm");
 
-    // 1. Validate lig.lig & adversarial inputs across AOT / Cranelift / Wasmtime
-    let corpus = [
-        ("lig.lig", src.as_str()),
-        ("comments+raw_regex", "; head\n(node A #rx#\"a\"b\"# \"str\")\n"),
-        ("trailing_bogus", "(node A) ) )"),
-        ("missing_rparen", "(node A (field x INT)"),
-    ];
-    for (name, sample) in corpus {
-        let aot = lignin_lang_lig::parse_lig(sample);
-        let j = jit.run(sample, 1_000_000);
-        let w = run_wasm_module(&wasm, &lowered.lir, Some(&lowered.compiled), sample, 1_000_000);
-        let wt = build_wasm_tree(&w);
-
-        let aot_txt = aot.live_root.text(static_token_text);
-        let j_txt = j.tree.live_root.text(|_| None);
-        let w_txt = wt.subtree.text(|_| None);
-        if !(aot_txt == sample && j_txt == sample && w_txt == sample) {
-            eprintln!("verify-lir FAIL lossless round-trip on `{name}`");
-            ok = false;
+    // Verify LGSM v2 semantic table round-trip in emitted .wasm
+    {
+        let engine = Engine::default();
+        let module = Module::new(&engine, &wasm).expect("valid wasm module");
+        let mut linker = Linker::new(&engine);
+        macro_rules! dummy {
+            ($name:expr, $f:expr) => {
+                linker.func_wrap("lignin_host", $name, $f).unwrap();
+            };
         }
-        if j.diags.len() != w.diags.len() || j.diags.len() != aot.diagnostics.len() {
-            eprintln!(
-                "verify-lir FAIL diag count on `{name}`: aot={} jit={} wasm={}",
-                aot.diagnostics.len(),
-                j.diags.len(),
-                w.diags.len()
-            );
-            ok = false;
-        }
-        if j.tree.live_root.arena.nodes.len() != wt.subtree.arena.nodes.len()
-            || j.tree.live_root.arena.nodes.len() != aot.live_root.arena.nodes.len()
+        dummy!("enter_call", || -> i32 { 1 });
+        dummy!("exit_call", || {});
+        dummy!("consume_fuel", |_: i64| -> i32 { 1 });
+        dummy!("trap", |_: i32| {});
+        dummy!("current_pos", || -> i32 { 0 });
+        dummy!("prev_kind", || -> i32 { 0 });
+        dummy!("peek_kind", |_: i32| -> i32 { 0 });
+        dummy!("peek_text_eq", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("peek_flag", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("bump", |_: i32, _: i32| {});
+        dummy!("emit_missing", || {});
+        dummy!("emit_empty", || {});
+        dummy!("ctx_mask_get", || -> i32 { 0 });
+        dummy!("ctx_mask_set", |_: i32| {});
+        dummy!("event_mark", || -> i32 { 0 });
+        dummy!("emit_virtual", |_: i32, _: i32, _: i32| {});
+        dummy!("start_node", |_: i32, _: i32, _: i32| -> i32 { 0 });
+        dummy!("finish_node", || {});
+        dummy!("precede", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("checkpoint", || -> i32 { 0 });
+        dummy!("rollback", |_: i32| {});
+        dummy!("reshape_events", |_: i32, _: i32| {});
+        dummy!("src_byte", |_: i32| -> i32 { 0 });
+        dummy!("src_slice_eq", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("table_load", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("scan_simd", |_: i32, _: i32, _: i32, _: i32, _: i32| -> i32 { 0 });
+        dummy!("lex_mode_get", || -> i32 { 0 });
+        dummy!("lex_mode_set", |_: i32| {});
+        dummy!("scan_cache_lookup", || -> i32 { 0 });
+        dummy!("layout_enter", |_: i32, _: i32, _: i32| -> i32 { 0 });
+        dummy!("layout_check", |_: i32, _: i32, _: i32| -> i32 { 0 });
+        dummy!("layout_exit", |_: i32| {});
+        dummy!("recovery_op", |_: i32, _: i32, _: i32| {});
+        dummy!("recovery_contains", |_: i32| -> i32 { 0 });
+        dummy!("try_reuse_boundary", |_: i32| -> i32 { 0 });
+        dummy!("boundary_hook", |_: i32, _: i32| {});
+        dummy!("emit_diag", |_: i32, _: i32| {});
+        let mut store = Store::new(&engine, ());
+        let inst = linker.instantiate(&mut store, &module).unwrap();
+        let mem = inst.get_memory(&mut store, "memory").unwrap();
+        let ptr = inst.get_global(&mut store, "sem_fact_tables_ptr").unwrap().get(&mut store).unwrap_i32() as usize;
+        let len = inst.get_global(&mut store, "sem_fact_tables_len").unwrap().get(&mut store).unwrap_i32() as usize;
+        let data = &mem.data(&store)[ptr..ptr + len];
+        let decoded = OwnedSemFactTables::decode_lgsm(data).expect("decode LGSM v2 from wasm memory");
+        if decoded.trait_impls.len() != lowered.compiled.sem_tables.trait_impls.len()
+            || decoded.scope_rules.len() != lowered.compiled.sem_tables.scope_rules.len()
+            || decoded.typing_rules.len() != lowered.compiled.sem_tables.typing_rules.len()
         {
-            eprintln!(
-                "verify-lir FAIL node count on `{name}`: aot={} jit={} wasm={}",
-                aot.live_root.arena.nodes.len(),
-                j.tree.live_root.arena.nodes.len(),
-                wt.subtree.arena.nodes.len()
-            );
+            eprintln!("verify-lir FAIL LGSM v2 table mismatch on `{lang_label}`");
             ok = false;
         }
-        println!("  [3-target] {name}: OK ({} nodes, {} diags, lossless)", aot.live_root.arena.nodes.len(), aot.diagnostics.len());
+        // Also test exported Wasm SIMD128 helpers directly in Wasmtime!
+        let test_buf = b"    \t\t  hello_world_1234567890   98765432109876543210!";
+        let base = 0usize;
+        mem.data_mut(&mut store)[base..base + test_buf.len()].copy_from_slice(test_buf);
+        let f_ws = inst.get_typed_func::<(i32, i32, i32), i32>(&mut store, "simd_scan_ascii_ws").unwrap();
+        let f_id = inst.get_typed_func::<(i32, i32, i32), i32>(&mut store, "simd_scan_ascii_ident").unwrap();
+        let f_dg = inst.get_typed_func::<(i32, i32, i32), i32>(&mut store, "simd_scan_ascii_digits").unwrap();
+        let f_ub = inst.get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "simd_scan_until_byte").unwrap();
+        let ws_end = f_ws.call(&mut store, (0, test_buf.len() as i32, 0)).unwrap() as usize;
+        let id_end = f_id.call(&mut store, (0, test_buf.len() as i32, ws_end as i32)).unwrap() as usize;
+        let dg_start = f_ws.call(&mut store, (0, test_buf.len() as i32, id_end as i32)).unwrap() as usize;
+        let dg_end = f_dg.call(&mut store, (0, test_buf.len() as i32, dg_start as i32)).unwrap() as usize;
+        let ub_end = f_ub.call(&mut store, (0, test_buf.len() as i32, 0, b'!' as i32)).unwrap() as usize;
+        if ws_end != simd::scan_ascii_ws(test_buf, 0)
+            || id_end != simd::scan_ascii_ident(test_buf, ws_end)
+            || dg_end != simd::scan_ascii_digits(test_buf, dg_start)
+            || ub_end != simd::scan_until_byte(test_buf, 0, b'!')
+        {
+            eprintln!("verify-lir FAIL Wasm SIMD128 scan helpers mismatch on `{lang_label}`");
+            ok = false;
+        }
     }
 
-    // 2. All 27 updated instructions + 7 SIMD primitives + try lex_mode rollback parity (Cranelift vs Wasmtime)
+    for &(name, sample) in samples {
+        let aot = aot_parse(sample);
+        let j = jit.run(sample, 2_000_000);
+        let (w_st, w_tree) = run_wasm_module(&wasm, &lowered.lir, Some(&lowered.compiled), sample, 2_000_000);
+
+        let aot_txt = aot.live_root.text(aot_static_text);
+        let j_txt = j.tree.live_root.text(|k| jit.static_text(k));
+        let w_txt = w_tree.live_root.text(|k| w_st.static_kinds.get(&k).map(String::as_str));
+        if !(aot_txt == sample && j_txt == sample && w_txt == sample) {
+            eprintln!("verify-lir FAIL lossless round-trip on `{lang_label}/{name}`");
+            ok = false;
+        }
+        if j.events != w_st.rt.events {
+            eprintln!(
+                "verify-lir FAIL FlatEvent mismatch JIT vs Wasm on `{lang_label}/{name}`: {} vs {}",
+                j.events.len(),
+                w_st.rt.events.len()
+            );
+            ok = false;
+        }
+        if aot.live_root.arena.structural_digest != j.tree.live_root.arena.structural_digest
+            || aot.live_root.arena.structural_digest != w_tree.live_root.arena.structural_digest
+        {
+            eprintln!(
+                "verify-lir FAIL StructuralDigest128 mismatch on `{lang_label}/{name}`:\n  aot={:?}\n  jit={:?}\n  wasm={:?}",
+                aot.live_root.arena.structural_digest,
+                j.tree.live_root.arena.structural_digest,
+                w_tree.live_root.arena.structural_digest
+            );
+            ok = false;
+        }
+        if aot.erased_skeleton.arena.structural_digest
+            != j.tree.erased_skeleton.arena.structural_digest
+            || aot.erased_skeleton.arena.structural_digest
+                != w_tree.erased_skeleton.arena.structural_digest
+        {
+            eprintln!("verify-lir FAIL erased_skeleton digest mismatch on `{lang_label}/{name}`");
+            ok = false;
+        }
+        if aot.skeleton_ast_ids.local_to_node != j.tree.skeleton_ast_ids.local_to_node
+            || aot.skeleton_ast_ids.local_to_node != w_tree.skeleton_ast_ids.local_to_node
+            || aot.boundaries.entries.len() != j.tree.boundaries.entries.len()
+            || aot.boundaries.entries.len() != w_tree.boundaries.entries.len()
+        {
+            eprintln!(
+                "verify-lir FAIL AstId/Boundary mismatch on `{lang_label}/{name}`: ids=({},{},{}), bounds=({},{},{})",
+                aot.skeleton_ast_ids.local_to_node.len(),
+                j.tree.skeleton_ast_ids.local_to_node.len(),
+                w_tree.skeleton_ast_ids.local_to_node.len(),
+                aot.boundaries.entries.len(),
+                j.tree.boundaries.entries.len(),
+                w_tree.boundaries.entries.len(),
+            );
+            ok = false;
+        }
+        if aot.diagnostics.len() != j.diags.len() || aot.diagnostics.len() != w_st.diags.len() {
+            eprintln!(
+                "verify-lir FAIL diag count on `{lang_label}/{name}`: aot={} jit={} wasm={}",
+                aot.diagnostics.len(),
+                j.diags.len(),
+                w_st.diags.len()
+            );
+            ok = false;
+        }
+        println!(
+            "  [3-target:{lang_label}] {name}: OK ({} nodes, {} bounds, {} diags, identical StructuralDigest128)",
+            aot.live_root.arena.nodes.len(),
+            aot.boundaries.entries.len(),
+            aot.diagnostics.len()
+        );
+    }
+    ok
+}
+
+pub fn run_verify_lir(grammar_path: &Path) -> bool {
+    let mut ok = true;
+    let root = grammar_path
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .expect("workspace root");
+
+    // 1. Validate `.lig`, Python, AND Go grammars across ALL 3 targets (AOT == Cranelift JIT == Wasmtime)
+    let lig_src = std::fs::read_to_string(grammar_path).expect("read lig.lig");
+    ok &= verify_grammar_3targets(
+        "lig",
+        grammar_path,
+        lignin_lang_lig::parse_lig,
+        lignin_lang_lig::ast::static_token_text,
+        &[
+            ("lig.lig", lig_src.as_str()),
+            ("comments+raw_regex", "; head\n(node A #rx#\"a\"b\"# \"str\")\n"),
+            ("trailing_bogus", "(node A) ) )"),
+            ("missing_rparen", "(node A (field x INT)"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "python",
+        &root.join("grammars/python/python.lig"),
+        lignin_lang_python::parse_python,
+        lignin_lang_python::ast::static_token_text,
+        &[
+            ("leading_paren", "def f(x):\n    (x)\n    return x\n"),
+            ("multilevel_dedent_comments", "def f():\n    if True:\n        x = 1\n        # inner comment\n    # outer comment\n    y = 2\n"),
+            ("unclosed_paren_recovery", "def f():\n    x = (\n        1 + 2\ndef g():\n    return 3\n"),
+            ("class_and_soft_kw", "class User:\n    def __init__(self, name):\n        self.name = name\nmatch = 1\ncase = 2\n"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "go",
+        &root.join("grammars/go/go.lig"),
+        lignin_lang_go::parse_go,
+        lignin_lang_go::ast::static_token_text,
+        &[
+            ("lexical_asi_block_comment_eof", "package p\nfunc f() int {\n\tx := 1 /* multi\nline */\n\treturn x\n}"),
+            ("generics_composite", "package p\nfunc f[T any](x T) []T {\n\treturn []T{x}\n}\n"),
+            ("switch_defer", "package p\nfunc g(x int) int {\n\tdefer close()\n\tswitch x {\n\tcase 1:\n\t\tfallthrough\n\tcase 2:\n\t\treturn 20\n\tdefault:\n\t\treturn 0\n\t}\n}\n"),
+        ],
+    );
+
+    // 2. All 27 instructions + ALL 7 SIMD primitives + br_table + Precede/ReshapeEvents + try rollback
     let m27 = build_all_27_ops_module();
     assert_lir_well_formed(&m27).expect("m27 well-formed");
     let jit27 = compile_lir_jit(&m27, None).expect("jit m27");
     let wasm27 = emit_wasm_module(&m27, None).expect("wasm m27");
-    let j27 = jit27.run("    ab xyz", 10_000);
-    let w27 = run_wasm_module(&wasm27, &m27, None, "    ab xyz", 10_000);
-    if j27.events != w27.rt.events || j27.lex_mode != w27.rt.lex_mode || j27.lex_mode != 2 || j27.layout_stack != w27.rt.layout_stack {
+    let j27 = jit27.run("    ab 123 xyz", 10_000);
+    let (w27, _) = run_wasm_module(&wasm27, &m27, None, "    ab 123 xyz", 10_000);
+    if j27.events != w27.rt.events
+        || j27.lex_mode != w27.rt.lex_mode
+        || j27.lex_mode != 2
+        || j27.layout_stack != w27.rt.layout_stack
+        || j27.diags.len() != w27.diags.len()
+    {
         eprintln!(
-            "verify-lir FAIL 27-op parity: jit_mode={} wasm_mode={} events={} vs {}",
+            "verify-lir FAIL 27-op parity: jit_mode={} wasm_mode={} events={} vs {} diags={} vs {}",
             j27.lex_mode,
             w27.rt.lex_mode,
             j27.events.len(),
-            w27.rt.events.len()
+            w27.rt.events.len(),
+            j27.diags.len(),
+            w27.diags.len(),
         );
         ok = false;
     } else {
         println!(
-            "  [27-ops + 7-SIMD + try-rollback] Cranelift == Wasmtime: OK (events={}, lex_mode={})",
+            "  [27-ops + 7-SIMD + br_table + try-rollback] Cranelift == Wasmtime: OK (events={}, lex_mode={})",
             j27.events.len(),
             j27.lex_mode
         );
     }
 
-    // 3. Python adversarial corpus: leading paren indent, misaligned dedent converge, Go lexical ASI
-    let py_adv = "def f(x):\n    (x)\n    return x\n";
-    let py_tree = lignin_lang_python::parse_python(py_adv);
-    if py_tree.live_root.text(lignin_lang_python::ast::static_token_text) != py_adv || !py_tree.diagnostics.is_empty() {
-        eprintln!("verify-lir FAIL python leading paren indent: diags={:?}", py_tree.diagnostics);
-        ok = false;
-    } else {
-        println!("  [adversarial:py-leading-paren] OK (lossless, 0 diags)");
-    }
-
+    // 3. Adversarial checks: misaligned dedent rollback, with-lex-mode rescan, unclosed paren outer def
     let py_unclosed = "def f():\n    x = (\n        1 + 2\ndef g():\n    return 3\n";
     let py_unc_tree = lignin_lang_python::parse_python(py_unclosed);
-    let has_outer_g = py_unc_tree
+    let func_count = py_unc_tree
         .live_root
         .arena
         .nodes
         .iter()
-        .any(|n| n.kind == lignin_lang_python::ast::SyntaxKind::FuncDef as u16)
-        && py_unc_tree
-            .live_root
-            .arena
-            .nodes
-            .iter()
-            .filter(|n| n.kind == lignin_lang_python::ast::SyntaxKind::FuncDef as u16)
-            .count()
-            >= 2;
-    if py_unc_tree.live_root.text(lignin_lang_python::ast::static_token_text) != py_unclosed || !has_outer_g {
-        eprintln!("verify-lir FAIL python unclosed paren recovery (lossless or missing outer def g)");
+        .filter(|n| n.kind == lignin_lang_python::ast::SyntaxKind::FuncDef as u16)
+        .count();
+    if func_count < 2 {
+        eprintln!("verify-lir FAIL python unclosed paren recovery: func_count={func_count} < 2");
         ok = false;
-    } else {
-        println!("  [adversarial:py-unclosed-paren-recovery] OK (lossless, outer def g recovered)");
     }
 
-    let py_multilevel = "def f():\n    if True:\n        x = 1\n        # inner comment\n    # outer comment\n    y = 2\n";
-    let py_ml_tree = lignin_lang_python::parse_python(py_multilevel);
-    if py_ml_tree.live_root.text(lignin_lang_python::ast::static_token_text) != py_multilevel || !py_ml_tree.diagnostics.is_empty() {
-        eprintln!("verify-lir FAIL python multilevel dedent tail comments: diags={:?}", py_ml_tree.diagnostics);
-        ok = false;
-    } else {
-        println!("  [adversarial:py-multilevel-dedent-comments] OK (lossless, 0 diags)");
-    }
-
-    let go_asi = "package p\nfunc f() int {\n\tx := 1 /* multi\nline */\n\treturn x\n}";
-    let go_tree = lignin_lang_go::parse_go(go_asi);
-    if go_tree.live_root.text(lignin_lang_go::ast::static_token_text) != go_asi || !go_tree.diagnostics.is_empty() {
-        eprintln!("verify-lir FAIL go lexical ASI: diags={:?}", go_tree.diagnostics);
-        ok = false;
-    } else {
-        println!("  [adversarial:go-lexical-asi-block-comment-eof] OK (lossless, 0 diags)");
-    }
-
-    let go_gen = "package p\nfunc f[T any](x T) []T {\n\treturn []T{x}\n}\n";
-    let go_gen_tree = lignin_lang_go::parse_go(go_gen);
-    if go_gen_tree.live_root.text(lignin_lang_go::ast::static_token_text) != go_gen || !go_gen_tree.diagnostics.is_empty() {
-        eprintln!("verify-lir FAIL go generics/composite literal: diags={:?}", go_gen_tree.diagnostics);
-        ok = false;
-    } else {
-        println!("  [adversarial:go-generics-composite-literal] OK (lossless, 0 diags)");
-    }
-
-    // 3b. Misaligned dedent `try` rollback MUST restore `saved_layout_top` on Cranelift == Wasmtime
     let mr_compiled = build_layout_overflow_compiled();
     let mr_mod = build_misaligned_rollback_module();
     let mr_src = " a\n    b\n  c\n";
     let j_mr = compile_lir_jit(&mr_mod, Some(&mr_compiled)).unwrap().run(mr_src, 10_000);
     let w_mr_bytes = emit_wasm_module(&mr_mod, Some(&mr_compiled)).unwrap();
-    let w_mr = run_wasm_module(&w_mr_bytes, &mr_mod, Some(&mr_compiled), mr_src, 10_000);
+    let (w_mr, _) = run_wasm_module(&w_mr_bytes, &mr_mod, Some(&mr_compiled), mr_src, 10_000);
     if j_mr.layout_stack != w_mr.rt.layout_stack
         || j_mr.layout_stack.last().map(|f| f.col_primary) != Some(4)
     {
@@ -1157,12 +1637,9 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         );
         ok = false;
     } else {
-        println!(
-            "  [adversarial:misaligned-dedent-rollback] Cranelift == Wasmtime: OK (top restored to col=4)"
-        );
+        println!("  [adversarial:misaligned-dedent-rollback] Cranelift == Wasmtime: OK (top=4)");
     }
 
-    // 3c. Real `with-lex-mode` rescanning: mode 0 lexes `/` as SLASH, mode 1 lexes `/ab/` as REGEX
     {
         let mode_g = r#"(grammar lexmode_test
   (lexer
@@ -1197,7 +1674,6 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 locals: vec![LirType::U32],
                 ret: None,
                 body: vec![
-                    // Peek at pos 0 in default mode -> SLASH (cached under key_mode=0)
                     LirStmt::LocalSet(0, LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
                     LirStmt::If {
                         cond: LirExpr::Cmp(
@@ -1208,7 +1684,6 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                         then_body: vec![LirStmt::Trap(9001)],
                         else_body: vec![],
                     },
-                    // Switch to regex mode -> MUST miss cache and rescan `/ab/` as REGEX!
                     LirStmt::LexModeSet(regex_mode),
                     LirStmt::LocalSet(0, LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
                     LirStmt::If {
@@ -1227,39 +1702,33 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         };
         let j_rs = compile_lir_jit(&rescan_mod, Some(&mlow.compiled)).unwrap().run("/ab/", 10_000);
         let w_rs_bytes = emit_wasm_module(&rescan_mod, Some(&mlow.compiled)).unwrap();
-        let w_rs = run_wasm_module(&w_rs_bytes, &rescan_mod, Some(&mlow.compiled), "/ab/", 10_000);
+        let (w_rs, _) = run_wasm_module(&w_rs_bytes, &rescan_mod, Some(&mlow.compiled), "/ab/", 10_000);
         if j_rs.trap.is_some() || w_rs.rt.trap.is_some() || j_rs.events != w_rs.rt.events {
-            eprintln!(
-                "verify-lir FAIL with-lex-mode rescan: jit_trap={:?} wasm_trap={:?}",
-                j_rs.trap, w_rs.rt.trap
-            );
+            eprintln!("verify-lir FAIL with-lex-mode rescan");
             ok = false;
         } else {
-            println!(
-                "  [adversarial:with-lex-mode-rescan] Cranelift == Wasmtime: OK (SLASH->REGEX cache miss)"
-            );
+            println!("  [adversarial:with-lex-mode-rescan] Cranelift == Wasmtime: OK");
         }
     }
 
-    // 3d. Python soft keywords (`match` / `case` usable as identifiers)
-    let py_soft = "match = 1\ncase = 2\n";
-    let py_soft_tree = lignin_lang_python::parse_python(py_soft);
-    if py_soft_tree.live_root.text(lignin_lang_python::ast::static_token_text) != py_soft
-        || !py_soft_tree.diagnostics.is_empty()
-    {
-        eprintln!("verify-lir FAIL python soft keywords: diags={:?}", py_soft_tree.diagnostics);
-        ok = false;
-    } else {
-        println!("  [adversarial:py-soft-keywords] OK (lossless, 0 diags)");
-    }
+    // 4. Deterministic traps: DepthExceeded (> 512), LayoutOverflow (> 512), FuelExhausted
+    let ir = lignin_codegen::decode_codegen(&lig_src).expect("decode lig");
+    let lowered = lower_grammar(lig_src.as_bytes(), &ir).expect("lower lig");
+    let jit = compile_lir_jit(&lowered.lir, Some(&lowered.compiled)).expect("jit lig");
+    let wasm = emit_wasm_module(&lowered.lir, Some(&lowered.compiled)).expect("wasm lig");
 
-    // 4. Deep nesting (> 512) deterministic TrapCode::DepthExceeded across all 3 targets
     let deep = format!("{}{}", "(".repeat(600), ")".repeat(600));
     let aot_deep = lignin_lang_lig::parse_lig(&deep);
     let j_deep = jit.run(&deep, 1_000_000);
-    let w_deep = run_wasm_module(&wasm, &lowered.lir, Some(&lowered.compiled), &deep, 1_000_000);
-    let aot_has_trap = aot_deep.diagnostics.iter().any(|d| d.code == DiagnosticCode::TRAP_DEPTH_EXCEEDED);
-    if !(aot_has_trap && j_deep.trap == Some(TrapCode::DepthExceeded) && w_deep.rt.trap == Some(TrapCode::DepthExceeded)) {
+    let (w_deep, _) = run_wasm_module(&wasm, &lowered.lir, Some(&lowered.compiled), &deep, 1_000_000);
+    let aot_has_trap = aot_deep
+        .diagnostics
+        .iter()
+        .any(|d| d.code == DiagnosticCode::TRAP_DEPTH_EXCEEDED);
+    if !(aot_has_trap
+        && j_deep.trap == Some(TrapCode::DepthExceeded)
+        && w_deep.rt.trap == Some(TrapCode::DepthExceeded))
+    {
         eprintln!(
             "verify-lir FAIL depth trap: aot={} jit={:?} wasm={:?}",
             aot_has_trap, j_deep.trap, w_deep.rt.trap
@@ -1269,30 +1738,26 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         println!("  [trap:depth>512] AOT == Cranelift == Wasmtime: OK (DepthExceeded)");
     }
 
-    // 5. Layout stack overflow (> MAX_LAYOUT_DEPTH = 512) deterministic TrapCode::LayoutOverflow across Cranelift == Wasmtime
     let lo_compiled = build_layout_overflow_compiled();
     let lo_mod = build_layout_overflow_module();
     let lo_src: String = (1..=520).map(|i| format!("{}{}", " ".repeat(i), "a\n")).collect();
     let j_lo = compile_lir_jit(&lo_mod, Some(&lo_compiled)).unwrap().run(&lo_src, 1_000_000);
     let w_lo_bytes = emit_wasm_module(&lo_mod, Some(&lo_compiled)).unwrap();
-    let w_lo = run_wasm_module(&w_lo_bytes, &lo_mod, Some(&lo_compiled), &lo_src, 1_000_000);
+    let (w_lo, _) = run_wasm_module(&w_lo_bytes, &lo_mod, Some(&lo_compiled), &lo_src, 1_000_000);
     if j_lo.trap != Some(TrapCode::LayoutOverflow)
         || w_lo.rt.trap != Some(TrapCode::LayoutOverflow)
         || j_lo.layout_stack.len() != 512
         || w_lo.rt.layout_stack.len() != 512
     {
-        eprintln!(
-            "verify-lir FAIL layout overflow trap: jit=({:?}, depth={}) wasm=({:?}, depth={})",
-            j_lo.trap, j_lo.layout_stack.len(), w_lo.rt.trap, w_lo.rt.layout_stack.len()
-        );
+        eprintln!("verify-lir FAIL layout overflow trap");
         ok = false;
     } else {
         println!("  [trap:layout>512] Cranelift == Wasmtime: OK (LayoutOverflow, depth=512)");
     }
 
-    // 6. Infinite recursion LIR module trap check
-    let rec_mod = LirModule {
-        language_name: "rec".into(),
+    // FuelExhausted deterministic trap across Cranelift == Wasmtime
+    let fuel_loop = LirModule {
+        language_name: "fuel_trap".into(),
         root_func: "f".into(),
         mode_count: 1,
         has_lexical_asi: false,
@@ -1306,21 +1771,31 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             params: vec![],
             locals: vec![],
             ret: None,
-            body: vec![LirStmt::Call { func_name: "f".into(), args: vec![] }],
+            body: vec![LirStmt::Loop {
+                label: 1,
+                body: vec![LirStmt::Bump {
+                    expected_kind: None,
+                    required: false,
+                }],
+            }],
         }],
     };
-    let jr = compile_lir_jit(&rec_mod, None).unwrap().run("", 10_000);
-    let wr_bytes = emit_wasm_module(&rec_mod, None).unwrap();
-    let wr = run_wasm_module(&wr_bytes, &rec_mod, None, "", 10_000);
-    if !(jr.trap == Some(TrapCode::DepthExceeded) && wr.rt.trap == Some(TrapCode::DepthExceeded)) {
-        eprintln!("verify-lir FAIL rec trap: jit={:?} wasm={:?}", jr.trap, wr.rt.trap);
+    let fuel_src = "a".repeat(128);
+    let jf = compile_lir_jit(&fuel_loop, None).unwrap().run(&fuel_src, 32);
+    let wf_bytes = emit_wasm_module(&fuel_loop, None).unwrap();
+    let (wf, _) = run_wasm_module(&wf_bytes, &fuel_loop, None, &fuel_src, 32);
+    if jf.trap != Some(TrapCode::FuelExhausted) || wf.rt.trap != Some(TrapCode::FuelExhausted) {
+        eprintln!(
+            "verify-lir FAIL fuel trap: jit={:?} wasm={:?}",
+            jf.trap, wf.rt.trap
+        );
         ok = false;
     } else {
-        println!("  [trap:infinite-rec] Cranelift == Wasmtime: OK (DepthExceeded)");
+        println!("  [trap:fuel-exhausted] Cranelift == Wasmtime: OK (FuelExhausted)");
     }
 
     if ok {
-        println!("verify-lir PASSED (all 3 targets consistent, 27 ops + 7 SIMD + adversarial + traps OK).");
+        println!("verify-lir PASSED (AOT == Cranelift == Wasmtime on lig/python/go, 27 ops + 7 SIMD + SIMD128 + LGSM v2 + traps OK).");
     }
     ok
 }

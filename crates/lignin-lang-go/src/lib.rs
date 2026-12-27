@@ -55,17 +55,17 @@ impl StaticSyntaxLanguage for GoLanguage {
         entry_state: &Self::BoundaryState,
         termination: BoundaryTermination,
     ) -> BoundaryParseOutput<Self::BoundaryState> {
-        let (tree, exit_state, popped_col) =
+        let (tree, new_end, exit_state, actual_term, popped_col, has_self_attr_write, local_imports) =
             generated::parser_lir::parse_boundary(rule_id, slice, entry_state, termination);
         BoundaryParseOutput {
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
-            new_end: lignin_base::TextSize(slice.len() as u32),
+            new_end,
             exit_state,
-            termination,
+            termination: actual_term,
             popped_col,
-            has_self_attr_write: false,
-            local_imports: Box::new([]),
+            has_self_attr_write,
+            local_imports,
             diagnostics: tree.diagnostics.iter().cloned().collect(),
             boundary_id: lignin_base::BoundaryId::ROOT,
             rule_id,
@@ -73,15 +73,11 @@ impl StaticSyntaxLanguage for GoLanguage {
     }
 
     fn parse_template_fragment(
-        _rule_id: RuleId,
+        rule_id: RuleId,
         snippet: &str,
-        _sigil: TemplateSigil,
+        sigil: TemplateSigil,
     ) -> Result<TemplateGreenArena, TemplateError> {
-        let tree = generated::parser_lir::parse_file(snippet);
-        Ok(TemplateGreenArena {
-            root: tree.live_root,
-            meta_var_slots: Box::new([]),
-        })
+        generated::parser_lir::parse_template_fragment(rule_id, snippet, sigil)
     }
 }
 

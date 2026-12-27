@@ -233,6 +233,7 @@ fn decode_token_inner<V: SExprView>(
         if l.first().and_then(|v| v.as_symbol()) == Some("delimited") {
             let mut open = None;
             let mut close = None;
+            let mut nested = false;
             let mut j = 1;
             while j < l.len() {
                 match l[j].as_keyword() {
@@ -248,6 +249,10 @@ fn decode_token_inner<V: SExprView>(
                         }
                         j += 2;
                     }
+                    Some(":nested") => {
+                        nested = l.get(j + 1).and_then(|v| v.as_bool()).unwrap_or(true);
+                        j += 2;
+                    }
                     _ => j += 1,
                 }
             }
@@ -258,6 +263,7 @@ fn decode_token_inner<V: SExprView>(
                 close: close.ok_or_else(|| {
                     DecodeError::new(pat_expr.span(), "delimited requires :close pattern")
                 })?,
+                nested,
             }
         } else {
             return Err(DecodeError::new(
@@ -715,19 +721,41 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                 assoc = pl.get(idx + 1).and_then(|v| v.as_symbol()).map(str::to_string);
                                 idx += 2;
                             }
-                            let op_name = pl.get(idx).and_then(|v| v.as_symbol()).unwrap_or("").to_string();
-                            let tokens = pl
-                                .iter()
-                                .skip(idx + 1)
-                                .filter_map(|v| v.as_string().or_else(|| v.as_symbol()).map(str::to_string))
-                                .collect();
-                            precs.push(PrattPrec {
-                                fixity,
-                                bp,
-                                assoc,
-                                op_name,
-                                tokens,
-                            });
+                            let rest_items = &pl[idx..];
+                            // Support `(postfix 100 CallSuffix IndexSuffix)` multi-rule declarations (Spec 02 §4.4)
+                            let all_rule_syms = fixity == "postfix"
+                                && rest_items.len() >= 2
+                                && rest_items.iter().all(|v| v.as_symbol().is_some());
+                            if all_rule_syms {
+                                for v in rest_items {
+                                    if let Some(sym) = v.as_symbol() {
+                                        precs.push(PrattPrec {
+                                            fixity: fixity.clone(),
+                                            bp,
+                                            assoc: assoc.clone(),
+                                            op_name: sym.to_string(),
+                                            tokens: Vec::new(),
+                                        });
+                                    }
+                                }
+                            } else {
+                                let op_name =
+                                    pl.get(idx).and_then(|v| v.as_symbol()).unwrap_or("").to_string();
+                                let tokens = pl
+                                    .iter()
+                                    .skip(idx + 1)
+                                    .filter_map(|v| {
+                                        v.as_string().or_else(|| v.as_symbol()).map(str::to_string)
+                                    })
+                                    .collect();
+                                precs.push(PrattPrec {
+                                    fixity,
+                                    bp,
+                                    assoc,
+                                    op_name,
+                                    tokens,
+                                });
+                            }
                         }
                     }
                 }
@@ -760,8 +788,16 @@ fn decode_template<V: SExprView>(form: &V, rest: &[V]) -> Result<TemplateForm, D
                     default: None,
                 });
             } else if let Some(pl) = p.as_list() {
+                let pname = pl
+                    .first()
+                    .and_then(|v| {
+                        v.as_symbol()
+                            .or_else(|| v.as_keyword().map(|k| k.trim_start_matches(':')))
+                    })
+                    .unwrap_or("")
+                    .to_string();
                 params.push(TemplateParam {
-                    name: pl.first().and_then(|v| v.as_symbol()).unwrap_or("").to_string(),
+                    name: pname,
                     ty: pl.get(1).map(render_sexpr),
                     default: pl.get(2).map(render_sexpr),
                 });

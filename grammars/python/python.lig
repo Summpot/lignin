@@ -1,15 +1,15 @@
-;; Lignin Python 3 声明式文法（规格 01 §3.2 & 02）
+;; Lignin Python 3.12–3.14 生产级声明式文法（规格 01 §3.2 & 02）
 (grammar python
   (lexer
     ;; 一等零宽虚拟 Token（不进入 Stage 1 DFA 转移表，规格 02 §2.1）
     (virtual-token INDENT DEDENT NEWLINE)
     (mode default
-      (trivia WS      #rx"[ \t]+")
-      (trivia COMMENT #rx"#[^\n]*")
+      (trivia WS      #rx"[ \t\f]+")
+      (trivia COMMENT #rx"#[^\r\n]*")
       (trivia CONT    #rx"\\\r?\n")
       (trivia PHYS_NL #rx"\r?\n" :newline true)
 
-      ;; 关键字
+      ;; 关键字（match / case / type 为软关键字，保持 IDENT）
       (token KW_ASYNC    "async")
       (token KW_AWAIT    "await")
       (token KW_DEF      "def")
@@ -46,36 +46,43 @@
       (token KW_TRUE     "True")
       (token KW_FALSE    "False")
 
-      ;; 字符串与数字
-      (token STRING   #rx"[rRbBuUfF]?\"([^\"\\\n]|\\.)*\"")
-      (token SSTRING  #rx"[rRbBuUfF]?'([^'\\\n]|\\.)*'")
-      (token NUMBER   #rx"[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9_]+)?[jJ]?")
+      ;; 三引号与单引号普通字符串（非 f/t 前缀，含 CRLF 续行）
+      (token TSTRING  #rx"([rRuUbB]|[rR][bB]|[bB][rR])?\"\"\"([^\"\\]|\\(\r\n|[^\n]|\n)|\"([^\"\\]|\\(\r\n|[^\n]|\n))|\"\"([^\"\\]|\\(\r\n|[^\n]|\n)))*\"\"\"")
+      (token TSSTRING #rx"([rRuUbB]|[rR][bB]|[bB][rR])?'''([^'\\]|\\(\r\n|[^\n]|\n)|'([^'\\]|\\(\r\n|[^\n]|\n))|''([^'\\]|\\(\r\n|[^\n]|\n)))*'''")
+      (token STRING   #rx"([rRuUbB]|[rR][bB]|[bB][rR])?\"([^\"\\\r\n]|\\(\r\n|[^\n]|\n))*\"")
+      (token SSTRING  #rx"([rRuUbB]|[rR][bB]|[bB][rR])?'([^'\\\r\n]|\\(\r\n|[^\n]|\n))*'")
+      ;; PEP 701 / PEP 750 f-string / t-string 开定界符（配合 with-lex-mode 支持任意嵌套与多行插值）
+      (token FSTR_TD_OPEN #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])\"\"\"")
+      (token FSTR_TS_OPEN #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])'''")
+      (token FSTR_D_OPEN  #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])\"")
+      (token FSTR_S_OPEN  #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])'")
+      (token NUMBER   #rx"(0[xX]_?[0-9a-fA-F][0-9a-fA-F_]*|0[bB]_?[01][01_]*|0[oO]_?[0-7][0-7_]*|\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?[jJ]?|[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9][0-9_]*)?[jJ]?)")
 
       ;; 多字符运算符（置于单字符之前）
-      (token COLONEQ   ":=")
-      (token ARROW     "->")
-      (token ELLIPSIS  "...")
-      (token POWEQ     "**=")
+      (token COLONEQ    ":=")
+      (token ARROW      "->")
+      (token ELLIPSIS   "...")
+      (token POWEQ      "**=")
       (token FLOORDIVEQ "//=")
-      (token LSHIFTEQ  "<<=")
-      (token RSHIFTEQ  ">>=")
-      (token POW       "**")
-      (token FLOORDIV  "//")
-      (token LSHIFT    "<<")
-      (token RSHIFT    ">>")
-      (token EQEQ      "==")
-      (token NOTEQ     "!=")
-      (token LTEQ      "<=")
-      (token GTEQ      ">=")
-      (token PLUSEQ    "+=")
-      (token MINUSEQ   "-=")
-      (token STAREQ    "*=")
-      (token SLASHEQ   "/=")
-      (token PERCENTEQ "%=")
-      (token ATEQ      "@=")
-      (token AMPEQ     "&=")
-      (token PIPEEQ    "|=")
-      (token CARETEQ   "^=")
+      (token LSHIFTEQ   "<<=")
+      (token RSHIFTEQ   ">>=")
+      (token POW        "**")
+      (token FLOORDIV   "//")
+      (token LSHIFT     "<<")
+      (token RSHIFT     ">>")
+      (token EQEQ       "==")
+      (token NOTEQ      "!=")
+      (token LTEQ       "<=")
+      (token GTEQ       ">=")
+      (token PLUSEQ     "+=")
+      (token MINUSEQ    "-=")
+      (token STAREQ     "*=")
+      (token SLASHEQ    "/=")
+      (token PERCENTEQ  "%=")
+      (token ATEQ       "@=")
+      (token AMPEQ      "&=")
+      (token PIPEEQ     "|=")
+      (token CARETEQ    "^=")
 
       ;; 单字符标点与运算符
       (token LPAREN  "(")
@@ -101,9 +108,40 @@
       (token TILDE   "~")
       (token LT      "<")
       (token GT      ">")
+      (token BANG    "!")
 
-      ;; 标识符（含非 ASCII UTF-8 支持）
-      (token IDENT #rx"[a-zA-Z_][a-zA-Z0-9_]*")))
+      ;; PEP 3131 Unicode 标识符
+      (token IDENT #rx"[\p{XID_Start}_][\p{XID_Continue}]*"))
+
+    ;; PEP 701 f-string / t-string 独立无状态词法模式
+    (mode fstr_d
+      (token FSTR_D_CLOSE  "\"")
+      (token FSTR_D_LBRACE "{")
+      (token FSTR_D_TEXT   #rx"((\{\{|\}\}|\\N\{[^}\r\n]+\}|\\(\r\n|[^{}])|[^\"\\{}\r\n])+\\?|\\)"))
+
+    (mode fstr_s
+      (token FSTR_S_CLOSE  "'")
+      (token FSTR_S_LBRACE "{")
+      (token FSTR_S_TEXT   #rx"((\{\{|\}\}|\\N\{[^}\r\n]+\}|\\(\r\n|[^{}])|[^'\\{}\r\n])+\\?|\\)"))
+
+    (mode fstr_td
+      (token FSTR_TD_CLOSE  "\"\"\"")
+      (token FSTR_TD_LBRACE "{")
+      (token FSTR_TD_Q2     "\"\"")
+      (token FSTR_TD_Q1     "\"")
+      (token FSTR_TD_TEXT   #rx"((\{\{|\}\}|\\N\{[^}\r\n]+\}|\\(\r\n|[^{}])|[^\"\\{}])+\\?|\\)"))
+
+    (mode fstr_ts
+      (token FSTR_TS_CLOSE  "'''")
+      (token FSTR_TS_LBRACE "{")
+      (token FSTR_TS_Q2     "''")
+      (token FSTR_TS_Q1     "'")
+      (token FSTR_TS_TEXT   #rx"((\{\{|\}\}|\\N\{[^}\r\n]+\}|\\(\r\n|[^{}])|[^'\\{}])+\\?|\\)"))
+
+    (mode fstr_spec
+      (token FSTR_SPEC_RBRACE "}")
+      (token FSTR_SPEC_LBRACE "{")
+      (token FSTR_SPEC_TEXT   #rx"[^{}]+")))
 
   (node Module
     (field body (* Stmt)))
@@ -129,22 +167,100 @@
     DelStmt
     AssertStmt
     AsyncStmt
+    (guard (peek "type" IDENT "=") TypeAliasStmt)
+    (guard (peek "type" IDENT "[") TypeAliasStmt)
+    (guard (peek "match" IDENT) MatchStmt)
+    (guard (peek "match" "[") MatchStmt)
+    (guard (peek "match" "{") MatchStmt)
+    (guard (peek "match" NUMBER) MatchStmt)
+    (guard (peek "match" TSTRING) MatchStmt)
+    (guard (peek "match" TSSTRING) MatchStmt)
+    (guard (peek "match" STRING) MatchStmt)
+    (guard (peek "match" SSTRING) MatchStmt)
+    (guard (peek "match" FSTR_TD_OPEN) MatchStmt)
+    (guard (peek "match" FSTR_TS_OPEN) MatchStmt)
+    (guard (peek "match" FSTR_D_OPEN) MatchStmt)
+    (guard (peek "match" FSTR_S_OPEN) MatchStmt)
+    (guard (peek "match" "None") MatchStmt)
+    (guard (peek "match" "True") MatchStmt)
+    (guard (peek "match" "False") MatchStmt)
+    (guard (peek "match" "not") MatchStmt)
+    (guard (peek "match" "await") MatchStmt)
+    (guard (peek "match" "-") MatchStmt)
+    (guard (peek "match" "+") MatchStmt)
+    (guard (peek "match" "~") MatchStmt)
+    (guard (peek "match" "*") MatchStmt)
     SimpleOrAssignStmt)
 
   (node AsyncStmt
     "async" (field inner (alt FuncDef ForStmt WithStmt)))
 
+  (node TypeParams
+    "[" (TypeParamInner :allow-nl true :no-in false :no-if false) "]")
+
+  (node TypeParamInner
+    (* (seq (alt (seq "**" IDENT) (seq "*" IDENT) (seq IDENT (? (seq ":" Expr)))) (? (seq "=" Expr)) (? ","))))
+
+  (node TypeAliasStmt
+    (tok IDENT "type") (field name IDENT) (? (field type-params TypeParams)) "=" (field value Expr) (py-stmt-end))
+
+  (node MatchStmt
+    (tok IDENT "match") (field subject ExprList) ":" (field body MatchSuite))
+
+  (node MatchSuite
+    (@layout-block :metric      cpython-dual-tab8
+                   :rule        strict-greater
+                   :open        INDENT
+                   :close       DEDENT
+                   :on-misalign converge-top)
+    (field cases (+ CaseBlock)))
+
+  (node CaseBlock
+    (tok IDENT "case") (field pattern PatternSeq) (? (seq "if" (field guard Expr))) ":" (field body Suite))
+
+  (node PatternSeq
+    (field first Pattern) (* (seq "," (? Pattern))))
+
+  (node Pattern
+    (field head PatternAtom)
+    (* (alt
+      (seq "|" PatternAtom)
+      (seq "as" IDENT))))
+
+  (node PatternAtom
+    (alt
+      (seq "(" (PatternParenInner :allow-nl true :no-in false :no-if false) ")")
+      (seq "[" (PatternListInner :allow-nl true :no-in false :no-if false) "]")
+      (seq "{" (PatternMapInner :allow-nl true :no-in false :no-if false) "}")
+      (seq "*" IDENT)
+      (seq (? "-") NUMBER (? (seq (alt "+" "-") NUMBER)))
+      TSTRING TSSTRING STRING SSTRING "None" "True" "False"
+      (seq IDENT (* (seq "." IDENT)) (? (seq "(" (PatternClassArgs :allow-nl true :no-in false :no-if false) ")")))))
+
+  (node PatternParenInner (? PatternSeq))
+  (node PatternListInner (* (seq Pattern (? ","))))
+  (node PatternMapInner
+    (* (seq (alt (seq "**" IDENT) (seq Pattern ":" Pattern)) (? ","))))
+  (node PatternClassArgs
+    (* (seq (alt (guard (peek IDENT "=") (seq IDENT "=" Pattern)) Pattern) (? ","))))
+
   (node FuncDef
     (@boundary :mode erased :target body :anchor name)
     (@contributes-interface)
-    "def" (field name IDENT) "(" (field params (* ParamItem)) ")"
+    "def" (field name IDENT) (? (field type-params TypeParams))
+    "(" (field params (ParamList :allow-nl true :no-in false :no-if false)) ")"
     (? (seq "->" (field ret Expr)))
     ":" (field body Suite))
 
+  (node ParamList
+    (@recover :until (RPAREN) :consume false)
+    (* ParamItem))
+
   (node ClassDef
     (@boundary :mode interface-container :target body :anchor name)
-    "class" (field name IDENT)
-    (? (seq "(" (field bases (* ExprItem)) ")"))
+    (@contributes-interface)
+    "class" (field name IDENT) (? (field type-params TypeParams))
+    (? (seq "(" (field bases (ArgList :allow-nl true :no-in false :no-if false)) ")"))
     ":" (field body Suite))
 
   (node DecoratedDef
@@ -154,15 +270,15 @@
   ;; 语法驱动型逻辑行终结（显式 `;` 或零宽虚拟 NEWLINE，规格 02 §2.3D）
   (template py-stmt-end ()
     (alt ";" (virtual NEWLINE :anchor before-trivia
-                      :when (or (has-preceding-newline) (at-eof) (at-layout-close)))))
+                      :when (or (has-preceding-newline) (at-eof)))))
 
   (node Decorator
     "@" (field expr Expr) (py-stmt-end))
 
   (node IfStmt
     "if" (field test Expr) ":" (field body Suite)
-    (* ElifClause)
-    (? ElseClause))
+    (* (guard (not (at-layout-close)) ElifClause))
+    (? (guard (not (at-layout-close)) ElseClause)))
 
   (node ElifClause
     "elif" (field test Expr) ":" (field body Suite))
@@ -171,51 +287,78 @@
     "else" ":" (field body Suite))
 
   (node ForStmt
-    "for" (field target Expr) "in" (field iter Expr) ":" (field body Suite)
-    (? ElseClause))
+    "for" (field target TargetList) "in" (field iter ExprList) ":" (field body Suite)
+    (? (guard (not (at-layout-close)) ElseClause)))
+
+  (node TargetList
+    (field first (Expr :no-in true))
+    (* (seq "," (? (guard (or allow-nl (not (has-preceding-newline))) (Expr :no-in true))))))
 
   (node WhileStmt
     "while" (field test Expr) ":" (field body Suite)
-    (? ElseClause))
+    (? (guard (not (at-layout-close)) ElseClause)))
 
   (node WithStmt
-    "with" (field items (+ WithItem)) ":" (field body Suite))
+    "with"
+    (alt
+      (guard (peek "(") (seq "(" (WithItemList :allow-nl true :no-in false :no-if false) ")"
+                             (* (alt CallArgs SubscriptArgs AttrTail))
+                             (? (seq "as" (field target Expr)))
+                             (* (seq "," WithItem))))
+      (field items (+ WithItem)))
+    ":" (field body Suite))
+
+  (node WithItemList
+    (* (seq WithItem (? ","))))
 
   (node WithItem
     (field context Expr) (? (seq "as" (field target Expr))) (? ","))
 
   (node TryStmt
     "try" ":" (field body Suite)
-    (* ExceptClause)
-    (? ElseClause)
-    (? FinallyClause))
+    (* (guard (not (at-layout-close)) ExceptClause))
+    (? (guard (not (at-layout-close)) ElseClause))
+    (? (guard (not (at-layout-close)) FinallyClause)))
 
   (node ExceptClause
-    "except" (? (seq Expr (? (seq "as" IDENT)))) ":" (field body Suite))
+    "except" (? "*") (? (seq ExprList (? (seq "as" IDENT)))) ":" (field body Suite))
 
   (node FinallyClause
     "finally" ":" (field body Suite))
 
   (node ImportStmt
-    "import" (+ ImportName) (py-stmt-end))
+    "import" (field names (seq ImportName (* (seq "," ImportName)))) (py-stmt-end))
 
   (node ImportName
-    (field name DottedName) (? (seq "as" IDENT)) (? ","))
+    (field name DottedName) (? (seq "as" IDENT)))
 
   (node FromImportStmt
-    "from" (* ".") (? DottedName) "import" (alt "*" (+ ImportAlias)) (py-stmt-end))
+    "from" (* (alt "..." ".")) (? DottedName) "import"
+    (alt
+      "*"
+      (seq "(" (ImportAliasParen :allow-nl true :no-in false :no-if false) ")")
+      (seq ImportAlias (* (seq "," ImportAlias))))
+    (py-stmt-end))
+
+  (node ImportAliasParen
+    (* (seq ImportAlias (? ","))))
 
   (node ImportAlias
-    (field name IDENT) (? (seq "as" IDENT)) (? ","))
+    (field name IDENT) (? (seq "as" IDENT)))
 
   (node DottedName
     (field head IDENT) (* (seq "." IDENT)))
 
   (node ReturnStmt
-    "return" (? (field value ExprList)) (py-stmt-end))
+    "return"
+    (? (guard (not (has-preceding-newline)) (field value ExprList)))
+    (py-stmt-end))
 
   (node RaiseStmt
-    "raise" (? (seq Expr (? (seq "from" Expr)))) (py-stmt-end))
+    "raise"
+    (? (guard (not (has-preceding-newline))
+         (seq Expr (? (guard (not (has-preceding-newline)) (seq "from" Expr))))))
+    (py-stmt-end))
 
   (node PassStmt
     "pass" (py-stmt-end))
@@ -227,10 +370,10 @@
     "continue" (py-stmt-end))
 
   (node GlobalStmt
-    "global" (+ (seq IDENT (? ","))) (py-stmt-end))
+    "global" IDENT (* (seq "," IDENT)) (py-stmt-end))
 
   (node NonlocalStmt
-    "nonlocal" (+ (seq IDENT (? ","))) (py-stmt-end))
+    "nonlocal" IDENT (* (seq "," IDENT)) (py-stmt-end))
 
   (node DelStmt
     "del" (field targets ExprList) (py-stmt-end))
@@ -240,23 +383,30 @@
 
   (node SimpleOrAssignStmt
     (field lhs ExprList)
-    (? (alt
-      (seq "=" (field rhs ExprList))
-      (seq "+=" (field rhs ExprList))
-      (seq "-=" (field rhs ExprList))
-      (seq "*=" (field rhs ExprList))
-      (seq "/=" (field rhs ExprList))
-      (seq "//=" (field rhs ExprList))
-      (seq "%=" (field rhs ExprList))
-      (seq "**=" (field rhs ExprList))
-      (seq "&=" (field rhs ExprList))
-      (seq "|=" (field rhs ExprList))
-      (seq "^=" (field rhs ExprList))
-      (seq "<<=" (field rhs ExprList))
-      (seq ">>=" (field rhs ExprList))
-      (seq "@=" (field rhs ExprList))
-      (seq ":" Expr (? (seq "=" ExprList)))))
-    (py-stmt-end))
+    (alt
+      (seq ":" (alt
+        (guard (has-preceding-newline) MatchSuite)
+        (seq Expr (? (seq "=" ExprList)) (py-stmt-end))))
+      (seq
+        (alt
+          (+ (seq "=" (field rhs ExprList)))
+          (seq "+=" (field rhs ExprList))
+          (seq "-=" (field rhs ExprList))
+          (seq "*=" (field rhs ExprList))
+          (seq "/=" (field rhs ExprList))
+          (seq "//=" (field rhs ExprList))
+          (seq "%=" (field rhs ExprList))
+          (seq "**=" (field rhs ExprList))
+          (seq "&=" (field rhs ExprList))
+          (seq "|=" (field rhs ExprList))
+          (seq "^=" (field rhs ExprList))
+          (seq "<<=" (field rhs ExprList))
+          (seq ">>=" (field rhs ExprList))
+          (seq "@=" (field rhs ExprList)))
+        (py-stmt-end))
+      ";"
+      (virtual NEWLINE :anchor before-trivia
+               :when (or (has-preceding-newline) (at-eof)))))
 
   (choice Suite
     (guard (has-preceding-newline) BlockSuite)
@@ -271,82 +421,207 @@
     (field stmts (+ Stmt)))
 
   (node SingleLineSuite
-    (field stmt (alt ReturnStmt RaiseStmt PassStmt BreakStmt ContinueStmt SimpleOrAssignStmt)))
+    (field stmts (+ SimpleStmtInline)))
+
+  (choice SimpleStmtInline
+    ImportStmt
+    FromImportStmt
+    ReturnStmt
+    RaiseStmt
+    PassStmt
+    BreakStmt
+    ContinueStmt
+    GlobalStmt
+    NonlocalStmt
+    DelStmt
+    AssertStmt
+    SimpleOrAssignStmt)
 
   (node ParamItem
     (alt
-      (seq "**" IDENT)
-      (seq "*" (? IDENT))
+      "/"
+      (seq "**" IDENT (? (seq ":" Expr)))
+      (seq "*" (? (seq IDENT (? (seq ":" Expr)))))
       (seq IDENT (? (seq ":" Expr)) (? (seq "=" Expr))))
     (? ","))
 
-  (node ExprItem
-    (field expr Expr) (? ","))
-
   (node ExprList
-    (field first Expr) (* (seq "," Expr)) (? ","))
+    (field first Expr)
+    (* (guard (or allow-nl (not (has-preceding-newline)))
+         (seq "," (? (guard (or allow-nl (not (has-preceding-newline))) Expr))))))
 
-  (node Expr
-    (field head PrefixOrAtom)
-    (* (alt
-      (seq "(" (* ArgItem) ")")
-      (seq "[" (* SubscriptItem) "]")
-      (seq "." IDENT)
-      (seq BinOp PrefixOrAtom))))
+  ;; Python Pratt 表达式（携带 `:ctx (allow-nl bool false) (no-in bool false) (no-if bool false)`）
+  (pratt Expr
+    (:ctx (allow-nl bool false) (no-in bool false) (no-if bool false))
+    (atom
+      IDENT
+      NUMBER
+      TSTRING
+      TSSTRING
+      STRING
+      SSTRING
+      FStringExpr
+      "None"
+      "True"
+      "False"
+      "..."
+      YieldExpr
+      LambdaExpr
+      ParenExpr
+      ListExpr
+      DictOrSetExpr)
+    (prec
+      (prefix  85 AwaitExpr "await")
+      (prefix  80 UnaryExpr "+" "-" "~")
+      (prefix  35 NotExpr "not")
+      (prefix   5 StarExpr "*")
+      (postfix 95 ImplicitStrConcat StrAtom)
+      (postfix 90 CallExpr CallArgs)
+      (postfix 90 SubscriptExpr SubscriptArgs)
+      (postfix 90 AttrExpr AttrTail)
+      (infix   82 :assoc right PowExpr "**")
+      (infix   70 :assoc left MulExpr "*" "/" "//" "%" "@")
+      (infix   60 :assoc left AddExpr "+" "-")
+      (infix   55 :assoc left ShiftExpr "<<" ">>")
+      (infix   52 :assoc left BitAndExpr "&")
+      (infix   51 :assoc left BitXorExpr "^")
+      (infix   50 :assoc left BitOrExpr "|")
+      (postfix 40 NotInExpr NotInTail)
+      (postfix 40 IsExpr IsTail)
+      (infix   40 :assoc left CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
+      (infix   30 :assoc left AndExpr "and")
+      (infix   20 :assoc left OrExpr "or")
+      (postfix 10 TernaryExpr TernaryTail)
+      (infix    8 :assoc right NamedExpr ":=")))
+
+  (node StrAtom
+    (alt TSTRING TSSTRING STRING SSTRING FStringExpr))
+
+  (node FStringExpr
+    (alt
+      (seq FSTR_TD_OPEN (with-lex-mode fstr_td (* (alt FSTR_TD_TEXT FSTR_TD_Q2 FSTR_TD_Q1 FStringTdInterp)) FSTR_TD_CLOSE))
+      (seq FSTR_TS_OPEN (with-lex-mode fstr_ts (* (alt FSTR_TS_TEXT FSTR_TS_Q2 FSTR_TS_Q1 FStringTsInterp)) FSTR_TS_CLOSE))
+      (seq FSTR_D_OPEN  (with-lex-mode fstr_d  (* (alt FSTR_D_TEXT FStringDInterp))  FSTR_D_CLOSE))
+      (seq FSTR_S_OPEN  (with-lex-mode fstr_s  (* (alt FSTR_S_TEXT FStringSInterp))  FSTR_S_CLOSE))))
+
+  (node FStringTdInterp
+    FSTR_TD_LBRACE (with-lex-mode default FStringInterpBody))
+
+  (node FStringTsInterp
+    FSTR_TS_LBRACE (with-lex-mode default FStringInterpBody))
+
+  (node FStringDInterp
+    FSTR_D_LBRACE (with-lex-mode default FStringInterpBody))
+
+  (node FStringSInterp
+    FSTR_S_LBRACE (with-lex-mode default FStringInterpBody))
+
+  (node FStringSpecInterp
+    FSTR_SPEC_LBRACE (with-lex-mode default FStringInterpBody))
+
+  (node FStringInterpBody
+    (ExprList :allow-nl true :no-in false :no-if false)
+    (? "=")
+    (? (seq "!" IDENT))
+    (alt
+      (seq ":" (with-lex-mode fstr_spec (* (alt FSTR_SPEC_TEXT FStringSpecInterp)) FSTR_SPEC_RBRACE))
+      "}"))
+
+  (node CallArgs
+    (@recover :until (RPAREN) :consume false)
+    "(" (ArgList :allow-nl true :no-in false :no-if false) ")")
+
+  (node ArgList
+    (* (seq ArgItem (? ","))))
 
   (node ArgItem
     (alt
       (seq "**" Expr)
       (seq "*" Expr)
-      (seq Expr (? (seq "=" Expr))))
-    (? ","))
+      (seq Expr (? (alt (seq "=" Expr) (+ CompFor))))))
+
+  (node SubscriptArgs
+    (@recover :until (RBRACK) :consume false)
+    "[" (SubscriptList :allow-nl true :no-in false :no-if false) "]")
+
+  (node SubscriptList
+    (* (seq SubscriptItem (? ","))))
 
   (node SubscriptItem
     (alt
       (seq ":" (? Expr) (? (seq ":" (? Expr))))
-      (seq Expr (? (seq ":" (? Expr) (? (seq ":" (? Expr)))))))
-    (? ","))
+      (seq Expr (? (seq ":" (? Expr) (? (seq ":" (? Expr))))))))
 
-  (choice BinOp
-    "+" "-" "*" "/" "//" "%" "**"
-    "==" "!=" "<" "<=" ">" ">="
-    "and" "or" "in" "is"
-    "&" "|" "^" "<<" ">>" "@" ":=")
+  (node AttrTail
+    "." (field attr IDENT))
 
-  (choice PrefixOrAtom
-    UnaryExpr
-    LambdaExpr
-    AtomExpr)
+  (node NotInTail
+    "not" "in" (Expr :no-in false))
 
-  (node UnaryExpr
-    (field op (alt "not" "-" "+" "~" "await" "yield"))
-    (field operand PrefixOrAtom))
+  (node IsTail
+    "is" (? "not") (Expr :no-in false))
+
+  (node TernaryTail
+    "if" (Expr :no-in false :no-if false) "else" (Expr :no-in false :no-if false))
+
+  (node CompFor
+    (? "async") "for" (field target TargetList) "in" (field iter (Expr :no-in false :no-if true))
+    (* (seq "if" (Expr :no-in false :no-if true))))
+
+  (node YieldExpr
+    "yield"
+    (? (guard (or allow-nl (not (has-preceding-newline)))
+         (alt
+           (seq "from" Expr)
+           ExprList))))
 
   (node LambdaExpr
-    "lambda" (* ParamItem) ":" (field body Expr))
+    "lambda" (* LambdaParam) ":" (field body Expr))
 
-  (choice AtomExpr
-    IDENT
-    NUMBER
-    STRING
-    SSTRING
-    "None"
-    "True"
-    "False"
-    "..."
-    ParenExpr
-    ListExpr
-    DictOrSetExpr)
+  (node LambdaParam
+    (alt
+      "/"
+      (seq "**" IDENT)
+      (seq "*" (? IDENT))
+      (seq IDENT (? (seq "=" Expr))))
+    (? ","))
 
   (node ParenExpr
-    "(" (? (field inner ExprList)) ")")
+    (@recover :until (RPAREN) :consume false)
+    "(" (ParenInner :allow-nl true :no-in false :no-if false) ")")
+
+  (node ParenInner
+    (? (seq Expr (? (alt
+      (+ CompFor)
+      (+ (seq "," (? Expr))))))))
 
   (node ListExpr
-    "[" (* ExprItem) "]")
+    (@recover :until (RBRACK) :consume false)
+    "[" (ListInner :allow-nl true :no-in false :no-if false) "]")
+
+  (node ListInner
+    (? (seq Expr (? (alt
+      (+ CompFor)
+      (+ (seq "," (? Expr))))))))
 
   (node DictOrSetExpr
-    "{" (* (seq Expr (? (seq ":" Expr)) (? ","))) "}")
+    (@recover :until (RBRACE) :consume false)
+    "{" (DictSetInner :allow-nl true :no-in false :no-if false) "}")
 
+  (node DictSetInner
+    (? (alt
+      (seq "**" Expr (* (seq "," (? DictSetItem))))
+      (seq Expr (? (alt
+        (seq ":" Expr (? (alt (+ CompFor) (* (seq "," (? DictSetItem))))))
+        (+ CompFor)
+        (* (seq "," (? DictSetItem)))))))))
+
+  (node DictSetItem
+    (alt
+      (seq "**" Expr)
+      (seq Expr (? (seq ":" Expr)))))
+
+  ;; 通用语法 Trait 映射（L1 / L2 / L3）
   (impl FunctionDecl :for FuncDef
     (fn name   () :ret Identifier (. self name))
     (fn params () :ret (List Param) (. self params))
@@ -355,5 +630,29 @@
   (impl TypeDecl :for ClassDef
     (fn name () :ret Identifier (. self name)))
 
+  (impl ImportDecl :for ImportStmt
+    (fn names () :ret ImportName (. self names)))
+
   (impl CleanupScope :for WithStmt
-    (fn items () :ret (List WithItem) (. self items))))
+    (fn items () :ret (List WithItem) (. self items)))
+
+  (impl ExceptionEdge :for TryStmt
+    (fn body () :ret Suite (. self body)))
+
+  (impl Branch :for IfStmt
+    (fn condition () :ret Expr (. self test))
+    (fn consequence () :ret Suite (. self body)))
+
+  (impl Loop :for ForStmt
+    (fn body () :ret Suite (. self body)))
+
+  (impl ReturnLike :for ReturnStmt
+    (fn value () :ret ExprList (. self value)))
+
+  (scope python
+    (export FuncDef.name)
+    (export ClassDef.name)
+    (import ImportName.name))
+
+  (typing python
+    (rule FuncDef.ret)))

@@ -165,6 +165,19 @@ impl BoundaryTable {
             .filter(|e| range.end().0 <= e.lex_range.end().0)
             .min_by_key(|e| e.lex_range.len().0)
     }
+
+    /// 查找所有包裹 `range` 的边界，按跨度由内向外排序（供 Tier 1 逐层向上升级，规格 03 §4.1）
+    pub fn find_covering_inner_to_outer(&self, range: TextRange) -> Vec<&BoundaryEntry> {
+        let upper = self
+            .entries
+            .partition_point(|e| e.lex_range.start().0 <= range.start().0);
+        let mut covering: Vec<&BoundaryEntry> = self.entries[..upper]
+            .iter()
+            .filter(|e| range.end().0 <= e.lex_range.end().0)
+            .collect();
+        covering.sort_by_key(|e| e.lex_range.len().0);
+        covering
+    }
 }
 
 /// 前端热文件聚合视图

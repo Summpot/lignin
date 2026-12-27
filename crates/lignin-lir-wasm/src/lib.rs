@@ -1,18 +1,23 @@
 //! `wasm32` 目标机械发射器（规格 07 §1.1 & 09 §1.1–1.4）
-//! 消费 `ParserLir`（6 组 27 条结构化指令）与可选 `CompiledGrammarIr`（只读 `sem_fact_tables` 数据段），
-//! 经 `wasm-encoder` 直出标准 `.wasm` 模块。
+//! 消费 `ParserLir`（6 组 27 条结构化指令）与可选 `CompiledGrammarIr`（完整 `LGSM` v2 只读 `SemFactTables` 数据段），
+//! 经 `wasm-encoder` 直出标准 `.wasm` 模块，内联 Wasm SIMD128 (`v128`) 扫描原语与 `br_table` 跳转表。
 
 use std::collections::BTreeMap;
 
 use lignin_grammar_ir::{
-    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
-    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, CompiledScopeAction, CompiledTypingAction,
+    LexModeAction, LirExpr, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery, RecoveryAction,
+    SimdScanOp, assert_lir_well_formed,
+};
+use lignin_std::{
+    OwnedScopeAction, OwnedScopeRule, OwnedSemFactTables, OwnedTraitImpl, OwnedTraitMethod,
+    OwnedTypingAction, OwnedTypingRule,
 };
 use thiserror::Error;
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
-    Function, FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemorySection,
-    MemoryType, Module, TypeSection, ValType,
+    Function, FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemArg,
+    MemorySection, MemoryType, Module, TypeSection, ValType,
 };
 
 #[derive(Debug, Error)]
@@ -30,7 +35,31 @@ fn val_ty(t: LirType) -> ValType {
     }
 }
 
-/// 将 `ParserLir` 与可选 `CompiledGrammarIr` 发射为标准 `.wasm` 二进制模块
+fn max_loop_depth(stmts: &[LirStmt]) -> usize {
+    let mut best = 0usize;
+    for s in stmts {
+        let d = match s {
+            LirStmt::Loop { body, .. } => 1 + max_loop_depth(body),
+            LirStmt::Block { body, .. } => max_loop_depth(body),
+            LirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => max_loop_depth(then_body).max(max_loop_depth(else_body)),
+            LirStmt::Switch { arms, default, .. } => arms
+                .iter()
+                .map(|(_, b)| max_loop_depth(b))
+                .max()
+                .unwrap_or(0)
+                .max(max_loop_depth(default)),
+            _ => 0,
+        };
+        best = best.max(d);
+    }
+    best
+}
+
+/// 将 `ParserLir` 与可选 `CompiledGrammarIr` 发射为标准 `.wasm` 二进制模块（含 Wasm SIMD128 扫描与完整 LGSM v2 表）
 pub fn emit_wasm_module(
     lir: &LirModule,
     compiled: Option<&CompiledGrammarIr>,
@@ -57,6 +86,7 @@ pub fn emit_wasm_module(
         ("consume_fuel", &[ValType::I64], &[ValType::I32]),
         ("trap", &[ValType::I32], &[]),
         ("current_pos", &[], &[ValType::I32]),
+        ("prev_kind", &[], &[ValType::I32]),
         ("peek_kind", &[ValType::I32], &[ValType::I32]),
         ("peek_text_eq", &[ValType::I32, ValType::I32], &[ValType::I32]),
         ("bump", &[ValType::I32, ValType::I32], &[]),
@@ -78,6 +108,9 @@ pub fn emit_wasm_module(
         ),
         ("lex_mode_get", &[], &[ValType::I32]),
         ("lex_mode_set", &[ValType::I32], &[]),
+        ("ctx_mask_get", &[], &[ValType::I32]),
+        ("ctx_mask_set", &[ValType::I32], &[]),
+        ("event_mark", &[], &[ValType::I32]),
         ("scan_cache_lookup", &[], &[ValType::I32]),
         ("layout_enter", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
         ("layout_check", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
@@ -86,6 +119,7 @@ pub fn emit_wasm_module(
         ("emit_virtual", &[ValType::I32, ValType::I32, ValType::I32], &[]),
         ("recovery_op", &[ValType::I32, ValType::I32, ValType::I32], &[]),
         ("recovery_contains", &[ValType::I32], &[ValType::I32]),
+        ("try_reuse_boundary", &[ValType::I32], &[ValType::I32]),
         ("boundary_hook", &[ValType::I32, ValType::I32], &[]),
         ("emit_diag", &[ValType::I32, ValType::I32], &[]),
     ];
@@ -94,21 +128,27 @@ pub fn emit_wasm_module(
     let mut next_type_idx = 0u32;
     let mut next_func_idx = 0u32;
     for &(name, params, results) in host_defs {
-        types.ty().function(params.iter().copied(), results.iter().copied());
+        types
+            .ty()
+            .function(params.iter().copied(), results.iter().copied());
         imports.import("lignin_host", name, EntityType::Function(next_type_idx));
         host_idx.insert(name, next_func_idx);
         next_type_idx += 1;
         next_func_idx += 1;
     }
 
-    // 2. Declare LIR functions
+    // 2. Declare LIR functions & collect return/param signatures
     let mut lir_func_idx: BTreeMap<String, u32> = BTreeMap::new();
+    let mut lir_func_rets: BTreeMap<String, Option<LirType>> = BTreeMap::new();
+    let mut lir_func_params: BTreeMap<String, Vec<LirType>> = BTreeMap::new();
     for f in &lir.functions {
         let params: Vec<ValType> = f.params.iter().copied().map(val_ty).collect();
         let results: Vec<ValType> = f.ret.into_iter().map(val_ty).collect();
         types.ty().function(params, results);
         functions.function(next_type_idx);
         lir_func_idx.insert(f.name.clone(), next_func_idx);
+        lir_func_rets.insert(f.name.clone(), f.ret);
+        lir_func_params.insert(f.name.clone(), f.params.clone());
         exports.export(&f.name, ExportKind::Func, next_func_idx);
         next_type_idx += 1;
         next_func_idx += 1;
@@ -116,10 +156,42 @@ pub fn emit_wasm_module(
     let root_fidx = lir_func_idx[&lir.root_func];
     exports.export("parse_root", ExportKind::Func, root_fidx);
 
-    // 3. Memory + read-only sem_fact_tables data segment at offset 1024
+    // 3. Declare inlined Wasm SIMD128 (`v128`) scanner helper functions (exported for V8/Wasm32 direct use)
+    let simd_ws_fidx = next_func_idx;
+    types
+        .ty()
+        .function([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+    functions.function(next_type_idx);
+    exports.export("simd_scan_ascii_ws", ExportKind::Func, simd_ws_fidx);
+    let simd_3arg_ty = next_type_idx;
+    next_type_idx += 1;
+    next_func_idx += 1;
+
+    let simd_ident_fidx = next_func_idx;
+    functions.function(simd_3arg_ty);
+    exports.export("simd_scan_ascii_ident", ExportKind::Func, simd_ident_fidx);
+    next_func_idx += 1;
+
+    let simd_digits_fidx = next_func_idx;
+    functions.function(simd_3arg_ty);
+    exports.export("simd_scan_ascii_digits", ExportKind::Func, simd_digits_fidx);
+    next_func_idx += 1;
+
+    let simd_until_fidx = next_func_idx;
+    types.ty().function(
+        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        [ValType::I32],
+    );
+    functions.function(next_type_idx);
+    exports.export("simd_scan_until_byte", ExportKind::Func, simd_until_fidx);
+    next_type_idx += 1;
+    let _ = next_type_idx;
+    let _ = next_func_idx;
+
+    // 4. Memory + full LGSM v2 read-only sem_fact_tables data segment at offset 1024
     let sem_bytes = encode_sem_fact_tables(lir, compiled);
     let needed_bytes = 1024 + sem_bytes.len();
-    let pages = ((needed_bytes + 65535) / 65536).max(1) as u64;
+    let pages = ((needed_bytes + 65535) / 65536).max(2) as u64;
     memories.memory(MemoryType {
         minimum: pages,
         maximum: None,
@@ -150,18 +222,18 @@ pub fn emit_wasm_module(
 
     data.active(0, &ConstExpr::i32_const(1024), sem_bytes);
 
-    // 4. Emit function bodies
+    // 5. Emit LIR function bodies (with dedicated per-loop-depth prev_pos & prev_ev locals)
     for f in &lir.functions {
+        let loop_slots = max_loop_depth(&f.body).max(1);
         let mut locals: Vec<(u32, ValType)> = f.locals.iter().map(|&t| (1, val_ty(t))).collect();
-        // Extra scratch i32 local for loop monotonic-progress check
-        let prev_pos_local = (f.params.len() + f.locals.len()) as u32;
-        locals.push((1, ValType::I32));
-        // Extra scratch i64 local for saturating-sub
-        let scratch_i64_a = prev_pos_local + 1;
-        let scratch_i64_b = prev_pos_local + 2;
+        let base_extra = (f.params.len() + f.locals.len()) as u32;
+        // 2 * loop_slots i32 locals: [prev_pos_0, prev_ev_0, prev_pos_1, prev_ev_1, ...]
+        locals.push(((loop_slots * 2) as u32, ValType::I32));
+        let scratch_i64_a = base_extra + (loop_slots * 2) as u32;
+        let scratch_i64_b = scratch_i64_a + 1;
         locals.push((2, ValType::I64));
-        let scratch_i32_a = prev_pos_local + 3;
-        let scratch_i32_b = prev_pos_local + 4;
+        let scratch_i32_a = scratch_i64_b + 1;
+        let scratch_i32_b = scratch_i32_a + 1;
         locals.push((2, ValType::I32));
 
         let mut func = Function::new(locals);
@@ -181,9 +253,12 @@ pub fn emit_wasm_module(
             func: &mut func,
             host: &host_idx,
             lir_funcs: &lir_func_idx,
+            lir_func_rets: &lir_func_rets,
+            lir_func_params: &lir_func_params,
             var_tys: &var_tys,
             ret_ty: f.ret,
-            prev_pos_local,
+            loop_base_local: base_extra,
+            loop_depth: 0,
             scratch_i32_a,
             scratch_i32_b,
             scratch_i64_a,
@@ -191,15 +266,19 @@ pub fn emit_wasm_module(
             block_depth: 0,
             labels: Vec::new(),
         };
-        for stmt in &f.body {
-            em.emit_stmt(stmt);
-        }
+        em.emit_stmt_slice(&f.body);
         em.func.instruction(&Instruction::Call(host_idx["exit_call"]));
         emit_default_ret_wasm(em.func, f.ret);
         em.func.instruction(&Instruction::End);
 
         codes.function(&func);
     }
+
+    // 6. Emit inlined Wasm SIMD128 (`v128`) scanner function bodies
+    codes.function(&build_simd128_scan_ws_fn());
+    codes.function(&build_simd128_scan_ident_fn());
+    codes.function(&build_simd128_scan_digits_fn());
+    codes.function(&build_simd128_scan_until_byte_fn());
 
     module.section(&types);
     module.section(&imports);
@@ -213,26 +292,511 @@ pub fn emit_wasm_module(
     Ok(module.finish())
 }
 
-fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"LGSM\x01\x00\x00\x00");
-    let lang = lir.language_name.as_bytes();
-    out.extend_from_slice(&(lang.len() as u32).to_le_bytes());
-    out.extend_from_slice(lang);
-    if let Some(c) = compiled {
-        let gh = c.grammar_hash_hex.as_bytes();
-        out.extend_from_slice(&(gh.len() as u32).to_le_bytes());
-        out.extend_from_slice(gh);
-        out.extend_from_slice(&(c.sem_tables.trait_impls.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(c.sem_tables.scope_rules.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(c.sem_tables.typing_rules.len() as u32).to_le_bytes());
-    } else {
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
+fn memarg_unaligned() -> MemArg {
+    MemArg {
+        offset: 0,
+        align: 0,
+        target: wasm_encoder::MemArgTarget::Memory(0),
+        ordering: None,
     }
-    out
+}
+
+/// Wasm SIMD128 `simd_scan_ascii_ws(ptr: i32, len: i32, pos: i32) -> i32`
+fn build_simd128_scan_ws_fn() -> Function {
+    // params: 0=ptr, 1=len, 2=pos; locals: 3=mask(i32), 4=v(v128)
+    let mut f = Function::new([(1, ValType::I32), (1, ValType::V128)]);
+    // SIMD 16-byte loop: while pos + 16 <= len
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    // v = v128.load(ptr + pos)
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::V128Load(memarg_unaligned()));
+    f.instruction(&Instruction::LocalTee(4));
+    // is_ws = (v == ' ') | (v == '\t')
+    f.instruction(&Instruction::I32Const(b' ' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16Eq);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(b'\t' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16Eq);
+    f.instruction(&Instruction::V128Or);
+    f.instruction(&Instruction::I8x16Bitmask);
+    f.instruction(&Instruction::I32Const(0xFFFF));
+    f.instruction(&Instruction::I32Xor); // non-ws bitmask
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Ctz);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Scalar tail loop
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(memarg_unaligned()));
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::I32Const(b' ' as i32));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(b'\t' as i32));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::End);
+    f
+}
+
+/// Wasm SIMD128 `simd_scan_ascii_ident(ptr: i32, len: i32, pos: i32) -> i32`
+fn build_simd128_scan_ident_fn() -> Function {
+    // params: 0=ptr, 1=len, 2=pos; locals: 3=mask/byte(i32), 4=v(v128), 5=lower(v128)
+    let mut f = Function::new([(1, ValType::I32), (2, ValType::V128)]);
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::V128Load(memarg_unaligned()));
+    f.instruction(&Instruction::LocalTee(4));
+    // lower = v | 0x20
+    f.instruction(&Instruction::I32Const(0x20));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::V128Or);
+    f.instruction(&Instruction::LocalTee(5));
+    // is_alpha = (lower >= 'a') & (lower <= 'z')
+    f.instruction(&Instruction::I32Const(b'a' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16GeU);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Const(b'z' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16LeU);
+    f.instruction(&Instruction::V128And);
+    // is_digit = (v >= '0') & (v <= '9')
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(b'0' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16GeU);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(b'9' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16LeU);
+    f.instruction(&Instruction::V128And);
+    f.instruction(&Instruction::V128Or);
+    // is_underscore = (v == '_')
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(b'_' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16Eq);
+    f.instruction(&Instruction::V128Or);
+
+    f.instruction(&Instruction::I8x16Bitmask);
+    f.instruction(&Instruction::I32Const(0xFFFF));
+    f.instruction(&Instruction::I32Xor);
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Ctz);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Scalar tail
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(memarg_unaligned()));
+    f.instruction(&Instruction::LocalTee(3));
+    // ((b|0x20)-'a' <= 25) | (b-'0' <= 9) | (b == '_')
+    f.instruction(&Instruction::I32Const(0x20));
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::I32Const(b'a' as i32));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(25));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(b'0' as i32));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(9));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(b'_' as i32));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::End);
+    f
+}
+
+/// Wasm SIMD128 `simd_scan_ascii_digits(ptr: i32, len: i32, pos: i32) -> i32`
+fn build_simd128_scan_digits_fn() -> Function {
+    let mut f = Function::new([(1, ValType::I32), (1, ValType::V128)]);
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::V128Load(memarg_unaligned()));
+    f.instruction(&Instruction::LocalTee(4));
+    f.instruction(&Instruction::I32Const(b'0' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16GeU);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(b'9' as i32));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::I8x16LeU);
+    f.instruction(&Instruction::V128And);
+    f.instruction(&Instruction::I8x16Bitmask);
+    f.instruction(&Instruction::I32Const(0xFFFF));
+    f.instruction(&Instruction::I32Xor);
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Ctz);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Scalar tail
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(memarg_unaligned()));
+    f.instruction(&Instruction::I32Const(b'0' as i32));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(9));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::End);
+    f
+}
+
+/// Wasm SIMD128 `simd_scan_until_byte(ptr: i32, len: i32, pos: i32, needle: i32) -> i32`
+fn build_simd128_scan_until_byte_fn() -> Function {
+    // params: 0=ptr, 1=len, 2=pos, 3=needle; locals: 4=mask(i32), 5=splat(v128)
+    let mut f = Function::new([(1, ValType::I32), (1, ValType::V128)]);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I8x16Splat);
+    f.instruction(&Instruction::LocalSet(5));
+
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::V128Load(memarg_unaligned()));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I8x16Eq);
+    f.instruction(&Instruction::I8x16Bitmask);
+    f.instruction(&Instruction::LocalTee(4));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Ctz);
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Scalar tail
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(memarg_unaligned()));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::BrIf(1));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::Br(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::End);
+    f
+}
+
+fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>) -> Vec<u8> {
+    let owned = if let Some(c) = compiled {
+        OwnedSemFactTables {
+            language_name: c.language_name.clone(),
+            grammar_hash_hex: c.grammar_hash_hex.clone(),
+            trait_impls: c
+                .sem_tables
+                .trait_impls
+                .iter()
+                .map(|ti| {
+                    let schema = c
+                        .node_schemas
+                        .iter()
+                        .find(|s| s.syntax_kind == ti.node_kind || s.name == ti.node_name);
+                    OwnedTraitImpl {
+                        trait_name: ti.trait_name.clone(),
+                        node_name: ti.node_name.clone(),
+                        node_kind: ti.node_kind,
+                        methods: ti
+                            .methods
+                            .iter()
+                            .map(|(m_name, m_expr)| {
+                                let slot_index = m_expr
+                                    .trim()
+                                    .strip_prefix("(. self ")
+                                    .and_then(|r| r.strip_suffix(')'))
+                                    .map(str::trim)
+                                    .and_then(|fname| {
+                                        schema.and_then(|sc| {
+                                            sc.fields
+                                                .iter()
+                                                .find(|f| f.name == fname || f.rust_name == fname)
+                                                .map(|f| f.slot_index as u16)
+                                        })
+                                    });
+                                OwnedTraitMethod {
+                                    name: m_name.clone(),
+                                    slot_index,
+                                    expr: m_expr.clone(),
+                                }
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+            scope_rules: c
+                .sem_tables
+                .scope_rules
+                .iter()
+                .map(|r| OwnedScopeRule {
+                    name: r.name.clone(),
+                    node_kind: r.node_kind,
+                    action: match &r.action {
+                        CompiledScopeAction::OpenScope { tag } => {
+                            OwnedScopeAction::OpenScope { tag: tag.clone() }
+                        }
+                        CompiledScopeAction::Declare {
+                            name_slot,
+                            namespace,
+                            entity_kind,
+                            visibility,
+                        } => OwnedScopeAction::Declare {
+                            name_slot: *name_slot,
+                            namespace: namespace.clone(),
+                            entity_kind: entity_kind.clone(),
+                            visibility: visibility.clone(),
+                        },
+                        CompiledScopeAction::Reference {
+                            name_slot,
+                            namespace,
+                        } => OwnedScopeAction::Reference {
+                            name_slot: *name_slot,
+                            namespace: namespace.clone(),
+                        },
+                        CompiledScopeAction::Import { path_slot, is_star } => {
+                            OwnedScopeAction::Import {
+                                path_slot: *path_slot,
+                                is_star: *is_star,
+                            }
+                        }
+                        CompiledScopeAction::Export { name_slot } => OwnedScopeAction::Export {
+                            name_slot: *name_slot,
+                        },
+                        CompiledScopeAction::MemberAccess {
+                            recv_slot,
+                            member_slot,
+                        } => OwnedScopeAction::MemberAccess {
+                            recv_slot: *recv_slot,
+                            member_slot: *member_slot,
+                        },
+                        CompiledScopeAction::NarrowingGuard {
+                            cond_slot,
+                            body_slot,
+                        } => OwnedScopeAction::NarrowingGuard {
+                            cond_slot: *cond_slot,
+                            body_slot: *body_slot,
+                        },
+                        CompiledScopeAction::Raw { desc } => {
+                            OwnedScopeAction::Raw { desc: desc.clone() }
+                        }
+                    },
+                })
+                .collect(),
+            typing_rules: c
+                .sem_tables
+                .typing_rules
+                .iter()
+                .map(|r| OwnedTypingRule {
+                    name: r.name.clone(),
+                    node_kind: r.node_kind,
+                    action: match &r.action {
+                        CompiledTypingAction::Literal { builtin } => OwnedTypingAction::Literal {
+                            builtin: builtin.clone(),
+                        },
+                        CompiledTypingAction::Annotation { type_slot } => {
+                            OwnedTypingAction::Annotation {
+                                type_slot: *type_slot,
+                            }
+                        }
+                        CompiledTypingAction::CallReturn { callee_slot } => {
+                            OwnedTypingAction::CallReturn {
+                                callee_slot: *callee_slot,
+                            }
+                        }
+                        CompiledTypingAction::MemberType {
+                            recv_slot,
+                            member_slot,
+                        } => OwnedTypingAction::MemberType {
+                            recv_slot: *recv_slot,
+                            member_slot: *member_slot,
+                        },
+                        CompiledTypingAction::AssignFlow { lhs_slot, rhs_slot } => {
+                            OwnedTypingAction::AssignFlow {
+                                lhs_slot: *lhs_slot,
+                                rhs_slot: *rhs_slot,
+                            }
+                        }
+                        CompiledTypingAction::SelfAttrWrite {
+                            attr_slot,
+                            rhs_slot,
+                        } => OwnedTypingAction::SelfAttrWrite {
+                            attr_slot: *attr_slot,
+                            rhs_slot: *rhs_slot,
+                        },
+                        CompiledTypingAction::Raw { desc } => {
+                            OwnedTypingAction::Raw { desc: desc.clone() }
+                        }
+                    },
+                })
+                .collect(),
+        }
+    } else {
+        OwnedSemFactTables {
+            language_name: lir.language_name.clone(),
+            ..Default::default()
+        }
+    };
+    owned.encode_lgsm()
 }
 
 fn emit_default_ret_wasm(func: &mut Function, ret_ty: Option<LirType>) {
@@ -255,15 +819,17 @@ struct WasmEmitter<'a> {
     func: &'a mut Function,
     host: &'a BTreeMap<&'static str, u32>,
     lir_funcs: &'a BTreeMap<String, u32>,
+    lir_func_rets: &'a BTreeMap<String, Option<LirType>>,
+    lir_func_params: &'a BTreeMap<String, Vec<LirType>>,
     var_tys: &'a [LirType],
     ret_ty: Option<LirType>,
-    prev_pos_local: u32,
+    loop_base_local: u32,
+    loop_depth: u32,
     scratch_i32_a: u32,
     scratch_i32_b: u32,
     scratch_i64_a: u32,
     scratch_i64_b: u32,
     block_depth: u32,
-    /// Maps LIR label -> absolute `block_depth` at the target `block` (exit)
     labels: Vec<(u32, u32)>,
 }
 
@@ -285,6 +851,62 @@ impl<'a> WasmEmitter<'a> {
         }
     }
 
+    fn emit_stmt_slice(&mut self, stmts: &[LirStmt]) {
+        let mut i = 0usize;
+        while i < stmts.len() {
+            if let LirStmt::BoundaryHook {
+                op: BoundaryHookOp::Enter,
+                rule_id,
+            } = &stmts[i]
+            {
+                let mut j = i + 1;
+                let mut depth = 1usize;
+                while j < stmts.len() && depth > 0 {
+                    if let LirStmt::BoundaryHook { op, .. } = &stmts[j] {
+                        match op {
+                            BoundaryHookOp::Enter => depth += 1,
+                            BoundaryHookOp::Exit => depth -= 1,
+                            BoundaryHookOp::TrySkipReuse => {}
+                        }
+                    }
+                    if depth > 0 {
+                        j += 1;
+                    }
+                }
+                if j < stmts.len() {
+                    self.func
+                        .instruction(&Instruction::I32Const(*rule_id as i32));
+                    self.func
+                        .instruction(&Instruction::Call(self.host["try_reuse_boundary"]));
+                    self.func.instruction(&Instruction::I32Eqz);
+                    self.func.instruction(&Instruction::If(BlockType::Empty));
+                    self.block_depth += 1;
+
+                    self.func.instruction(&Instruction::I32Const(0));
+                    self.func
+                        .instruction(&Instruction::I32Const(*rule_id as i32));
+                    self.func
+                        .instruction(&Instruction::Call(self.host["boundary_hook"]));
+
+                    self.emit_stmt_slice(&stmts[i + 1..j]);
+
+                    self.func.instruction(&Instruction::I32Const(1));
+                    self.func
+                        .instruction(&Instruction::I32Const(*rule_id as i32));
+                    self.func
+                        .instruction(&Instruction::Call(self.host["boundary_hook"]));
+
+                    self.block_depth -= 1;
+                    self.func.instruction(&Instruction::End);
+                    i = j + 1;
+                    continue;
+                }
+            }
+            self.emit_stmt(&stmts[i]);
+            i += 1;
+        }
+    }
+
     fn emit_stmt(&mut self, stmt: &LirStmt) {
         match stmt {
             LirStmt::LocalSet(idx, expr) => {
@@ -297,15 +919,16 @@ impl<'a> WasmEmitter<'a> {
                 self.func.instruction(&Instruction::Block(BlockType::Empty));
                 self.block_depth += 1;
                 self.labels.push((*label, self.block_depth));
-                for s in body {
-                    self.emit_stmt(s);
-                }
+                self.emit_stmt_slice(body);
                 self.labels.pop();
                 self.block_depth -= 1;
                 self.func.instruction(&Instruction::End);
             }
             LirStmt::Loop { label, body } => {
-                // Outer block is break target for Br(label); inner loop is continue target
+                let prev_pos_local = self.loop_base_local + self.loop_depth * 2;
+                let prev_ev_local = prev_pos_local + 1;
+                self.loop_depth += 1;
+
                 self.func.instruction(&Instruction::Block(BlockType::Empty));
                 self.block_depth += 1;
                 let break_depth = self.block_depth;
@@ -322,22 +945,28 @@ impl<'a> WasmEmitter<'a> {
                 self.func
                     .instruction(&Instruction::BrIf(self.block_depth - break_depth));
 
-                // Save cursor for monotonic-progress check
+                // Save cursor & prev_kind for monotonic-progress check (dedicated locals per nesting level)
                 self.func
                     .instruction(&Instruction::Call(self.host["current_pos"]));
                 self.func
-                    .instruction(&Instruction::LocalSet(self.prev_pos_local));
+                    .instruction(&Instruction::LocalSet(prev_pos_local));
+                self.func
+                    .instruction(&Instruction::Call(self.host["prev_kind"]));
+                self.func.instruction(&Instruction::LocalSet(prev_ev_local));
 
-                for s in body {
-                    self.emit_stmt(s);
-                }
+                self.emit_stmt_slice(body);
 
-                // Loop back if cursor advanced
+                // Continue if pos != prev_pos || prev_kind != prev_pk
                 self.func
                     .instruction(&Instruction::Call(self.host["current_pos"]));
                 self.func
-                    .instruction(&Instruction::LocalGet(self.prev_pos_local));
+                    .instruction(&Instruction::LocalGet(prev_pos_local));
                 self.func.instruction(&Instruction::I32Ne);
+                self.func
+                    .instruction(&Instruction::Call(self.host["prev_kind"]));
+                self.func.instruction(&Instruction::LocalGet(prev_ev_local));
+                self.func.instruction(&Instruction::I32Ne);
+                self.func.instruction(&Instruction::I32Or);
                 self.func.instruction(&Instruction::BrIf(0));
 
                 self.block_depth -= 1;
@@ -346,6 +975,7 @@ impl<'a> WasmEmitter<'a> {
                 self.labels.pop();
                 self.block_depth -= 1;
                 self.func.instruction(&Instruction::End); // end outer block
+                self.loop_depth -= 1;
             }
             LirStmt::If {
                 cond,
@@ -356,14 +986,10 @@ impl<'a> WasmEmitter<'a> {
                 self.coerce(ct, LirType::U32);
                 self.func.instruction(&Instruction::If(BlockType::Empty));
                 self.block_depth += 1;
-                for s in then_body {
-                    self.emit_stmt(s);
-                }
+                self.emit_stmt_slice(then_body);
                 if !else_body.is_empty() {
                     self.func.instruction(&Instruction::Else);
-                    for s in else_body {
-                        self.emit_stmt(s);
-                    }
+                    self.emit_stmt_slice(else_body);
                 }
                 self.block_depth -= 1;
                 self.func.instruction(&Instruction::End);
@@ -377,33 +1003,115 @@ impl<'a> WasmEmitter<'a> {
                 self.coerce(st, LirType::U32);
                 self.func
                     .instruction(&Instruction::LocalSet(self.scratch_i32_a));
-                // Wrap in outer block so matched arm breaks straight to end
-                self.func.instruction(&Instruction::Block(BlockType::Empty));
-                self.block_depth += 1;
-                let end_depth = self.block_depth;
 
-                for (val, body) in arms {
+                // Use dense Wasm `br_table` when arms span <= 256 values and have >= 3 distinct entries
+                let can_br_table = arms.len() >= 3 && {
+                    let min_k = arms.iter().map(|(k, _)| *k).min().unwrap_or(0);
+                    let max_k = arms.iter().map(|(k, _)| *k).max().unwrap_or(0);
+                    max_k - min_k <= 256
+                };
+
+                if can_br_table {
+                    let min_k = arms.iter().map(|(k, _)| *k).min().unwrap_or(0);
+                    let max_k = arms.iter().map(|(k, _)| *k).max().unwrap_or(0);
+                    let span = (max_k - min_k + 1) as usize;
+                    // Deduplicate identical arm keys (first wins)
+                    let mut unique_arms: Vec<(u32, &Vec<LirStmt>)> = Vec::new();
+                    let mut table_targets: Vec<u32> = vec![0; span]; // filled below
+                    for (k, body) in arms {
+                        let slot = (*k - min_k) as usize;
+                        if !unique_arms.iter().any(|(uk, _)| uk == k) {
+                            let arm_idx = unique_arms.len() as u32;
+                            unique_arms.push((*k, body));
+                            table_targets[slot] = arm_idx + 1; // 1-based; 0 means default
+                        }
+                    }
+                    let num_arms = unique_arms.len() as u32;
+                    let default_target = num_arms; // outermost before end_block
+                    for t in &mut table_targets {
+                        if *t == 0 {
+                            *t = default_target;
+                        } else {
+                            *t -= 1;
+                        }
+                    }
+
+                    // Nested block ladder:
+                    // block $end
+                    //   block $default
+                    //     block $arm_{n-1}
+                    //       ...
+                    //       block $arm_0
+                    //         local.get scrutinee - min_k
+                    //         br_table [targets...] $default
+                    //       end ($arm_0) -> emit arm 0; br $end
+                    //     end ($arm_1) -> emit arm 1; br $end
+                    //     ...
+                    //   end ($default) -> emit default
+                    // end ($end)
+                    self.func.instruction(&Instruction::Block(BlockType::Empty)); // $end
+                    self.block_depth += 1;
+                    let end_depth = self.block_depth;
+
+                    self.func.instruction(&Instruction::Block(BlockType::Empty)); // $default
+                    self.block_depth += 1;
+
+                    for _ in 0..num_arms {
+                        self.func.instruction(&Instruction::Block(BlockType::Empty));
+                        self.block_depth += 1;
+                    }
+
                     self.func
                         .instruction(&Instruction::LocalGet(self.scratch_i32_a));
-                    self.func.instruction(&Instruction::I32Const(*val as i32));
-                    self.func.instruction(&Instruction::I32Eq);
-                    self.func.instruction(&Instruction::If(BlockType::Empty));
-                    self.block_depth += 1;
-                    for s in body {
-                        self.emit_stmt(s);
+                    if min_k != 0 {
+                        self.func.instruction(&Instruction::I32Const(min_k as i32));
+                        self.func.instruction(&Instruction::I32Sub);
                     }
-                    self.func
-                        .instruction(&Instruction::Br(self.block_depth - end_depth));
+                    self.func.instruction(&Instruction::BrTable(
+                        table_targets.into(),
+                        default_target,
+                    ));
+
+                    for (_, body) in &unique_arms {
+                        self.block_depth -= 1;
+                        self.func.instruction(&Instruction::End);
+                        self.emit_stmt_slice(body);
+                        self.func
+                            .instruction(&Instruction::Br(self.block_depth - end_depth));
+                    }
+
+                    // $default
+                    self.block_depth -= 1;
+                    self.func.instruction(&Instruction::End);
+                    self.emit_stmt_slice(default);
+
+                    // $end
+                    self.block_depth -= 1;
+                    self.func.instruction(&Instruction::End);
+                } else {
+                    self.func.instruction(&Instruction::Block(BlockType::Empty));
+                    self.block_depth += 1;
+                    let end_depth = self.block_depth;
+
+                    for (val, body) in arms {
+                        self.func
+                            .instruction(&Instruction::LocalGet(self.scratch_i32_a));
+                        self.func.instruction(&Instruction::I32Const(*val as i32));
+                        self.func.instruction(&Instruction::I32Eq);
+                        self.func.instruction(&Instruction::If(BlockType::Empty));
+                        self.block_depth += 1;
+                        self.emit_stmt_slice(body);
+                        self.func
+                            .instruction(&Instruction::Br(self.block_depth - end_depth));
+                        self.block_depth -= 1;
+                        self.func.instruction(&Instruction::End);
+                    }
+
+                    self.emit_stmt_slice(default);
+
                     self.block_depth -= 1;
                     self.func.instruction(&Instruction::End);
                 }
-
-                for s in default {
-                    self.emit_stmt(s);
-                }
-
-                self.block_depth -= 1;
-                self.func.instruction(&Instruction::End);
             }
             LirStmt::Br(label) => {
                 if let Some(d) = self.rel_depth(*label) {
@@ -418,11 +1126,22 @@ impl<'a> WasmEmitter<'a> {
                 }
             }
             LirStmt::Call { func_name, args } => {
-                for a in args {
-                    self.emit_expr(a);
+                let ptys = self
+                    .lir_func_params
+                    .get(func_name)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                for (idx, a) in args.iter().enumerate() {
+                    let got = self.emit_expr(a);
+                    if let Some(&want) = ptys.get(idx) {
+                        self.coerce(got, want);
+                    }
                 }
                 self.func
                     .instruction(&Instruction::Call(self.lir_funcs[func_name]));
+                if self.lir_func_rets.get(func_name).copied().flatten().is_some() {
+                    self.func.instruction(&Instruction::Drop);
+                }
             }
             LirStmt::Return(val) => {
                 if let Some(e) = val {
@@ -515,7 +1234,9 @@ impl<'a> WasmEmitter<'a> {
                 self.func.instruction(&Instruction::I32Const(*kind as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["precede"]));
-                self.func.instruction(&Instruction::Drop);
+                self.coerce(LirType::U32, mty);
+                self.func
+                    .instruction(&Instruction::LocalSet(*marker_local as u32));
             }
             LirStmt::Rollback { checkpoint_local } => {
                 self.func
@@ -569,6 +1290,20 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::I32Const(*rule_id as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["boundary_hook"]));
+            }
+            LirStmt::LexModeRestore(local_idx) => {
+                self.func
+                    .instruction(&Instruction::LocalGet(*local_idx as u32));
+                let lty = self.var_tys[*local_idx as usize];
+                self.coerce(lty, LirType::U32);
+                self.func
+                    .instruction(&Instruction::Call(self.host["lex_mode_set"]));
+            }
+            LirStmt::CtxMaskSet(e) => {
+                let t = self.emit_expr(e);
+                self.coerce(t, LirType::U32);
+                self.func
+                    .instruction(&Instruction::Call(self.host["ctx_mask_set"]));
             }
             LirStmt::EmitDiag { code, msg_id } => {
                 self.func.instruction(&Instruction::I32Const(*code as i32));
@@ -850,6 +1585,16 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::Call(self.host["peek_flag"]));
                 LirType::U32
             }
+            LirExpr::CtxMaskGet => {
+                self.func
+                    .instruction(&Instruction::Call(self.host["ctx_mask_get"]));
+                LirType::U32
+            }
+            LirExpr::EventMark => {
+                self.func
+                    .instruction(&Instruction::Call(self.host["event_mark"]));
+                LirType::U32
+            }
             LirExpr::Checkpoint => {
                 self.func
                     .instruction(&Instruction::Call(self.host["checkpoint"]));
@@ -863,12 +1608,24 @@ impl<'a> WasmEmitter<'a> {
                 LirType::U32
             }
             LirExpr::CallExpr { func_name, args } => {
-                for a in args {
-                    self.emit_expr(a);
+                let ptys = self
+                    .lir_func_params
+                    .get(func_name)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                for (idx, a) in args.iter().enumerate() {
+                    let got = self.emit_expr(a);
+                    if let Some(&want) = ptys.get(idx) {
+                        self.coerce(got, want);
+                    }
                 }
                 self.func
                     .instruction(&Instruction::Call(self.lir_funcs[func_name]));
-                LirType::U32
+                self.lir_func_rets
+                    .get(func_name)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(LirType::U32)
             }
         }
     }
@@ -880,7 +1637,7 @@ mod tests {
     use lignin_grammar_ir::LirFunction;
 
     #[test]
-    fn emits_valid_wasm_header_and_sem_segment() {
+    fn emits_valid_wasm_header_simd128_and_lgsm_v2_segment() {
         let lir = LirModule {
             language_name: "demo".into(),
             root_func: "parse_root".into(),
@@ -914,5 +1671,6 @@ mod tests {
         assert_eq!(&wasm[0..4], b"\0asm");
         assert_eq!(&wasm[4..8], &[1, 0, 0, 0]);
         assert!(wasm.windows(4).any(|w| w == b"LGSM"));
+        assert!(wasm.windows(18).any(|w| w == b"simd_scan_ascii_ws"));
     }
 }

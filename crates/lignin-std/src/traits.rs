@@ -104,4 +104,7 @@ pub trait CleanupScope {
 pub trait ExceptionEdge {
     fn try_body(&self) -> SyntaxResult<SyntaxNode>;
     fn handler_nodes(&self) -> Vec<SyntaxNode>;
+    fn raises(&self) -> Vec<SyntaxNode> {
+        Vec::new()
+    }
 }

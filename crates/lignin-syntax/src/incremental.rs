@@ -61,7 +61,7 @@ pub enum Tier1Outcome {
     },
 }
 
-/// Tier 1：原位块级重解析与三不变量校验（规格 03 §4.1）
+/// Tier 1：原位块级重解析与三不变量校验（支持从最内层向外层边界逐级升级，规格 03 §4.1）
 pub fn reparse_tier1<F>(
     new_source: &str,
     table: &BoundaryTable,
@@ -71,91 +71,189 @@ pub fn reparse_tier1<F>(
 where
     F: FnMut(RuleId, &str, &ParseBoundaryState, BoundaryTermination) -> BoundaryReparseResult,
 {
-    let Some(target) = table.find_innermost_covering(edit.range) else {
+    let covering = table.find_covering_inner_to_outer(edit.range);
+    if covering.is_empty() {
         return Tier1Outcome::Escalate {
             reason: "no covering boundary",
         };
-    };
+    }
     let delta = edit.delta_bytes();
-    let expected_end = (target.lex_range.end().0 as isize + delta) as isize;
-    if expected_end < target.lex_range.start().0 as isize
-        || expected_end as usize > new_source.len()
-    {
-        return Tier1Outcome::Escalate {
-            reason: "edit shrinks boundary out of bounds",
-        };
-    }
-    let slice_start = target.lex_range.start().0 as usize;
-    let slice_end = expected_end as usize;
-    let slice = &new_source[slice_start..slice_end];
+    let mut last_reason = "span invariant violated";
 
-    let res = reparse_fn(target.rule_id, slice, &target.entry_state, target.termination);
+    for target in covering {
+        let expected_end = (target.lex_range.end().0 as isize + delta) as isize;
+        if expected_end < target.lex_range.start().0 as isize
+            || expected_end as usize > new_source.len()
+        {
+            last_reason = "edit shrinks boundary out of bounds";
+            continue;
+        }
+        let slice_start = target.lex_range.start().0 as usize;
+        let slice_end = expected_end as usize;
+        let slice = &new_source[slice_start..slice_end];
 
-    // 不变量 1：跨度不变量
-    let actual_abs_end = TextSize(slice_start as u32 + res.new_end.0);
-    if actual_abs_end != TextSize(slice_end as u32) {
-        return Tier1Outcome::Escalate {
-            reason: "span invariant violated",
-        };
-    }
-    // 不变量 2：最小边界退出状态不变量
-    if res.exit_state != target.exit_state {
-        return Tier1Outcome::Escalate {
-            reason: "exit_state invariant violated",
-        };
-    }
-    // 不变量 3：终结形态与缩进列不变量
-    if res.termination != target.termination {
-        return Tier1Outcome::Escalate {
-            reason: "termination invariant violated",
-        };
-    }
-    if let BoundaryTermination::LayoutDedent { body_min_col } = target.termination
-        && res.popped_col != Some(body_min_col)
-    {
-        return Tier1Outcome::Escalate {
-            reason: "layout popped_col invariant violated",
+        let res = reparse_fn(target.rule_id, slice, &target.entry_state, target.termination);
+
+        // 不变量 1：跨度不变量
+        let actual_abs_end = TextSize(slice_start as u32 + res.new_end.0);
+        if actual_abs_end != TextSize(slice_end as u32) {
+            last_reason = "span invariant violated";
+            continue;
+        }
+        // 不变量 2：最小边界退出状态不变量
+        if res.exit_state != target.exit_state {
+            last_reason = "exit_state invariant violated";
+            continue;
+        }
+        // 不变量 3：终结形态与缩进列不变量
+        if res.termination != target.termination {
+            last_reason = "termination invariant violated";
+            continue;
+        }
+        if let BoundaryTermination::LayoutDedent { body_min_col } = target.termination
+            && res.popped_col != Some(body_min_col)
+        {
+            last_reason = "layout popped_col invariant violated";
+            continue;
+        }
+
+        let skeleton_dirty = res.has_self_attr_write != target.has_self_attr_write
+            || res.local_imports != target.local_imports;
+
+        let mut updated_entries = Vec::with_capacity(table.entries.len());
+        let mut updated_entry = target.clone();
+        let target_start = target.lex_range.start().0;
+        let target_end = target.lex_range.end().0;
+
+        for entry in table.entries.iter() {
+            if entry.id == target.id {
+                let mut next = entry.clone();
+                next.lex_range = TextRange::new(entry.lex_range.start(), actual_abs_end);
+                let tight_end = ((entry.tight_range.end().0 as isize + delta)
+                    .max(entry.tight_range.start().0 as isize) as u32)
+                    .min(actual_abs_end.0);
+                next.tight_range = TextRange::new(entry.tight_range.start(), TextSize(tight_end));
+                next.subtree = res.subtree.clone();
+                next.ast_ids = res.ast_ids.clone();
+                next.has_self_attr_write = res.has_self_attr_write;
+                next.local_imports = res.local_imports.clone();
+                updated_entry = next.clone();
+                updated_entries.push(next);
+            } else if entry.lex_range.start().0 >= target_end {
+                // 后继兄弟边界平移
+                let mut next = entry.clone();
+                let s = (entry.lex_range.start().0 as isize + delta) as u32;
+                let e = (entry.lex_range.end().0 as isize + delta) as u32;
+                next.lex_range = TextRange::new(TextSize(s), TextSize(e));
+                let ts = (entry.tight_range.start().0 as isize + delta) as u32;
+                let te = (entry.tight_range.end().0 as isize + delta) as u32;
+                next.tight_range = TextRange::new(TextSize(ts), TextSize(te));
+                updated_entries.push(next);
+            } else if entry.lex_range.start().0 <= target_start
+                && entry.lex_range.end().0 >= target_end
+            {
+                // 包裹目标的外层祖先边界同步扩张/收缩终点
+                let mut next = entry.clone();
+                let e = (entry.lex_range.end().0 as isize + delta) as u32;
+                next.lex_range = TextRange::new(entry.lex_range.start(), TextSize(e));
+                let te = (entry.tight_range.end().0 as isize + delta) as u32;
+                next.tight_range = TextRange::new(entry.tight_range.start(), TextSize(te));
+                updated_entries.push(next);
+            } else if entry.lex_range.start().0 > target_start
+                && entry.lex_range.end().0 < target_end
+            {
+                // 目标边界内部的旧嵌套子边界已被重解析替换，跳过旧条目
+                continue;
+            } else {
+                updated_entries.push(entry.clone());
+            }
+        }
+
+        return Tier1Outcome::Applied {
+            boundary_id: target.id,
+            skeleton_dirty,
+            updated_table: Arc::new(BoundaryTable {
+                entries: updated_entries.into_boxed_slice(),
+            }),
+            updated_entry,
         };
     }
 
-    let skeleton_dirty = res.has_self_attr_write != target.has_self_attr_write
-        || res.local_imports != target.local_imports;
+    Tier1Outcome::Escalate {
+        reason: last_reason,
+    }
+}
 
-    let mut updated_entries = Vec::with_capacity(table.entries.len());
-    let mut updated_entry = target.clone();
-    for entry in table.entries.iter() {
-        if entry.id == target.id {
-            let mut next = entry.clone();
-            next.lex_range = TextRange::new(entry.lex_range.start(), actual_abs_end);
-            next.tight_range = next.lex_range;
-            next.subtree = res.subtree.clone();
-            next.ast_ids = res.ast_ids.clone();
-            next.has_self_attr_write = res.has_self_attr_write;
-            next.local_imports = res.local_imports.clone();
-            updated_entry = next.clone();
-            updated_entries.push(next);
-        } else if entry.lex_range.start().0 >= target.lex_range.end().0 {
-            let mut next = entry.clone();
-            let s = (entry.lex_range.start().0 as isize + delta) as u32;
-            let e = (entry.lex_range.end().0 as isize + delta) as u32;
-            next.lex_range = TextRange::new(TextSize(s), TextSize(e));
-            let ts = (entry.tight_range.start().0 as isize + delta) as u32;
-            let te = (entry.tight_range.end().0 as isize + delta) as u32;
-            next.tight_range = TextRange::new(TextSize(ts), TextSize(te));
-            updated_entries.push(next);
-        } else {
-            updated_entries.push(entry.clone());
+/// 在 Tier 1 原位更新后，O(1) 替换 `live_root.arena.externals` 中对应旧子块的槽位并更新受影响祖先的 `text_len`
+pub fn patch_live_root_external(
+    live_root: &GreenSubtree,
+    old_digest: lignin_base::StructuralDigest128,
+    new_subtree: GreenSubtree,
+) -> Option<GreenSubtree> {
+    let arena = &live_root.arena;
+    let ext_pos = arena
+        .externals
+        .iter()
+        .position(|e| e.arena.structural_digest == old_digest)?;
+    let old_len = arena.externals[ext_pos].text_len().0;
+    let new_len = new_subtree.text_len().0;
+    let delta = new_len as isize - old_len as isize;
+
+    let mut new_externals = arena.externals.to_vec();
+    new_externals[ext_pos] = new_subtree;
+
+    let mut new_nodes = arena.nodes.to_vec();
+    if delta != 0 {
+        // Recompute node text_len bottom-up along the nodes containing this external slot
+        let target_slot = crate::green::TaggedSlot::external(ext_pos as u32);
+        let mut dirty = vec![false; new_nodes.len()];
+        for nid in 0..new_nodes.len() {
+            let slots = arena.node_slots(lignin_base::NodeId(nid as u32));
+            let mut hit = false;
+            for &s in slots {
+                if s == target_slot {
+                    hit = true;
+                    break;
+                }
+                if let crate::green::DecodedSlot::LocalNode(c) = s.decode()
+                    && dirty[c as usize]
+                {
+                    hit = true;
+                    break;
+                }
+            }
+            if hit {
+                dirty[nid] = true;
+                new_nodes[nid].text_len = (new_nodes[nid].text_len as isize + delta) as u32;
+            }
         }
     }
 
-    Tier1Outcome::Applied {
-        boundary_id: target.id,
-        skeleton_dirty,
-        updated_table: Arc::new(BoundaryTable {
-            entries: updated_entries.into_boxed_slice(),
-        }),
-        updated_entry,
-    }
+    let digest = crate::green::compute_structural_digest(
+        &new_nodes,
+        &arena.slots,
+        &arena.tokens,
+        &arena.trivia,
+        &arena.token_text,
+        &arena.trivia_text,
+        &new_externals,
+        &arena.boundary_stubs,
+    );
+    let new_arena = Arc::new(crate::green::GreenArena {
+        structural_digest: digest,
+        nodes: new_nodes.into_boxed_slice(),
+        slots: arena.slots.clone(),
+        tokens: arena.tokens.clone(),
+        trivia: arena.trivia.clone(),
+        token_text: arena.token_text.clone(),
+        trivia_text: arena.trivia_text.clone(),
+        externals: new_externals.into_boxed_slice(),
+        boundary_stubs: arena.boundary_stubs.clone(),
+    });
+    Some(GreenSubtree {
+        arena: new_arena,
+        node: live_root.node,
+    })
 }
 
 /// Tier 2：结构化跳块复用索引（规格 03 §4.2）
