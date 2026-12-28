@@ -10,7 +10,6 @@ sem = ["dep:lignin-sem"]
 ql = ["sem", "dep:lignin-ql"]
 
 [dependencies]
-blake3.workspace = true
 lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true

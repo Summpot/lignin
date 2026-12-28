@@ -6,8 +6,7 @@ use std::time::Instant;
 
 use lignin_base::{BoundaryId, DeclId, LanguageId};
 use lignin_db::{
-    LanguageBundle, RootKind, Workspace, condense_sccs, materialize_green,
-    resolve_scc_interfaces,
+    LanguageBundle, RootKind, Workspace, condense_sccs, materialize_green, resolve_scc_interfaces,
 };
 use lignin_lang_go::GoLanguage;
 use lignin_ql::{
@@ -33,7 +32,9 @@ use wasm_encoder::{
 fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
     let mut m = Module::new();
     let mut types = TypeSection::new();
-    types.ty().function([ValType::I32, ValType::I32], [ValType::I32]);
+    types
+        .ty()
+        .function([ValType::I32, ValType::I32], [ValType::I32]);
     m.section(&types);
 
     let mut funcs = FunctionSection::new();
@@ -99,11 +100,33 @@ fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
     m.finish()
 }
 
+fn member_component(kind: &str) -> Vec<u8> {
+    let source = include_str!("../../lignin-wasm/tests/fixtures/member-loop.wat");
+    let body = match kind {
+        "infinite" => return source.as_bytes().to_vec(),
+        "benign" => {
+            r#"
+          (i32.store (i32.const 0) (i32.eq (i32.load8_u (local.get 6)) (i32.const 70)))
+          (i32.store (i32.const 4) (i32.const 32))
+          (i32.store (i32.const 8) (i32.const 1))
+          (i32.store (i32.const 32) (i32.const 42))"#
+        }
+        "oob" => "(drop (i32.load (i32.const 100000)))",
+        "membomb" => {
+            "(if (i32.eq (memory.grow (i32.const 1024)) (i32.const -1)) (then unreachable))"
+        }
+        _ => unreachable!(),
+    };
+    source
+        .replace("(loop $forever (br $forever))", body)
+        .into_bytes()
+}
+
 #[test]
 fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
-    let benign = build_resolve_member_wasm("benign");
-    let infinite = build_resolve_member_wasm("infinite");
-    let oob = build_resolve_member_wasm("oob");
+    let benign = member_component("benign");
+    let infinite = member_component("infinite");
+    let oob = member_component("oob");
 
     // SHA-256 pinning & cache key digest penetration
     let mut h = Sha256::new();
@@ -135,6 +158,11 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
         HookResolution::Resolved(vec![DeclId(42)])
     );
 
+    assert_eq!(
+        h_ok.resolve_member(&view, &TypeTerm::Dynamic, &[], "Bar"),
+        HookResolution::Fallback
+    );
+
     // Infinite loop traps via engine Fuel cleanly and rapidly
     let h_inf = sandbox.load_member_hook("inf", &infinite, None).unwrap();
     let t0 = Instant::now();
@@ -155,7 +183,7 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     assert!(matches!(res_oob, HookResolution::PluginFault(_)));
 
     // Memory bomb denied by Store::limiter (max_memory_bytes = 1 MiB) -> PluginFault
-    let membomb = build_resolve_member_wasm("membomb");
+    let membomb = member_component("membomb");
     let h_bomb = sandbox.load_member_hook("membomb", &membomb, None).unwrap();
     let res_bomb = h_bomb.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
     assert!(
@@ -191,10 +219,7 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
         .unwrap_or(0.0);
     killer.join().unwrap();
     assert!(matches!(res_cancel, HookResolution::PluginFault(_)));
-    assert!(
-        abort_ms <= 10.0,
-        "epoch cancel took {abort_ms:.3} ms"
-    );
+    assert!(abort_ms <= 10.0, "epoch cancel took {abort_ms:.3} ms");
 }
 
 #[test]
@@ -352,8 +377,7 @@ fn gate9_multithreaded_15_node_cycle_scc_determinism() {
             .map(|shift| {
                 let edges_ref = &edges;
                 scope.spawn(move || {
-                    let units: Vec<UnitId> =
-                        (0..15u32).map(|i| UnitId((i + shift) % 15)).collect();
+                    let units: Vec<UnitId> = (0..15u32).map(|i| UnitId((i + shift) % 15)).collect();
                     let sccs = condense_sccs(&units, edges_ref);
                     assert_eq!(sccs.len(), 1);
                     let res = resolve_scc_interfaces(&sccs[0], |u, prev| {
@@ -470,7 +494,10 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
     let tmp = std::env::temp_dir().join("lignin_gate9_drift_stress.go");
     for round in 0..10u32 {
         let initial = format!("package p\nfunc r{round}() {{\n\ta := {round}\n}}\n");
-        let mutated = format!("package p\nfunc r{round}() {{\n\ta := {}\n}}\n", round + 1000);
+        let mutated = format!(
+            "package p\nfunc r{round}() {{\n\ta := {}\n}}\n",
+            round + 1000
+        );
         std::fs::write(&tmp, &initial).unwrap();
 
         let mut ws = Workspace::new();
@@ -484,9 +511,14 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
             facts: Some(Arc::new(lignin_lang_go::fact_projector())),
             cfg_kinds: CfgSyntaxKinds::default(),
         });
-        let fid = ws.add_disk_file(&tmp, RootKind::Workspace, LanguageId(2)).unwrap();
+        let fid = ws
+            .add_disk_file(&tmp, RootKind::Workspace, LanguageId(2))
+            .unwrap();
         let snap0 = ws.snapshot();
-        let bid = *snap0.boundary_ids_for_file(fid).first().unwrap_or(&BoundaryId::ROOT);
+        let bid = *snap0
+            .boundary_ids_for_file(fid)
+            .first()
+            .unwrap_or(&BoundaryId::ROOT);
         let handle = snap0
             .boundary_block_input(fid, bid)
             .unwrap()
@@ -504,8 +536,289 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
         assert!(res.is_err(), "round {round} must cancel on ExternalDrift");
 
         // Retry at new revision succeeds with exact mutated source
-        let fid2 = ws.add_disk_file(&tmp, RootKind::Workspace, LanguageId(2)).unwrap();
-        assert_eq!(ws.snapshot().vfs.text(fid2).as_deref(), Some(mutated.as_str()));
+        let fid2 = ws
+            .add_disk_file(&tmp, RootKind::Workspace, LanguageId(2))
+            .unwrap();
+        assert_eq!(
+            ws.snapshot().vfs.text(fid2).as_deref(),
+            Some(mutated.as_str())
+        );
     }
     let _ = std::fs::remove_file(&tmp);
+}
+
+#[test]
+fn cli_member_hook_fault_is_local_to_the_access() {
+    let dir = std::env::temp_dir().join(format!("lignin-plugin-cli-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("hook.wasm"), member_component("infinite")).unwrap();
+    std::fs::write(
+        dir.join("lignin.toml"),
+        "[[plugins]]\nname='member'\nkind='tier_b'\npath='hook.wasm'\nhook='member'\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("x.py"), "def use(x):\n    return x.foo()\n").unwrap();
+    std::fs::write(dir.join("ok.py"), "def healthy():\n    return 1\n").unwrap();
+    std::fs::write(
+        dir.join("fault.ligq"),
+        r#"
+(query (plugin_fault ?node ?message) (emit-diagnostic :kind "fault" :node ?node))
+(query (match ?f (FunctionDecl name: "healthy")) (emit-diagnostic :kind "healthy" :node ?f))"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lignin"))
+        .current_dir(&dir)
+        .args(["query", "fault.ligq", "."])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        stdout.contains("2 hits")
+            && stdout.contains("ok.py:1:1: [healthy]")
+            && stdout.contains("x.py:2:12: [fault]"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn preprocessor_projects_original_lines_survives_eviction_and_blocks_rewrites() {
+    struct StripHeader;
+    impl lignin_sem::PreprocessSourceHook for StripHeader {
+        fn preprocess(
+            &self,
+            source: &str,
+        ) -> Result<lignin_sem::PreprocessedSource, lignin_base::Diagnostic> {
+            Ok(lignin_sem::PreprocessedSource {
+                text: Arc::from(source.split_once('\n').unwrap().1),
+                line_map: Box::new([(0, 1)]),
+                allows_rewrite: false,
+            })
+        }
+    }
+    let raw = "!header\n\ndef f(x):\n    return use(x)\n";
+    let mut ws = lignin_ffi::builtin_workspace();
+    ws.register_preprocess_hook(Arc::new(StripHeader));
+    let fid = ws.add_file(
+        lignin_db::VfsPath::new("source.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        raw,
+    );
+    let snap = ws.snapshot();
+    assert_eq!(snap.vfs.text(fid).unwrap().as_ref(), raw);
+    assert!(!snap.vfs.allows_rewrite(fid));
+    assert!(snap.diagnostics(fid).is_empty());
+    let prog = lignin_ql::parse_ligq(
+        r#"(query (match ?n (CallExpr)) (emit-diagnostic :kind "hit" :node ?n))"#,
+    )
+    .unwrap();
+    let session = lignin_db::DatalogSession::run_program(&snap, &prog).unwrap();
+    let hits = session
+        .engine
+        .relation(&prog.queries[0].rule.head.predicate);
+    let FactValue::Ast(key) = hits.first().unwrap().0[0] else {
+        panic!()
+    };
+    let id = session.bridge.interns.resolve_canonical(key).unwrap();
+    assert_eq!(snap.resolve_spans(&[id])[0].line_col.line, 3);
+    ws.evict_file_to_warm(fid, false);
+    assert_eq!(ws.snapshot().resolve_spans(&[id])[0].line_col.line, 3);
+    ws.edit_file(
+        fid,
+        lignin_base::TextRange::empty(lignin_base::TextSize(0)),
+        "oops",
+    );
+    assert_eq!(ws.snapshot().vfs.text(fid).unwrap().as_ref(), raw);
+}
+
+#[test]
+fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
+    use lignin_lang_python::ast as py;
+    use lignin_syntax::{GreenSubtree, SyntaxNode};
+    struct Expand(GreenSubtree);
+    impl lignin_sem::MacroExpansionHook for Expand {
+        fn expand_macro(
+            &self,
+            _call: &GreenSubtree,
+            _syntax: &dyn lignin_std::SyntaxDriver,
+        ) -> Result<lignin_sem::MacroExpansionOutput, lignin_base::Diagnostic> {
+            Ok(lignin_sem::MacroExpansionOutput {
+                virtual_arena: self.0.clone(),
+                expansion_map: Default::default(),
+            })
+        }
+    }
+    let generated = lignin_lang_python::parse_python("generated(10)\n");
+    let mut stack = vec![SyntaxNode::new_root(generated.live_root)];
+    let replacement = loop {
+        let node = stack.pop().unwrap();
+        if node.kind() == py::SyntaxKind::CallExpr as u16 {
+            break node.green().clone();
+        }
+        stack.extend(node.children(py::static_token_text));
+    };
+    let mut ws = lignin_ffi::builtin_workspace();
+    ws.register_macro_hook(Arc::new(Expand(replacement)));
+    let raw = "def f():\n    return macro()\n";
+    let file = ws.add_file(
+        lignin_db::VfsPath::new("macro.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        raw,
+    );
+    let snap = ws.snapshot();
+    let program=lignin_ql::parse_ligq(r#"(query (match ?n (CallExpr callee: "generated")) (emit-diagnostic :kind "macro" :node ?n))"#).unwrap();
+    let session = lignin_db::DatalogSession::run_program(&snap, &program).unwrap();
+    let hits = session
+        .engine
+        .relation(&program.queries[0].rule.head.predicate);
+    assert_eq!(hits.len(), 1);
+    let FactValue::Ast(key) = hits.first().unwrap().0[0] else {
+        panic!()
+    };
+    let id = session.bridge.interns.resolve_canonical(key).unwrap();
+    let position = snap.resolve_spans(&[id])[0].line_col;
+    assert_eq!((position.line, position.col), (1, 11));
+    let expansion = snap.expansion(file, id.boundary).unwrap();
+    assert!(expansion.map.is_macro_synthesized(id));
+    let entry = expansion.map.lookup(id).unwrap();
+    assert!(
+        expansion
+            .map
+            .expanded_at(entry.call_site)
+            .any(|expanded| expanded == id)
+    );
+    let rewrite = lignin_ql::parse_ligq(
+        r#"(rewrite edit (when (match ?n (CallExpr))) (replace ?n "changed()"))"#,
+    )
+    .unwrap();
+    let result = lignin_ffi::rewrite::plan(
+        &mut ws,
+        &[(file, "macro.py".into(), LanguageId(1))],
+        &rewrite,
+    );
+    assert!(result.err().unwrap().contains("macro"));
+    assert_eq!(
+        snap.tree(file)
+            .unwrap()
+            .live_root
+            .text(py::static_token_text),
+        raw
+    );
+}
+
+#[test]
+fn wit_source_and_macro_components_return_real_fragments() {
+    use lignin_sem::PreprocessSourceHook;
+    let sandbox = WasmtimeSandbox::new(Default::default()).unwrap();
+    let preprocessor=br#"(component
+      (core module $m
+        (memory (export "memory") 1 1)
+        (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 128)
+        (func (export "strip") (param $ptr i32) (param $len i32) (result i32)
+          (i32.store (i32.const 0) (i32.add (local.get $ptr) (i32.const 2)))
+          (i32.store (i32.const 4) (i32.sub (local.get $len) (i32.const 2)))
+          (i32.store (i32.const 8) (i32.const 32))
+          (i32.store (i32.const 12) (i32.const 1))
+          (i32.store (i32.const 36) (i32.const 1))
+          i32.const 0))
+      (core instance $i (instantiate $m))
+      (func (export "preprocess") (param "source" string) (result (tuple string (list (tuple u32 u32))))
+        (canon lift (core func $i "strip") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))"#;
+    let pre = sandbox
+        .load_preprocess_hook("strip", preprocessor, None)
+        .unwrap();
+    let source = pre.preprocess("!\nmacro()\n").unwrap();
+    assert_eq!(&*source.text, "macro()\n");
+    assert_eq!(&*source.line_map, &[(0, 1)]);
+    assert!(!source.allows_rewrite);
+    let expander = format!(
+        r#"(component
+      (core module $m
+        (memory (export "memory") 1 1)
+        (data (i32.const 64) "generated(10)")
+        (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 128)
+        (func (export "expand") (param $ptr i32) (param i32) (result i32)
+          (i32.store (i32.const 0) (i32.eq (i32.load8_u (local.get $ptr)) (i32.const 109)))
+          (i32.store (i32.const 4) (i32.const {}))
+          (i32.store (i32.const 8) (i32.const 64))
+          (i32.store (i32.const 12) (i32.const 13))
+          i32.const 0))
+      (core instance $i (instantiate $m))
+      (func (export "expand-macro") (param "call" string) (result (option (tuple u16 string)))
+        (canon lift (core func $i "expand") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))"#,
+        lignin_lang_python::ast::SyntaxKind::Expr as u16
+    );
+    let hook = sandbox
+        .load_macro_hook("expand", expander.as_bytes(), None)
+        .unwrap();
+    let mut ws = lignin_ffi::builtin_workspace();
+    ws.register_preprocess_hook(Arc::new(pre));
+    ws.register_macro_hook(Arc::new(hook));
+    let file = ws.add_file(
+        lignin_db::VfsPath::new("program.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        "!\nmacro()\nother()\n",
+    );
+    let snap = ws.snapshot();
+    let query=lignin_ql::parse_ligq(r#"(query (match ?site (CallExpr callee: "generated")) (emit-diagnostic :kind "expansion" :node ?site))"#).unwrap();
+    let session = lignin_db::DatalogSession::run_program(&snap, &query).unwrap();
+    let rows = session
+        .engine
+        .relation(&query.queries[0].rule.head.predicate);
+    assert_eq!(
+        rows.len(),
+        1,
+        "{:?}",
+        snap.expansion(file, BoundaryId::ROOT)
+    );
+    let FactValue::Ast(key) = rows.iter().next().unwrap().0[0] else {
+        panic!()
+    };
+    let id = session.bridge.interns.resolve_canonical(key).unwrap();
+    assert_eq!(snap.resolve_spans(&[id])[0].line_col.line, 1);
+    assert_eq!(&*snap.vfs.text(file).unwrap(), "!\nmacro()\nother()\n");
+}
+
+#[test]
+fn wit_type_reduction_checks_the_complete_nested_term() {
+    use lignin_sem::{TypeReductionHook, WrapperKind};
+    let sandbox = WasmtimeSandbox::new(Default::default()).unwrap();
+    let component = r#"(component
+      (core module $m
+        (memory (export "memory") 1 1)
+        (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 128)
+        (func (export "reduce") (param i32 i32) (result i32)
+          (i32.store (i32.const 0) (i32.const 1))
+          (i32.store (i32.const 4) (local.get 0))
+          (i32.store (i32.const 8) (local.get 1))
+          (i32.store offset=4 (local.get 0) (i32.const 42))
+          i32.const 0))
+      (core instance $i (instantiate $m))
+      (func (export "reduce-type") (param "term" (list (tuple u8 u32 u32)))
+        (result (option (list (tuple u8 u32 u32))))
+        (canon lift (core func $i "reduce") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))"#;
+    let hook = sandbox
+        .load_type_hook("type", component.as_bytes(), None)
+        .unwrap();
+    let make = |id| TypeTerm::Callable {
+        params: vec![TypeTerm::Nominal {
+            type_decl: DeclId(3),
+            args: vec![TypeTerm::TypeParam(DeclId(id))].into(),
+        }]
+        .into(),
+        ret: Box::new(TypeTerm::Wrapper {
+            kind: WrapperKind::Optional,
+            inner: Box::new(TypeTerm::Dynamic),
+        }),
+    };
+    assert_eq!(hook.reduce_type(&make(4)).unwrap(), make(42));
+    assert!(hook.reduce_type(&TypeTerm::Dynamic).is_err());
 }

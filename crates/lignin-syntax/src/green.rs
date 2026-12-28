@@ -63,7 +63,13 @@ pub struct NodeHeader {
 
 impl NodeHeader {
     #[inline]
-    pub const fn new(kind: u16, low_flags: u8, ctx_hazard_mask: u8, text_len: u32, slots_end: u32) -> Self {
+    pub const fn new(
+        kind: u16,
+        low_flags: u8,
+        ctx_hazard_mask: u8,
+        text_len: u32,
+        slots_end: u32,
+    ) -> Self {
         Self {
             kind,
             flags: (low_flags as u16) | ((ctx_hazard_mask as u16) << 8),
@@ -281,7 +287,7 @@ pub struct BoundaryStubData {
 }
 
 /// 不可变连续存储绿树 Arena
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GreenArena {
     pub structural_digest: StructuralDigest128,
     pub nodes: Box<[NodeHeader]>,
@@ -321,6 +327,21 @@ pub fn compute_structural_digest(
     externals: &[GreenSubtree],
     boundary_stubs: &[BoundaryStubData],
 ) -> StructuralDigest128 {
+    finish_arena_digest(
+        local_digest_state(nodes, slots, tokens, trivia, token_text, trivia_text),
+        externals,
+        boundary_stubs,
+    )
+}
+
+pub(crate) fn local_digest_state(
+    nodes: &[NodeHeader],
+    slots: &[TaggedSlot],
+    tokens: &[TokenData],
+    trivia: &[TriviaData],
+    token_text: &str,
+    trivia_text: &str,
+) -> blake3::Hasher {
     let mut h = blake3::Hasher::new();
     h.update(b"lignin.green.v1\0");
     h.update(&(nodes.len() as u64).to_le_bytes());
@@ -341,6 +362,14 @@ pub fn compute_structural_digest(
     h.update(&(trivia_text.len() as u64).to_le_bytes());
     h.update(trivia_text.as_bytes());
     h.update(b"\x06");
+    h
+}
+
+pub(crate) fn finish_arena_digest(
+    mut h: blake3::Hasher,
+    externals: &[GreenSubtree],
+    boundary_stubs: &[BoundaryStubData],
+) -> StructuralDigest128 {
     h.update(&(externals.len() as u64).to_le_bytes());
     for ext in externals {
         h.update(&ext.arena.structural_digest.0);
@@ -360,6 +389,27 @@ pub fn compute_structural_digest(
 }
 
 impl GreenArena {
+    /// 当前分块的连续存储和分配头估算，外部子树由各自句柄计费。
+    pub fn allocated_bytes(&self) -> usize {
+        let slices = [
+            size_of_val(&*self.nodes),
+            size_of_val(&*self.slots),
+            size_of_val(&*self.tokens),
+            size_of_val(&*self.trivia),
+            self.token_text.len(),
+            self.trivia_text.len(),
+            size_of_val(&*self.externals),
+            size_of_val(&*self.boundary_stubs),
+        ];
+        size_of::<Self>()
+            + 4 * size_of::<usize>()
+            + slices
+                .into_iter()
+                .filter(|n| *n != 0)
+                .map(|n| n + 2 * size_of::<usize>())
+                .sum::<usize>()
+    }
+
     #[inline]
     pub fn node_slots_range(&self, node: NodeId) -> core::ops::Range<usize> {
         let idx = node.0 as usize;
@@ -421,7 +471,10 @@ impl GreenArena {
 
     /// 返回 (leading_trivia_range, trailing_trivia_range)
     #[inline]
-    pub fn split_token_trivia(&self, tok_idx: u32) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
+    pub fn split_token_trivia(
+        &self,
+        tok_idx: u32,
+    ) -> (core::ops::Range<usize>, core::ops::Range<usize>) {
         let r = self.token_trivia_range(tok_idx);
         let slice = &self.trivia[r.clone()];
         let split = slice.partition_point(|t| !t.is_trailing());
@@ -461,7 +514,9 @@ impl GreenArena {
     {
         for slot in self.node_slots(node) {
             match slot.decode() {
-                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::Empty
+                | DecodedSlot::MissingRequired
+                | DecodedSlot::BoundaryStub(_) => {}
                 DecodedSlot::LocalNode(child_id) => {
                     self.write_node_text(NodeId(child_id), out, static_text);
                 }

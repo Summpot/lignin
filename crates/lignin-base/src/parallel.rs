@@ -66,3 +66,25 @@ where
 {
     DefaultParallelRuntime.par_for_each(items, f);
 }
+
+/// Preserve input order while giving each parallel task an independent read snapshot.
+pub fn par_map_with<S, T, R, F>(state: S, items: &[T], f: F) -> Vec<R>
+where
+    S: Send + Clone,
+    T: Sync,
+    R: Send,
+    F: Fn(&S, &T) -> R + Sync + Send,
+{
+    #[cfg(feature = "parallel")]
+    {
+        use rayon::prelude::*;
+        items
+            .par_iter()
+            .map_with(state, |s, item| f(s, item))
+            .collect()
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        items.iter().map(|item| f(&state, item)).collect()
+    }
+}

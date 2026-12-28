@@ -52,13 +52,10 @@ pub enum Tier1Outcome {
     Applied {
         boundary_id: BoundaryId,
         skeleton_dirty: bool,
-        updated_table: Arc<BoundaryTable>,
         updated_entry: BoundaryEntry,
     },
     /// 任一不变量失败，升级至外层边界或 Tier 2 结构化跳块重解析
-    Escalate {
-        reason: &'static str,
-    },
+    Escalate { reason: &'static str },
 }
 
 /// Tier 1：原位块级重解析与三不变量校验（支持从最内层向外层边界逐级升级，规格 03 §4.1）
@@ -90,9 +87,23 @@ where
         }
         let slice_start = target.lex_range.start().0 as usize;
         let slice_end = expected_end as usize;
-        let slice = &new_source[slice_start..slice_end];
+        let Some(slice) = new_source.get(slice_start..slice_end) else {
+            continue;
+        };
+        if target.lex_range.start() == edit.range.start()
+            || target.lex_range.end() == edit.range.end()
+            || !target.subtree.arena.externals.is_empty()
+        {
+            last_reason = "boundary edge or nested boundary changed";
+            continue;
+        }
 
-        let res = reparse_fn(target.rule_id, slice, &target.entry_state, target.termination);
+        let res = reparse_fn(
+            target.rule_id,
+            slice,
+            &target.entry_state,
+            target.termination,
+        );
 
         // 不变量 1：跨度不变量
         let actual_abs_end = TextSize(slice_start as u32 + res.new_end.0);
@@ -117,64 +128,22 @@ where
             continue;
         }
 
-        let skeleton_dirty = res.has_self_attr_write != target.has_self_attr_write
-            || res.local_imports != target.local_imports;
+        let skeleton_dirty = res.has_self_attr_write != target.has_self_attr_write;
 
-        let mut updated_entries = Vec::with_capacity(table.entries.len());
         let mut updated_entry = target.clone();
-        let target_start = target.lex_range.start().0;
-        let target_end = target.lex_range.end().0;
-
-        for entry in table.entries.iter() {
-            if entry.id == target.id {
-                let mut next = entry.clone();
-                next.lex_range = TextRange::new(entry.lex_range.start(), actual_abs_end);
-                let tight_end = ((entry.tight_range.end().0 as isize + delta)
-                    .max(entry.tight_range.start().0 as isize) as u32)
-                    .min(actual_abs_end.0);
-                next.tight_range = TextRange::new(entry.tight_range.start(), TextSize(tight_end));
-                next.subtree = res.subtree.clone();
-                next.ast_ids = res.ast_ids.clone();
-                next.has_self_attr_write = res.has_self_attr_write;
-                next.local_imports = res.local_imports.clone();
-                updated_entry = next.clone();
-                updated_entries.push(next);
-            } else if entry.lex_range.start().0 >= target_end {
-                // 后继兄弟边界平移
-                let mut next = entry.clone();
-                let s = (entry.lex_range.start().0 as isize + delta) as u32;
-                let e = (entry.lex_range.end().0 as isize + delta) as u32;
-                next.lex_range = TextRange::new(TextSize(s), TextSize(e));
-                let ts = (entry.tight_range.start().0 as isize + delta) as u32;
-                let te = (entry.tight_range.end().0 as isize + delta) as u32;
-                next.tight_range = TextRange::new(TextSize(ts), TextSize(te));
-                updated_entries.push(next);
-            } else if entry.lex_range.start().0 <= target_start
-                && entry.lex_range.end().0 >= target_end
-            {
-                // 包裹目标的外层祖先边界同步扩张/收缩终点
-                let mut next = entry.clone();
-                let e = (entry.lex_range.end().0 as isize + delta) as u32;
-                next.lex_range = TextRange::new(entry.lex_range.start(), TextSize(e));
-                let te = (entry.tight_range.end().0 as isize + delta) as u32;
-                next.tight_range = TextRange::new(entry.tight_range.start(), TextSize(te));
-                updated_entries.push(next);
-            } else if entry.lex_range.start().0 > target_start
-                && entry.lex_range.end().0 < target_end
-            {
-                // 目标边界内部的旧嵌套子边界已被重解析替换，跳过旧条目
-                continue;
-            } else {
-                updated_entries.push(entry.clone());
-            }
-        }
-
+        updated_entry.lex_range = TextRange::new(target.lex_range.start(), actual_abs_end);
+        let tight_end = ((target.tight_range.end().0 as isize + delta)
+            .max(target.tight_range.start().0 as isize) as u32)
+            .min(actual_abs_end.0);
+        updated_entry.tight_range = TextRange::new(target.tight_range.start(), TextSize(tight_end));
+        updated_entry.subtree = res.subtree;
+        updated_entry.ast_ids = res.ast_ids;
+        Arc::make_mut(&mut updated_entry.ast_ids).boundary = target.id;
+        updated_entry.has_self_attr_write = res.has_self_attr_write;
+        updated_entry.local_imports = res.local_imports;
         return Tier1Outcome::Applied {
             boundary_id: target.id,
             skeleton_dirty,
-            updated_table: Arc::new(BoundaryTable {
-                entries: updated_entries.into_boxed_slice(),
-            }),
             updated_entry,
         };
     }
@@ -184,30 +153,69 @@ where
     }
 }
 
-/// 在 Tier 1 原位更新后，O(1) 替换 `live_root.arena.externals` 中对应旧子块的槽位并更新受影响祖先的 `text_len`
+impl BoundaryTable {
+    /// Apply a validated leaf edit. A same-length edit leaves sibling positions untouched.
+    pub fn replace_leaf(&mut self, entry: BoundaryEntry) {
+        let start = entry.lex_range.start();
+        let first = self
+            .entries
+            .partition_point(|e| e.lex_range.start() < start);
+        let idx = first
+            + self.entries[first..]
+                .iter()
+                .position(|e| e.id == entry.id)
+                .expect("known boundary");
+        let end = self.entries[idx].lex_range.end();
+        let delta = entry.lex_range.end().0 as isize - end.0 as isize;
+        self.entries[idx] = entry;
+        if delta == 0 {
+            return;
+        }
+        let shift = |p: TextSize| TextSize((p.0 as isize + delta) as u32);
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if i == idx {
+                continue;
+            }
+            if e.lex_range.start() >= end {
+                e.lex_range = TextRange::new(shift(e.lex_range.start()), shift(e.lex_range.end()));
+                e.tight_range =
+                    TextRange::new(shift(e.tight_range.start()), shift(e.tight_range.end()));
+            } else if e.lex_range.start() <= start && e.lex_range.end() >= end {
+                e.lex_range = TextRange::new(e.lex_range.start(), shift(e.lex_range.end()));
+                e.tight_range = TextRange::new(e.tight_range.start(), shift(e.tight_range.end()));
+            }
+        }
+    }
+}
+
+/// One edit stream retains at most one local-arena digest state. Length changes also
+/// change ancestor headers, so their local bytes must be hashed again.
+#[derive(Default)]
+pub struct LiveDigestCache(Option<(lignin_base::StructuralDigest128, Box<blake3::Hasher>)>);
+
+/// 按子树身份替换 `live_root.arena.externals` 中对应旧子块的槽位并更新受影响祖先的 `text_len`
 pub fn patch_live_root_external(
-    live_root: &GreenSubtree,
-    old_digest: lignin_base::StructuralDigest128,
+    live_root: &mut GreenSubtree,
+    old_subtree: &GreenSubtree,
     new_subtree: GreenSubtree,
-) -> Option<GreenSubtree> {
+    cache: &mut LiveDigestCache,
+) -> Option<()> {
     let arena = &live_root.arena;
     let ext_pos = arena
         .externals
         .iter()
-        .position(|e| e.arena.structural_digest == old_digest)?;
+        .position(|e| Arc::ptr_eq(&e.arena, &old_subtree.arena) && e.node == old_subtree.node)?;
     let old_len = arena.externals[ext_pos].text_len().0;
     let new_len = new_subtree.text_len().0;
     let delta = new_len as isize - old_len as isize;
 
-    let mut new_externals = arena.externals.to_vec();
-    new_externals[ext_pos] = new_subtree;
-
-    let mut new_nodes = arena.nodes.to_vec();
+    let arena = Arc::make_mut(&mut live_root.arena);
+    arena.externals[ext_pos] = new_subtree;
     if delta != 0 {
         // Recompute node text_len bottom-up along the nodes containing this external slot
         let target_slot = crate::green::TaggedSlot::external(ext_pos as u32);
-        let mut dirty = vec![false; new_nodes.len()];
-        for nid in 0..new_nodes.len() {
+        let mut dirty = vec![false; arena.nodes.len()];
+        for nid in 0..arena.nodes.len() {
             let slots = arena.node_slots(lignin_base::NodeId(nid as u32));
             let mut hit = false;
             for &s in slots {
@@ -224,36 +232,33 @@ pub fn patch_live_root_external(
             }
             if hit {
                 dirty[nid] = true;
-                new_nodes[nid].text_len = (new_nodes[nid].text_len as isize + delta) as u32;
+                arena.nodes[nid].text_len = (arena.nodes[nid].text_len as isize + delta) as u32;
             }
         }
     }
 
-    let digest = crate::green::compute_structural_digest(
-        &new_nodes,
-        &arena.slots,
-        &arena.tokens,
-        &arena.trivia,
-        &arena.token_text,
-        &arena.trivia_text,
-        &new_externals,
+    let state = if delta == 0
+        && let Some((previous, state)) = cache.0.take()
+        && previous == arena.structural_digest
+    {
+        state
+    } else {
+        Box::new(crate::green::local_digest_state(
+            &arena.nodes,
+            &arena.slots,
+            &arena.tokens,
+            &arena.trivia,
+            &arena.token_text,
+            &arena.trivia_text,
+        ))
+    };
+    arena.structural_digest = crate::green::finish_arena_digest(
+        (*state).clone(),
+        &arena.externals,
         &arena.boundary_stubs,
     );
-    let new_arena = Arc::new(crate::green::GreenArena {
-        structural_digest: digest,
-        nodes: new_nodes.into_boxed_slice(),
-        slots: arena.slots.clone(),
-        tokens: arena.tokens.clone(),
-        trivia: arena.trivia.clone(),
-        token_text: arena.token_text.clone(),
-        trivia_text: arena.trivia_text.clone(),
-        externals: new_externals.into_boxed_slice(),
-        boundary_stubs: arena.boundary_stubs.clone(),
-    });
-    Some(GreenSubtree {
-        arena: new_arena,
-        node: live_root.node,
-    })
+    cache.0 = Some((arena.structural_digest, state));
+    Some(())
 }
 
 /// Tier 2：结构化跳块复用索引（规格 03 §4.2）
@@ -310,7 +315,13 @@ mod tests {
         None
     }
 
-    fn make_entry(id: u64, start: u32, end: u32, src: &str, term: BoundaryTermination) -> BoundaryEntry {
+    fn make_entry(
+        id: u64,
+        start: u32,
+        end: u32,
+        src: &str,
+        term: BoundaryTermination,
+    ) -> BoundaryEntry {
         let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0);
         rt.push_token(10, start, end - start, true);
@@ -369,13 +380,20 @@ mod tests {
             Tier1Outcome::Applied {
                 boundary_id,
                 skeleton_dirty,
-                updated_table,
-                ..
+                updated_entry,
             } => {
+                let mut updated_table = table;
+                updated_table.replace_leaf(updated_entry);
                 assert_eq!(boundary_id, BoundaryId(1));
                 assert!(!skeleton_dirty);
-                assert_eq!(updated_table.entries[0].lex_range, TextRange::new(TextSize(0), TextSize(7)));
-                assert_eq!(updated_table.entries[1].lex_range, TextRange::new(TextSize(7), TextSize(12)));
+                assert_eq!(
+                    updated_table.entries[0].lex_range,
+                    TextRange::new(TextSize(0), TextSize(7))
+                );
+                assert_eq!(
+                    updated_table.entries[1].lex_range,
+                    TextRange::new(TextSize(7), TextSize(12))
+                );
             }
             Tier1Outcome::Escalate { reason } => panic!("unexpected escalate: {reason}"),
         }

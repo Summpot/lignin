@@ -1,0 +1,6 @@
+(rewrite go-parens
+  (when (match ?call (CallExpr callee: "validPAXRecord")))
+  (replace ?call "($?call)"))
+(rewrite py-parens
+  (when (match ?call (CallExpr callee: "_bytes_from_decode_data")))
+  (replace ?call "($?call)"))

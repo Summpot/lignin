@@ -27,6 +27,7 @@ toml.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lignin-base = { workspace = true, features = ["parallel"] }
 redb.workspace = true
 lignin-lir-cranelift = { workspace = true, optional = true }
 lignin-grammar-lower = { workspace = true, optional = true }

@@ -1,0 +1,15 @@
+(component
+  (core module $m
+    (memory (export "memory") 1 4096)
+    (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 128)
+    (func (export "resolve") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+      (loop $forever (br $forever))
+      i32.const 0))
+  (core instance $i (instantiate $m))
+  (func (export "resolve-member")
+    (param "declarations" (list (tuple u32 u32 u32)))
+    (param "receiver" (list (tuple u8 u32 u32)))
+    (param "arguments" (list (list (tuple u8 u32 u32))))
+    (param "member" string)
+    (result (option (list u32)))
+    (canon lift (core func $i "resolve") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))

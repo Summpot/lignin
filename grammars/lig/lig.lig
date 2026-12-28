@@ -41,7 +41,7 @@
     (fn items () :ret (List SExpr) (. self items)))
 
   (scope lig
-    (export List.items))
+    (export List items))
 
   (typing lig
-    (rule List.items)))
+    (annotation List items)))

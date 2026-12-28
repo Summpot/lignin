@@ -171,7 +171,10 @@ pub struct ChoiceBranch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChoiceBranchKind {
     Default,
-    Guard { peek: Vec<PeekPat>, ctx_cond: Option<String> },
+    Guard {
+        peek: Vec<PeekPat>,
+        ctx_cond: Option<String>,
+    },
     Try,
 }
 
@@ -197,6 +200,7 @@ pub struct PrattPrec {
     pub bp: u32,
     pub assoc: Option<String>,
     pub op_name: String,
+    pub suffix: Option<String>,
     pub tokens: Vec<String>,
 }
 
@@ -219,8 +223,14 @@ pub struct TemplateParam {
 pub enum RuleItem {
     Literal(String),
     TokenOrRule(String),
-    TokText { kind: String, text: String },
-    Field { name: String, rule: Box<RuleItem> },
+    TokText {
+        kind: String,
+        text: String,
+    },
+    Field {
+        name: String,
+        rule: Box<RuleItem>,
+    },
     Optional(Box<RuleItem>),
     RepeatZero(Box<RuleItem>),
     RepeatOne(Box<RuleItem>),

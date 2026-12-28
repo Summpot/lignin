@@ -624,7 +624,9 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
     })
 }
 
-fn decode_guard_pred<V: SExprView>(pred: &V) -> Result<(Vec<PeekPat>, Option<String>), DecodeError> {
+fn decode_guard_pred<V: SExprView>(
+    pred: &V,
+) -> Result<(Vec<PeekPat>, Option<String>), DecodeError> {
     if let Some(list) = pred.as_list()
         && list.first().and_then(|v| v.as_symbol()) == Some("peek")
     {
@@ -718,7 +720,10 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                             let mut idx = 2;
                             let mut assoc = None;
                             if pl.get(idx).and_then(|v| v.as_keyword()) == Some(":assoc") {
-                                assoc = pl.get(idx + 1).and_then(|v| v.as_symbol()).map(str::to_string);
+                                assoc = pl
+                                    .get(idx + 1)
+                                    .and_then(|v| v.as_symbol())
+                                    .map(str::to_string);
                                 idx += 2;
                             }
                             let rest_items = &pl[idx..];
@@ -726,7 +731,37 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                             let all_rule_syms = fixity == "postfix"
                                 && rest_items.len() >= 2
                                 && rest_items.iter().all(|v| v.as_symbol().is_some());
-                            if all_rule_syms {
+                            if fixity == "postfix"
+                                && rest_items.len() == 1
+                                && let Some(pair) = rest_items[0].as_list()
+                            {
+                                let [operator, suffix] = pair else {
+                                    return Err(DecodeError::new(
+                                        p.span(),
+                                        "expected (operator suffix) in postfix declaration",
+                                    ));
+                                };
+                                precs.push(PrattPrec {
+                                    fixity,
+                                    bp,
+                                    assoc,
+                                    op_name: operator
+                                        .as_symbol()
+                                        .ok_or_else(|| {
+                                            DecodeError::new(p.span(), "expected operator name")
+                                        })?
+                                        .into(),
+                                    suffix: Some(
+                                        suffix
+                                            .as_symbol()
+                                            .ok_or_else(|| {
+                                                DecodeError::new(p.span(), "expected suffix rule")
+                                            })?
+                                            .into(),
+                                    ),
+                                    tokens: Vec::new(),
+                                });
+                            } else if all_rule_syms {
                                 for v in rest_items {
                                     if let Some(sym) = v.as_symbol() {
                                         precs.push(PrattPrec {
@@ -734,13 +769,17 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                             bp,
                                             assoc: assoc.clone(),
                                             op_name: sym.to_string(),
+                                            suffix: None,
                                             tokens: Vec::new(),
                                         });
                                     }
                                 }
                             } else {
-                                let op_name =
-                                    pl.get(idx).and_then(|v| v.as_symbol()).unwrap_or("").to_string();
+                                let op_name = pl
+                                    .get(idx)
+                                    .and_then(|v| v.as_symbol())
+                                    .unwrap_or("")
+                                    .to_string();
                                 let tokens = pl
                                     .iter()
                                     .skip(idx + 1)
@@ -753,6 +792,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                     bp,
                                     assoc,
                                     op_name,
+                                    suffix: None,
                                     tokens,
                                 });
                             }
@@ -854,7 +894,11 @@ fn decode_impl<V: SExprView>(form: &V, rest: &[V]) -> Result<TraitImplForm, Deco
                 }
                 j += 2;
             }
-            let body_expr = list[j..].iter().map(render_sexpr).collect::<Vec<_>>().join(" ");
+            let body_expr = list[j..]
+                .iter()
+                .map(render_sexpr)
+                .collect::<Vec<_>>()
+                .join(" ");
             methods.push(TraitMethodForm {
                 name: mname,
                 ret_type,
@@ -997,7 +1041,10 @@ fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
     match head {
         "field" => {
             if list.len() < 3 {
-                return Err(DecodeError::new(expr.span(), "field requires name and rule"));
+                return Err(DecodeError::new(
+                    expr.span(),
+                    "field requires name and rule",
+                ));
             }
             let name = list[1]
                 .as_symbol()
@@ -1098,7 +1145,9 @@ fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
             let kind = list
                 .get(1)
                 .and_then(|v| v.as_symbol())
-                .ok_or_else(|| DecodeError::new(expr.span(), "virtual requires virtual token name"))?
+                .ok_or_else(|| {
+                    DecodeError::new(expr.span(), "virtual requires virtual token name")
+                })?
                 .to_string();
             let mut anchor_before_trivia = true;
             let mut when = None;
@@ -1126,7 +1175,10 @@ fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
         }
         "guard" => {
             if list.len() < 3 {
-                return Err(DecodeError::new(expr.span(), "guard requires predicate and item"));
+                return Err(DecodeError::new(
+                    expr.span(),
+                    "guard requires predicate and item",
+                ));
             }
             let pred = render_sexpr(&list[1]);
             let item = if list.len() == 3 {

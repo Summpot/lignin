@@ -1,0 +1,13 @@
+[package]
+name = "lignin-ffi-uniffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+lignin-ffi.workspace = true
+uniffi = { version = "0.31", default-features = false }
+thiserror.workspace = true

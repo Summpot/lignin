@@ -82,7 +82,7 @@ impl LayoutFlags {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanCacheEntry {
-    pub key_pos: u32,        // u32::MAX 表示空槽
+    pub key_pos: u32, // u32::MAX 表示空槽
     pub key_mode: u16,
     pub key_prev_kind: u16,
     pub token_kind: u16,
@@ -168,9 +168,7 @@ impl ParseCheckpoint {
         assert!(prev_kind <= 0x0FFF);
         assert!(layout_stack_len <= 0x03FF);
         assert!(lex_mode <= 0x03FF);
-        (prev_kind as u32)
-            | ((layout_stack_len as u32) << 12)
-            | ((lex_mode as u32) << 22)
+        (prev_kind as u32) | ((layout_stack_len as u32) << 12) | ((lex_mode as u32) << 22)
     }
 
     #[inline]
@@ -293,6 +291,7 @@ pub struct LirRuntimeCtx {
 /// 跨目标扁平边界元数据（保留完整 64 位 BoundaryId 与边界状态，供 TreeSink 双视图构建与 Tier 1 增量重解析使用）
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryEventMeta {
+    pub first_event: usize,
     pub boundary_id: lignin_base::BoundaryId,
     pub rule_id: lignin_base::RuleId,
     pub is_erased: bool,
@@ -510,6 +509,7 @@ impl HostRuntime {
     ) -> u32 {
         let meta_idx = self.boundary_metas.len() as u32;
         self.boundary_metas.push(BoundaryEventMeta {
+            first_event: self.events.len() + 1,
             boundary_id,
             rule_id,
             is_erased,
@@ -558,6 +558,7 @@ impl HostRuntime {
         self.reused_boundaries.push(entry);
         let meta_idx = self.boundary_metas.len() as u32;
         self.boundary_metas.push(BoundaryEventMeta {
+            first_event: self.events.len() + 1,
             boundary_id: bid,
             rule_id,
             is_erased: true,
@@ -583,6 +584,24 @@ impl HostRuntime {
     }
 
     #[inline]
+    pub fn collect_boundary_metadata(
+        &mut self,
+        idx: u32,
+        source: &str,
+        end: usize,
+        popped: Option<u32>,
+    ) {
+        let Some(meta) = self.boundary_metas.get_mut(idx as usize) else {
+            return;
+        };
+        let slice = source.get(meta.start_pos as usize..end).unwrap_or("");
+        meta.is_single_line = popped.is_none() && !slice.contains('\n');
+        if meta.is_erased && (slice.contains("self") || slice.contains("import")) {
+            (meta.has_self_attr_write, meta.local_imports) =
+                scan_boundary_meta(source, &self.events[meta.first_event..]);
+        }
+    }
+
     pub fn exit_boundary(
         &mut self,
         meta_idx: u32,
@@ -716,8 +735,13 @@ impl HostRuntime {
         } else {
             0
         };
-        self.events
-            .push(FlatEvent::new(EventTag::Token, kind as u32, offset, len, extra));
+        self.events.push(FlatEvent::new(
+            EventTag::Token,
+            kind as u32,
+            offset,
+            len,
+            extra,
+        ));
     }
 
     #[inline]
@@ -823,14 +847,23 @@ mod tests {
         let mut rt = HostRuntime::new();
         rt.lex_mode = 2;
         rt.prev_kind = 17;
-        rt.layout_push(LayoutFrame { col_primary: 4, col_secondary: 4 });
+        rt.layout_push(LayoutFrame {
+            col_primary: 4,
+            col_secondary: 4,
+        });
         let cp = rt.checkpoint(12);
 
         // Simulate misaligned dedent converging stack top in-place inside `try`
         rt.lex_mode = 5;
         rt.prev_kind = 99;
-        rt.layout_set_top(LayoutFrame { col_primary: 2, col_secondary: 2 });
-        rt.layout_push(LayoutFrame { col_primary: 8, col_secondary: 8 });
+        rt.layout_set_top(LayoutFrame {
+            col_primary: 2,
+            col_secondary: 2,
+        });
+        rt.layout_push(LayoutFrame {
+            col_primary: 8,
+            col_secondary: 8,
+        });
         rt.push_token(1, 12, 3, false);
 
         let pos = rt.rollback(cp);
@@ -839,6 +872,184 @@ mod tests {
         assert_eq!(rt.prev_kind, 17);
         assert_eq!(rt.events.len(), 0);
         assert_eq!(rt.layout_stack.len(), 1);
-        assert_eq!(rt.layout_top(), LayoutFrame { col_primary: 4, col_secondary: 4 });
+        assert_eq!(
+            rt.layout_top(),
+            LayoutFrame {
+                col_primary: 4,
+                col_secondary: 4
+            }
+        );
     }
+}
+
+/// 在块入口读取所属声明的显式锚点。只考察本次声明已完成的头部槽位，
+/// 注释、空白和未被选中的参数、返回类型均不参与身份计算。
+pub fn boundary_anchor<'a>(
+    events: &[FlatEvent],
+    source: &[u8],
+    slots_for: impl Fn(u16) -> Option<&'a [usize]>,
+) -> (u16, Vec<u8>) {
+    let mut depth = 0;
+    let mut slots = smallvec::SmallVec::<[std::ops::Range<usize>; 12]>::new();
+    let mut end = events.len();
+    for (i, event) in events.iter().enumerate().rev() {
+        match event.tag() {
+            EventTag::Finish => {
+                if depth == 0 {
+                    end = i + 1;
+                }
+                depth += 1;
+            }
+            EventTag::Start if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    slots.push(i..end);
+                }
+            }
+            EventTag::Start => {
+                let owner = event.kind() as u16;
+                let Some(indices) = slots_for(owner) else {
+                    continue;
+                };
+                slots.reverse();
+                let mut key = Vec::new();
+                for &index in indices {
+                    let before = key.len();
+                    if indices.len() > 1 {
+                        key.extend_from_slice(&0u32.to_le_bytes());
+                    }
+                    if let Some(range) = slots.get(index) {
+                        for token in &events[range.clone()] {
+                            if token.tag() != EventTag::Token {
+                                continue;
+                            }
+                            let start = token.payload_a as usize;
+                            if let Some(bytes) = source.get(start..start + token.payload_b as usize)
+                            {
+                                key.extend_from_slice(bytes);
+                            }
+                        }
+                    }
+                    if indices.len() > 1 {
+                        let len = (key.len() - before - 4) as u32;
+                        key[before..before + 4].copy_from_slice(&len.to_le_bytes());
+                    }
+                }
+                if key.is_empty() {
+                    key.extend_from_slice(b"__anon__");
+                }
+                return (owner, key);
+            }
+            EventTag::Token
+            | EventTag::Missing
+            | EventTag::Empty
+            | EventTag::VirtualAtToken
+            | EventTag::VirtualBeforeTrivia
+                if depth == 0 =>
+            {
+                slots.push(i..i + 1)
+            }
+            _ => {}
+        }
+    }
+    (0, b"__anon__".to_vec())
+}
+
+/// Inspect real tokens in the current body only. Trivia, string contents and nested
+/// boundaries cannot contribute imports or instance fields to the enclosing scope.
+pub fn scan_boundary_meta(
+    source: &str,
+    events: &[FlatEvent],
+) -> (bool, Box<[crate::RawImportSpec]>) {
+    let mut tokens = smallvec::SmallVec::<[&str; 32]>::new();
+    let mut depth = 0u32;
+    for event in events {
+        match event.tag() {
+            EventTag::BoundaryEnter => depth += 1,
+            EventTag::BoundaryExit => depth = depth.saturating_sub(1),
+            EventTag::Token if depth == 0 => {
+                let start = event.payload_a as usize;
+                if let Some(text) = source.get(start..start + event.payload_b as usize)
+                    && !text.is_empty()
+                {
+                    tokens.push(text);
+                }
+            }
+            EventTag::VirtualAtToken | EventTag::VirtualBeforeTrivia if depth == 0 => {
+                tokens.push(";")
+            }
+            _ => {}
+        }
+    }
+    let self_write = tokens.windows(4).any(|w| {
+        w[0] == "self"
+            && w[1] == "."
+            && matches!(
+                w[3],
+                "=" | ":"
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "//="
+                    | "**="
+                    | "%="
+                    | "&="
+                    | "|="
+                    | "^="
+                    | ">>="
+                    | "<<="
+                    | "@="
+            )
+    });
+    let mut imports = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let from = tokens[i] == "from";
+        if !from && tokens[i] != "import" {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        loop {
+            let begin = i;
+            let mut dots = 0usize;
+            while from && matches!(tokens.get(i), Some(&"." | &"...")) {
+                dots += tokens[i].len();
+                i += 1;
+            }
+            let mut name = String::new();
+            if i < tokens.len() && tokens[i] != "import" {
+                name.push_str(tokens[i].trim_matches(['"', char::from(96)]));
+                i += 1;
+                while i + 1 < tokens.len() && tokens[i] == "." {
+                    name.push('.');
+                    name.push_str(tokens[i + 1]);
+                    i += 2;
+                }
+            }
+            if from && tokens.get(i) != Some(&"import") {
+                i = begin;
+                break;
+            }
+            if !name.is_empty() || dots > 0 {
+                imports.push(crate::RawImportSpec {
+                    specifier: name.into(),
+                    relative_level: dots.min(255) as u8,
+                });
+            }
+            if from {
+                i += 1;
+                break;
+            }
+            if tokens.get(i) == Some(&"as") {
+                i += 2;
+            }
+            if tokens.get(i) != Some(&",") {
+                break;
+            }
+            i += 1;
+        }
+    }
+    (self_write, imports.into_boxed_slice())
 }

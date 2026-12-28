@@ -73,6 +73,8 @@ pub struct CfgSyntaxKinds {
     pub fallthrough_kinds: Vec<u16>,
     /// `else` / `elif` 子句节点
     pub else_kinds: Vec<u16>,
+    pub else_token_kinds: Vec<u16>,
+    pub default_token_kinds: Vec<u16>,
     /// `except` / `catch` 异常处理子句节点
     pub except_kinds: Vec<u16>,
     /// `finally` 无条件清理子句节点
@@ -92,9 +94,12 @@ pub struct CfgSyntaxKinds {
 impl CfgSyntaxKinds {
     /// 从语言静态 `StaticSemFactTables` 的 L3 Universal Trait 实现表自动推导 `CfgSyntaxKinds`
     pub fn from_sem_tables(tables: &StaticSemFactTables) -> Self {
+        Self::from_owned(&lignin_std::OwnedSemFactTables::from_static(tables, ""))
+    }
+    pub fn from_owned(tables: &lignin_std::OwnedSemFactTables) -> Self {
         let mut kinds = Self::default();
-        for ti in tables.trait_impls {
-            match ti.trait_name {
+        for ti in &tables.trait_impls {
+            match ti.trait_name.as_str() {
                 "Block" => kinds.block_kinds.push(ti.node_kind),
                 "Branch" => kinds.branch_kinds.push(ti.node_kind),
                 "Loop" => kinds.loop_kinds.push(ti.node_kind),
@@ -337,15 +342,16 @@ impl<'a> CfgBuilder<'a> {
                 return Some(cur);
             } else {
                 // 顶层无条件 defer：记录注册点并挂入 LIFO 清理栈（正常返回与隐式落出均经过它）
-                self.add_edge(cur, cid, CfgEdgeKind::UnconditionalCleanup);
+                let registration = self.alloc_node(None);
+                self.add_edge(cur, registration, CfgEdgeKind::Normal);
                 self.uncond_cleanups.push(cid);
-                return Some(cid);
+                return Some(registration);
             }
         }
 
         // 4. Python `with` 等词法作用域清理（正常退出与异常展开均必经 `__exit__`）
         if self.kinds.scoped_cleanup_kinds.contains(&k) {
-            let enter_id = self.alloc_node(Some(nid));
+            let enter_id = self.alloc_node(None);
             let exit_cleanup = self.alloc_node(Some(nid));
             self.add_edge(cur, enter_id, CfgEdgeKind::Normal);
             self.enclosing_cleanups.push(exit_cleanup);
@@ -464,7 +470,11 @@ impl<'a> CfgBuilder<'a> {
             let case_nodes: Vec<NodeId> = children
                 .iter()
                 .copied()
-                .filter(|&ch| self.kinds.case_kinds.contains(&self.arena.nodes[ch.0 as usize].kind))
+                .filter(|&ch| {
+                    self.kinds
+                        .case_kinds
+                        .contains(&self.arena.nodes[ch.0 as usize].kind)
+                })
                 .collect();
             if !case_nodes.is_empty() {
                 let merge = self.alloc_node(None);
@@ -490,11 +500,15 @@ impl<'a> CfgBuilder<'a> {
                         }
                     }
                 }
-                // 默认不命中任何 case 时直接绕过到 merge
-                self.add_edge(cond_id, merge, CfgEdgeKind::Normal);
-                self.add_branch(cond_id, CfgBranchKind::Default, merge);
-                let _ = any_reach;
-                return Some(merge);
+                if !case_nodes.iter().any(|&n| {
+                    self.first_token_kind(n)
+                        .is_some_and(|t| self.kinds.default_token_kinds.contains(&t))
+                }) {
+                    self.add_edge(cond_id, merge, CfgEdgeKind::Normal);
+                    self.add_branch(cond_id, CfgBranchKind::Default, merge);
+                    any_reach = true;
+                }
+                return any_reach.then_some(merge);
             }
 
             // `if` / `elif` / `else` 结构
@@ -502,7 +516,11 @@ impl<'a> CfgBuilder<'a> {
             let mut else_nodes = Vec::new();
             for ch in children {
                 let ck = self.arena.nodes[ch.0 as usize].kind;
-                if self.kinds.else_kinds.contains(&ck) {
+                if self.kinds.else_kinds.contains(&ck)
+                    || self
+                        .first_token_kind(ch)
+                        .is_some_and(|t| self.kinds.else_token_kinds.contains(&t))
+                {
                     else_nodes.push(ch);
                 } else {
                     then_nodes.push(ch);
@@ -513,7 +531,7 @@ impl<'a> CfgBuilder<'a> {
             let mut any_reach = false;
 
             // True 分支
-            let true_entry = self.alloc_node(then_nodes.first().copied());
+            let true_entry = self.alloc_node(None);
             self.add_edge(cond_id, true_entry, CfgEdgeKind::Normal);
             self.add_branch(cond_id, CfgBranchKind::True, true_entry);
             let mut t_cur = Some(true_entry);
@@ -533,7 +551,7 @@ impl<'a> CfgBuilder<'a> {
                 self.add_branch(cond_id, CfgBranchKind::False, merge);
                 any_reach = true;
             } else {
-                let false_entry = self.alloc_node(else_nodes.first().copied());
+                let false_entry = self.alloc_node(None);
                 self.add_edge(cond_id, false_entry, CfgEdgeKind::Normal);
                 self.add_branch(cond_id, CfgBranchKind::False, false_entry);
                 let mut f_cur = Some(false_entry);
@@ -589,9 +607,7 @@ impl<'a> CfgBuilder<'a> {
                 return Some(loop_exit);
             }
             // 无条件死循环：仅当体内存在 `break` 跳出时 `loop_exit` 才可达；否则不连向 `virtual_exit`
-            return if lp.saw_exit_jump
-                && self.edges.iter().any(|e| e.to == loop_exit)
-            {
+            return if lp.saw_exit_jump && self.edges.iter().any(|e| e.to == loop_exit) {
                 Some(loop_exit)
             } else {
                 None
@@ -667,14 +683,18 @@ impl BodyCfg {
             if e.kind != CfgEdgeKind::ConditionalCleanup {
                 rev_pdom[t].push(f);
             }
-            if matches!(e.kind, CfgEdgeKind::Normal | CfgEdgeKind::UnconditionalCleanup) {
+            if matches!(
+                e.kind,
+                CfgEdgeKind::Normal | CfgEdgeKind::UnconditionalCleanup
+            ) {
                 rev_normal_pdom[t].push(f);
             }
         }
 
         let dom_intervals = compute_dom_euler_chk(entry.0 as usize, &fwd_all);
         let pdom_intervals = compute_dom_euler_chk(virtual_exit.0 as usize, &rev_pdom);
-        let normal_pdom_intervals = compute_dom_euler_chk(virtual_exit.0 as usize, &rev_normal_pdom);
+        let normal_pdom_intervals =
+            compute_dom_euler_chk(virtual_exit.0 as usize, &rev_normal_pdom);
 
         Self {
             boundary_id,
@@ -878,11 +898,31 @@ mod tests {
             CfgNodeId(0),
             CfgNodeId(4),
             vec![
-                CfgEdge { from: CfgNodeId(0), to: CfgNodeId(1), kind: CfgEdgeKind::Normal },
-                CfgEdge { from: CfgNodeId(1), to: CfgNodeId(2), kind: CfgEdgeKind::Normal },
-                CfgEdge { from: CfgNodeId(2), to: CfgNodeId(2), kind: CfgEdgeKind::Normal },
-                CfgEdge { from: CfgNodeId(1), to: CfgNodeId(3), kind: CfgEdgeKind::UnconditionalCleanup },
-                CfgEdge { from: CfgNodeId(3), to: CfgNodeId(4), kind: CfgEdgeKind::Normal },
+                CfgEdge {
+                    from: CfgNodeId(0),
+                    to: CfgNodeId(1),
+                    kind: CfgEdgeKind::Normal,
+                },
+                CfgEdge {
+                    from: CfgNodeId(1),
+                    to: CfgNodeId(2),
+                    kind: CfgEdgeKind::Normal,
+                },
+                CfgEdge {
+                    from: CfgNodeId(2),
+                    to: CfgNodeId(2),
+                    kind: CfgEdgeKind::Normal,
+                },
+                CfgEdge {
+                    from: CfgNodeId(1),
+                    to: CfgNodeId(3),
+                    kind: CfgEdgeKind::UnconditionalCleanup,
+                },
+                CfgEdge {
+                    from: CfgNodeId(3),
+                    to: CfgNodeId(4),
+                    kind: CfgEdgeKind::Normal,
+                },
             ],
         );
         assert!(cfg.dominates(CfgNodeId(0), CfgNodeId(3)));
@@ -950,8 +990,16 @@ mod tests {
             ..Default::default()
         };
         let cfg = BodyCfg::build_from_green(BoundaryId::ROOT, &out.subtree, &out.ast_ids, &kinds);
-        assert!(cfg.edges.iter().any(|e| e.kind == CfgEdgeKind::UnconditionalCleanup));
-        assert!(cfg.edges.iter().any(|e| e.kind == CfgEdgeKind::ConditionalCleanup));
+        assert!(
+            cfg.edges
+                .iter()
+                .any(|e| e.kind == CfgEdgeKind::UnconditionalCleanup)
+        );
+        assert!(
+            cfg.edges
+                .iter()
+                .any(|e| e.kind == CfgEdgeKind::ConditionalCleanup)
+        );
         // 找出 alloc 节点与顶层 defer 节点，验证顶层 defer 不后支配 alloc（因早期 return 绕过它）
         let alloc_cid = CfgNodeId(2);
         let top_defer_cid = cfg

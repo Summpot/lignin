@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+lignin-grammar-ir = {workspace=true,features=["wasm-tables"]}
 lignin-base.workspace = true
-lignin-grammar-ir.workspace = true
+lignin-syntax.workspace = true
 lignin-std.workspace = true
 thiserror.workspace = true
 wasm-encoder.workspace = true

@@ -3,6 +3,8 @@ pub mod decode;
 pub mod lir;
 pub mod sexpr;
 pub mod surface;
+#[cfg(feature = "wasm-tables")]
+pub mod wasm;
 
 pub use compiled::{
     CompiledAsi, CompiledBranch, CompiledCtxParam, CompiledDelimited, CompiledDfa,

@@ -1,0 +1,6 @@
+(query (match ?call (CallExpr))
+  (emit-diagnostic :kind "call" :node ?call))
+
+(query (private_decl ?decl)
+  (not (resolves_to _ ?decl))
+  (emit-diagnostic :kind "unused-private" :node ?decl))

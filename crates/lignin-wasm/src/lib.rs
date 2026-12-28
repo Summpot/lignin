@@ -2,6 +2,7 @@ pub mod bridge;
 pub mod fuel_instrument;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_sandbox;
+pub mod parser;
 
 pub use bridge::{
     BridgedMemberHook, BridgedTypeHook, JsHookBridge, PluginError, WasmHostSession,
@@ -12,6 +13,9 @@ pub use fuel_instrument::{FuelInstrumentConfig, InstrumentError, instrument_wasm
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_sandbox::{
     SandboxCancelHandle, SandboxConfig, WasmtimeMacroHook, WasmtimeMemberHook,
-    WasmtimePreprocessHook, WasmtimeSandbox, WasmtimeTypeHook,
+    WasmtimePreprocessHook, WasmtimeProjectHook, WasmtimeSandbox, WasmtimeTypeHook,
     run_instrumented_without_engine_fuel,
 };
+
+#[cfg(target_arch = "wasm32")]
+mod bindings;

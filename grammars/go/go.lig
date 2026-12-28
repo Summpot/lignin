@@ -127,7 +127,7 @@
     (? (alt "." IDENT)) (field path (alt STRING RAW_STRING)))
 
   (node FuncDecl
-    (@boundary :mode erased :target body :anchor name)
+    (@boundary :mode erased :target body :anchor (receiver name))
     (@contributes-interface)
     "func"
     (? (field receiver ParamList))
@@ -152,8 +152,12 @@
     (@recover :until (RPAREN) :consume false)
     "(" (* (seq ParamItem (? ","))) ")")
 
+  (node ParamName (field name IDENT))
+
   (node ParamItem
     (alt
+      (guard (or (peek IDENT IDENT) (peek IDENT "*") (peek IDENT "...") (peek IDENT "map") (peek IDENT "chan") (peek IDENT "interface") (peek IDENT "func") (peek IDENT "struct") (peek IDENT "<-"))
+        (seq ParamName (? "...") TypeExpr))
       (seq "..." TypeExpr)
       (seq TypeExpr (? (alt (seq "..." TypeExpr) TypeExpr)))))
 
@@ -294,7 +298,7 @@
 
   (node SimpleOrExpr
     (field lhs ExprList)
-    (? (alt
+    (? (field tail (alt
       (seq ":=" (alt (seq "range" Expr) ExprList))
       (seq "="  (alt (seq "range" Expr) ExprList))
       (seq "+=" ExprList)
@@ -310,7 +314,7 @@
       (seq "&^=" ExprList)
       (seq "<-" Expr)
       "++"
-      "--")))
+      "--"))))
 
   (node HeaderSimpleOrExpr
     (field lhs HeaderExprList)
@@ -343,11 +347,13 @@
     (field first TypeOrExpr) (* (seq "," TypeOrExpr)))
 
   ;; Go Pratt 表达式（携带 `:ctx (no-struct-lit bool false)`，零冗余包装节点）
+  (node NameExpr (field name IDENT))
+
   (pratt Expr
     (:ctx (no-struct-lit bool false))
     (atom
       (guard (peek "<-" "chan") RecvChanType)
-      IDENT
+      NameExpr
       INT
       FLOAT
       STRING
@@ -362,10 +368,10 @@
       SliceOrArrayLitExpr)
     (prec
       (prefix  80 UnaryExpr "+" "-" "!" "^" "*" "&" "<-")
-      (postfix 90 CallExpr CallArgs)
-      (postfix 90 IndexOrTypeArgsExpr IndexOrTypeArgs)
-      (postfix 90 SelectorOrTypeAssertExpr SelectorOrTypeAssert)
-      (postfix 90 CompositeLitExpr CompositeBody)
+      (postfix 90 (CallExpr CallArgs))
+      (postfix 90 (IndexOrTypeArgsExpr IndexOrTypeArgs))
+      (postfix 90 (SelectorOrTypeAssertExpr SelectorOrTypeAssert))
+      (postfix 90 (CompositeLitExpr CompositeBody))
       (infix   60 :assoc left MulExpr "*" "/" "%" "<<" ">>" "&" "&^")
       (infix   50 :assoc left AddExpr "+" "-" "|" "^")
       (infix   40 :assoc left CmpExpr "==" "!=" "<" "<=" ">" ">=")
@@ -422,10 +428,10 @@
   (node FieldDecl
     (alt
       (seq "*" TypeExpr (? (alt STRING RAW_STRING)))
+      (guard (peek IDENT ".") (seq QualifiedType (? (alt STRING RAW_STRING))))
       (seq IDENT
         (? (alt
           (seq "," IDENT (* (seq "," IDENT)) TypeExpr)
-          (seq "." IDENT (? TypeArgs))
           (seq "[" (alt
             (seq "]" TypeExpr)
             (seq "..." "]" TypeExpr)
@@ -493,6 +499,9 @@
     NormalExpr)
 
   ;; 通用语法 Trait 映射（L1 / L2 / L3）
+  (impl ParamDecl :for ParamName
+    (fn name () :ret Identifier (. self name)))
+
   (impl FunctionDecl :for FuncDecl
     (fn name   () :ret Identifier (. self name))
     (fn params () :ret (List Param) (. self params))
@@ -517,10 +526,32 @@
   (impl ReturnLike :for ReturnStmt
     (fn values () :ret ExprList (. self values)))
 
+  (impl CallExpr :for CallExpr
+    (fn callee () :ret Expr (. self lhs))
+    (fn args () :ret CallArgs (. self op)))
+
+  (impl IdentifierRef :for NameExpr
+    (fn name () :ret Identifier (. self name)))
+
+  (impl MemberAccess :for SelectorOrTypeAssertExpr
+    (fn receiver () :ret Expr (. self lhs))
+    (fn member () :ret Identifier (. self op)))
+
+  (impl Block :for Block
+    (fn stmts () :ret (List Stmt) (. self stmts)))
+
   (scope go
-    (export FuncDecl.name)
-    (export TypeSpec.name)
-    (import ImportSpec.path))
+    (declare FuncDecl name)
+    (open-scope FuncDecl function)
+    (declare ParamName name :vis private)
+    (declare TypeSpec name :kind type)
+    (import ImportSpec path)
+    (reference NameExpr name)
+    (reference QualifiedType name)
+    (member-access SelectorOrTypeAssertExpr lhs op))
 
   (typing go
-    (rule FuncDecl.result)))
+    (assign-flow SimpleOrExpr lhs tail)
+    (annotation FuncDecl result)
+    (call-return CallExpr lhs)
+    (member-type SelectorOrTypeAssertExpr lhs op)))

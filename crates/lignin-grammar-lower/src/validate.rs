@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lignin_grammar_ir::{
-    BoundaryMode, ChoiceBranchKind, RuleItem, SurfaceGrammarIr, TokenPattern,
-};
+use lignin_grammar_ir::{BoundaryMode, ChoiceBranchKind, RuleItem, SurfaceGrammarIr, TokenPattern};
 use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -32,7 +30,9 @@ pub enum ValidationError {
         param: String,
         ty: String,
     },
-    #[error("[check 8: boundary-leak] erased boundary target `{field}` referenced in interface rule `{rule}`")]
+    #[error(
+        "[check 8: boundary-leak] erased boundary target `{field}` referenced in interface rule `{rule}`"
+    )]
     BoundaryLeak { rule: String, field: String },
 }
 
@@ -440,7 +440,9 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             && !parent_targets.contains(m)
         {
             errors.push(ValidationError::LexerMode {
-                message: format!("unreachable lexer mode `{m}` (not referenced by any with-lex-mode)"),
+                message: format!(
+                    "unreachable lexer mode `{m}` (not referenced by any with-lex-mode)"
+                ),
             });
         }
     }
@@ -490,7 +492,9 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
         for v in &lex.virtual_tokens {
             if real_tokens.contains(v.as_str()) {
                 errors.push(ValidationError::VirtualLayout {
-                    message: format!("virtual-token `{v}` collides with a real lexer token or trivia"),
+                    message: format!(
+                        "virtual-token `{v}` collides with a real lexer token or trivia"
+                    ),
                 });
             }
             virtual_tokens.insert(v.as_str());
@@ -499,8 +503,7 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
 
     // Check ASI token and triggers exist
     if let Some(asi) = &ir.asi {
-        if !virtual_tokens.contains(asi.token.as_str())
-            && !real_tokens.contains(asi.token.as_str())
+        if !virtual_tokens.contains(asi.token.as_str()) && !real_tokens.contains(asi.token.as_str())
         {
             errors.push(ValidationError::VirtualLayout {
                 message: format!(
@@ -596,9 +599,9 @@ fn item_leaks_allow_nl(item: &RuleItem) -> bool {
 fn item_is_zero_consume_virtual(item: &RuleItem) -> bool {
     match item {
         RuleItem::Virtual { .. } => true,
-        RuleItem::Field { rule, .. } | RuleItem::Optional(rule) | RuleItem::Guard { item: rule, .. } => {
-            item_is_zero_consume_virtual(rule)
-        }
+        RuleItem::Field { rule, .. }
+        | RuleItem::Optional(rule)
+        | RuleItem::Guard { item: rule, .. } => item_is_zero_consume_virtual(rule),
         RuleItem::Seq(items) | RuleItem::WithLexMode { items, .. } => {
             !items.is_empty()
                 && items.iter().all(is_surface_nullable)
@@ -619,9 +622,7 @@ fn check_virtual_items(
         RuleItem::Virtual { kind, .. } => {
             if !virtual_tokens.contains(kind.as_str()) {
                 errors.push(ValidationError::VirtualLayout {
-                    message: format!(
-                        "(virtual `{kind}`) must be declared via (virtual-token ...)"
-                    ),
+                    message: format!("(virtual `{kind}`) must be declared via (virtual-token ...)"),
                 });
             }
             if in_loop {
@@ -745,7 +746,7 @@ const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
 
 /// 6. Universal Trait (impl ...) 契约校验
 fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
-    let nodes: BTreeMap<&str, BTreeSet<&str>> = ir
+    let mut nodes: BTreeMap<&str, BTreeSet<&str>> = ir
         .nodes
         .iter()
         .map(|n| {
@@ -756,6 +757,18 @@ fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             (n.name.as_str(), fields)
         })
         .collect();
+    for pratt in &ir.pratts {
+        for op in &pratt.precs {
+            let slots = nodes.entry(&op.op_name).or_default();
+            if op.fixity != "prefix" {
+                slots.insert("lhs");
+            }
+            if op.fixity != "postfix" {
+                slots.insert("rhs");
+            }
+            slots.insert("op");
+        }
+    }
     for ti in &ir.trait_impls {
         if !KNOWN_UNIVERSAL_TRAITS.contains(&ti.trait_name.as_str()) {
             errors.push(ValidationError::TraitImpl {
@@ -808,25 +821,29 @@ fn collect_field_names<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
 
 /// 7. 上下文标志 `:ctx` 有界性校验（严格仅允许 `bool` 或有限静态 `(enum ...)`，规格 02 §6 #7）
 fn check_ctx_boundedness(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
-    let check_params = |rule: &str, params: &[lignin_grammar_ir::CtxParam], errs: &mut Vec<ValidationError>| {
-        for p in params {
-            let ok = if p.ty == "bool" {
-                matches!(p.default.as_str(), "true" | "false")
-            } else if let Some(inner) = p.ty.strip_prefix("(enum ").and_then(|s| s.strip_suffix(')')) {
-                let variants: Vec<&str> = inner.split_whitespace().collect();
-                !variants.is_empty() && variants.contains(&p.default.as_str())
-            } else {
-                false
-            };
-            if !ok {
-                errs.push(ValidationError::UnboundedCtx {
-                    rule: rule.to_string(),
-                    param: p.name.clone(),
-                    ty: p.ty.clone(),
-                });
+    let check_params =
+        |rule: &str, params: &[lignin_grammar_ir::CtxParam], errs: &mut Vec<ValidationError>| {
+            for p in params {
+                let ok = if p.ty == "bool" {
+                    matches!(p.default.as_str(), "true" | "false")
+                } else if let Some(inner) =
+                    p.ty.strip_prefix("(enum ")
+                        .and_then(|s| s.strip_suffix(')'))
+                {
+                    let variants: Vec<&str> = inner.split_whitespace().collect();
+                    !variants.is_empty() && variants.contains(&p.default.as_str())
+                } else {
+                    false
+                };
+                if !ok {
+                    errs.push(ValidationError::UnboundedCtx {
+                        rule: rule.to_string(),
+                        param: p.name.clone(),
+                        ty: p.ty.clone(),
+                    });
+                }
             }
-        }
-    };
+        };
     for n in &ir.nodes {
         check_params(&n.name, &n.ctx_params, errors);
     }
@@ -850,8 +867,9 @@ fn check_boundary_leak(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
     }
     for sc in &ir.scopes {
         for entry in &sc.raw_entries {
-            let is_interface_rule =
-                entry.contains("export") || entry.contains("module-interface") || entry.contains("module_interface");
+            let is_interface_rule = entry.contains("export")
+                || entry.contains("module-interface")
+                || entry.contains("module_interface");
             if is_interface_rule {
                 for &(rule, field) in &erased_fields {
                     let dot_form = format!("{rule}.{field}");
@@ -907,8 +925,14 @@ mod tests {
             }],
         });
         let errs = validate_surface_grammar(&ir).unwrap_err();
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::LeftRecursion { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::RecursiveTemplate { .. })));
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::LeftRecursion { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::RecursiveTemplate { .. }))
+        );
     }
 
     #[test]
@@ -1030,11 +1054,29 @@ mod tests {
         });
 
         let errs = validate_surface_grammar(&ir).unwrap_err();
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::Ll1Conflict { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::LexerMode { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::VirtualLayout { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::TraitImpl { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::UnboundedCtx { .. })));
-        assert!(errs.iter().any(|e| matches!(e, ValidationError::BoundaryLeak { .. })));
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::Ll1Conflict { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::LexerMode { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::VirtualLayout { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::TraitImpl { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::UnboundedCtx { .. }))
+        );
+        assert!(
+            errs.iter()
+                .any(|e| matches!(e, ValidationError::BoundaryLeak { .. }))
+        );
     }
 }

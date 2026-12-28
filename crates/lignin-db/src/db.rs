@@ -18,7 +18,7 @@ use lignin_sem::{
     ResolvedBody, ScopeGraph, SemanticBuildCtx, SemanticDriver, TypeReductionHook,
 };
 use lignin_std::SyntaxDriver;
-use lignin_syntax::{GreenSubtree, LocalAstIdMap};
+use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap};
 
 use crate::cache::{DiskCache, HydratedPackCache};
 use crate::handle::{
@@ -26,7 +26,7 @@ use crate::handle::{
     FileHandleRegistry,
 };
 use crate::project::{ImportKind, ImportRequest, ImportResolution, WorkspaceLayout};
-use crate::scc::{CanonicalSccKey, SccInterfaceResult, condense_sccs, resolve_scc_interfaces};
+use crate::scc::{CanonicalSccKey, SccInterfaceResult, condense_sccs};
 use crate::vfs::VfsSnapshot;
 
 /// 顶层骨架中的轻量块元信息（不含块体长度与哈希）
@@ -54,8 +54,11 @@ pub struct LanguageBundle {
 
 pub struct DbSharedState {
     pub vfs: ArcSwap<VfsSnapshot>,
+    pub file_languages: parking_lot::RwLock<BTreeMap<FileId, LanguageId>>,
+    pub types: Arc<lignin_sem::TypeInterner>,
     pub languages: parking_lot::RwLock<BTreeMap<LanguageId, LanguageBundle>>,
     pub registry: Arc<FileHandleRegistry>,
+    materialization: [parking_lot::Mutex<()>; 64],
     pub lru: Arc<ArenaBudgetLru>,
     pub interner: Arc<ConcurrentInterner>,
     pub disk_cache: parking_lot::RwLock<Option<Arc<DiskCache>>>,
@@ -74,8 +77,11 @@ impl DbSharedState {
     pub fn new(vfs: VfsSnapshot, lru_budget_bytes: usize) -> Self {
         Self {
             vfs: ArcSwap::from_pointee(vfs),
+            file_languages: parking_lot::RwLock::new(BTreeMap::new()),
+            types: Arc::new(lignin_sem::TypeInterner::new()),
             languages: parking_lot::RwLock::new(BTreeMap::new()),
             registry: Arc::new(FileHandleRegistry::new()),
+            materialization: std::array::from_fn(|_| parking_lot::Mutex::new(())),
             lru: Arc::new(ArenaBudgetLru::new(lru_budget_bytes)),
             interner: Arc::new(ConcurrentInterner::new()),
             disk_cache: parking_lot::RwLock::new(None),
@@ -111,17 +117,46 @@ pub trait LigninDb: salsa::Database {
     ) -> Result<(GreenSubtree, LocalAstIdMap), RematerializeError>;
 }
 
+struct SnapshotInputs {
+    vfs: VfsSnapshot,
+    languages: BTreeMap<FileId, LanguageId>,
+    trees: Arc<BTreeMap<FileId, LigninFileTree>>,
+}
+
 #[salsa::db]
 #[derive(Clone)]
 pub struct LigninDatabase {
     storage: salsa::Storage<Self>,
+    readers: Arc<()>,
+    pinned: Option<Arc<SnapshotInputs>>,
     shared: Arc<DbSharedState>,
 }
 
 impl LigninDatabase {
+    pub(crate) fn snapshot(
+        &self,
+        vfs: VfsSnapshot,
+        languages: &BTreeMap<FileId, LanguageId>,
+        trees: Arc<BTreeMap<FileId, LigninFileTree>>,
+    ) -> Self {
+        let mut snapshot = self.clone();
+        snapshot.pinned = Some(Arc::new(SnapshotInputs {
+            vfs,
+            languages: languages.clone(),
+            trees,
+        }));
+        snapshot
+    }
+
+    pub(crate) fn has_readers(&self) -> bool {
+        Arc::strong_count(&self.readers) > 1
+    }
+
     pub fn new(shared: Arc<DbSharedState>) -> Self {
         Self {
             storage: salsa::Storage::default(),
+            readers: Arc::new(()),
+            pinned: None,
             shared,
         }
     }
@@ -142,19 +177,34 @@ impl LigninDb for LigninDatabase {
         target_boundary: BoundaryId,
         expected_digest: StructuralDigest128,
     ) -> Result<(GreenSubtree, LocalAstIdMap), RematerializeError> {
-        let vfs = self.shared.vfs.load_full();
-        let text = vfs.load_or_verify_text(file_id)?;
-
-        // 确定语言（从已有文件扩展名路由或回退到已注册的第一个语言）
-        let entry = vfs.entry(file_id).ok_or_else(|| {
-            RematerializeError::IoError(format!("missing vfs entry for {file_id:?}").into())
-        })?;
-        let ext = entry.path.as_str().rsplit('.').next().unwrap_or("");
-        let lang_id = match ext {
-            "py" | "pyi" => LanguageId(1),
-            "go" => LanguageId(2),
-            _ => LanguageId(0),
+        let current = self.shared.vfs.load_full();
+        let (vfs, lang_id) = match &self.pinned {
+            Some(snapshot) => {
+                if let Some(tree) = snapshot.trees.get(&file_id) {
+                    let block = if target_boundary == BoundaryId::ROOT {
+                        Some((&tree.erased_skeleton, &tree.skeleton_ast_ids))
+                    } else {
+                        tree.boundaries
+                            .find_by_id(target_boundary)
+                            .map(|b| (&b.subtree, &b.ast_ids))
+                    };
+                    if let Some((sub, ids)) = block
+                        && sub.arena.structural_digest == expected_digest
+                    {
+                        return Ok((sub.clone(), ids.as_ref().clone()));
+                    }
+                }
+                (&snapshot.vfs, snapshot.languages.get(&file_id).copied())
+            }
+            None => (
+                &*current,
+                self.shared.file_languages.read().get(&file_id).copied(),
+            ),
         };
+        let text = vfs.load_analysis_text(file_id)?;
+        let lang_id = lang_id.ok_or_else(|| {
+            RematerializeError::IoError(format!("unknown language for {file_id:?}").into())
+        })?;
         let bundle = self
             .shared
             .languages
@@ -173,31 +223,19 @@ impl LigninDb for LigninDatabase {
         // 收集根节点 + 全部边界块（一次性 O(N) 回填）
         let mut rebuilt: Vec<(BoundaryId, GreenSubtree, LocalAstIdMap)> =
             Vec::with_capacity(1 + tree.boundaries.entries.len());
-        let root_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.erased_skeleton);
+        let root_ids = (*tree.skeleton_ast_ids).clone();
         rebuilt.push((BoundaryId::ROOT, tree.erased_skeleton.clone(), root_ids));
         for be in tree.boundaries.entries.iter() {
             rebuilt.push((be.id, be.subtree.clone(), (*be.ast_ids).clone()));
         }
-        // 也支持用完整 live_root 匹配 BoundaryId::ROOT
-        if rebuilt[0].1.arena.structural_digest != expected_digest
-            && target_boundary == BoundaryId::ROOT
-            && tree.live_root.arena.structural_digest == expected_digest
-        {
-            let live_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
-            rebuilt[0] = (BoundaryId::ROOT, tree.live_root.clone(), live_ids);
-        }
-
-        self.shared.registry.backfill_file_full(file_id, &rebuilt);
+        self.shared
+            .registry
+            .backfill_file_full(file_id, &rebuilt, &self.shared.lru);
 
         for (bid, sub, ids) in rebuilt {
             if bid == target_boundary && sub.arena.structural_digest == expected_digest {
                 return Ok((sub, ids));
             }
-        }
-        // 回退：若单边界 digest 匹配则返回
-        if target_boundary == BoundaryId::ROOT {
-            let live_ids = LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);
-            return Ok((tree.live_root, live_ids));
         }
         Err(RematerializeError::IoError(
             format!(
@@ -216,6 +254,10 @@ pub fn materialize_green(db: &dyn LigninDb, handle: &EvictableGreenHandle) -> Gr
             .touch((handle.file_id, handle.boundary_id, 0));
         return (*tree).clone();
     }
+    let _guard = db.shared().materialization[handle.file_id.0 as usize % 64].lock();
+    if let Some(value) = handle.load() {
+        return (*value).clone();
+    }
     match db.rematerialize_file_coalesced(handle.file_id, handle.boundary_id, handle.digest) {
         Ok((rebuilt, _)) => {
             assert_eq!(
@@ -223,7 +265,7 @@ pub fn materialize_green(db: &dyn LigninDb, handle: &EvictableGreenHandle) -> Gr
                 "determinism invariant violated on rematerialize: file={:?}, boundary={:?}",
                 handle.file_id, handle.boundary_id
             );
-            let approx = rebuilt.arena.nodes.len() * 12 + rebuilt.arena.token_text.len();
+            let approx = rebuilt.arena.allocated_bytes();
             handle.store(rebuilt.clone());
             db.shared().lru.record(
                 (handle.file_id, handle.boundary_id, 0),
@@ -239,15 +281,16 @@ pub fn materialize_green(db: &dyn LigninDb, handle: &EvictableGreenHandle) -> Gr
 }
 
 /// 透明物化 `EvictableAstIdMapHandle`
-pub fn materialize_ast_ids(
-    db: &dyn LigninDb,
-    handle: &EvictableAstIdMapHandle,
-) -> LocalAstIdMap {
+pub fn materialize_ast_ids(db: &dyn LigninDb, handle: &EvictableAstIdMapHandle) -> LocalAstIdMap {
     if let Some(ids) = handle.load() {
         db.shared()
             .lru
             .touch((handle.file_id, handle.boundary_id, 1));
         return (*ids).clone();
+    }
+    let _guard = db.shared().materialization[handle.file_id.0 as usize % 64].lock();
+    if let Some(value) = handle.load() {
+        return (*value).clone();
     }
     match db.rematerialize_file_coalesced(handle.file_id, handle.boundary_id, handle.digest) {
         Ok((_, ids)) => {
@@ -282,6 +325,9 @@ pub struct FileSkeletonInput {
     pub skeleton_ast_ids: EvictableAstIdMapHandle,
     #[returns(ref)]
     pub raw_imports: Arc<[RawImportSpec]>,
+    pub interface_digest: Digest32,
+    #[returns(ref)]
+    pub exported: Arc<[(lignin_base::SymbolId, u8, lignin_base::CanonicalAstId)]>,
 }
 
 #[salsa::input]
@@ -320,8 +366,7 @@ pub fn boundary_interface_summary(
         .read()
         .get(&lang)
         .and_then(|b| b.semantic.clone())?;
-    let sub = materialize_green(db, block.subtree(db));
-    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let (sub, ids) = crate::expansion::analysis_block(db, block);
     let ctx = SemanticBuildCtx {
         file_id: *block.file_id(db),
         boundary_id: *block.boundary_id(db),
@@ -382,8 +427,7 @@ pub fn materialize_body_scope_graph(
     else {
         return Arc::new(BodyScopeGraph::default());
     };
-    let sub = materialize_green(db, block.subtree(db));
-    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let (sub, ids) = crate::expansion::analysis_block(db, block);
     let ctx = SemanticBuildCtx {
         file_id: fid,
         boundary_id: bid,
@@ -392,11 +436,73 @@ pub fn materialize_body_scope_graph(
     };
     let body = sem.build_body_scope_graph(&ctx, &sub);
     let approx = body.graph.decls.len() * 64 + body.graph.refs.len() * 48 + 64;
-    handle.store(body);
+    handle.store(body.clone());
     db.shared()
         .lru
         .record((fid, bid, 2), Arc::new(handle.clone()), approx);
-    handle.load().unwrap_or_else(|| Arc::new(BodyScopeGraph::default()))
+    handle.load().unwrap_or_else(|| Arc::new(body))
+}
+
+fn resolve_references(
+    db: &dyn LigninDb,
+    body: &BodyScopeGraph,
+    cfg: &lignin_sem::ScopeLanguageConfig,
+) -> BTreeMap<lignin_base::CanonicalAstId, lignin_sem::Resolution> {
+    use lignin_sem::{HookResolution, Resolution, TypeTerm};
+    let graph = &body.graph;
+    let mut resolved: BTreeMap<_, _> = graph
+        .refs
+        .iter()
+        .map(|r| (r.canonical_ast_id, graph.resolve_ref(r, cfg)))
+        .collect();
+    let view = lignin_sem::LocalSemanticView { graph, cfg };
+    let hooks = db.shared().member_hooks.read().clone();
+    let reductions = db.shared().type_hooks.read().clone();
+    for (&node, &(receiver, name)) in body.members.iter().rev() {
+        let mut ty = TypeTerm::Dynamic;
+        let mut resolution = Resolution::Unresolved;
+        if let Some(Resolution::Exact(id)) = resolved.get(&receiver) {
+            if let Some(decl) = graph.decls.get(id) {
+                ty = decl.meta.type_term.clone().unwrap_or(TypeTerm::Dynamic);
+            }
+            resolution = lignin_sem::resolve_member_access(graph, *id, name, cfg);
+        }
+        for hook in &reductions {
+            match hook.reduce_type(&ty) {
+                Ok(term) => ty = term,
+                Err(d) => {
+                    resolution = Resolution::PluginFault(d.message);
+                    break;
+                }
+            }
+        }
+        if matches!(
+            resolution,
+            Resolution::Unresolved | Resolution::DynamicUnknown
+        ) {
+            for hook in &hooks {
+                resolution =
+                    match hook.resolve_member(&view, &ty, &[], &db.shared().interner.resolve(name))
+                    {
+                        HookResolution::Fallback => continue,
+                        HookResolution::PluginFault(d) => Resolution::PluginFault(d.message),
+                        HookResolution::Resolved(ids) if ids.is_empty() => continue,
+                        HookResolution::Resolved(ids)
+                            if ids.iter().any(|id| !graph.decls.contains_key(id)) =>
+                        {
+                            Resolution::PluginFault("unknown plugin declaration".into())
+                        }
+                        HookResolution::Resolved(ids) if ids.len() == 1 => {
+                            Resolution::Exact(ids[0])
+                        }
+                        HookResolution::Resolved(ids) => Resolution::Ambiguous(ids),
+                    };
+                break;
+            }
+        }
+        resolved.insert(node, resolution);
+    }
+    resolved
 }
 
 /// 透明物化 Layer 3 `EvictableBodySemHandle<ResolvedBody>`
@@ -425,20 +531,17 @@ pub fn materialize_body_resolution(
     };
     let sg_h = body_scope_graph_query(db, block);
     let sg = materialize_body_scope_graph(db, block, &sg_h);
-    let mut resolutions = BTreeMap::new();
-    for r in &sg.graph.refs {
-        let res = sg.graph.resolve_ref(r, sem.scope_config());
-        resolutions.insert(r.canonical_ast_id, res);
-    }
+    let resolutions = resolve_references(db, &sg, sem.scope_config());
     let approx = resolutions.len() * 32 + 32;
-    handle.store(ResolvedBody {
+    let resolved = ResolvedBody {
         boundary_id: bid,
         resolutions,
-    });
+    };
+    handle.store(resolved.clone());
     db.shared()
         .lru
         .record((fid, bid, 3), Arc::new(handle.clone()), approx);
-    handle.load().unwrap_or_else(|| Arc::new(ResolvedBody::default()))
+    handle.load().unwrap_or_else(|| Arc::new(resolved))
 }
 
 /// Layer 2b: 单文件纯语法导入解析边查询（规格 06 §1）
@@ -505,22 +608,57 @@ pub fn resolve_scc_interfaces_query(
     db: &dyn LigninDb,
     layout: WorkspaceLayoutInput,
     scc_key: CanonicalSccKey,
+    inputs: Arc<BTreeMap<UnitId, (Digest32, BTreeSet<UnitId>)>>,
 ) -> Arc<SccInterfaceResult> {
     let wl = layout.layout(db);
-    let res = resolve_scc_interfaces(&scc_key, |uid, prev| {
-        let mut h = blake3::Hasher::new();
-        h.update(&uid.0.to_le_bytes());
-        if let Some(u) = wl.units.get(&uid) {
-            h.update(u.canonical_name.0.as_bytes());
-            h.update(&u.unit_layout_hash.to_le_bytes());
+    let mut visible: BTreeMap<_, _> = scc_key
+        .0
+        .iter()
+        .map(|&u| (u, BTreeSet::from([inputs[&u].0])))
+        .collect();
+    let mut iterations = 0;
+    let mut converged = false;
+    for _ in 0..crate::MAX_CYCLE_ITERS {
+        iterations += 1;
+        let mut next = visible.clone();
+        for (&unit, (_, deps)) in inputs.iter() {
+            for dep in deps {
+                if let Some(exports) = visible.get(dep) {
+                    next.get_mut(&unit).unwrap().extend(exports);
+                }
+            }
         }
-        for (other_u, d) in prev {
-            h.update(&other_u.0.to_le_bytes());
-            h.update(&d.0);
+        if next == visible {
+            converged = true;
+            break;
         }
-        Digest32(*h.finalize().as_bytes())
-    });
-    Arc::new(res)
+        visible = next;
+    }
+    let mut rows: Vec<_> = visible
+        .iter()
+        .map(|(id, deps)| {
+            let unit = &wl.units[id];
+            (&unit.canonical_name, unit.language, inputs[id].0, deps)
+        })
+        .collect();
+    rows.sort();
+    let mut h = blake3::Hasher::new();
+    h.update(b"lignin.interface.v2\0");
+    for (name, language, digest, deps) in rows {
+        h.update(name.0.as_bytes());
+        h.update(&language.0.to_le_bytes());
+        h.update(&digest.0);
+        h.update(&(deps.len() as u64).to_le_bytes());
+        for dep in deps {
+            h.update(&dep.0);
+        }
+    }
+    Arc::new(SccInterfaceResult {
+        key: scc_key,
+        iterations,
+        converged,
+        interface_digest: Digest32(*h.finalize().as_bytes()),
+    })
 }
 
 /// Layer 2b: 完整模块接口作用域图（含 `stub_entry_scopes` 与内置 UNIVERSE/BUILTIN，规格 04 §5）
@@ -607,8 +745,7 @@ pub fn body_scope_graph_query(
     let Some(sem) = sem else {
         return EvictableBodySemHandle::new_evicted(fid, bid, digest);
     };
-    let sub = materialize_green(db, block.subtree(db));
-    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let (sub, ids) = crate::expansion::analysis_block(db, block);
     let ctx = SemanticBuildCtx {
         file_id: fid,
         boundary_id: bid,
@@ -647,8 +784,7 @@ pub fn body_semantic_resolution_query(
     let sg = match sg_handle.load() {
         Some(g) => g,
         None => {
-            let sub = materialize_green(db, block.subtree(db));
-            let ids = materialize_ast_ids(db, block.ast_ids(db));
+            let (sub, ids) = crate::expansion::analysis_block(db, block);
             let ctx = SemanticBuildCtx {
                 file_id: fid,
                 boundary_id: bid,
@@ -658,11 +794,7 @@ pub fn body_semantic_resolution_query(
             Arc::new(sem.build_body_scope_graph(&ctx, &sub))
         }
     };
-    let mut resolutions = BTreeMap::new();
-    for r in &sg.graph.refs {
-        let res = sg.graph.resolve_ref(r, sem.scope_config());
-        resolutions.insert(r.canonical_ast_id, res);
-    }
+    let resolutions = resolve_references(db, &sg, sem.scope_config());
     let approx = resolutions.len() * 32 + 32;
     let resolved = ResolvedBody {
         boundary_id: bid,
@@ -686,8 +818,7 @@ pub fn boundary_cfg_query(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<B
         .get(&lang)
         .map(|b| b.cfg_kinds.clone())
         .unwrap_or_default();
-    let sub = materialize_green(db, block.subtree(db));
-    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let (sub, ids) = crate::expansion::analysis_block(db, block);
     Arc::new(BodyCfg::build_from_green(
         *block.boundary_id(db),
         &sub,
@@ -703,6 +834,24 @@ pub fn boundary_edb_facts_query(
     block: BoundaryBlockInput,
     pred_key: CanonicalPredicateKey,
 ) -> Arc<SessionAgnosticFactSlice> {
+    let mut active = lignin_ql::CanonicalPredicateSet::default();
+    active.insert(pred_key);
+    project_active_facts(db, block, &active)
+        .remove(&pred_key)
+        .unwrap_or_else(|| {
+            Arc::new(SessionAgnosticFactSlice {
+                predicate: pred_key,
+                rows: Default::default(),
+            })
+        })
+}
+
+/// Batch projection shares one materialization of syntax, semantics and CFG for each block.
+pub(crate) fn project_active_facts(
+    db: &dyn LigninDb,
+    block: BoundaryBlockInput,
+    active: &lignin_ql::CanonicalPredicateSet,
+) -> BTreeMap<CanonicalPredicateKey, Arc<SessionAgnosticFactSlice>> {
     let lang = *block.language(db);
     let projector = db
         .shared()
@@ -711,29 +860,116 @@ pub fn boundary_edb_facts_query(
         .get(&lang)
         .and_then(|b| b.facts.clone());
     let Some(projector) = projector else {
-        return Arc::new(SessionAgnosticFactSlice {
-            predicate: pred_key,
-            rows: Box::new([]),
-        });
+        return BTreeMap::new();
     };
-    let sub = materialize_green(db, block.subtree(db));
-    let ids = materialize_ast_ids(db, block.ast_ids(db));
+    let (sub, ids) = crate::expansion::analysis_block(db, block);
     let ctx = SemanticBuildCtx {
         file_id: *block.file_id(db),
         boundary_id: *block.boundary_id(db),
         ast_ids: &ids,
         interner: &db.shared().interner,
     };
-    let mut active = lignin_ql::CanonicalPredicateSet::default();
-    active.insert(pred_key);
     let mut sink = SessionAgnosticFactSink::default();
-    projector.project_boundary_facts(&ctx, &sub, &active, &mut sink);
-    sink.finalize()
-        .remove(&pred_key)
-        .unwrap_or_else(|| {
-            Arc::new(SessionAgnosticFactSlice {
-                predicate: pred_key,
-                rows: Box::new([]),
+    let fault = lignin_ql::pred_key("plugin_fault", 2);
+    if active.contains(fault) && !db.shared().macro_hooks.read().is_empty() {
+        for (&id, detail) in &crate::expansion::expand(db, block).faults {
+            sink.push(
+                fault,
+                lignin_ql::SessionAgnosticRow(smallvec::smallvec![
+                    lignin_ql::SessionAgnosticValue::CanonicalAst(id),
+                    lignin_ql::SessionAgnosticValue::Str(detail.as_ref().into())
+                ]),
+            );
+        }
+    }
+    if active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p)) {
+        let cfg = boundary_cfg_query(db, block);
+        lignin_ql::project_cfg_facts(&cfg, active, &mut sink);
+        if let Some(lang) = db.shared().languages.read().get(&lang) {
+            lignin_ql::fact::project_resource_facts(
+                &cfg,
+                &sub,
+                &ids,
+                lang.syntax.as_ref(),
+                &lang.cfg_kinds,
+                active,
+                &mut sink,
+            );
+        }
+    }
+    if active.0.iter().any(|&p| lignin_ql::is_sem_predicate(p)) {
+        let graph = materialize_body_scope_graph(db, block, &body_scope_graph_query(db, block));
+        let resolved =
+            materialize_body_resolution(db, block, &body_semantic_resolution_query(db, block));
+        let types = &db.shared().types;
+        let ids = graph
+            .graph
+            .decls
+            .values()
+            .filter_map(|d| d.meta.type_term.clone().map(|t| types.intern(t)))
+            .collect::<Vec<_>>();
+        let unknown: Vec<_> = graph
+            .members
+            .iter()
+            .filter(|(id, _)| {
+                matches!(
+                    resolved.resolutions.get(id),
+                    Some(
+                        lignin_sem::Resolution::Unresolved | lignin_sem::Resolution::DynamicUnknown
+                    )
+                )
             })
-        })
+            .map(|(&id, &(recv, name))| (id, recv, name))
+            .collect();
+        let effective = db
+            .shared()
+            .languages
+            .read()
+            .get(&lang)
+            .and_then(|b| b.semantic.as_ref())
+            .map(|sem| lignin_sem::build_effective_type_members(&graph.graph, sem.scope_config()))
+            .unwrap_or_default();
+        lignin_ql::project_sem_facts(
+            &resolved,
+            &graph.graph,
+            types,
+            &ids,
+            &effective,
+            &unknown,
+            &db.shared().interner,
+            active,
+            &mut sink,
+        );
+        for (&site, &callee) in &graph.calls {
+            use lignin_ql::SessionAgnosticValue::CanonicalAst;
+            for (name, target) in [
+                ("call_callee", Some(callee)),
+                (
+                    "call_receiver",
+                    graph.members.get(&callee).map(|&(recv, _)| recv),
+                ),
+            ] {
+                let key = lignin_ql::pred_key(name, 2);
+                if active.contains(key)
+                    && let Some(target) = target
+                {
+                    sink.push(
+                        key,
+                        lignin_ql::SessionAgnosticRow(smallvec::smallvec![
+                            CanonicalAst(site),
+                            CanonicalAst(target)
+                        ]),
+                    );
+                }
+            }
+        }
+    }
+    if active
+        .0
+        .iter()
+        .any(|&p| !lignin_ql::is_sem_predicate(p) && !lignin_ql::is_cfg_predicate(p))
+    {
+        projector.project_boundary_facts(&ctx, &sub, active, &mut sink);
+    }
+    sink.finalize()
 }

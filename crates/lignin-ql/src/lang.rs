@@ -16,12 +16,17 @@ pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
   (live_res ?res ?curr)
   (not (closes_res ?curr ?res))
   (not (escapes_res ?curr ?res))
+  (not (acquire_failed ?curr ?res))
   (cfg_succ ?curr ?next ?edge_kind)
   (not (= ?edge_kind "ConditionalCleanup")))
 
+(rule (leak_endpoint ?exit) (cfg_exit ?boundary ?exit))
+(rule (leak_endpoint ?loop) (cfg_nonterminating ?loop))
 (query
   (live_res ?res ?exit)
-  (cfg_exit ?boundary ?exit)
+  (leak_endpoint ?exit)
+  (not (closes_res ?exit ?res))
+  (not (escapes_res ?exit ?res))
   (emit-diagnostic :kind "resource-leak" :node ?res))
 "#;
 
@@ -34,6 +39,16 @@ pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
 (rule (flow_type_of ?expr ?elem_tid)
   (local_type_of ?expr ?union_tid)
   (type_union_member ?union_tid ?elem_tid))
+
+(rule (flow_type_of ?ref ?tid)
+  (resolves_to ?ref ?decl)
+  (flow_type_of ?decl ?tid))
+
+(rule (flow_type_of ?param ?tid)
+  (call_target ?call ?function)
+  (call_argument ?call ?index ?arg)
+  (function_parameter ?function ?index ?param)
+  (flow_type_of ?arg ?tid))
 
 (rule (flow_resolves_to ?node ?member_decl)
   (unresolved_member_access ?node ?recv ?member_name)
@@ -58,13 +73,16 @@ pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
 pub const STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ: &str = r#"
 ;; 规格 05 §4.3：可组合后置清理阶段（含完整 unused_import 推导规则）
 (rule (import_used ?imp)
-  (resolves_to _ ?imp))
+  (import_binding ?imp ?binding)
+  (resolves_to _ ?binding))
 
 (rule (import_used ?imp)
-  (flow_resolves_to _ ?imp))
+  (import_binding ?imp ?binding)
+  (flow_resolves_to _ ?binding))
 
 (rule (unused_import ?imp)
   (u_import_decl ?imp)
+  (import_binding ?imp _)
   (not (import_used ?imp)))
 
 (rewrite cleanup-unused-imports
@@ -196,7 +214,9 @@ fn skip_ws(bytes: &[u8], pos: &mut usize) {
 
 fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
     skip_ws(bytes, pos);
-    let b = *bytes.get(*pos).ok_or_else(|| "unexpected EOF".to_string())?;
+    let b = *bytes
+        .get(*pos)
+        .ok_or_else(|| "unexpected EOF".to_string())?;
     if b == b'(' {
         *pos += 1;
         let mut items = Vec::new();
@@ -379,9 +399,15 @@ fn parse_ligq_inner(
                         if let Some(isrc) = imported_src {
                             let sub = parse_ligq_inner(&isrc, resolver, visited_imports)?;
                             prog.rules.extend(sub.rules);
-                            prog.queries.extend(sub.queries);
+                            for mut query in sub.queries {
+                                query.rule.head.predicate = format!("__query_{q_idx}");
+                                q_idx += 1;
+                                prog.queries.push(query);
+                            }
                             prog.rewrites.extend(sub.rewrites);
                             prog.pipelines.extend(sub.pipelines);
+                        } else {
+                            return Err(format!("cannot resolve rule import {p}"));
                         }
                     }
                 }
@@ -437,11 +463,7 @@ fn parse_ligq_inner(
                 }
                 let qname = format!("__query_{q_idx}");
                 q_idx += 1;
-                let head_terms = emit
-                    .node_var
-                    .iter()
-                    .map(|v| Term::Var(v.clone()))
-                    .collect();
+                let head_terms = emit.node_var.iter().map(|v| Term::Var(v.clone())).collect();
                 prog.queries.push(LigqQuery {
                     rule: CoreRule {
                         head: Atom {
@@ -841,7 +863,12 @@ fn desugar_match(
             predicate: "node_kind_name".into(),
             terms: vec![
                 Term::Var(node_var.to_string()),
-                Term::Const(FactValue::Str(head.clone().into_boxed_str())),
+                Term::Const(FactValue::Str(
+                    head.strip_prefix("py::")
+                        .map(|n| format!("python::{n}"))
+                        .unwrap_or_else(|| head.clone())
+                        .into(),
+                )),
             ],
         });
         "slot"
@@ -892,7 +919,7 @@ fn desugar_match(
                     predicate: "token_text".into(),
                     terms: vec![
                         Term::Var(tok_var),
-                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                        Term::Const(FactValue::Str(s.clone().into())),
                     ],
                 });
             }
@@ -950,7 +977,7 @@ fn desugar_list_pattern(
                     predicate: "token_text".into(),
                     terms: vec![
                         Term::Var(tv.clone()),
-                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                        Term::Const(FactValue::Str(s.clone().into())),
                     ],
                 });
                 Term::Var(tv)
@@ -959,7 +986,11 @@ fn desugar_list_pattern(
         };
         pos.push(Atom {
             predicate: "list_elem".into(),
-            terms: vec![Term::Var(list_var.to_string()), Term::Var(idx_var), elem_term],
+            terms: vec![
+                Term::Var(list_var.to_string()),
+                Term::Var(idx_var),
+                elem_term,
+            ],
         });
         return Ok(());
     }
@@ -1006,7 +1037,7 @@ fn desugar_list_pattern(
                     predicate: "token_text".into(),
                     terms: vec![
                         Term::Var(tv.clone()),
-                        Term::Const(FactValue::Str(s.clone().into_boxed_str())),
+                        Term::Const(FactValue::Str(s.clone().into())),
                     ],
                 });
                 Term::Var(tv)
@@ -1104,6 +1135,9 @@ fn parse_template(sx: &Sx) -> Result<TemplateSpec, String> {
                         && let (Some(Sx::Str(open)), Some(Sx::Str(close))) =
                             (pair.first(), pair.get(1))
                     {
+                        if open.is_empty() || close.is_empty() {
+                            return Err("template sigils must be nonempty".into());
+                        }
                         sigil = Some((open.clone(), close.clone()));
                     } else {
                         return Err(":sigil requires (\"open\" \"close\")".into());
@@ -1203,11 +1237,13 @@ mod tests {
         let prog = parse_ligq(src).unwrap();
         assert_eq!(prog.queries.len(), 1);
         assert!(!prog.queries[0].include_incomplete);
-        assert!(prog.queries[0]
-            .rule
-            .negated_body
-            .iter()
-            .any(|n| n.predicate == "is_incomplete"));
+        assert!(
+            prog.queries[0]
+                .rule
+                .negated_body
+                .iter()
+                .any(|n| n.predicate == "is_incomplete")
+        );
     }
 
     #[test]
@@ -1271,16 +1307,20 @@ mod tests {
 "#;
         let prog = parse_ligq(src).unwrap();
         assert_eq!(prog.rewrites.len(), 1);
-        assert!(prog.rewrites[0]
-            .when_rule
-            .negated_body
-            .iter()
-            .any(|n| n.predicate == "is_mock"));
-        assert!(prog.rewrites[0]
-            .when_rule
-            .negated_body
-            .iter()
-            .any(|n| n.predicate == "is_incomplete"));
+        assert!(
+            prog.rewrites[0]
+                .when_rule
+                .negated_body
+                .iter()
+                .any(|n| n.predicate == "is_mock")
+        );
+        assert!(
+            prog.rewrites[0]
+                .when_rule
+                .negated_body
+                .iter()
+                .any(|n| n.predicate == "is_incomplete")
+        );
         assert!(matches!(
             &prog.rewrites[0].actions[0],
             RewriteActionSpec::Replace {

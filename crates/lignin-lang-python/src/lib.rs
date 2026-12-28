@@ -27,8 +27,7 @@ impl StaticSyntaxLanguage for PythonLanguage {
     }
 
     fn grammar_digest() -> Digest32 {
-        let h = blake3::hash(generated::parser_lir::GRAMMAR_HASH_HEX.as_bytes());
-        Digest32(*h.as_bytes())
+        generated::parser_lir::GRAMMAR_DIGEST
     }
 
     fn encode_boundary_state(state: &Self::BoundaryState) -> EncodedBoundaryState {
@@ -57,8 +56,15 @@ impl StaticSyntaxLanguage for PythonLanguage {
         entry_state: &Self::BoundaryState,
         termination: BoundaryTermination,
     ) -> BoundaryParseOutput<Self::BoundaryState> {
-        let (tree, new_end, exit_state, actual_term, popped_col, has_self_attr_write, local_imports) =
-            generated::parser_lir::parse_boundary(rule_id, slice, entry_state, termination);
+        let (
+            tree,
+            new_end,
+            exit_state,
+            actual_term,
+            popped_col,
+            has_self_attr_write,
+            local_imports,
+        ) = generated::parser_lir::parse_boundary(rule_id, slice, entry_state, termination);
         BoundaryParseOutput {
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
@@ -102,6 +108,7 @@ pub fn fact_projector() -> lignin_ql::TableDrivenFactProjector {
         std::sync::Arc::new(sem_tables::SEM_FACT_TABLES),
         Some(ast::static_token_text),
     )
+    .with_schema(ast::NODE_FIELDS)
 }
 
 pub fn parse_python(source: &str) -> LigninFileTree {

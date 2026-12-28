@@ -80,10 +80,18 @@ pub enum LirMisalignPolicy {
 /// 第 5 组：`Peek` 前瞻查询子类型（`Kind` / `TextEq` / `LayoutFlag`）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PeekQuery {
-    Kind { lookahead: u8 },
-    TextEq { lookahead: u8, str_id: u32 },
+    Kind {
+        lookahead: u8,
+    },
+    TextEq {
+        lookahead: u8,
+        str_id: u32,
+    },
     /// 查询 `LayoutFlags`（bit 0: has_preceding_newline, bit 1: is_joint_with_prev, bit 2: is_virtual_asi, bit 3: is_eof）
-    LayoutFlag { lookahead: u8, flag_mask: u16 },
+    LayoutFlag {
+        lookahead: u8,
+        flag_mask: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,9 +144,18 @@ pub enum LirExpr {
     Trunc(Box<LirExpr>),
     // 3. 只读源码与常量表
     SrcByte(Box<LirExpr>),
-    SrcSliceEq { offset: Box<LirExpr>, str_id: u32 },
-    TableLoad { table_id: u32, index: Box<LirExpr> },
-    Scan { op: SimdScanOp, pos: Box<LirExpr> },
+    SrcSliceEq {
+        offset: Box<LirExpr>,
+        str_id: u32,
+    },
+    TableLoad {
+        table_id: u32,
+        index: Box<LirExpr>,
+    },
+    Scan {
+        op: SimdScanOp,
+        pos: Box<LirExpr>,
+    },
     // 4. 上下文词法与作用域布局查询
     LexModeOp(LexModeAction),
     /// 读取当前静态上下文标志位掩码 `ctx_mask`（U32）
@@ -161,9 +178,14 @@ pub enum LirExpr {
     Peek(PeekQuery),
     Checkpoint,
     // 6. 恢复查询
-    RecoveryContains { kind_expr: Box<LirExpr> },
+    RecoveryContains {
+        kind_expr: Box<LirExpr>,
+    },
     // 辅助调用表达式
-    CallExpr { func_name: String, args: Vec<LirExpr> },
+    CallExpr {
+        func_name: String,
+        args: Vec<LirExpr>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,13 +193,33 @@ pub enum LirStmt {
     // 1. 标量赋值
     LocalSet(u16, LirExpr),
     // 2. 结构化控制流
-    Block { label: u32, body: Vec<LirStmt> },
-    Loop { label: u32, body: Vec<LirStmt> },
-    If { cond: LirExpr, then_body: Vec<LirStmt>, else_body: Vec<LirStmt> },
-    Switch { scrutinee: LirExpr, arms: Vec<(u32, Vec<LirStmt>)>, default: Vec<LirStmt> },
+    Block {
+        label: u32,
+        body: Vec<LirStmt>,
+    },
+    Loop {
+        label: u32,
+        body: Vec<LirStmt>,
+    },
+    If {
+        cond: LirExpr,
+        then_body: Vec<LirStmt>,
+        else_body: Vec<LirStmt>,
+    },
+    Switch {
+        scrutinee: LirExpr,
+        arms: Vec<(u32, Vec<LirStmt>)>,
+        default: Vec<LirStmt>,
+    },
     Br(u32),
-    BrIf { label: u32, cond: LirExpr },
-    Call { func_name: String, args: Vec<LirExpr> },
+    BrIf {
+        label: u32,
+        cond: LirExpr,
+    },
+    Call {
+        func_name: String,
+        args: Vec<LirExpr>,
+    },
     Return(Option<LirExpr>),
     Trap(u32),
     // 4. 上下文词法与作用域布局动作
@@ -186,21 +228,52 @@ pub enum LirStmt {
     LexModeRestore(u16),
     /// 更新当前静态上下文标志位掩码 `ctx_mask`
     CtxMaskSet(LirExpr),
-    LayoutExit { close_kind: u16 },
+    LayoutExit {
+        close_kind: u16,
+    },
     // 5. 事件流与 Cover Grammar
-    Bump { expected_kind: Option<u16>, required: bool },
-    EmitVirtual { kind: u16, before_trivia: bool, threshold_col: u32 },
+    Bump {
+        expected_kind: Option<u16>,
+        required: bool,
+    },
+    EmitVirtual {
+        kind: u16,
+        before_trivia: bool,
+        threshold_col: u32,
+    },
     EmitMissing,
     EmitEmpty,
-    StartNode { kind: u16, is_list: bool, ctx_hazard: u8 },
+    StartNode {
+        kind: u16,
+        is_list: bool,
+        ctx_hazard: u8,
+    },
     FinishNode,
-    Precede { marker_local: u16, kind: u16 },
-    Rollback { checkpoint_local: u16 },
-    ReshapeEvents { start_local: u16, op_id: u16 },
+    Precede {
+        marker_local: u16,
+        kind: u16,
+    },
+    Rollback {
+        checkpoint_local: u16,
+    },
+    ReshapeEvents {
+        start_local: u16,
+        op_id: u16,
+    },
     // 6. 恢复、诊断与边界
-    RecoveryOp { op: RecoveryAction, arg: Option<LirExpr>, layout_guard: bool },
-    BoundaryHook { op: BoundaryHookOp, rule_id: u16 },
-    EmitDiag { code: u32, msg_id: u32 },
+    RecoveryOp {
+        op: RecoveryAction,
+        arg: Option<LirExpr>,
+        layout_guard: bool,
+    },
+    BoundaryHook {
+        op: BoundaryHookOp,
+        rule_id: u16,
+    },
+    EmitDiag {
+        code: u32,
+        msg_id: u32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
@@ -225,7 +298,9 @@ pub enum LirVerifyError {
         expected: LirType,
         found: LirType,
     },
-    #[error("function `{func}` call to `{callee}` arity mismatch: expected {expected}, got {found}")]
+    #[error(
+        "function `{func}` call to `{callee}` arity mismatch: expected {expected}, got {found}"
+    )]
     ArityMismatch {
         func: String,
         callee: String,
@@ -234,6 +309,23 @@ pub enum LirVerifyError {
     },
     #[error("function `{func}` uses void callee `{callee}` in expression position")]
     VoidCalleeInExpr { func: String, callee: String },
+}
+
+/// Group identical switch targets in source order. The first occurrence of a key wins.
+pub fn group_switch_arms(arms: &[(u32, Vec<LirStmt>)]) -> Vec<(Vec<u32>, &[LirStmt])> {
+    let mut groups: Vec<(Vec<u32>, &[LirStmt])> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (key, body) in arms {
+        if !seen.insert(*key) {
+            continue;
+        }
+        if let Some((keys, _)) = groups.iter_mut().find(|(_, b)| *b == body.as_slice()) {
+            keys.push(*key);
+        } else {
+            groups.push((vec![*key], body));
+        }
+    }
+    groups
 }
 
 /// 内部 IR 健全性断言（规格 09 §1.3：含索引封闭、结构化控制流、寄存器 U32/U64 类型闭环）
@@ -329,7 +421,8 @@ fn verify_stmt(
             then_body,
             else_body,
         } => {
-            if let Some(cty) = verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
+            if let Some(cty) =
+                verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
                 && cty != LirType::U32
             {
                 errors.push(LirVerifyError::TypeMismatch {
@@ -357,9 +450,15 @@ fn verify_stmt(
             arms,
             default,
         } => {
-            if let Some(sty) =
-                verify_expr(module, funcs, fname, local_types, max_mode, scrutinee, errors)
-                && sty != LirType::U32
+            if let Some(sty) = verify_expr(
+                module,
+                funcs,
+                fname,
+                local_types,
+                max_mode,
+                scrutinee,
+                errors,
+            ) && sty != LirType::U32
             {
                 errors.push(LirVerifyError::TypeMismatch {
                     func: fname.to_string(),
@@ -411,7 +510,8 @@ fn verify_stmt(
                     label: *label,
                 });
             }
-            if let Some(cty) = verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
+            if let Some(cty) =
+                verify_expr(module, funcs, fname, local_types, max_mode, cond, errors)
                 && cty != LirType::U32
             {
                 errors.push(LirVerifyError::TypeMismatch {
@@ -654,9 +754,10 @@ fn verify_expr(
             }
             Some(LirType::U32)
         }
-        LirExpr::CtxMaskGet | LirExpr::EventMark | LirExpr::LayoutEnter { .. } | LirExpr::Checkpoint => {
-            Some(LirType::U32)
-        }
+        LirExpr::CtxMaskGet
+        | LirExpr::EventMark
+        | LirExpr::LayoutEnter { .. }
+        | LirExpr::Checkpoint => Some(LirType::U32),
         LirExpr::LayoutCheck {
             close_on_table: Some(tid),
             ..

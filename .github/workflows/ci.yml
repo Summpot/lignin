@@ -1,0 +1,126 @@
+name: Lignin
+on:
+  pull_request:
+  push:
+  schedule:
+    - cron: '15 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lignin-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RAYON_NUM_THREADS: 8
+
+jobs:
+  correctness:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/wasm32-unknown-unknown
+            target/bindgen
+            target/uniffi
+          key: ${{ runner.os }}-lignin-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --all-features -p lignin-cli --test workspace_cli -- --ignored
+      - run: cargo xtask verify-fixpoint
+      - run: cargo xtask verify-corpus
+      - run: cargo xtask verify-lir
+      - run: cargo build --locked -p lignin-ffi-python -p lignin-ffi-node -p lignin-ffi-uniffi
+      - run: cargo install uniffi --features cli --version 0.31.2 --root target/uniffi --bin uniffi-bindgen --debug --locked
+      - name: PyO3, UniFFI and Node native bindings
+        run: |
+          New-Item -ItemType Directory -Force target/bindings | Out-Null
+          Copy-Item -LiteralPath target/debug/lignin_ffi_python.dll -Destination target/bindings/lignin.pyd
+          Copy-Item -LiteralPath target/debug/lignin_ffi_node.dll -Destination target/bindings/lignin.node
+          $env:PYTHONPATH="$PWD/target/bindings"
+          Copy-Item -LiteralPath target/debug/lignin_ffi_uniffi.dll -Destination target/bindings/lignin_ffi_uniffi.dll
+          target/uniffi/bin/uniffi-bindgen.exe generate -n -l python -o target/bindings target/bindings/lignin_ffi_uniffi.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python crates/lignin-ffi/tests/bindings.py --uniffi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python crates/lignin-ffi/tests/bindings.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node crates/lignin-ffi/tests/bindings.cjs target/bindings/lignin.node
+      - run: cargo build --locked --target wasm32-unknown-unknown -p lignin-wasm
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
+      - run: target/bindgen/bin/wasm-bindgen.exe --target nodejs --out-dir target/bindings/wasm target/wasm32-unknown-unknown/debug/lignin_wasm.wasm
+      - run: |
+          foreach ($language in "lig","go","python") {
+            cargo run --locked -p lignin-cli -- compile --target wasm grammars/$language/$language.lig --out target/bindings/$language.wasm
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - run: node crates/lignin-ffi/tests/bindings.cjs target/bindings/wasm/lignin_wasm.js --wasm target/bindings/lig.wasm
+
+  codemod:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: ${{ runner.os }}-codemod-${{ hashFiles('Cargo.lock') }}
+      - run: python -m pip install --no-deps numpy==2.5.2
+      - run: go mod download github.com/gin-gonic/gin@v1.10.1
+      - run: cargo build --locked --release -p lignin-cli -p xtask
+      - run: target/release/xtask.exe bench-audit --mode codemod
+
+  nightly:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.2'
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14.6'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: cargo test --locked --release -p lignin-cli --test gate8_gate9
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --locked --release -p lignin-wasm --target wasm32-unknown-unknown
+      - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
+      - run: target/bindgen/bin/wasm-bindgen.exe --target nodejs --out-dir target/bindings/release target/wasm32-unknown-unknown/release/lignin_wasm.wasm
+      - run: cargo run --locked --release -p xtask -- bench-report
+        env:
+          LIGNIN_WASM_BINDGEN_MODULE: target/bindings/release/lignin_wasm.js
+      - run: python -m pip install --no-deps numpy==2.5.2
+      - run: go mod download github.com/gin-gonic/gin@v1.10.1
+      - run: cargo run --locked --release -p xtask -- bench-audit --edits 100
+        env:
+          RAYON_NUM_THREADS: '8'

@@ -8,6 +8,9 @@ use lignin_base::{
 };
 use smallvec::SmallVec;
 
+pub const GO_UNIVERSE_FILE: FileId = FileId(u32::MAX - 1);
+pub const PYTHON_BUILTINS_FILE: FileId = FileId(u32::MAX - 2);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EdgeLabel {
     Lex,
@@ -262,7 +265,8 @@ impl ScopeGraph {
         let mut seen = BTreeSet::new();
         while seen.insert(cur) {
             if let Some(edges) = self.edges.get(&cur)
-                && let Some(&(_, host)) = edges.iter().find(|(lbl, _)| *lbl == EdgeLabel::TargetHost)
+                && let Some(&(_, host)) =
+                    edges.iter().find(|(lbl, _)| *lbl == EdgeLabel::TargetHost)
             {
                 cur = host;
                 continue;
@@ -275,12 +279,31 @@ impl ScopeGraph {
     /// 构造并填充 Go 内置 `UNIVERSE` 作用域（类型、常量、内置函数，规格 04 §2.3）
     pub fn populate_go_universe(&mut self, interner: &ConcurrentInterner) -> ScopeId {
         let uni = self.new_tagged_scope(ScopeTag::Package);
-        let synthetic_file = FileId(u32::MAX - 1);
+        let synthetic_file = GO_UNIVERSE_FILE;
         let mut idx = 0u32;
         let builtin_types = [
-            "bool", "byte", "complex64", "complex128", "error", "float32", "float64",
-            "int", "int8", "int16", "int32", "int64", "rune", "string",
-            "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
+            "bool",
+            "byte",
+            "complex64",
+            "complex128",
+            "error",
+            "float32",
+            "float64",
+            "int",
+            "int8",
+            "int16",
+            "int32",
+            "int64",
+            "rune",
+            "string",
+            "uint",
+            "uint8",
+            "uint16",
+            "uint32",
+            "uint64",
+            "uintptr",
+            "any",
+            "comparable",
         ];
         for name in builtin_types {
             let sym = interner.intern(name);
@@ -297,9 +320,9 @@ impl ScopeGraph {
             self.add_decl(uni, Namespace::Value, sym, cid, meta);
         }
         let builtin_values = [
-            "true", "false", "iota", "nil", "append", "cap", "clear", "close", "complex",
-            "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic", "print",
-            "println", "real", "recover",
+            "true", "false", "iota", "nil", "append", "cap", "clear", "close", "complex", "copy",
+            "delete", "imag", "len", "make", "max", "min", "new", "panic", "print", "println",
+            "real", "recover",
         ];
         for name in builtin_values {
             let sym = interner.intern(name);
@@ -324,18 +347,58 @@ impl ScopeGraph {
     /// 构造并填充 Python 内置 `BUILTIN` 作用域（核心内建类型、成员方法与函数，规格 04 §2.3）
     pub fn populate_python_builtins(&mut self, interner: &ConcurrentInterner) -> ScopeId {
         let bi = self.new_tagged_scope(ScopeTag::Module);
-        let synthetic_file = FileId(u32::MAX - 2);
+        let synthetic_file = PYTHON_BUILTINS_FILE;
         let mut idx = 0u32;
         let builtin_types: &[(&str, &[&str])] = &[
-            ("object", &["__init__", "__str__", "__repr__", "__eq__", "__hash__"]),
+            (
+                "object",
+                &["__init__", "__str__", "__repr__", "__eq__", "__hash__"],
+            ),
             ("int", &["bit_length", "to_bytes", "from_bytes"]),
             ("float", &["is_integer", "hex"]),
             ("bool", &[]),
-            ("str", &["strip", "split", "join", "replace", "startswith", "endswith", "lower", "upper", "format", "encode"]),
-            ("bytes", &["decode", "split", "strip", "startswith", "endswith"]),
-            ("list", &["append", "extend", "pop", "insert", "remove", "clear", "sort", "copy"]),
-            ("dict", &["get", "keys", "values", "items", "pop", "update", "setdefault", "clear"]),
-            ("set", &["add", "remove", "discard", "union", "intersection", "clear"]),
+            (
+                "str",
+                &[
+                    "strip",
+                    "split",
+                    "join",
+                    "replace",
+                    "startswith",
+                    "endswith",
+                    "lower",
+                    "upper",
+                    "format",
+                    "encode",
+                ],
+            ),
+            (
+                "bytes",
+                &["decode", "split", "strip", "startswith", "endswith"],
+            ),
+            (
+                "list",
+                &[
+                    "append", "extend", "pop", "insert", "remove", "clear", "sort", "copy",
+                ],
+            ),
+            (
+                "dict",
+                &[
+                    "get",
+                    "keys",
+                    "values",
+                    "items",
+                    "pop",
+                    "update",
+                    "setdefault",
+                    "clear",
+                ],
+            ),
+            (
+                "set",
+                &["add", "remove", "discard", "union", "intersection", "clear"],
+            ),
             ("tuple", &["count", "index"]),
             ("BaseException", &["args", "add_note"]),
             ("Exception", &["args", "add_note"]),
@@ -352,7 +415,8 @@ impl ScopeGraph {
             idx += 1;
             let assoc = self.new_tagged_scope(ScopeTag::MemberScope);
             for m in *methods {
-                let mcid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
+                let mcid =
+                    CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
                 idx += 1;
                 let md = self.add_decl(
                     assoc,
@@ -378,11 +442,50 @@ impl ScopeGraph {
             self.add_decl(bi, Namespace::Value, sym, cid, meta);
         }
         let builtin_fns = [
-            "None", "True", "False", "len", "print", "open", "range", "enumerate", "zip",
-            "isinstance", "issubclass", "getattr", "setattr", "hasattr", "delattr", "super",
-            "type", "id", "repr", "sorted", "reversed", "min", "max", "sum", "any", "all",
-            "iter", "next", "map", "filter", "abs", "round", "chr", "ord", "hex", "bin",
-            "oct", "hash", "callable", "dir", "vars", "locals", "globals", "input",
+            "None",
+            "True",
+            "False",
+            "len",
+            "print",
+            "open",
+            "range",
+            "enumerate",
+            "zip",
+            "isinstance",
+            "issubclass",
+            "getattr",
+            "setattr",
+            "hasattr",
+            "delattr",
+            "super",
+            "type",
+            "id",
+            "repr",
+            "sorted",
+            "reversed",
+            "min",
+            "max",
+            "sum",
+            "any",
+            "all",
+            "iter",
+            "next",
+            "map",
+            "filter",
+            "abs",
+            "round",
+            "chr",
+            "ord",
+            "hex",
+            "bin",
+            "oct",
+            "hash",
+            "callable",
+            "dir",
+            "vars",
+            "locals",
+            "globals",
+            "input",
         ];
         for name in builtin_fns {
             let sym = interner.intern(name);
@@ -492,7 +595,12 @@ impl ScopeGraph {
         self.refs.push(r);
     }
 
-    pub fn lookup_local(&self, scope: ScopeId, namespace: Namespace, name: SymbolId) -> Vec<DeclId> {
+    pub fn lookup_local(
+        &self,
+        scope: ScopeId,
+        namespace: Namespace,
+        name: SymbolId,
+    ) -> Vec<DeclId> {
         self.decls_by_scope
             .get(&scope)
             .map(|ids| {
@@ -572,11 +680,13 @@ impl ScopeGraph {
                 },
                 DfaMode::General => {
                     if cfg.allow_labels.contains(&label) {
-                        Some(if matches!(label, EdgeLabel::Universe | EdgeLabel::Builtin) {
-                            3
-                        } else {
-                            state
-                        })
+                        Some(
+                            if matches!(label, EdgeLabel::Universe | EdgeLabel::Builtin) {
+                                3
+                            } else {
+                                state
+                            },
+                        )
                     } else {
                         None
                     }
@@ -620,12 +730,17 @@ impl ScopeGraph {
                 depth,
             };
             // 若当前前沿已有严格遮蔽该路径的候选，则直接剪枝
-            if frontier.iter().any(|(fo, _)| strictly_shadows(*fo, cur_order)) {
+            if frontier
+                .iter()
+                .any(|(fo, _)| strictly_shadows(*fo, cur_order))
+            {
                 continue;
             }
 
             // Go/Python 经过 IMP 后必须再经 EXP 到达目标导出作用域，不能直接命中中间导入节点
-            let in_imp_transit = matches!(dfa_mode, DfaMode::Go | DfaMode::Python) && dfa_state == 2 && dfa_mode == DfaMode::Go;
+            let in_imp_transit = matches!(dfa_mode, DfaMode::Go | DfaMode::Python)
+                && dfa_state == 2
+                && dfa_mode == DfaMode::Go;
 
             // Python 类作用域跳过：嵌套函数跨越类体直属作用域
             let skip_class_body = cfg.skip_class_lex_for_nested_fn
@@ -766,6 +881,10 @@ pub struct BodyScopeGraph {
     pub boundary_id: BoundaryId,
     pub entry_port: ScopeId,
     pub graph: ScopeGraph,
+    pub members: BTreeMap<CanonicalAstId, (CanonicalAstId, SymbolId)>,
+    pub calls: BTreeMap<CanonicalAstId, CanonicalAstId>,
+    /// Import declaration, source module, and original name for a named import.
+    pub imported_names: BTreeMap<CanonicalAstId, (lignin_syntax::RawImportSpec, Option<SymbolId>)>,
     pub stub_entry_scopes: BTreeMap<BoundaryId, ScopeId>,
     pub has_self_attr_write: bool,
     pub local_imports: Box<[lignin_syntax::RawImportSpec]>,
@@ -826,7 +945,10 @@ mod tests {
             name: x,
             canonical_ast_id: ast_id(3),
         };
-        assert_eq!(g.resolve_ref(&r_inner, &ScopeLanguageConfig::go()), Resolution::Exact(d_inner));
+        assert_eq!(
+            g.resolve_ref(&r_inner, &ScopeLanguageConfig::go()),
+            Resolution::Exact(d_inner)
+        );
 
         // Missing symbol terminates cleanly despite cycle
         let r_missing = Ref {
@@ -835,7 +957,10 @@ mod tests {
             name: SymbolId(99),
             canonical_ast_id: ast_id(4),
         };
-        assert_eq!(g.resolve_ref(&r_missing, &ScopeLanguageConfig::go()), Resolution::Unresolved);
+        assert_eq!(
+            g.resolve_ref(&r_missing, &ScopeLanguageConfig::go()),
+            Resolution::Unresolved
+        );
 
         // From outer resolves to outer decl
         let r_outer = Ref {
@@ -844,7 +969,10 @@ mod tests {
             name: x,
             canonical_ast_id: ast_id(5),
         };
-        assert_eq!(g.resolve_ref(&r_outer, &ScopeLanguageConfig::python()), Resolution::Exact(d_outer));
+        assert_eq!(
+            g.resolve_ref(&r_outer, &ScopeLanguageConfig::python()),
+            Resolution::Exact(d_outer)
+        );
     }
 
     #[test]
@@ -915,7 +1043,13 @@ mod tests {
             },
         );
         assert_eq!(
-            g.resolve_in_scope(file_s, Namespace::Value, target_sym, &ScopeLanguageConfig::go(), None),
+            g.resolve_in_scope(
+                file_s,
+                Namespace::Value,
+                target_sym,
+                &ScopeLanguageConfig::go(),
+                None
+            ),
             Resolution::Unresolved
         );
 
@@ -927,10 +1061,38 @@ mod tests {
         pg.add_edge(mod_s, EdgeLabel::StarImp, s1);
         pg.add_edge(mod_s, EdgeLabel::StarImp, s2);
         let sym = SymbolId(77);
-        let d1 = pg.add_decl(s1, Namespace::Value, sym, ast_id(1), DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
-        let d2 = pg.add_decl(s2, Namespace::Value, sym, ast_id(2), DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
+        let d1 = pg.add_decl(
+            s1,
+            Namespace::Value,
+            sym,
+            ast_id(1),
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
+        let d2 = pg.add_decl(
+            s2,
+            Namespace::Value,
+            sym,
+            ast_id(2),
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
         assert_eq!(
-            pg.resolve_in_scope(mod_s, Namespace::Value, sym, &ScopeLanguageConfig::python(), None),
+            pg.resolve_in_scope(
+                mod_s,
+                Namespace::Value,
+                sym,
+                &ScopeLanguageConfig::python(),
+                None
+            ),
             Resolution::Ambiguous(vec![d1, d2])
         );
     }
@@ -966,6 +1128,9 @@ mod tests {
             },
         );
         assert!(m.is_some());
-        assert_eq!(g.lookup_local(user_scope, Namespace::Value, save), vec![m.unwrap()]);
+        assert_eq!(
+            g.lookup_local(user_scope, Namespace::Value, save),
+            vec![m.unwrap()]
+        );
     }
 }

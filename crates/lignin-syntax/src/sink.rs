@@ -98,6 +98,7 @@ pub struct TreeSink<'a> {
     frame_slots: Vec<TaggedSlot>,
     pending_trivia: Vec<PendingTrivia>,
     pending_virtuals: Vec<PendingVirtual>,
+    virtual_lengths: Vec<(u32, u32)>,
     tmp_trivia: Vec<PendingTrivia>,
     tmp_virtuals: Vec<PendingVirtual>,
     tmp_line_groups: Vec<TriviaLineGroup>,
@@ -112,7 +113,7 @@ pub struct TreeSink<'a> {
 impl<'a> TreeSink<'a> {
     pub fn build(source: &'a str, events: &[FlatEvent], cfg: TreeSinkConfig) -> TreeSinkOutput {
         let (subtree, diagnostics) =
-            Self::build_subtree_with_diags(source, events, &[], cfg, Vec::new(), Vec::new());
+            Self::build_subtree_with_diags(source, events, &[], cfg, Vec::new());
         let ast_ids = LocalAstIdMap::build(cfg.boundary_id, &subtree);
         TreeSinkOutput {
             subtree,
@@ -127,7 +128,7 @@ impl<'a> TreeSink<'a> {
         prebuilt_externals: &[GreenSubtree],
         cfg: TreeSinkConfig,
     ) -> GreenSubtree {
-        Self::build_subtree_with_diags(source, events, prebuilt_externals, cfg, Vec::new(), Vec::new()).0
+        Self::build_subtree_with_diags(source, events, prebuilt_externals, cfg, Vec::new()).0
     }
 
     fn build_subtree_with_diags(
@@ -136,7 +137,6 @@ impl<'a> TreeSink<'a> {
         prebuilt_externals: &[GreenSubtree],
         cfg: TreeSinkConfig,
         initial_trivia: Vec<PendingTrivia>,
-        initial_virtuals: Vec<PendingVirtual>,
     ) -> (GreenSubtree, Vec<lignin_base::Diagnostic>) {
         let est_text = (events.len().saturating_mul(2) + 16).min(source.len().saturating_add(16));
         let mut sink = Self {
@@ -153,7 +153,8 @@ impl<'a> TreeSink<'a> {
             frames: Vec::with_capacity(32),
             frame_slots: Vec::with_capacity(64),
             pending_trivia: initial_trivia,
-            pending_virtuals: initial_virtuals,
+            pending_virtuals: Vec::new(),
+            virtual_lengths: Vec::new(),
             tmp_trivia: Vec::with_capacity(8),
             tmp_virtuals: Vec::with_capacity(4),
             tmp_line_groups: Vec::with_capacity(4),
@@ -204,15 +205,16 @@ impl<'a> TreeSink<'a> {
                             }
                         }
                         if depth == 0 && j < n {
+                            if !sink.pending_virtuals.is_empty() {
+                                sink.flush_trailing_at_eof();
+                            }
                             let child_triv = core::mem::take(&mut sink.pending_trivia);
-                            let child_virt = core::mem::take(&mut sink.pending_virtuals);
                             let (ext_sub, ext_diags) = Self::build_subtree_with_diags(
                                 source,
                                 &events[i..=j],
                                 prebuilt_externals,
                                 cfg,
                                 child_triv,
-                                child_virt,
                             );
                             sink.sink_diagnostics.extend(ext_diags);
                             let ext_idx = sink.externals.len() as u32;
@@ -296,17 +298,16 @@ impl<'a> TreeSink<'a> {
                         len: ev.payload_b,
                     });
                 }
-                EventTag::VirtualAtToken => {
+                EventTag::VirtualAtToken | EventTag::VirtualBeforeTrivia => {
+                    // 槽位属于当前帧，只有 Trivia 分配需要等下一个实 Token。
+                    if !sink.frames.is_empty() {
+                        let idx = (sink.tokens.len() + sink.pending_virtuals.len()) as u32;
+                        sink.frame_slots.push(TaggedSlot::local_token(idx));
+                    }
+                    sink.last_closed_tail_nodes.clear();
                     sink.pending_virtuals.push(PendingVirtual {
                         kind: ev.kind() as u16,
-                        before_trivia: false,
-                        threshold_col: u32::MAX,
-                    });
-                }
-                EventTag::VirtualBeforeTrivia => {
-                    sink.pending_virtuals.push(PendingVirtual {
-                        kind: ev.kind() as u16,
-                        before_trivia: true,
+                        before_trivia: ev.tag() == EventTag::VirtualBeforeTrivia,
                         threshold_col: ev.payload_b,
                     });
                 }
@@ -355,7 +356,8 @@ impl<'a> TreeSink<'a> {
                     if ev.extra == u32::MAX {
                         if let Some(ext) = prebuilt_externals.get(ev.payload_a as usize) {
                             // Ensure any trivia/virtuals accumulated BEFORE this External stay before it
-                            if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty() {
+                            if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty()
+                            {
                                 sink.flush_trailing_at_eof();
                             }
                             let ext_idx = sink.externals.len() as u32;
@@ -372,6 +374,9 @@ impl<'a> TreeSink<'a> {
                             }
                         }
                     } else {
+                        if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty() {
+                            sink.flush_trailing_at_eof();
+                        }
                         let bid = ((ev.extra as u64) << 32) | (ev.payload_a as u64);
                         sink.boundary_stubs.push(BoundaryStubData {
                             boundary_id: BoundaryId(bid),
@@ -408,6 +413,28 @@ impl<'a> TreeSink<'a> {
             sink.finish_node()
         };
 
+        if !sink.virtual_lengths.is_empty() {
+            // 带注释的 DEDENT 可能在所属帧关闭后落盘。按 Green 后序一次性补回各层字节数。
+            let mut deltas = vec![0u32; sink.nodes.len()];
+            let mut token_bytes = vec![0u32; sink.tokens.len()];
+            for (token, len) in sink.virtual_lengths {
+                token_bytes[token as usize] += len;
+            }
+            let mut start = 0;
+            for (i, node) in sink.nodes.iter_mut().enumerate() {
+                let end = node.slots_end as usize;
+                deltas[i] = sink.slots[start..end]
+                    .iter()
+                    .map(|slot| match slot.decode() {
+                        crate::green::DecodedSlot::LocalToken(t) => token_bytes[t as usize],
+                        crate::green::DecodedSlot::LocalNode(n) => deltas[n as usize],
+                        _ => 0,
+                    })
+                    .sum();
+                node.text_len += deltas[i];
+                start = end;
+            }
+        }
         let digest = compute_structural_digest(
             &sink.nodes,
             &sink.slots,
@@ -473,22 +500,25 @@ impl<'a> TreeSink<'a> {
             let ev = events[i];
             if ev.tag() == EventTag::BoundaryEnter {
                 let meta_idx = ev.payload_a as usize;
-                let meta_owned = boundary_metas.get(meta_idx).cloned().unwrap_or_else(|| {
-                    BoundaryEventMeta {
-                        boundary_id: BoundaryId(ev.payload_a as u64),
-                        rule_id: RuleId(ev.payload_b as u16),
-                        is_erased: ev.kind() != 0,
-                        has_self_attr_write: false,
-                        is_single_line: false,
-                        start_pos: 0,
-                        end_pos: 0,
-                        entry_state: ParseBoundaryState::default(),
-                        exit_state: ParseBoundaryState::default(),
-                        popped_col: None,
-                        local_imports: Box::new([]),
-                        reused_idx: u32::MAX,
-                    }
-                });
+                let meta_owned =
+                    boundary_metas
+                        .get(meta_idx)
+                        .cloned()
+                        .unwrap_or_else(|| BoundaryEventMeta {
+                            first_event: i + 1,
+                            boundary_id: BoundaryId(ev.payload_a as u64),
+                            rule_id: RuleId(ev.payload_b as u16),
+                            is_erased: ev.kind() != 0,
+                            has_self_attr_write: false,
+                            is_single_line: false,
+                            start_pos: 0,
+                            end_pos: 0,
+                            entry_state: ParseBoundaryState::default(),
+                            exit_state: ParseBoundaryState::default(),
+                            popped_col: None,
+                            local_imports: Box::new([]),
+                            reused_idx: u32::MAX,
+                        });
                 let meta = &meta_owned;
                 let mut depth = 1usize;
                 let mut j = i + 1;
@@ -510,10 +540,16 @@ impl<'a> TreeSink<'a> {
                         lignin_base::TextSize(meta.start_pos),
                         lignin_base::TextSize(meta.end_pos),
                     );
-                    let tight_delta_start =
-                        reused.tight_range.start().0.saturating_sub(reused.lex_range.start().0);
+                    let tight_delta_start = reused
+                        .tight_range
+                        .start()
+                        .0
+                        .saturating_sub(reused.lex_range.start().0);
                     let tight_len = reused.tight_range.len().0;
-                    let tight_start = meta.start_pos.saturating_add(tight_delta_start).min(meta.end_pos);
+                    let tight_start = meta
+                        .start_pos
+                        .saturating_add(tight_delta_start)
+                        .min(meta.end_pos);
                     let tight_end = tight_start.saturating_add(tight_len).min(meta.end_pos);
                     let mut entry = reused.clone();
                     entry.lex_range = lex_range;
@@ -538,14 +574,20 @@ impl<'a> TreeSink<'a> {
                         meta.rule_id.0 as u32,
                         (meta.boundary_id.0 >> 32) as u32,
                     ));
-                    i = if j < events.len() { j + 1 } else { events.len() };
+                    i = if j < events.len() {
+                        j + 1
+                    } else {
+                        events.len()
+                    };
                     continue;
                 }
                 if meta.is_erased {
                     let mut child_cfg = cfg;
                     child_cfg.boundary_id = meta.boundary_id;
                     // Recursively split nested boundaries inside an erased boundary if present
-                    let has_nested = inner_slice.iter().any(|e| e.tag() == EventTag::BoundaryEnter);
+                    let has_nested = inner_slice
+                        .iter()
+                        .any(|e| e.tag() == EventTag::BoundaryEnter);
                     let (child_subtree, child_ast_ids) = if has_nested {
                         let mut sub_live = Vec::with_capacity(inner_slice.len());
                         let mut sub_erased = Vec::with_capacity(inner_slice.len());
@@ -567,7 +609,6 @@ impl<'a> TreeSink<'a> {
                             &sub_live,
                             &sub_exts,
                             child_cfg,
-                            Vec::new(),
                             Vec::new(),
                         );
                         diags.extend(sub_diags);
@@ -660,7 +701,11 @@ impl<'a> TreeSink<'a> {
                         meta.rule_id.0 as u32,
                         (meta.boundary_id.0 >> 32) as u32,
                     ));
-                    i = if j < events.len() { j + 1 } else { events.len() };
+                    i = if j < events.len() {
+                        j + 1
+                    } else {
+                        events.len()
+                    };
                     continue;
                 } else {
                     // interface-container stays visible in skeleton; recurse so inner erased bodies become BoundaryStubs
@@ -676,7 +721,11 @@ impl<'a> TreeSink<'a> {
                         prebuilt_externals,
                         diags,
                     );
-                    i = if j < events.len() { j + 1 } else { events.len() };
+                    i = if j < events.len() {
+                        j + 1
+                    } else {
+                        events.len()
+                    };
                     continue;
                 }
             }
@@ -713,6 +762,89 @@ impl<'a> TreeSink<'a> {
         }
     }
 
+    /// Reuse the live token and slot order when erased children carry no propagated
+    /// flags. Overflow fragments and error recovery use the event sink directly.
+    fn erase_body_slots(
+        live: &GreenSubtree,
+        events: &[FlatEvent],
+        externals: &[GreenSubtree],
+    ) -> Option<GreenSubtree> {
+        use crate::green::DecodedSlot;
+        let arena = &live.arena;
+        if !arena.boundary_stubs.is_empty() || arena.externals.len() != externals.len() {
+            return None;
+        }
+        if externals.is_empty() {
+            return Some(live.clone());
+        }
+        if arena
+            .externals
+            .iter()
+            .zip(externals)
+            .any(|(ext, expected)| {
+                !Arc::ptr_eq(&ext.arena, &expected.arena)
+                    || ext.node != expected.node
+                    || ext.header().flags & (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) != 0
+                    || ext.header().ctx_hazard_mask() != 0
+            })
+        {
+            return None;
+        }
+        let stubs = events
+            .iter()
+            .filter(|e| e.tag() == EventTag::BoundaryEnter)
+            .map(|ev| BoundaryStubData {
+                boundary_id: BoundaryId(((ev.extra as u64) << 32) | ev.payload_a as u64),
+                rule_id: RuleId(ev.payload_b as u16),
+            })
+            .collect::<Vec<_>>();
+        if stubs.len() != externals.len() {
+            return None;
+        }
+        let mut nodes = arena.nodes.clone();
+        let mut slots = arena.slots.clone();
+        for i in 0..nodes.len() {
+            let mut lost = 0;
+            for slot in &mut slots[arena.node_slots_range(NodeId(i as u32))] {
+                match slot.decode() {
+                    DecodedSlot::LocalNode(j) => {
+                        lost += arena.nodes[j as usize].text_len - nodes[j as usize].text_len
+                    }
+                    DecodedSlot::External(j) => {
+                        lost += externals[j as usize].text_len().0;
+                        *slot = TaggedSlot::boundary_stub(j);
+                    }
+                    _ => {}
+                }
+            }
+            nodes[i].text_len = nodes[i].text_len.checked_sub(lost)?;
+        }
+        let digest = compute_structural_digest(
+            &nodes,
+            &slots,
+            &arena.tokens,
+            &arena.trivia,
+            &arena.token_text,
+            &arena.trivia_text,
+            &[],
+            &stubs,
+        );
+        Some(GreenSubtree {
+            node: live.node,
+            arena: Arc::new(GreenArena {
+                structural_digest: digest,
+                nodes,
+                slots,
+                tokens: arena.tokens.clone(),
+                trivia: arena.trivia.clone(),
+                token_text: arena.token_text.clone(),
+                trivia_text: arena.trivia_text.clone(),
+                externals: Box::new([]),
+                boundary_stubs: stubs.into_boxed_slice(),
+            }),
+        })
+    }
+
     /// 双视图构建（热树 External + Salsa 擦除骨架 BoundaryStub + BoundaryTable，规格 03 §1.1）
     pub fn build_dual_view(
         source: &'a str,
@@ -746,15 +878,23 @@ impl<'a> TreeSink<'a> {
             &prebuilt_externals,
             cfg,
             Vec::new(),
-            Vec::new(),
         );
         diagnostics.extend(live_diags);
-        let erased = Self::build(source, &erased_events, cfg);
+        let erased_skeleton =
+            Self::erase_body_slots(&live_root, &erased_events, &prebuilt_externals)
+                .unwrap_or_else(|| Self::build_subtree_only(source, &erased_events, &[], cfg));
+        debug_assert_eq!(
+            erased_skeleton.arena.structural_digest,
+            Self::build_subtree_only(source, &erased_events, &[], cfg)
+                .arena
+                .structural_digest
+        );
+        let skeleton_ast_ids = Arc::new(LocalAstIdMap::build(cfg.boundary_id, &erased_skeleton));
         entries.sort_by_key(|e| (e.lex_range.start().0, e.lex_range.end().0));
         DualViewOutput {
             live_root,
-            erased_skeleton: erased.subtree,
-            skeleton_ast_ids: Arc::new(erased.ast_ids),
+            erased_skeleton,
+            skeleton_ast_ids,
             boundaries: Arc::new(BoundaryTable {
                 entries: entries.into_boxed_slice(),
             }),
@@ -834,39 +974,6 @@ impl<'a> TreeSink<'a> {
         node_id
     }
 
-    fn append_trivia_slice(&mut self, items: &[PendingTrivia], is_trailing: bool) -> u32 {
-        let mut added_bytes = 0u32;
-        for t in items {
-            let start = t.offset as usize;
-            let end = (t.offset + t.len) as usize;
-            let slice = &self.source[start..end];
-            self.trivia_text.push_str(slice);
-            added_bytes += t.len;
-            self.trivia.push(TriviaData::new(
-                t.kind,
-                is_trailing,
-                self.trivia_text.len() as u32,
-            ));
-        }
-        added_bytes
-    }
-
-    fn emit_virtual_with_leading(&mut self, kind: u16, leading: &[PendingTrivia]) -> u32 {
-        let lead_bytes = self.append_trivia_slice(leading, false);
-        let tok_idx = self.tokens.len() as u32;
-        self.tokens.push(TokenData::new(
-            kind,
-            TokenFlags::IS_VIRTUAL,
-            self.token_text.len() as u32,
-            self.trivia.len() as u32,
-        ));
-        if let Some(f) = self.frames.last_mut() {
-            self.frame_slots.push(TaggedSlot::local_token(tok_idx));
-            f.text_len += lead_bytes;
-        }
-        tok_idx
-    }
-
     fn flush_token(&mut self, kind: u16, offset: u32, len: u32, dynamic_text: bool) {
         core::mem::swap(&mut self.pending_trivia, &mut self.tmp_trivia);
         core::mem::swap(&mut self.pending_virtuals, &mut self.tmp_virtuals);
@@ -901,12 +1008,13 @@ impl<'a> TreeSink<'a> {
                                 && g0.has_comment
                             {
                                 let slice_end = g0.end;
-                                let lead_bytes = self.append_trivia_range(triv_cursor, slice_end, false);
+                                let lead_bytes =
+                                    self.append_trivia_range(triv_cursor, slice_end, false);
                                 self.emit_virtual_only(v.kind, lead_bytes);
                                 triv_cursor = slice_end;
                                 g_idx += 1;
                             } else {
-                                self.emit_virtual_with_leading(v.kind, &[]);
+                                self.emit_virtual_only(v.kind, 0);
                             }
                         } else {
                             let end_group = find_dedent_comment_end(
@@ -919,19 +1027,20 @@ impl<'a> TreeSink<'a> {
                             } else {
                                 self.tmp_line_groups[g_idx + end_group - 1].end
                             };
-                            let lead_bytes = self.append_trivia_range(triv_cursor, slice_end, false);
+                            let lead_bytes =
+                                self.append_trivia_range(triv_cursor, slice_end, false);
                             self.emit_virtual_only(v.kind, lead_bytes);
                             triv_cursor = slice_end;
                             g_idx += end_group;
                         }
                     } else {
-                        self.emit_virtual_with_leading(v.kind, &[]);
+                        self.emit_virtual_only(v.kind, 0);
                     }
                 }
             } else {
                 for vi in 0..self.tmp_virtuals.len() {
                     let vk = self.tmp_virtuals[vi].kind;
-                    self.emit_virtual_with_leading(vk, &[]);
+                    self.emit_virtual_only(vk, 0);
                 }
             }
         }
@@ -1024,10 +1133,10 @@ impl<'a> TreeSink<'a> {
             self.token_text.len() as u32,
             self.trivia.len() as u32,
         ));
-        if let Some(f) = self.frames.last_mut() {
-            self.frame_slots.push(TaggedSlot::local_token(tok_idx));
-            f.text_len += lead_bytes;
+        if lead_bytes != 0 {
+            self.virtual_lengths.push((tok_idx, lead_bytes));
         }
+        self.last_emitted_was_external = false;
         tok_idx
     }
 
@@ -1073,7 +1182,7 @@ impl<'a> TreeSink<'a> {
                     triv_cursor = slice_end;
                     g_idx += 1;
                 } else {
-                    self.emit_virtual_with_leading(v.kind, &[]);
+                    self.emit_virtual_only(v.kind, 0);
                 }
             }
         }
@@ -1090,11 +1199,16 @@ impl<'a> TreeSink<'a> {
                     self.trivia.len() as u32,
                 );
                 *last_tok = updated;
-                for &nid in &self.last_closed_tail_nodes {
-                    self.nodes[nid.0 as usize].text_len += tail_bytes;
-                }
-                if let Some(f) = self.frames.last_mut() {
-                    f.text_len += tail_bytes;
+                if !self.tmp_virtuals.is_empty() {
+                    self.virtual_lengths
+                        .push(((self.tokens.len() - 1) as u32, tail_bytes));
+                } else {
+                    for &nid in &self.last_closed_tail_nodes {
+                        self.nodes[nid.0 as usize].text_len += tail_bytes;
+                    }
+                    if let Some(f) = self.frames.last_mut() {
+                        f.text_len += tail_bytes;
+                    }
                 }
             } else {
                 let tok_idx = self.tokens.len() as u32;
@@ -1301,17 +1415,26 @@ mod tests {
     fn boundary_stub_erasure_isolates_digest() {
         let mut rt1 = HostRuntime::new();
         rt1.start_node(1, false, 0);
-        rt1.events.push(FlatEvent::new(EventTag::BoundaryEnter, 0, 42, 7, 0));
+        rt1.events
+            .push(FlatEvent::new(EventTag::BoundaryEnter, 0, 42, 7, 0));
         rt1.finish_node();
         let out1 = TreeSink::build("", &rt1.events, TreeSinkConfig::simple(static_tok));
 
         let mut rt2 = HostRuntime::new();
         rt2.start_node(1, false, 0);
-        rt2.events.push(FlatEvent::new(EventTag::BoundaryEnter, 0, 42, 7, 0));
+        rt2.events
+            .push(FlatEvent::new(EventTag::BoundaryEnter, 0, 42, 7, 0));
         rt2.finish_node();
-        let out2 = TreeSink::build("ignored body edit", &rt2.events, TreeSinkConfig::simple(static_tok));
+        let out2 = TreeSink::build(
+            "ignored body edit",
+            &rt2.events,
+            TreeSinkConfig::simple(static_tok),
+        );
 
-        assert_eq!(out1.subtree.arena.structural_digest, out2.subtree.arena.structural_digest);
+        assert_eq!(
+            out1.subtree.arena.structural_digest,
+            out2.subtree.arena.structural_digest
+        );
         assert_eq!(out1.subtree.text_len().raw(), 0);
     }
 
@@ -1385,7 +1508,13 @@ mod tests {
         rt.exit_boundary(meta, 12, ParseBoundaryState::default(), None);
         rt.finish_node();
 
-        let dv = TreeSink::build_dual_view(src, &rt.events, &rt.boundary_metas, &rt.reused_boundaries, TreeSinkConfig::simple(static_tok));
+        let dv = TreeSink::build_dual_view(
+            src,
+            &rt.events,
+            &rt.boundary_metas,
+            &rt.reused_boundaries,
+            TreeSinkConfig::simple(static_tok),
+        );
         assert_eq!(dv.live_root.text(static_tok), src);
         assert_eq!(dv.erased_skeleton.arena.boundary_stubs.len(), 1);
         assert_eq!(dv.boundaries.entries.len(), 1);

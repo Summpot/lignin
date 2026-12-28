@@ -62,11 +62,7 @@ impl Evictable for EvictableGreenHandle {
 }
 
 impl EvictableGreenHandle {
-    pub fn new_resident(
-        file_id: FileId,
-        boundary_id: BoundaryId,
-        subtree: GreenSubtree,
-    ) -> Self {
+    pub fn new_resident(file_id: FileId, boundary_id: BoundaryId, subtree: GreenSubtree) -> Self {
         let digest = subtree.arena.structural_digest;
         Self {
             file_id,
@@ -302,8 +298,16 @@ impl<T: Send + Sync + 'static> EvictableBodySemHandle<T> {
     }
 }
 
-type WeakGreenEntry = (BoundaryId, StructuralDigest128, Weak<ArcSwapOption<GreenSubtree>>);
-type WeakAstIdEntry = (BoundaryId, StructuralDigest128, Weak<ArcSwapOption<LocalAstIdMap>>);
+type WeakGreenEntry = (
+    BoundaryId,
+    StructuralDigest128,
+    Weak<ArcSwapOption<GreenSubtree>>,
+);
+type WeakAstIdEntry = (
+    BoundaryId,
+    StructuralDigest128,
+    Weak<ArcSwapOption<LocalAstIdMap>>,
+);
 
 #[derive(Default)]
 struct FileRegistryShard {
@@ -339,23 +343,23 @@ impl FileHandleRegistry {
     pub fn register(&self, handle: &EvictableGreenHandle) {
         let mut guard = self.shards[Self::shard_idx(handle.file_id)].lock();
         let vec = guard.greens.entry(handle.file_id).or_default();
-        vec.retain(|(_, _, w)| w.strong_count() > 0);
+        if vec.len().is_power_of_two() {
+            vec.retain(|(_, _, w)| w.strong_count() > 0);
+        }
         vec.push((handle.boundary_id, handle.digest, handle.downgrade()));
     }
 
     pub fn register_ast_ids(&self, handle: &EvictableAstIdMapHandle) {
         let mut guard = self.shards[Self::shard_idx(handle.file_id)].lock();
         let vec = guard.ast_ids.entry(handle.file_id).or_default();
-        vec.retain(|(_, _, w)| w.strong_count() > 0);
+        if vec.len().is_power_of_two() {
+            vec.retain(|(_, _, w)| w.strong_count() > 0);
+        }
         vec.push((handle.boundary_id, handle.digest, handle.downgrade()));
     }
 
     /// 批量回填同文件所有摘要匹配的存活绿树弱引用句柄（O(K log K)）
-    pub fn backfill_file(
-        &self,
-        file_id: FileId,
-        rebuilt: &[(BoundaryId, GreenSubtree)],
-    ) -> usize {
+    pub fn backfill_file(&self, file_id: FileId, rebuilt: &[(BoundaryId, GreenSubtree)]) -> usize {
         let mut by_bid: BTreeMap<BoundaryId, usize> = BTreeMap::new();
         for (idx, (bid, _)) in rebuilt.iter().enumerate() {
             by_bid.insert(*bid, idx);
@@ -385,6 +389,7 @@ impl FileHandleRegistry {
         &self,
         file_id: FileId,
         rebuilt: &[(BoundaryId, GreenSubtree, LocalAstIdMap)],
+        lru: &ArenaBudgetLru,
     ) -> usize {
         let mut by_bid: BTreeMap<BoundaryId, usize> = BTreeMap::new();
         for (idx, (bid, _, _)) in rebuilt.iter().enumerate() {
@@ -400,7 +405,19 @@ impl FileHandleRegistry {
                 if let Some(&idx) = by_bid.get(bid)
                     && rebuilt[idx].1.arena.structural_digest == *expected_digest
                 {
-                    slot.store(Some(Arc::new(rebuilt[idx].1.clone())));
+                    let tree = &rebuilt[idx].1;
+                    slot.store(Some(Arc::new(tree.clone())));
+                    let bytes = tree.arena.allocated_bytes();
+                    lru.record(
+                        (file_id, *bid, 0),
+                        Arc::new(EvictableGreenHandle {
+                            file_id,
+                            boundary_id: *bid,
+                            digest: *expected_digest,
+                            slot,
+                        }),
+                        bytes,
+                    );
                     filled += 1;
                 }
                 true
@@ -414,7 +431,18 @@ impl FileHandleRegistry {
                 if let Some(&idx) = by_bid.get(bid)
                     && rebuilt[idx].1.arena.structural_digest == *expected_digest
                 {
-                    slot.store(Some(Arc::new(rebuilt[idx].2.clone())));
+                    let map = &rebuilt[idx].2;
+                    slot.store(Some(Arc::new(map.clone())));
+                    lru.record(
+                        (file_id, *bid, 1),
+                        Arc::new(EvictableAstIdMapHandle {
+                            file_id,
+                            boundary_id: *bid,
+                            digest: *expected_digest,
+                            slot,
+                        }),
+                        4 * (map.node_to_local.len() + map.local_to_node.len()),
+                    );
                     filled += 1;
                 }
                 true
@@ -508,6 +536,17 @@ impl ArenaBudgetLru {
         }
     }
 
+    pub fn evict_boundary(&self, file: FileId, bid: BoundaryId) {
+        let mut st = self.state.lock();
+        for layer in 0..=3 {
+            if let Some(entry) = st.entries.remove(&(file, bid, layer)) {
+                st.by_access.remove(&entry.last_access);
+                entry.slot.evict_now();
+                st.used_bytes = st.used_bytes.saturating_sub(entry.approx_bytes);
+            }
+        }
+    }
+
     /// 精确驱逐单个文件的全部已登记句柄（不误伤其余文件，O(K log N)）
     pub fn evict_file(&self, file_id: FileId) {
         let mut st = self.state.lock();
@@ -582,6 +621,7 @@ mod tests {
         let filled = reg.backfill_file_full(
             FileId(1),
             &[(BoundaryId(1), t1, id1), (BoundaryId(2), t2, id2)],
+            &ArenaBudgetLru::new(1 << 20),
         );
         assert_eq!(filled, 3);
         assert!(h1.is_resident() && a1.is_resident() && h2.is_resident());

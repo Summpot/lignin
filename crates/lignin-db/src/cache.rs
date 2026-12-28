@@ -8,13 +8,14 @@ use lignin_base::{
     BoundaryId, CanonicalAstId, CanonicalPredicateKey, ConcurrentInterner, DeclId, Digest32,
     LocalNodeIndex, RuleId, StructuralDigest128,
 };
-use lignin_ql::{SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue};
+#[cfg(test)]
+use lignin_ql::SessionAgnosticRow;
+use lignin_ql::{FactRows, SessionAgnosticFactSlice, SessionAgnosticValue};
 use lignin_sem::{TypeInterner, TypeTerm, WrapperKind};
 use parking_lot::Mutex;
 #[cfg(not(target_arch = "wasm32"))]
 use redb::{Database, ReadableDatabase, TableDefinition};
 use rkyv::{Archive, Deserialize, Serialize};
-use smallvec::SmallVec;
 
 use crate::project::CanonicalUnitKey;
 use crate::vfs::{VfsPath, VfsSnapshot};
@@ -132,7 +133,8 @@ pub struct L1BoundaryMeta {
     pub rule_id: u16,
     pub digest: [u8; 16],
     pub has_self_attr_write: bool,
-    pub local_imports: Vec<String>,
+    pub local_imports: Vec<(String, u8)>,
+    pub lex_range: (u32, u32),
 }
 
 impl L1BoundaryMeta {
@@ -148,6 +150,7 @@ impl L1BoundaryMeta {
             digest: digest.0,
             has_self_attr_write,
             local_imports: Vec::new(),
+            lex_range: (0, 0),
         }
     }
 
@@ -163,12 +166,23 @@ impl L1BoundaryMeta {
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct L1FileHeader {
     pub skeleton_digest: [u8; 16],
+    pub interface_digest: [u8; 32],
+    pub exports: Vec<(String, u8, u32)>,
     pub boundaries: Vec<L1BoundaryMeta>,
+    pub imports: Vec<(String, u8)>,
+    pub diagnostics: Vec<(u32, u8, String, u32, u32)>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerializedFile {
+    Local(u32),
+    GoUniverse,
+    PythonBuiltins,
 }
 
 #[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SerializedAstId {
-    pub local_file: u32,
+    pub local_file: SerializedFile,
     pub boundary: u64,
     pub local: u32,
 }
@@ -186,7 +200,8 @@ pub enum SerializedFactValue {
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SerializedFactSlice {
     pub predicate: u64,
-    pub rows: Vec<Vec<SerializedFactValue>>,
+    pub row_count: u32,
+    pub values: Vec<SerializedFactValue>,
 }
 
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -404,44 +419,48 @@ pub fn pack_fact_slice_envelope(
 
     let mut ser_blocks: Vec<BlockFactSliceEntry> = Vec::with_capacity(blocks.len());
     for (bid, deps, slice) in blocks {
-        let mut rows = Vec::with_capacity(slice.rows.len());
-        for row in slice.rows.iter() {
-            let mut vals = Vec::with_capacity(row.0.len());
-            for v in row.0.iter() {
-                vals.push(match v {
-                    SessionAgnosticValue::LocalNode(ln) => SerializedFactValue::LocalNode(ln.0),
-                    SessionAgnosticValue::CanonicalAst(cid) => {
-                        SerializedFactValue::CanonicalAst(SerializedAstId {
-                            local_file: intern_file(cid.file),
-                            boundary: cid.boundary.0,
-                            local: cid.local.0,
-                        })
-                    }
-                    SessionAgnosticValue::Sym(sym) => {
-                        let resolved = interner.resolve(*sym);
-                        SerializedFactValue::Sym(intern_str(&resolved))
-                    }
-                    SessionAgnosticValue::Type(tid) => {
-                        SerializedFactValue::Type(intern_type(*tid))
-                    }
-                    SessionAgnosticValue::Int(i) => SerializedFactValue::Int(*i),
-                    SessionAgnosticValue::Str(s) => SerializedFactValue::Str(intern_str(s)),
-                });
-            }
-            rows.push(vals);
+        let mut vals = Vec::with_capacity(slice.rows.values().len());
+        for v in slice.rows.values() {
+            vals.push(match v {
+                SessionAgnosticValue::LocalNode(ln) => SerializedFactValue::LocalNode(ln.0),
+                SessionAgnosticValue::CanonicalAst(cid) => {
+                    SerializedFactValue::CanonicalAst(SerializedAstId {
+                        local_file: match cid.file {
+                            lignin_sem::scope::GO_UNIVERSE_FILE => SerializedFile::GoUniverse,
+                            lignin_sem::scope::PYTHON_BUILTINS_FILE => {
+                                SerializedFile::PythonBuiltins
+                            }
+                            file => SerializedFile::Local(intern_file(file)),
+                        },
+                        boundary: cid.boundary.0,
+                        local: cid.local.0,
+                    })
+                }
+                SessionAgnosticValue::Sym(sym) => {
+                    let resolved = interner.resolve(*sym);
+                    SerializedFactValue::Sym(intern_str(&resolved))
+                }
+                SessionAgnosticValue::Type(tid) => SerializedFactValue::Type(intern_type(*tid)),
+                SessionAgnosticValue::Int(i) => SerializedFactValue::Int(*i),
+                SessionAgnosticValue::Str(s) => SerializedFactValue::Str(intern_str(s)),
+            });
         }
         ser_blocks.push(BlockFactSliceEntry {
             boundary_id: bid.0,
             dep_scc_indices: deps.clone(),
             slice: SerializedFactSlice {
                 predicate: slice.predicate.0,
-                rows,
+                row_count: u32::try_from(slice.rows.len()).expect("too many rows in block"),
+                values: vals,
             },
         });
     }
     ser_blocks.sort_by_key(|b| b.boundary_id);
 
-    let local_units: Vec<String> = transitive_sccs.iter().map(|(u, _)| u.0.to_string()).collect();
+    let local_units: Vec<String> = transitive_sccs
+        .iter()
+        .map(|(u, _)| u.0.to_string())
+        .collect();
     let ser_sccs = transitive_sccs
         .iter()
         .map(|(u, d)| (u.0.to_string(), d.0))
@@ -464,7 +483,7 @@ pub fn relocate_fact_slice_envelope(
     env: &CachedArtifactEnvelope<FileFactSlicePack>,
     vfs: &VfsSnapshot,
     interner: &ConcurrentInterner,
-    type_interner: &mut TypeInterner,
+    type_interner: &TypeInterner,
 ) -> Option<HydratedFileFactPack> {
     // 1. 映射 local_files -> 当前 Vfs FileId（任一路径缺失立即判定未命中）
     let mut file_remap = Vec::with_capacity(env.local_files.len());
@@ -474,10 +493,10 @@ pub fn relocate_fact_slice_envelope(
     }
     // 2. 批量驻留 local_strings -> 当前 SymbolId / Box<str>
     let mut sym_remap = Vec::with_capacity(env.local_strings.len());
-    let mut str_remap: Vec<Box<str>> = Vec::with_capacity(env.local_strings.len());
+    let mut str_remap: Vec<lignin_ql::FactString> = Vec::with_capacity(env.local_strings.len());
     for s in &env.local_strings {
         sym_remap.push(interner.intern(s));
-        str_remap.push(s.clone().into_boxed_str());
+        str_remap.push(s.clone().into());
     }
     // 3. 批量驻留 local_type_terms -> 当前 TypeTermId
     let mut type_remap = Vec::with_capacity(env.local_type_terms.len());
@@ -499,46 +518,46 @@ pub fn relocate_fact_slice_envelope(
 
     let mut blocks = Vec::with_capacity(env.payload.blocks.len());
     for entry in &env.payload.blocks {
-        let mut rows = Vec::with_capacity(entry.slice.rows.len());
-        for row in &entry.slice.rows {
-            let mut vals = SmallVec::with_capacity(row.len());
-            for v in row {
-                let relocated = match v {
-                    SerializedFactValue::LocalNode(ln) => {
-                        SessionAgnosticValue::LocalNode(LocalNodeIndex(*ln))
-                    }
-                    SerializedFactValue::CanonicalAst(sast) => {
-                        let &fid = file_remap.get(sast.local_file as usize)?;
-                        SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
-                            fid,
-                            BoundaryId(sast.boundary),
-                            LocalNodeIndex(sast.local),
-                        ))
-                    }
-                    SerializedFactValue::Sym(si) => {
-                        let &sym = sym_remap.get(*si as usize)?;
-                        SessionAgnosticValue::Sym(sym)
-                    }
-                    SerializedFactValue::Type(ti) => {
-                        let &tid = type_remap.get(*ti as usize)?;
-                        SessionAgnosticValue::Type(tid)
-                    }
-                    SerializedFactValue::Int(i) => SessionAgnosticValue::Int(*i),
-                    SerializedFactValue::Str(si) => {
-                        let s = str_remap.get(*si as usize)?;
-                        SessionAgnosticValue::Str(s.clone())
-                    }
-                };
-                vals.push(relocated);
-            }
-            rows.push(SessionAgnosticRow(vals));
+        let mut vals = Vec::with_capacity(entry.slice.values.len());
+        for v in &entry.slice.values {
+            let relocated = match v {
+                SerializedFactValue::LocalNode(ln) => {
+                    SessionAgnosticValue::LocalNode(LocalNodeIndex(*ln))
+                }
+                SerializedFactValue::CanonicalAst(sast) => {
+                    let fid = match sast.local_file {
+                        SerializedFile::GoUniverse => lignin_sem::scope::GO_UNIVERSE_FILE,
+                        SerializedFile::PythonBuiltins => lignin_sem::scope::PYTHON_BUILTINS_FILE,
+                        SerializedFile::Local(i) => *file_remap.get(i as usize)?,
+                    };
+                    SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                        fid,
+                        BoundaryId(sast.boundary),
+                        LocalNodeIndex(sast.local),
+                    ))
+                }
+                SerializedFactValue::Sym(si) => {
+                    let &sym = sym_remap.get(*si as usize)?;
+                    SessionAgnosticValue::Sym(sym)
+                }
+                SerializedFactValue::Type(ti) => {
+                    let &tid = type_remap.get(*ti as usize)?;
+                    SessionAgnosticValue::Type(tid)
+                }
+                SerializedFactValue::Int(i) => SessionAgnosticValue::Int(*i),
+                SerializedFactValue::Str(si) => {
+                    let s = str_remap.get(*si as usize)?;
+                    SessionAgnosticValue::Str(s.clone())
+                }
+            };
+            vals.push(relocated);
         }
         blocks.push((
             BoundaryId(entry.boundary_id),
             entry.dep_scc_indices.clone().into_boxed_slice(),
             Arc::new(SessionAgnosticFactSlice {
                 predicate: CanonicalPredicateKey(entry.slice.predicate),
-                rows: rows.into_boxed_slice(),
+                rows: FactRows::from_flat(entry.slice.row_count as usize, vals)?,
             }),
         ));
     }
@@ -628,12 +647,21 @@ impl DiskCache {
     pub fn open(_path: &Path) -> Result<Self, std::io::Error> {
         Ok(Self::default())
     }
-    pub fn put_l1_header(&self, key: L1CoreKey, header: &L1FileHeader) -> Result<(), std::io::Error> {
+    pub fn put_l1_header(
+        &self,
+        key: L1CoreKey,
+        header: &L1FileHeader,
+    ) -> Result<(), std::io::Error> {
         let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header).expect("rkyv encode L1FileHeader");
-        self.l1_core.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        self.l1_core
+            .lock()
+            .insert(key.to_bytes().to_vec(), vb.to_vec());
         Ok(())
     }
-    pub fn put_l1_headers_batch(&self, items: &[(L1CoreKey, L1FileHeader)]) -> Result<(), std::io::Error> {
+    pub fn put_l1_headers_batch(
+        &self,
+        items: &[(L1CoreKey, L1FileHeader)],
+    ) -> Result<(), std::io::Error> {
         let mut g = self.l1_core.lock();
         for (k, h) in items {
             let vb = rkyv::to_bytes::<rkyv::rancor::Error>(h).expect("rkyv encode L1FileHeader");
@@ -642,40 +670,100 @@ impl DiskCache {
         Ok(())
     }
     pub fn get_l1_header(&self, key: L1CoreKey) -> Result<Option<L1FileHeader>, std::io::Error> {
-        Ok(self.l1_core.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+        Ok(self
+            .l1_core
+            .lock()
+            .get(key.to_bytes().as_slice())
+            .and_then(|v| decode_rkyv(v)))
     }
-    pub fn put_l1_fact_pack(&self, key: L1FactSliceKey, env: &CachedArtifactEnvelope<FileFactSlicePack>) -> Result<(), std::io::Error> {
+    pub fn put_l1_fact_pack(
+        &self,
+        key: L1FactSliceKey,
+        env: &CachedArtifactEnvelope<FileFactSlicePack>,
+    ) -> Result<(), std::io::Error> {
         let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode");
-        self.l1_slice.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        self.l1_slice
+            .lock()
+            .insert(key.to_bytes().to_vec(), vb.to_vec());
         Ok(())
     }
-    pub fn get_l1_fact_pack(&self, key: L1FactSliceKey) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
-        Ok(self.l1_slice.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    pub fn put_l1_packs(
+        &self,
+        items: &[(L1FactSliceKey, CachedArtifactEnvelope<FileFactSlicePack>)],
+    ) -> Result<(), std::io::Error> {
+        for (key, env) in items {
+            self.put_l1_fact_pack(*key, env)?;
+        }
+        Ok(())
     }
-    pub fn put_l2_scc_interface(&self, key: L2SccInterfaceKey, iface: &SerializedSccInterface) -> Result<(), std::io::Error> {
+    pub fn get_l1_fact_pack(
+        &self,
+        key: L1FactSliceKey,
+    ) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
+        Ok(self
+            .l1_slice
+            .lock()
+            .get(key.to_bytes().as_slice())
+            .and_then(|v| decode_rkyv(v)))
+    }
+    pub fn put_l2_scc_interface(
+        &self,
+        key: L2SccInterfaceKey,
+        iface: &SerializedSccInterface,
+    ) -> Result<(), std::io::Error> {
         let vb = rkyv::to_bytes::<rkyv::rancor::Error>(iface).expect("rkyv encode");
-        self.l2_scc.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        self.l2_scc
+            .lock()
+            .insert(key.to_bytes().to_vec(), vb.to_vec());
         Ok(())
     }
-    pub fn get_l2_scc_interface(&self, key: L2SccInterfaceKey) -> Result<Option<SerializedSccInterface>, std::io::Error> {
-        Ok(self.l2_scc.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    pub fn get_l2_scc_interface(
+        &self,
+        key: L2SccInterfaceKey,
+    ) -> Result<Option<SerializedSccInterface>, std::io::Error> {
+        Ok(self
+            .l2_scc
+            .lock()
+            .get(key.to_bytes().as_slice())
+            .and_then(|v| decode_rkyv(v)))
     }
-    pub fn put_l2_body_fact_pack(&self, key: L2BodyFactsKey, env: &CachedArtifactEnvelope<FileFactSlicePack>) -> Result<(), std::io::Error> {
+    pub fn put_l2_body_fact_pack(
+        &self,
+        key: L2BodyFactsKey,
+        env: &CachedArtifactEnvelope<FileFactSlicePack>,
+    ) -> Result<(), std::io::Error> {
         let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode");
-        self.l2_body.lock().insert(key.to_bytes().to_vec(), vb.to_vec());
+        self.l2_body
+            .lock()
+            .insert(key.to_bytes().to_vec(), vb.to_vec());
         Ok(())
     }
-    pub fn get_l2_body_fact_pack(&self, key: L2BodyFactsKey) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
-        Ok(self.l2_body.lock().get(key.to_bytes().as_slice()).and_then(|v| decode_rkyv(v)))
+    pub fn put_l2_packs(
+        &self,
+        items: &[(L2BodyFactsKey, CachedArtifactEnvelope<FileFactSlicePack>)],
+    ) -> Result<(), std::io::Error> {
+        for (key, env) in items {
+            self.put_l2_body_fact_pack(*key, env)?;
+        }
+        Ok(())
+    }
+    pub fn get_l2_body_fact_pack(
+        &self,
+        key: L2BodyFactsKey,
+    ) -> Result<Option<CachedArtifactEnvelope<FileFactSlicePack>>, std::io::Error> {
+        Ok(self
+            .l2_body
+            .lock()
+            .get(key.to_bytes().as_slice())
+            .and_then(|v| decode_rkyv(v)))
     }
 }
 
 fn decode_rkyv<T>(bytes: &[u8]) -> Option<T>
 where
     T: Archive,
-    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<
-            rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>,
-        > + Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
+    T::Archived: for<'a> rkyv::bytecheck::CheckBytes<rkyv::api::high::HighValidator<'a, rkyv::rancor::Error>>
+        + Deserialize<T, rkyv::api::high::HighDeserializer<rkyv::rancor::Error>>,
 {
     let mut aligned = rkyv::util::AlignedVec::<16>::new();
     aligned.extend_from_slice(bytes);
@@ -688,7 +776,10 @@ impl DiskCache {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let db = Database::create(path)?;
+        // The workspace already retains decoded facts and live relation indexes.
+        let db = Database::builder()
+            .set_cache_size(64 * 1024 * 1024)
+            .create(path)?;
         let write_txn = db.begin_write()?;
         {
             let _ = write_txn.open_table(L1_CORE_TABLE)?;
@@ -713,7 +804,10 @@ impl DiskCache {
     }
 
     /// 批量单事务写入 L1FileHeader（避免大仓库逐文件 fsync）
-    pub fn put_l1_headers_batch(&self, items: &[(L1CoreKey, L1FileHeader)]) -> Result<(), redb::Error> {
+    pub fn put_l1_headers_batch(
+        &self,
+        items: &[(L1CoreKey, L1FileHeader)],
+    ) -> Result<(), redb::Error> {
         if items.is_empty() {
             return Ok(());
         }
@@ -722,7 +816,8 @@ impl DiskCache {
             let mut tbl = txn.open_table(L1_CORE_TABLE)?;
             for (key, header) in items {
                 let kb = key.to_bytes();
-                let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header).expect("rkyv encode L1FileHeader");
+                let vb = rkyv::to_bytes::<rkyv::rancor::Error>(header)
+                    .expect("rkyv encode L1FileHeader");
                 tbl.insert(kb.as_slice(), vb.as_slice())?;
             }
         }
@@ -737,20 +832,42 @@ impl DiskCache {
         Ok(tbl.get(kb.as_slice())?.and_then(|g| decode_rkyv(g.value())))
     }
 
+    fn put_packs<'a, const N: usize>(
+        &self,
+        table: TableDefinition<&[u8], &[u8]>,
+        items: impl ExactSizeIterator<Item = ([u8; N], &'a CachedArtifactEnvelope<FileFactSlicePack>)>,
+    ) -> Result<(), redb::Error> {
+        if items.len() == 0 {
+            return Ok(());
+        }
+        let txn = self.db.begin_write()?;
+        {
+            let mut table = txn.open_table(table)?;
+            for (key, env) in items {
+                let bytes =
+                    rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode fact pack");
+                table.insert(key.as_slice(), bytes.as_slice())?;
+            }
+        }
+        txn.commit()?;
+        Ok(())
+    }
     pub fn put_l1_fact_pack(
         &self,
         key: L1FactSliceKey,
         env: &CachedArtifactEnvelope<FileFactSlicePack>,
     ) -> Result<(), redb::Error> {
-        let kb = key.to_bytes();
-        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode L1 fact pack");
-        let txn = self.db.begin_write()?;
-        {
-            let mut tbl = txn.open_table(L1_SLICE_TABLE)?;
-            tbl.insert(kb.as_slice(), vb.as_slice())?;
-        }
-        txn.commit()?;
-        Ok(())
+        self.put_packs(L1_SLICE_TABLE, std::iter::once((key.to_bytes(), env)))
+    }
+
+    pub fn put_l1_packs(
+        &self,
+        items: &[(L1FactSliceKey, CachedArtifactEnvelope<FileFactSlicePack>)],
+    ) -> Result<(), redb::Error> {
+        self.put_packs(
+            L1_SLICE_TABLE,
+            items.iter().map(|(key, env)| (key.to_bytes(), env)),
+        )
     }
 
     pub fn get_l1_fact_pack(
@@ -794,15 +911,16 @@ impl DiskCache {
         key: L2BodyFactsKey,
         env: &CachedArtifactEnvelope<FileFactSlicePack>,
     ) -> Result<(), redb::Error> {
-        let kb = key.to_bytes();
-        let vb = rkyv::to_bytes::<rkyv::rancor::Error>(env).expect("rkyv encode L2 body pack");
-        let txn = self.db.begin_write()?;
-        {
-            let mut tbl = txn.open_table(L2_BODY_TABLE)?;
-            tbl.insert(kb.as_slice(), vb.as_slice())?;
-        }
-        txn.commit()?;
-        Ok(())
+        self.put_packs(L2_BODY_TABLE, std::iter::once((key.to_bytes(), env)))
+    }
+    pub fn put_l2_packs(
+        &self,
+        items: &[(L2BodyFactsKey, CachedArtifactEnvelope<FileFactSlicePack>)],
+    ) -> Result<(), redb::Error> {
+        self.put_packs(
+            L2_BODY_TABLE,
+            items.iter().map(|(key, env)| (key.to_bytes(), env)),
+        )
     }
 
     pub fn get_l2_body_fact_pack(
@@ -836,7 +954,11 @@ mod tests {
             file_content_hash: Digest32([2; 32]),
         };
         let hdr = L1FileHeader {
+            imports: vec![],
+            diagnostics: vec![],
             skeleton_digest: [3; 16],
+            interface_digest: [4; 32],
+            exports: vec![],
             boundaries: vec![L1BoundaryMeta::new(
                 BoundaryId(42),
                 RuleId(7),
@@ -862,18 +984,29 @@ mod tests {
         let pred = CanonicalPredicateKey::compute("std", "node_kind", 2, 1);
         let slice_b1 = Arc::new(SessionAgnosticFactSlice {
             predicate: pred,
-            rows: Box::new([SessionAgnosticRow(smallvec![
+            rows: vec![SessionAgnosticRow(smallvec![
                 SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
                     fa1,
                     BoundaryId(1),
                     LocalNodeIndex(5),
                 )),
                 SessionAgnosticValue::Sym(sym1),
-            ])]),
+                SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                    lignin_sem::scope::GO_UNIVERSE_FILE,
+                    BoundaryId::ROOT,
+                    LocalNodeIndex(5)
+                )),
+                SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                    lignin_sem::scope::PYTHON_BUILTINS_FILE,
+                    BoundaryId::ROOT,
+                    LocalNodeIndex(5)
+                )),
+            ])]
+            .into(),
         });
         let slice_b2 = Arc::new(SessionAgnosticFactSlice {
             predicate: pred,
-            rows: Box::new([]),
+            rows: Default::default(),
         });
         let env = pack_fact_slice_envelope(
             &snap1,
@@ -904,7 +1037,8 @@ mod tests {
         let snap2 = vfs2.snapshot();
         let interner2 = ConcurrentInterner::new();
         let _dummy = interner2.intern("other");
-        let relocated = relocate_fact_slice_envelope(&got_env, &snap2, &interner2, &mut types1).unwrap();
+        let relocated =
+            relocate_fact_slice_envelope(&got_env, &snap2, &interner2, &mut types1).unwrap();
 
         // Block 1 invalidated when C changes; Block 2 unaffected!
         assert!(!relocated.validate_block(BoundaryId(1), |u| (u == &unit_c).then_some(new_c)));
@@ -912,11 +1046,27 @@ mod tests {
         let valid_b1 = relocated
             .get_validated_block(BoundaryId(1), |u| (u == &unit_c).then_some(old_c))
             .unwrap();
-        match &valid_b1.rows[0].0[0] {
+        match &valid_b1.rows.iter().next().unwrap()[0] {
             SessionAgnosticValue::CanonicalAst(cid) => assert_eq!(cid.file, fa2),
             other => panic!("unexpected value: {other:?}"),
         }
-        match &valid_b1.rows[0].0[1] {
+        for (i, file) in [
+            lignin_sem::scope::GO_UNIVERSE_FILE,
+            lignin_sem::scope::PYTHON_BUILTINS_FILE,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                valid_b1.rows.iter().next().unwrap()[i + 2],
+                SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                    file,
+                    BoundaryId::ROOT,
+                    LocalNodeIndex(5)
+                ))
+            );
+        }
+        match &valid_b1.rows.iter().next().unwrap()[1] {
             SessionAgnosticValue::Sym(s) => assert_eq!(interner2.resolve(*s).as_ref(), "hello"),
             other => panic!("unexpected value: {other:?}"),
         }

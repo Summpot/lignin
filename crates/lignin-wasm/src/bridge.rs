@@ -71,6 +71,9 @@ pub struct WasmLanguagePackInfo {
 
 /// 检查 `lignin compile --target wasm` 产出的标准 `.wasm` 语言包并解码 `LGSM` v2 只读语义表段
 pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackInfo, PluginError> {
+    wasmparser::Validator::new()
+        .validate_all(wasm_bytes)
+        .map_err(|e| PluginError::InvalidLanguagePack(e.to_string()))?;
     let mut has_lgsm = false;
     let mut lgsm_offset = None;
     let mut lgsm_len = None;
@@ -105,7 +108,7 @@ pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackI
         }
     }
 
-    if !has_lgsm {
+    if !has_lgsm || sem_tables.is_none() || exports.is_empty() {
         return Err(PluginError::InvalidLanguagePack(
             "missing LGSM read-only sem_fact_tables data segment".into(),
         ));
@@ -129,7 +132,11 @@ pub trait JsHookBridge: Send + Sync + 'static {
         member_name: &str,
     ) -> Result<Option<Vec<u32>>, String>;
 
-    fn invoke_type_hook(&self, plugin_name: &str, term_bytes: &[u8]) -> Result<Option<Vec<u8>>, String>;
+    fn invoke_type_hook(
+        &self,
+        plugin_name: &str,
+        term_bytes: &[u8],
+    ) -> Result<Option<Vec<u8>>, String>;
 }
 
 /// 将同步 `JsHookBridge` 包装为 `MemberResolutionHook`，任何异常/Trap 局部降级为 `PluginFault`
@@ -151,9 +158,7 @@ impl<B: JsHookBridge> MemberResolutionHook for BridgedMemberHook<B> {
             .bridge
             .invoke_member_hook(&self.plugin_name, &dig.0, member_name)
         {
-            Ok(Some(ids)) => {
-                HookResolution::Resolved(ids.into_iter().map(DeclId).collect())
-            }
+            Ok(Some(ids)) => HookResolution::Resolved(ids.into_iter().map(DeclId).collect()),
             Ok(None) => HookResolution::Fallback,
             Err(err) => HookResolution::PluginFault(Diagnostic::warning(
                 DiagnosticCode(9001),

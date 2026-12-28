@@ -1,0 +1,20 @@
+(import "std/flow-type")
+(import "std/may-leak")
+
+(query (call_target ?call ?function)
+  (emit-diagnostic :kind "call-target" :node ?call))
+(query (flow_type_of ?expr ?type)
+  (emit-diagnostic :kind "inferred" :node ?expr))
+
+(rule (closed_reaches ?res ?next)
+  (closes_res ?stmt ?res)
+  (cfg_succ ?stmt ?next ?edge))
+(rule (closed_reaches ?res ?next)
+  (closed_reaches ?res ?stmt)
+  (cfg_succ ?stmt ?next ?edge)
+  (not (acquire_ok ?res ?stmt)))
+
+(query (closed_reaches ?res ?stmt) (closes_res ?stmt ?res)
+  (emit-diagnostic :kind "double-close" :node ?stmt))
+(query (closed_reaches ?res ?stmt) (escapes_res ?stmt ?res)
+  (emit-diagnostic :kind "escape-closed-resource" :node ?stmt))

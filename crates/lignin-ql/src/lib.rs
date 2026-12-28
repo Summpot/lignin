@@ -4,17 +4,18 @@ pub mod lang;
 pub mod rewrite;
 
 pub use engine::{
-    AggOp, AggregateSpec, Atom, CanonicalKeyFn, CompareOp, Comparison, CoreRule, DatalogEngine,
-    DatalogError, DEFAULT_MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, DEFAULT_MAX_TUPLES_PER_SCC,
-    EngineDiagnostic, ExternalFunctorFn, FunctorCall, NegatedAtom, OVER_DELETE_FALLBACK_RATIO,
-    SccState, Term,
+    AggOp, AggregateSpec, Atom, CanonicalKeyFn, CompareOp, Comparison, CoreRule,
+    DEFAULT_MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, DEFAULT_MAX_TUPLES_PER_SCC, DatalogEngine,
+    DatalogError, EngineDiagnostic, ExternalFunctorFn, FunctorCall, NegatedAtom,
+    OVER_DELETE_FALLBACK_RATIO, SccState, Term,
 };
 pub use fact::{
-    BoundaryInternTable, CanonicalPredicateSet, DirtySliceBatch, FactProjector, FactTuple,
-    FactValue, IncrementalFactSource, RematerializeError, RevisionToken,
-    SessionAgnosticFactSink, SessionAgnosticFactSlice, SessionAgnosticRow,
-    SessionAgnosticValue, TableDrivenFactProjector, load_slice_into_engine,
-    plan_active_predicates, pred_key, project_cfg_facts, project_sem_facts, trait_pred_name,
+    BoundaryInternTable, CanonicalPredicateSet, DirtySliceBatch, FactProjector, FactRows,
+    FactString, FactTuple, FactValue, IncrementalFactSource, RematerializeError, RevisionToken,
+    SessionAgnosticFactSink, SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue,
+    TableDrivenFactProjector, active_predicate_names, is_cfg_predicate, is_sem_predicate,
+    load_slice_into_engine, plan_active_predicates, pred_key, project_cfg_facts, project_sem_facts,
+    trait_pred_name,
 };
 pub use lang::{
     DiagnosticEmission, LigqProgram, LigqQuery, LigqRewrite, PipelineStep, RewriteActionSpec,

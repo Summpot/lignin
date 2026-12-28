@@ -1,0 +1,115 @@
+//! Process-isolated scans of the versioned mixed-language benchmark workspace.
+use lignin_base::{LanguageId, TextRange, TextSize};
+use lignin_db::{DatalogSession, DiskCache, RootKind, TargetProfile, Vfs};
+use std::{io::Write, path::Path, sync::Arc, time::Instant};
+
+pub fn scan(dir: &Path, mode: &str, edits: usize) {
+    let source = match mode {
+        "light" => include_str!("../benchmarks/light.ligq"),
+        "heavy" => include_str!("../benchmarks/heavy.ligq"),
+        _ => panic!("unknown workload"),
+    };
+    let start = Instant::now();
+    let mut ws = lignin_ffi::builtin_workspace();
+    let paths = Vfs::discover_paths(dir, &[])
+        .unwrap()
+        .into_iter()
+        .filter_map(|path| {
+            let lang = match path.extension()?.to_str()? {
+                "py" => LanguageId(1),
+                "go" => LanguageId(2),
+                _ => return None,
+            };
+            Some((path, lang))
+        })
+        .collect::<Vec<_>>();
+    let cache = dir.parent().unwrap().join(format!("{mode}.redb"));
+    ws.attach_disk_cache(Arc::new(DiskCache::open(&cache).unwrap()));
+    let ids = ws.add_disk_files(&paths, RootKind::Workspace).unwrap();
+    ws.discover_project(dir, &[], &TargetProfile::default())
+        .unwrap();
+    let parsed = ws.parse_count();
+    eprintln!(
+        "Loaded {} files, {} parsed in {:.3}s",
+        ids.len(),
+        parsed,
+        start.elapsed().as_secs_f64()
+    );
+    let prog = lignin_ql::parse_ligq(source).unwrap();
+    let mut session = DatalogSession::run_program(&ws.snapshot(), &prog).unwrap();
+    let hits = prog
+        .queries
+        .iter()
+        .map(|q| session.engine.relation_len(&q.rule.head.predicate))
+        .collect::<Vec<_>>();
+    let after = ws.parse_count();
+    let elapsed = start.elapsed().as_secs_f64();
+    eprintln!(
+        "Query counts {hits:?}, engine diagnostics {:?}",
+        session.engine.diagnostics
+    );
+    assert!(
+        session.engine.diagnostics.is_empty(),
+        "incomplete query result"
+    );
+    assert!(hits.iter().any(|&v| v > 0));
+    ws.evict_workspace_to_warm();
+    if edits > 0 {
+        assert_eq!(mode, "heavy");
+        assert_eq!(edits % 2, 0);
+        let (i, (path, _)) = paths
+            .iter()
+            .enumerate()
+            .find(|(_, (p, _))| p.ends_with("github.com/gin-gonic/gin/auth.go"))
+            .expect("edit benchmark requires Gin auth.go");
+        let text = std::fs::read_to_string(path).unwrap();
+        let names = lignin_ql::active_predicate_names(&prog);
+        let active = lignin_ql::CanonicalPredicateSet(names.keys().copied().collect());
+        let target = "BasicAuthForRealm";
+        for (label, prefix, replacement) in [
+            ("local", "return ", "BasicAuthForProxy"),
+            ("interface", "func ", "BasicAuthForOther"),
+        ] {
+            let at = text.find(&format!("{prefix}{target}(")).unwrap() + prefix.len();
+            assert_eq!(target.len(), replacement.len());
+            let range = TextRange::new(TextSize(at as u32), TextSize((at + target.len()) as u32));
+            let mut timings = Vec::new();
+            for turn in 0..edits + 2 {
+                let t = Instant::now();
+                ws.edit_file(
+                    ids[i],
+                    range,
+                    if turn % 2 == 0 { replacement } else { target },
+                );
+                session
+                    .sync_from_snapshot(&ws.snapshot(), &names, &active)
+                    .unwrap();
+                let ms = t.elapsed().as_secs_f64() * 1000.;
+                if turn >= 2 {
+                    timings.push(ms);
+                }
+                assert!(session.engine.diagnostics.is_empty());
+                assert_eq!(session.last_revision, ws.revision());
+                if turn % 2 == 1 {
+                    for (query, expected) in prog.queries.iter().zip(&hits) {
+                        assert_eq!(
+                            session.engine.relation_len(&query.rule.head.predicate),
+                            *expected
+                        );
+                    }
+                }
+            }
+            timings.sort_by(f64::total_cmp);
+            eprintln!(
+                "heavy {label}: {edits} edits, P50 {:.3}ms, P99 {:.3}ms",
+                timings[(edits - 1) / 2],
+                timings[(edits * 99).div_ceil(100) - 1]
+            );
+        }
+        return;
+    }
+    println!("{} {parsed} {after} {elapsed:.3} {hits:?}", ids.len());
+    std::io::stdout().flush().unwrap();
+    let _ = std::io::stdin().read_line(&mut String::new());
+    std::hint::black_box((&ws, &session));
+}

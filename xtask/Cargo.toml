@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+mimalloc.workspace = true
+lignin-ffi.workspace = true
 blake3.workspace = true
 lignin-base.workspace = true
 lignin-bootstrap-stage0.workspace = true

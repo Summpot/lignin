@@ -26,6 +26,24 @@ pub enum WasmEmitError {
     Verify(Vec<LirVerifyError>),
     #[error("missing root function `{0}`")]
     MissingRoot(String),
+    #[error("invalid host tables {0}")]
+    HostTables(String),
+}
+
+// The first two globals point at LGSM. Token kinds are u16 so -1 is always invalid.
+const LOOKAHEAD_KIND: u32 = 2;
+const CALL_DEPTH: u32 = 3;
+
+fn leave_rule(func: &mut Function) {
+    func.instruction(&Instruction::GlobalGet(CALL_DEPTH));
+    func.instruction(&Instruction::I32Const(1));
+    func.instruction(&Instruction::I32Sub);
+    func.instruction(&Instruction::GlobalSet(CALL_DEPTH));
+}
+
+fn invalidate_kind(func: &mut Function) {
+    func.instruction(&Instruction::I32Const(-1));
+    func.instruction(&Instruction::GlobalSet(LOOKAHEAD_KIND));
 }
 
 fn val_ty(t: LirType) -> ValType {
@@ -79,31 +97,45 @@ pub fn emit_wasm_module(
     let mut codes = CodeSection::new();
     let mut data = DataSection::new();
 
-    // 1. Declare host import functions under module "lignin_host" (exact parity with Cranelift)
+    // 1. Declare host import functions under module "lignin_host"
     let host_defs: &[(&str, &[ValType], &[ValType])] = &[
-        ("enter_call", &[], &[ValType::I32]),
-        ("exit_call", &[], &[]),
-        ("consume_fuel", &[ValType::I64], &[ValType::I32]),
+        ("loop_head", &[ValType::I64], &[ValType::I64]),
         ("trap", &[ValType::I32], &[]),
-        ("current_pos", &[], &[ValType::I32]),
-        ("prev_kind", &[], &[ValType::I32]),
         ("peek_kind", &[ValType::I32], &[ValType::I32]),
-        ("peek_text_eq", &[ValType::I32, ValType::I32], &[ValType::I32]),
+        (
+            "peek_text_eq",
+            &[ValType::I32, ValType::I32],
+            &[ValType::I32],
+        ),
         ("bump", &[ValType::I32, ValType::I32], &[]),
         ("emit_missing", &[], &[]),
         ("emit_empty", &[], &[]),
-        ("start_node", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
+        (
+            "start_node",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[ValType::I32],
+        ),
         ("finish_node", &[], &[]),
         ("precede", &[ValType::I32, ValType::I32], &[ValType::I32]),
         ("checkpoint", &[], &[ValType::I32]),
         ("rollback", &[ValType::I32], &[]),
         ("reshape_events", &[ValType::I32, ValType::I32], &[]),
         ("src_byte", &[ValType::I32], &[ValType::I32]),
-        ("src_slice_eq", &[ValType::I32, ValType::I32], &[ValType::I32]),
+        (
+            "src_slice_eq",
+            &[ValType::I32, ValType::I32],
+            &[ValType::I32],
+        ),
         ("table_load", &[ValType::I32, ValType::I32], &[ValType::I32]),
         (
             "scan_simd",
-            &[ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            &[
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+            ],
             &[ValType::I32],
         ),
         ("lex_mode_get", &[], &[ValType::I32]),
@@ -112,12 +144,28 @@ pub fn emit_wasm_module(
         ("ctx_mask_set", &[ValType::I32], &[]),
         ("event_mark", &[], &[ValType::I32]),
         ("scan_cache_lookup", &[], &[ValType::I32]),
-        ("layout_enter", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
-        ("layout_check", &[ValType::I32, ValType::I32, ValType::I32], &[ValType::I32]),
+        (
+            "layout_enter",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[ValType::I32],
+        ),
+        (
+            "layout_check",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[ValType::I32],
+        ),
         ("layout_exit", &[ValType::I32], &[]),
         ("peek_flag", &[ValType::I32, ValType::I32], &[ValType::I32]),
-        ("emit_virtual", &[ValType::I32, ValType::I32, ValType::I32], &[]),
-        ("recovery_op", &[ValType::I32, ValType::I32, ValType::I32], &[]),
+        (
+            "emit_virtual",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[],
+        ),
+        (
+            "recovery_op",
+            &[ValType::I32, ValType::I32, ValType::I32],
+            &[],
+        ),
         ("recovery_contains", &[ValType::I32], &[ValType::I32]),
         ("try_reuse_boundary", &[ValType::I32], &[ValType::I32]),
         ("boundary_hook", &[ValType::I32, ValType::I32], &[]),
@@ -154,7 +202,23 @@ pub fn emit_wasm_module(
         next_func_idx += 1;
     }
     let root_fidx = lir_func_idx[&lir.root_func];
-    exports.export("parse_root", ExportKind::Func, root_fidx);
+    // The exported entry resets instance-local state even after a previous Wasm trap.
+    let entry_ty = next_type_idx;
+    types.ty().function(
+        lir_func_params[&lir.root_func].iter().copied().map(val_ty),
+        lir_func_rets[&lir.root_func].into_iter().map(val_ty),
+    );
+    functions.function(entry_ty);
+    exports.export("parse_root", ExportKind::Func, next_func_idx);
+    next_type_idx += 1;
+    next_func_idx += 1;
+
+    types.ty().function([], []);
+    functions.function(next_type_idx);
+    let reset_fidx = next_func_idx;
+    exports.export("reset_parser", ExportKind::Func, reset_fidx);
+    next_type_idx += 1;
+    next_func_idx += 1;
 
     // 3. Declare inlined Wasm SIMD128 (`v128`) scanner helper functions (exported for V8/Wasm32 direct use)
     let simd_ws_fidx = next_func_idx;
@@ -194,7 +258,7 @@ pub fn emit_wasm_module(
     let pages = ((needed_bytes + 65535) / 65536).max(2) as u64;
     memories.memory(MemoryType {
         minimum: pages,
-        maximum: None,
+        maximum: Some(pages.max(256)),
         memory64: false,
         shared: false,
         page_size_log2: None,
@@ -220,16 +284,32 @@ pub fn emit_wasm_module(
     exports.export("sem_fact_tables_ptr", ExportKind::Global, 0);
     exports.export("sem_fact_tables_len", ExportKind::Global, 1);
 
+    globals.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(-1),
+    );
+    globals.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(0),
+    );
     data.active(0, &ConstExpr::i32_const(1024), sem_bytes);
 
-    // 5. Emit LIR function bodies (with dedicated per-loop-depth prev_pos & prev_ev locals)
+    // 5. Emit LIR function bodies (with dedicated per-loop-depth progress locals)
     for f in &lir.functions {
         let loop_slots = max_loop_depth(&f.body).max(1);
         let mut locals: Vec<(u32, ValType)> = f.locals.iter().map(|&t| (1, val_ty(t))).collect();
         let base_extra = (f.params.len() + f.locals.len()) as u32;
-        // 2 * loop_slots i32 locals: [prev_pos_0, prev_ev_0, prev_pos_1, prev_ev_1, ...]
-        locals.push(((loop_slots * 2) as u32, ValType::I32));
-        let scratch_i64_a = base_extra + (loop_slots * 2) as u32;
+        // A 48-bit (cursor, previous token) pair per lexical loop depth.
+        locals.push((loop_slots as u32, ValType::I64));
+        let scratch_i64_a = base_extra + loop_slots as u32;
         let scratch_i64_b = scratch_i64_a + 1;
         locals.push((2, ValType::I64));
         let scratch_i32_a = scratch_i64_b + 1;
@@ -242,12 +322,20 @@ pub fn emit_wasm_module(
         var_tys.extend_from_slice(&f.params);
         var_tys.extend_from_slice(&f.locals);
 
-        // Call-depth guard at entry
-        func.instruction(&Instruction::Call(host_idx["enter_call"]));
-        func.instruction(&Instruction::I32Eqz);
+        func.instruction(&Instruction::GlobalGet(CALL_DEPTH));
+        func.instruction(&Instruction::I32Const(
+            lignin_syntax::MAX_PARSE_DEPTH as i32,
+        ));
+        func.instruction(&Instruction::I32GeU);
         func.instruction(&Instruction::If(BlockType::Empty));
+        func.instruction(&Instruction::I32Const(1));
+        func.instruction(&Instruction::Call(host_idx["trap"]));
         emit_default_ret_wasm(&mut func, f.ret);
         func.instruction(&Instruction::End);
+        func.instruction(&Instruction::GlobalGet(CALL_DEPTH));
+        func.instruction(&Instruction::I32Const(1));
+        func.instruction(&Instruction::I32Add);
+        func.instruction(&Instruction::GlobalSet(CALL_DEPTH));
 
         let mut em = WasmEmitter {
             func: &mut func,
@@ -267,12 +355,27 @@ pub fn emit_wasm_module(
             labels: Vec::new(),
         };
         em.emit_stmt_slice(&f.body);
-        em.func.instruction(&Instruction::Call(host_idx["exit_call"]));
+        leave_rule(em.func);
         emit_default_ret_wasm(em.func, f.ret);
         em.func.instruction(&Instruction::End);
 
         codes.function(&func);
     }
+
+    let mut entry = Function::new([]);
+    entry.instruction(&Instruction::Call(reset_fidx));
+    for i in 0..lir_func_params[&lir.root_func].len() {
+        entry.instruction(&Instruction::LocalGet(i as u32));
+    }
+    entry.instruction(&Instruction::Call(root_fidx));
+    entry.instruction(&Instruction::End);
+    codes.function(&entry);
+    let mut reset = Function::new([]);
+    invalidate_kind(&mut reset);
+    reset.instruction(&Instruction::I32Const(0));
+    reset.instruction(&Instruction::GlobalSet(CALL_DEPTH));
+    reset.instruction(&Instruction::End);
+    codes.function(&reset);
 
     // 6. Emit inlined Wasm SIMD128 (`v128`) scanner function bodies
     codes.function(&build_simd128_scan_ws_fn());
@@ -288,6 +391,11 @@ pub fn emit_wasm_module(
     module.section(&exports);
     module.section(&codes);
     module.section(&data);
+    let tables = lignin_grammar_ir::wasm::WasmParserTables::from_lir(lir, compiled);
+    module.section(&wasm_encoder::CustomSection {
+        name: lignin_grammar_ir::wasm::HOST_SECTION.into(),
+        data: tables.encode().map_err(WasmEmitError::HostTables)?.into(),
+    });
 
     Ok(module.finish())
 }
@@ -878,6 +986,7 @@ impl<'a> WasmEmitter<'a> {
                         .instruction(&Instruction::I32Const(*rule_id as i32));
                     self.func
                         .instruction(&Instruction::Call(self.host["try_reuse_boundary"]));
+                    invalidate_kind(self.func);
                     self.func.instruction(&Instruction::I32Eqz);
                     self.func.instruction(&Instruction::If(BlockType::Empty));
                     self.block_depth += 1;
@@ -925,9 +1034,10 @@ impl<'a> WasmEmitter<'a> {
                 self.func.instruction(&Instruction::End);
             }
             LirStmt::Loop { label, body } => {
-                let prev_pos_local = self.loop_base_local + self.loop_depth * 2;
-                let prev_ev_local = prev_pos_local + 1;
+                let previous = self.loop_base_local + self.loop_depth;
                 self.loop_depth += 1;
+                self.func.instruction(&Instruction::I64Const(-1));
+                self.func.instruction(&Instruction::LocalSet(previous));
 
                 self.func.instruction(&Instruction::Block(BlockType::Empty));
                 self.block_depth += 1;
@@ -936,38 +1046,16 @@ impl<'a> WasmEmitter<'a> {
 
                 self.func.instruction(&Instruction::Loop(BlockType::Empty));
                 self.block_depth += 1;
-
-                // Fuel check
-                self.func.instruction(&Instruction::I64Const(1));
+                self.func.instruction(&Instruction::LocalGet(previous));
                 self.func
-                    .instruction(&Instruction::Call(self.host["consume_fuel"]));
-                self.func.instruction(&Instruction::I32Eqz);
+                    .instruction(&Instruction::Call(self.host["loop_head"]));
+                self.func.instruction(&Instruction::LocalTee(previous));
+                self.func.instruction(&Instruction::I64Const(-1));
+                self.func.instruction(&Instruction::I64Eq);
                 self.func
                     .instruction(&Instruction::BrIf(self.block_depth - break_depth));
-
-                // Save cursor & prev_kind for monotonic-progress check (dedicated locals per nesting level)
-                self.func
-                    .instruction(&Instruction::Call(self.host["current_pos"]));
-                self.func
-                    .instruction(&Instruction::LocalSet(prev_pos_local));
-                self.func
-                    .instruction(&Instruction::Call(self.host["prev_kind"]));
-                self.func.instruction(&Instruction::LocalSet(prev_ev_local));
-
                 self.emit_stmt_slice(body);
-
-                // Continue if pos != prev_pos || prev_kind != prev_pk
-                self.func
-                    .instruction(&Instruction::Call(self.host["current_pos"]));
-                self.func
-                    .instruction(&Instruction::LocalGet(prev_pos_local));
-                self.func.instruction(&Instruction::I32Ne);
-                self.func
-                    .instruction(&Instruction::Call(self.host["prev_kind"]));
-                self.func.instruction(&Instruction::LocalGet(prev_ev_local));
-                self.func.instruction(&Instruction::I32Ne);
-                self.func.instruction(&Instruction::I32Or);
-                self.func.instruction(&Instruction::BrIf(0));
+                self.func.instruction(&Instruction::Br(0));
 
                 self.block_depth -= 1;
                 self.func.instruction(&Instruction::End); // end loop
@@ -1011,28 +1099,17 @@ impl<'a> WasmEmitter<'a> {
                     max_k - min_k <= 256
                 };
 
+                let unique_arms = lignin_grammar_ir::lir::group_switch_arms(arms);
                 if can_br_table {
                     let min_k = arms.iter().map(|(k, _)| *k).min().unwrap_or(0);
                     let max_k = arms.iter().map(|(k, _)| *k).max().unwrap_or(0);
                     let span = (max_k - min_k + 1) as usize;
-                    // Deduplicate identical arm keys (first wins)
-                    let mut unique_arms: Vec<(u32, &Vec<LirStmt>)> = Vec::new();
-                    let mut table_targets: Vec<u32> = vec![0; span]; // filled below
-                    for (k, body) in arms {
-                        let slot = (*k - min_k) as usize;
-                        if !unique_arms.iter().any(|(uk, _)| uk == k) {
-                            let arm_idx = unique_arms.len() as u32;
-                            unique_arms.push((*k, body));
-                            table_targets[slot] = arm_idx + 1; // 1-based; 0 means default
-                        }
-                    }
                     let num_arms = unique_arms.len() as u32;
-                    let default_target = num_arms; // outermost before end_block
-                    for t in &mut table_targets {
-                        if *t == 0 {
-                            *t = default_target;
-                        } else {
-                            *t -= 1;
+                    let default_target = num_arms;
+                    let mut table_targets = vec![default_target; span];
+                    for (idx, (keys, _)) in unique_arms.iter().enumerate() {
+                        for key in keys {
+                            table_targets[(*key - min_k) as usize] = idx as u32;
                         }
                     }
 
@@ -1067,10 +1144,8 @@ impl<'a> WasmEmitter<'a> {
                         self.func.instruction(&Instruction::I32Const(min_k as i32));
                         self.func.instruction(&Instruction::I32Sub);
                     }
-                    self.func.instruction(&Instruction::BrTable(
-                        table_targets.into(),
-                        default_target,
-                    ));
+                    self.func
+                        .instruction(&Instruction::BrTable(table_targets.into(), default_target));
 
                     for (_, body) in &unique_arms {
                         self.block_depth -= 1;
@@ -1093,11 +1168,16 @@ impl<'a> WasmEmitter<'a> {
                     self.block_depth += 1;
                     let end_depth = self.block_depth;
 
-                    for (val, body) in arms {
-                        self.func
-                            .instruction(&Instruction::LocalGet(self.scratch_i32_a));
-                        self.func.instruction(&Instruction::I32Const(*val as i32));
-                        self.func.instruction(&Instruction::I32Eq);
+                    for (keys, body) in unique_arms {
+                        for (i, key) in keys.into_iter().enumerate() {
+                            self.func
+                                .instruction(&Instruction::LocalGet(self.scratch_i32_a));
+                            self.func.instruction(&Instruction::I32Const(key as i32));
+                            self.func.instruction(&Instruction::I32Eq);
+                            if i != 0 {
+                                self.func.instruction(&Instruction::I32Or);
+                            }
+                        }
                         self.func.instruction(&Instruction::If(BlockType::Empty));
                         self.block_depth += 1;
                         self.emit_stmt_slice(body);
@@ -1139,7 +1219,13 @@ impl<'a> WasmEmitter<'a> {
                 }
                 self.func
                     .instruction(&Instruction::Call(self.lir_funcs[func_name]));
-                if self.lir_func_rets.get(func_name).copied().flatten().is_some() {
+                if self
+                    .lir_func_rets
+                    .get(func_name)
+                    .copied()
+                    .flatten()
+                    .is_some()
+                {
                     self.func.instruction(&Instruction::Drop);
                 }
             }
@@ -1150,8 +1236,7 @@ impl<'a> WasmEmitter<'a> {
                         self.coerce(got, rt);
                     }
                 }
-                self.func
-                    .instruction(&Instruction::Call(self.host["exit_call"]));
+                leave_rule(self.func);
                 if val.is_none() && self.ret_ty.is_some() {
                     emit_default_ret_wasm(self.func, self.ret_ty);
                 } else {
@@ -1161,8 +1246,7 @@ impl<'a> WasmEmitter<'a> {
             LirStmt::Trap(code) => {
                 self.func.instruction(&Instruction::I32Const(*code as i32));
                 self.func.instruction(&Instruction::Call(self.host["trap"]));
-                self.func
-                    .instruction(&Instruction::Call(self.host["exit_call"]));
+                leave_rule(self.func);
                 emit_default_ret_wasm(self.func, self.ret_ty);
             }
             LirStmt::LexModeSet(mode_id) => {
@@ -1170,6 +1254,7 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::I32Const(*mode_id as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["lex_mode_set"]));
+                invalidate_kind(self.func);
             }
             LirStmt::LayoutExit { close_kind } => {
                 self.func
@@ -1194,11 +1279,13 @@ impl<'a> WasmEmitter<'a> {
                 expected_kind,
                 required,
             } => {
-                self.func
-                    .instruction(&Instruction::I32Const(expected_kind.map_or(-1, |k| k as i32)));
+                self.func.instruction(&Instruction::I32Const(
+                    expected_kind.map_or(-1, |k| k as i32),
+                ));
                 self.func
                     .instruction(&Instruction::I32Const(*required as i32));
                 self.func.instruction(&Instruction::Call(self.host["bump"]));
+                invalidate_kind(self.func);
             }
             LirStmt::EmitMissing => {
                 self.func
@@ -1245,14 +1332,14 @@ impl<'a> WasmEmitter<'a> {
                 self.coerce(cty, LirType::U32);
                 self.func
                     .instruction(&Instruction::Call(self.host["rollback"]));
+                invalidate_kind(self.func);
             }
             LirStmt::ReshapeEvents { start_local, op_id } => {
                 self.func
                     .instruction(&Instruction::LocalGet(*start_local as u32));
                 let sty = self.var_tys[*start_local as usize];
                 self.coerce(sty, LirType::U32);
-                self.func
-                    .instruction(&Instruction::I32Const(*op_id as i32));
+                self.func.instruction(&Instruction::I32Const(*op_id as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["reshape_events"]));
             }
@@ -1278,6 +1365,7 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::I32Const(*layout_guard as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["recovery_op"]));
+                invalidate_kind(self.func);
             }
             LirStmt::BoundaryHook { op, rule_id } => {
                 let tag = match op {
@@ -1298,6 +1386,7 @@ impl<'a> WasmEmitter<'a> {
                 self.coerce(lty, LirType::U32);
                 self.func
                     .instruction(&Instruction::Call(self.host["lex_mode_set"]));
+                invalidate_kind(self.func);
             }
             LirStmt::CtxMaskSet(e) => {
                 let t = self.emit_expr(e);
@@ -1519,6 +1608,7 @@ impl<'a> WasmEmitter<'a> {
                     self.func.instruction(&Instruction::I32Const(*m as i32));
                     self.func
                         .instruction(&Instruction::Call(self.host["lex_mode_set"]));
+                    invalidate_kind(self.func);
                     self.func.instruction(&Instruction::I32Const(*m as i32));
                     LirType::U32
                 }
@@ -1540,6 +1630,7 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::I32Const(*open_kind as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["layout_enter"]));
+                invalidate_kind(self.func);
                 LirType::U32
             }
             LirExpr::LayoutCheck {
@@ -1551,10 +1642,27 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::I32Const(*metric as i32));
                 self.func
                     .instruction(&Instruction::I32Const(*misalign as i32));
-                self.func
-                    .instruction(&Instruction::I32Const(close_on_table.map_or(-1, |t| t as i32)));
+                self.func.instruction(&Instruction::I32Const(
+                    close_on_table.map_or(-1, |t| t as i32),
+                ));
                 self.func
                     .instruction(&Instruction::Call(self.host["layout_check"]));
+                LirType::U32
+            }
+            LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }) => {
+                self.func
+                    .instruction(&Instruction::GlobalGet(LOOKAHEAD_KIND));
+                self.func.instruction(&Instruction::I32Const(-1));
+                self.func.instruction(&Instruction::I32Eq);
+                self.func.instruction(&Instruction::If(BlockType::Empty));
+                self.func.instruction(&Instruction::I32Const(0));
+                self.func
+                    .instruction(&Instruction::Call(self.host["peek_kind"]));
+                self.func
+                    .instruction(&Instruction::GlobalSet(LOOKAHEAD_KIND));
+                self.func.instruction(&Instruction::End);
+                self.func
+                    .instruction(&Instruction::GlobalGet(LOOKAHEAD_KIND));
                 LirType::U32
             }
             LirExpr::Peek(PeekQuery::Kind { lookahead }) => {

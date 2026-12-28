@@ -61,7 +61,12 @@ impl SyntaxNode {
     }
 
     #[inline]
-    pub fn new_child(green: GreenSubtree, offset: TextSize, parent: SyntaxNode, slot_index: usize) -> Self {
+    pub fn new_child(
+        green: GreenSubtree,
+        offset: TextSize,
+        parent: SyntaxNode,
+        slot_index: usize,
+    ) -> Self {
         Self {
             green,
             offset,
@@ -127,12 +132,18 @@ impl SyntaxNode {
             .unwrap_or_else(TaggedSlot::empty)
     }
 
-    fn slot_offset(&self, idx: usize, static_text: fn(u16) -> Option<&'static str>) -> TextSize {
+    fn slot_offset<'a, 's: 'a>(
+        &'a self,
+        idx: usize,
+        static_text: impl Fn(u16) -> Option<&'s str> + Copy,
+    ) -> TextSize {
         let slots = self.green.arena.node_slots(self.green.node);
         let mut off = self.offset.0;
         for s in slots.iter().take(idx) {
             match s.decode() {
-                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::Empty
+                | DecodedSlot::MissingRequired
+                | DecodedSlot::BoundaryStub(_) => {}
                 DecodedSlot::LocalNode(n) => {
                     off += self.green.arena.nodes[n as usize].text_len;
                 }
@@ -147,10 +158,10 @@ impl SyntaxNode {
         TextSize(off)
     }
 
-    pub fn child_at_slot(
-        &self,
+    pub fn child_at_slot<'a, 's: 'a>(
+        &'a self,
         idx: usize,
-        static_text: fn(u16) -> Option<&'static str>,
+        static_text: impl Fn(u16) -> Option<&'s str> + Copy,
     ) -> Option<SyntaxNode> {
         let slot = self.slot(idx);
         let green = match slot.decode() {
@@ -165,10 +176,10 @@ impl SyntaxNode {
         Some(SyntaxNode::new_child(green, off, self.clone(), idx))
     }
 
-    pub fn token_at_slot(
-        &self,
+    pub fn token_at_slot<'a, 's: 'a>(
+        &'a self,
         idx: usize,
-        static_text: fn(u16) -> Option<&'static str>,
+        static_text: impl Fn(u16) -> Option<&'s str> + Copy,
     ) -> Option<SyntaxToken> {
         match self.slot(idx).decode() {
             DecodedSlot::LocalToken(tok_idx) => {
@@ -184,16 +195,15 @@ impl SyntaxNode {
         }
     }
 
-    pub fn children(
-        &self,
-        static_text: fn(u16) -> Option<&'static str>,
-    ) -> Vec<SyntaxNode> {
+    pub fn children(&self, static_text: fn(u16) -> Option<&'static str>) -> Vec<SyntaxNode> {
         let slots = self.green.arena.node_slots(self.green.node);
         let mut out = Vec::new();
         let mut off = self.offset.0;
         for (idx, s) in slots.iter().enumerate() {
             match s.decode() {
-                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::Empty
+                | DecodedSlot::MissingRequired
+                | DecodedSlot::BoundaryStub(_) => {}
                 DecodedSlot::LocalNode(n) => {
                     let g = GreenSubtree {
                         arena: Arc::clone(&self.green.arena),
@@ -217,6 +227,42 @@ impl SyntaxNode {
         out
     }
 
+    /// Return elements behind grammar wrappers such as a parenthesized argument list.
+    pub fn list_elements(&self, static_text: fn(u16) -> Option<&'static str>) -> Vec<SyntaxNode> {
+        let mut current = self.clone();
+        loop {
+            let children = current.children(static_text);
+            if current.header().is_list() || children.len() != 1 {
+                return children;
+            }
+            current = children.into_iter().next().unwrap();
+        }
+    }
+
+    /// The identifier following a member-access punctuation token lives in the postfix node.
+    pub fn member_at_slot(
+        &self,
+        slot: usize,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Option<&str> {
+        let arena = &self.green.arena;
+        let token = match self.slot(slot).decode() {
+            DecodedSlot::LocalToken(t) => t,
+            DecodedSlot::LocalNode(n) => arena
+                .node_slots(lignin_base::NodeId(n))
+                .iter()
+                .rev()
+                .find_map(|s| match s.decode() {
+                    DecodedSlot::LocalToken(t) if arena.tokens[t as usize].has_dynamic_text() => {
+                        Some(t)
+                    }
+                    _ => None,
+                })?,
+            _ => return None,
+        };
+        Some(arena.token_str(token, static_text))
+    }
+
     pub fn children_with_tokens(
         &self,
         static_text: fn(u16) -> Option<&'static str>,
@@ -226,7 +272,9 @@ impl SyntaxNode {
         let mut off = self.offset.0;
         for (idx, s) in slots.iter().enumerate() {
             match s.decode() {
-                DecodedSlot::Empty | DecodedSlot::MissingRequired | DecodedSlot::BoundaryStub(_) => {}
+                DecodedSlot::Empty
+                | DecodedSlot::MissingRequired
+                | DecodedSlot::BoundaryStub(_) => {}
                 DecodedSlot::LocalNode(n) => {
                     let g = GreenSubtree {
                         arena: Arc::clone(&self.green.arena),
@@ -304,7 +352,7 @@ impl SyntaxToken {
     }
 
     #[inline]
-    pub fn text<'a>(&'a self, static_text: fn(u16) -> Option<&'static str>) -> &'a str {
+    pub fn text<'a, 's: 'a>(&'a self, static_text: impl Fn(u16) -> Option<&'s str>) -> &'a str {
         self.green.arena.token_str(self.tok_idx, static_text)
     }
 

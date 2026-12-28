@@ -1,10 +1,15 @@
 //! L2 语义驱动 Trait、只读构建上下文与数据驱动 `TableDrivenSemanticDriver`（规格 04 §2, §5 & 07 §2.1 & 09 §1.1）
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use lignin_base::{BoundaryId, CanonicalAstId, ConcurrentInterner, FileId, NodeId, ScopeId, SymbolId};
-use lignin_std::{StaticScopeAction, StaticSemFactTables, StaticSyntaxLanguage, StaticTypingAction};
+use lignin_base::{
+    BoundaryId, CanonicalAstId, ConcurrentInterner, FileId, NodeId, ScopeId, SymbolId,
+};
+use lignin_std::{
+    OwnedScopeAction, OwnedSemFactTables, OwnedTypingAction, StaticSemFactTables,
+    StaticSyntaxLanguage,
+};
 use lignin_syntax::{DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, RawImportSpec};
 use smallvec::SmallVec;
 
@@ -93,7 +98,7 @@ pub trait SemanticDriver: Send + Sync + 'static {
 
 /// 统一数据驱动适配器：消费静态或动态 Arc<StaticSemFactTables>，零拷贝遍历 GreenArena，零 FFI 往返
 pub struct TableDrivenSemanticDriver {
-    pub tables: Arc<StaticSemFactTables>,
+    pub tables: Arc<OwnedSemFactTables>,
     pub scope_config: ScopeLanguageConfig,
     pub static_token_text: fn(u16) -> Option<&'static str>,
 }
@@ -101,7 +106,15 @@ pub struct TableDrivenSemanticDriver {
 impl TableDrivenSemanticDriver {
     pub fn new(tables: StaticSemFactTables, scope_config: ScopeLanguageConfig) -> Self {
         Self {
-            tables: Arc::new(tables),
+            tables: Arc::new(OwnedSemFactTables::from_static(&tables, "")),
+            scope_config,
+            static_token_text: |_| None,
+        }
+    }
+
+    pub fn from_owned(tables: Arc<OwnedSemFactTables>, scope_config: ScopeLanguageConfig) -> Self {
+        Self {
+            tables,
             scope_config,
             static_token_text: |_| None,
         }
@@ -147,6 +160,83 @@ fn text_at_slot(
     }
 }
 
+fn import_bindings(
+    arena: &GreenArena,
+    node: NodeId,
+    index: usize,
+    path: &str,
+    language: &str,
+    text: fn(u16) -> Option<&'static str>,
+) -> Vec<(NodeId, String)> {
+    let at = |node, slot| text_at_slot(arena, node, slot, text);
+    if language == "python" {
+        let alias = |node: NodeId| {
+            let DecodedSlot::LocalNode(child) = arena.node_slots(node).get(1)?.decode() else {
+                return None;
+            };
+            let child = NodeId(child);
+            (at(child, 0).as_deref() == Some("as"))
+                .then(|| at(child, 1))
+                .flatten()
+        };
+        if at(node, 0).as_deref() == Some("from") {
+            let mut names = Vec::new();
+            let mut stack = vec![node];
+            while let Some(current) = stack.pop() {
+                let slots = arena.node_slots(current);
+                if current != node
+                    && slots.len() == 2
+                    && matches!(slots[0].decode(), DecodedSlot::LocalToken(_))
+                    && let Some(name) = alias(current).or_else(|| at(current, 0))
+                    && name
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c == '_' || c.is_alphabetic())
+                {
+                    names.push((current, name));
+                    continue;
+                }
+                let skip = if current == node { index + 2 } else { 0 };
+                for slot in slots.iter().skip(skip).rev() {
+                    if let DecodedSlot::LocalNode(child) = slot.decode() {
+                        stack.push(NodeId(child));
+                    }
+                }
+            }
+            return names;
+        }
+        let name = alias(node).unwrap_or_else(|| path.split('.').next().unwrap_or(path).to_owned());
+        return vec![(node, name)];
+    }
+    if language == "go"
+        && index > 0
+        && let Some(alias) = at(node, index - 1)
+    {
+        return if matches!(alias.as_str(), "_" | ".") {
+            Vec::new()
+        } else {
+            vec![(node, alias)]
+        };
+    }
+    vec![(node, path.rsplit('/').next().unwrap_or(path).to_owned())]
+}
+
+fn import_path(
+    arena: &GreenArena,
+    node: NodeId,
+    index: usize,
+    text: fn(u16) -> Option<&'static str>,
+) -> Option<String> {
+    let mut path = text_at_slot(arena, node, index, text).unwrap_or_default();
+    if index > 0 && text_at_slot(arena, node, 0, text).as_deref() == Some("from") {
+        let dots = (1..index)
+            .filter_map(|i| text_at_slot(arena, node, i, text))
+            .collect::<String>();
+        path.insert_str(0, &dots);
+    }
+    (!path.is_empty()).then_some(path)
+}
+
 fn strip_quotes(s: &str) -> &str {
     let t = s.trim();
     if t.len() >= 2
@@ -158,6 +248,64 @@ fn strip_quotes(s: &str) -> &str {
     } else {
         t
     }
+}
+
+struct Assignment {
+    lhs: String,
+    rhs: String,
+    annotation: Option<String>,
+    binds: bool,
+}
+
+fn identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c.is_alphanumeric())
+}
+
+impl Assignment {
+    fn self_field(&self) -> Option<&str> {
+        let (receiver, field) = self.lhs.split_once('.')?;
+        (receiver.trim() == "self" && identifier(field.trim())).then_some(field.trim())
+    }
+}
+
+fn assignment(
+    arena: &GreenArena,
+    node: NodeId,
+    left: u16,
+    right: u16,
+    text: fn(u16) -> Option<&'static str>,
+) -> Option<Assignment> {
+    let slots = arena.node_slots(node);
+    let tail = text_at_slot(arena, node, right as usize, text)?;
+    let lhs = text_at_slot(arena, node, left as usize, text)?;
+    let mut suffix = tail;
+    for i in right as usize + 1..slots.len() {
+        if let Some(part) = text_at_slot(arena, node, i, text) {
+            suffix.push_str(&part);
+        }
+    }
+    let suffix = suffix.trim_end_matches(';').trim();
+    let (annotation, rhs, binds) = if let Some(rhs) = suffix
+        .strip_prefix(":=")
+        .or_else(|| suffix.strip_prefix('='))
+    {
+        (None, rhs, true)
+    } else if let Some(typed) = suffix.strip_prefix(':') {
+        let (annotation, rhs) = typed.split_once('=').unwrap_or((typed, ""));
+        (Some(annotation.trim().to_owned()), rhs, true)
+    } else if let Some((_, rhs)) = suffix.split_once('=') {
+        (None, rhs, false)
+    } else {
+        return None;
+    };
+    Some(Assignment {
+        lhs,
+        rhs: rhs.trim().to_owned(),
+        annotation,
+        binds,
+    })
 }
 
 fn parse_ns(s: &str) -> Namespace {
@@ -235,7 +383,11 @@ fn classify_rhs_hint(
         return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Str);
     }
     let num_candidate = t.strip_prefix('-').unwrap_or(t);
-    if !num_candidate.is_empty() && num_candidate.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+    if !num_candidate.is_empty()
+        && num_candidate
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'_')
+    {
         return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Int);
     }
     if !num_candidate.is_empty()
@@ -276,8 +428,9 @@ impl SemanticDriver for TableDrivenSemanticDriver {
     ) -> RawModuleInterface {
         let mut iface = RawModuleInterface::default();
         let arena = &erased_skeleton.arena;
-        for (i, hdr) in arena.nodes.iter().enumerate() {
-            let nid = NodeId(i as u32);
+        let mut stack = vec![(erased_skeleton.node, true)];
+        while let Some((nid, mut is_root)) = stack.pop() {
+            let hdr = &arena.nodes[nid.0 as usize];
             for slot in arena.node_slots(nid) {
                 if let DecodedSlot::BoundaryStub(stub_idx) = slot.decode()
                     && let Some(stub) = arena.boundary_stubs.get(stub_idx as usize)
@@ -285,19 +438,25 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                     iface.stub_boundaries.push(stub.boundary_id);
                 }
             }
-            for rule in self.tables.scope_rules {
+            for rule in &self.tables.scope_rules {
                 if rule.node_kind != hdr.kind {
                     continue;
                 }
-                match rule.action {
-                    StaticScopeAction::Declare {
+                match &rule.action {
+                    OwnedScopeAction::OpenScope { .. } => is_root = false,
+                    OwnedScopeAction::Declare {
                         name_slot,
                         namespace,
                         entity_kind,
                         visibility,
                     } => {
-                        if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                        if is_root
+                            && let Some(name) = text_at_slot(
+                                arena,
+                                nid,
+                                *name_slot as usize,
+                                self.static_token_text,
+                            )
                             && parse_visibility(visibility) == Visibility::Public
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
@@ -311,9 +470,14 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             ));
                         }
                     }
-                    StaticScopeAction::Export { name_slot } => {
-                        if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                    OwnedScopeAction::Export { name_slot } => {
+                        if is_root
+                            && let Some(name) = text_at_slot(
+                                arena,
+                                nid,
+                                *name_slot as usize,
+                                self.static_token_text,
+                            )
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             let sym = ctx.interner.intern(&name);
@@ -323,18 +487,23 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                                 .push((sym, Namespace::Value, EntityKind::Value, cid));
                         }
                     }
-                    StaticScopeAction::Import { path_slot, is_star } => {
+                    OwnedScopeAction::Import { path_slot, is_star } => {
                         if let Some(path) =
-                            text_at_slot(arena, nid, path_slot as usize, self.static_token_text)
+                            import_path(arena, nid, *path_slot as usize, self.static_token_text)
                         {
                             let clean = strip_quotes(&path);
                             if !clean.is_empty() {
                                 let sym = ctx.interner.intern(clean);
-                                iface.imports.push((sym, if is_star { 1 } else { 0 }));
+                                iface.imports.push((sym, if *is_star { 1 } else { 0 }));
                             }
                         }
                     }
                     _ => {}
+                }
+            }
+            for slot in arena.node_slots(nid).iter().rev() {
+                if let DecodedSlot::LocalNode(child) = slot.decode() {
+                    stack.push((NodeId(child), is_root));
                 }
             }
         }
@@ -366,35 +535,40 @@ impl SemanticDriver for TableDrivenSemanticDriver {
 
         let mut stub_entry_scopes = BTreeMap::new();
         let arena = &erased_skeleton.arena;
-        let mut stack: Vec<(NodeId, ScopeId)> = vec![(erased_skeleton.node, root_scope)];
-        while let Some((nid, cur_scope)) = stack.pop() {
+        let mut stack = vec![(erased_skeleton.node, root_scope, root_scope)];
+        while let Some((nid, cur_scope, mut non_class)) = stack.pop() {
             let hdr = arena.nodes[nid.0 as usize];
             let mut node_scope = cur_scope;
 
-            for rule in self.tables.scope_rules {
+            for rule in &self.tables.scope_rules {
                 if rule.node_kind != hdr.kind {
                     continue;
                 }
-                match rule.action {
-                    StaticScopeAction::OpenScope { tag } => {
+                match &rule.action {
+                    OwnedScopeAction::OpenScope { tag } => {
                         let st = parse_scope_tag(tag);
                         let inner = graph.new_tagged_scope(st);
-                        let edge = if is_python && st == ScopeTag::Class {
-                            EdgeLabel::ClassLex
+                        if is_python && st == ScopeTag::Class {
+                            graph.add_edge(inner, EdgeLabel::ClassLex, node_scope);
                         } else {
-                            EdgeLabel::Lex
-                        };
-                        graph.add_edge(inner, edge, node_scope);
+                            let parent = if is_python && st == ScopeTag::Function {
+                                non_class
+                            } else {
+                                node_scope
+                            };
+                            graph.add_edge(inner, EdgeLabel::Lex, parent);
+                            non_class = inner;
+                        }
                         node_scope = inner;
                     }
-                    StaticScopeAction::Declare {
+                    OwnedScopeAction::Declare {
                         name_slot,
                         namespace,
                         entity_kind,
                         visibility,
                     } => {
                         if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *name_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             let sym = ctx.interner.intern(&name);
@@ -419,9 +593,9 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             }
                         }
                     }
-                    StaticScopeAction::Export { name_slot } => {
+                    OwnedScopeAction::Export { name_slot } => {
                         if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *name_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             let sym = ctx.interner.intern(&name);
@@ -436,34 +610,42 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             graph.add_decl(export_scope, Namespace::Value, sym, cid, meta);
                         }
                     }
-                    StaticScopeAction::Import { path_slot, is_star } => {
+                    OwnedScopeAction::Import { path_slot, is_star } => {
                         if let Some(path) =
-                            text_at_slot(arena, nid, path_slot as usize, self.static_token_text)
+                            import_path(arena, nid, *path_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             let clean = strip_quotes(&path);
                             if !clean.is_empty() {
                                 let imp_scope = graph.new_tagged_scope(ScopeTag::Module);
-                                let edge = if is_star {
+                                let edge = if *is_star {
                                     EdgeLabel::StarImp
                                 } else {
                                     EdgeLabel::Imp
                                 };
                                 graph.add_edge(node_scope, edge, imp_scope);
-                                let mod_name = clean.rsplit(['/', '.']).next().unwrap_or(clean);
-                                let cid = CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local);
-                                graph.add_decl(
-                                    node_scope,
-                                    Namespace::Package,
-                                    ctx.interner.intern(mod_name),
-                                    cid,
-                                    DeclMeta {
-                                        visibility: Visibility::Private,
-                                        entity_kind: EntityKind::Module,
-                                        assoc_scope: Some(imp_scope),
-                                        type_term: None,
-                                    },
-                                );
+                                for (declaration, name) in import_bindings(
+                                    arena,
+                                    nid,
+                                    *path_slot as usize,
+                                    clean,
+                                    &self.tables.language_name,
+                                    self.static_token_text,
+                                ) {
+                                    let local = ctx.ast_ids.local_of(declaration).unwrap_or(local);
+                                    graph.add_decl(
+                                        node_scope,
+                                        Namespace::Value,
+                                        ctx.interner.intern(&name),
+                                        CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
+                                        DeclMeta {
+                                            visibility: Visibility::Private,
+                                            entity_kind: EntityKind::Module,
+                                            assoc_scope: Some(imp_scope),
+                                            type_term: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -473,7 +655,9 @@ impl SemanticDriver for TableDrivenSemanticDriver {
 
             for slot in arena.node_slots(nid).iter().rev() {
                 match slot.decode() {
-                    DecodedSlot::LocalNode(child) => stack.push((NodeId(child), node_scope)),
+                    DecodedSlot::LocalNode(child) => {
+                        stack.push((NodeId(child), node_scope, non_class))
+                    }
                     DecodedSlot::BoundaryStub(stub_idx) => {
                         if let Some(stub) = arena.boundary_stubs.get(stub_idx as usize) {
                             stub_entry_scopes.insert(stub.boundary_id, node_scope);
@@ -502,7 +686,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         let arena = &boundary.arena;
         // 收集当前边界内声明的参数名（用于识别 `ParamRef(i)`）
         let mut param_names: Vec<String> = Vec::new();
-        for ti in self.tables.trait_impls {
+        for ti in &self.tables.trait_impls {
             if ti.trait_name == "ParamDecl" {
                 for (i, hdr) in arena.nodes.iter().enumerate() {
                     if hdr.kind == ti.node_kind {
@@ -512,9 +696,12 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             .find(|m| m.name == "name")
                             .and_then(|m| m.slot_index)
                             .unwrap_or(0);
-                        if let Some(pn) =
-                            text_at_slot(arena, NodeId(i as u32), slot as usize, self.static_token_text)
-                        {
+                        if let Some(pn) = text_at_slot(
+                            arena,
+                            NodeId(i as u32),
+                            slot as usize,
+                            self.static_token_text,
+                        ) {
                             param_names.push(pn);
                         }
                     }
@@ -525,32 +712,50 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         let mut contributions = Vec::new();
         for (i, hdr) in arena.nodes.iter().enumerate() {
             let nid = NodeId(i as u32);
-            for rule in self.tables.typing_rules {
+            for rule in &self.tables.typing_rules {
                 if rule.node_kind != hdr.kind {
                     continue;
                 }
-                if let StaticTypingAction::SelfAttrWrite { attr_slot, rhs_slot } = rule.action
-                    && let Some(attr) =
-                        text_at_slot(arena, nid, attr_slot as usize, self.static_token_text)
+                if let OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } = &rule.action
+                    && self.tables.language_name == "python"
+                    && let Some(write) =
+                        assignment(arena, nid, *lhs_slot, *rhs_slot, self.static_token_text)
+                    && let Some(field) = write.self_field()
                     && let Some(local) = ctx.ast_ids.local_of(nid)
                 {
-                    let rhs_txt = text_at_slot(arena, nid, rhs_slot as usize, self.static_token_text)
-                        .unwrap_or_default();
+                    contributions.push(UnresolvedAttrContribution {
+                        attr_name: ctx.interner.intern(field),
+                        rhs_hint: classify_rhs_hint(
+                            &write.rhs,
+                            &param_names,
+                            write.annotation.as_deref(),
+                            ctx.interner,
+                        ),
+                        site: CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
+                    });
+                }
+                if let OwnedTypingAction::SelfAttrWrite {
+                    attr_slot,
+                    rhs_slot,
+                } = &rule.action
+                    && let Some(attr) =
+                        text_at_slot(arena, nid, *attr_slot as usize, self.static_token_text)
+                    && let Some(local) = ctx.ast_ids.local_of(nid)
+                {
+                    let rhs_txt =
+                        text_at_slot(arena, nid, *rhs_slot as usize, self.static_token_text)
+                            .unwrap_or_default();
                     let ann_txt = self.tables.typing_rules.iter().find_map(|tr| {
                         if tr.node_kind == hdr.kind
-                            && let StaticTypingAction::Annotation { type_slot } = tr.action
+                            && let OwnedTypingAction::Annotation { type_slot } = &tr.action
                         {
-                            text_at_slot(arena, nid, type_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *type_slot as usize, self.static_token_text)
                         } else {
                             None
                         }
                     });
-                    let rhs_hint = classify_rhs_hint(
-                        &rhs_txt,
-                        &param_names,
-                        ann_txt.as_deref(),
-                        ctx.interner,
-                    );
+                    let rhs_hint =
+                        classify_rhs_hint(&rhs_txt, &param_names, ann_txt.as_deref(), ctx.interner);
                     contributions.push(UnresolvedAttrContribution {
                         attr_name: ctx.interner.intern(&attr),
                         rhs_hint,
@@ -577,9 +782,31 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         let is_python = self.scope_config.language_name == "python";
         let entry_port = graph.new_tagged_scope(ScopeTag::Function);
         let mut stub_entry_scopes = BTreeMap::new();
+        let mut members = BTreeMap::new();
+        let mut calls = BTreeMap::new();
+        let mut annotations = BTreeMap::new();
+        let mut binding_sites = BTreeSet::new();
         let mut has_self_attr_write = false;
+        let mut imported_names = BTreeMap::new();
         let mut local_imports: Vec<RawImportSpec> = Vec::new();
         let arena = &boundary.arena;
+        let semantic_child = |n: NodeId, index: usize| {
+            let DecodedSlot::LocalNode(raw) = arena.node_slots(n).get(index)?.decode() else {
+                return None;
+            };
+            let mut child = NodeId(raw);
+            // Pratt atoms can be wrapped by a single expression node.
+            while let [slot] = arena.node_slots(child) {
+                if let DecodedSlot::LocalNode(raw) = slot.decode() {
+                    child = NodeId(raw);
+                } else {
+                    break;
+                }
+            }
+            ctx.ast_ids
+                .local_of(child)
+                .map(|local| CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local))
+        };
 
         // 栈元素：(node_id, cur_scope, enclosing_non_class, enclosing_non_comp)
         let mut stack: Vec<(NodeId, ScopeId, ScopeId, ScopeId)> =
@@ -591,12 +818,12 @@ impl SemanticDriver for TableDrivenSemanticDriver {
             let mut next_non_class = non_class;
             let mut next_non_comp = non_comp;
 
-            for rule in self.tables.scope_rules {
+            for rule in &self.tables.scope_rules {
                 if rule.node_kind != hdr.kind {
                     continue;
                 }
-                match rule.action {
-                    StaticScopeAction::OpenScope { tag } => {
+                match &rule.action {
+                    OwnedScopeAction::OpenScope { tag } => {
                         let st = parse_scope_tag(tag);
                         let inner = graph.new_tagged_scope(st);
                         if is_python && st == ScopeTag::Function {
@@ -620,14 +847,14 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                         }
                         node_scope = inner;
                     }
-                    StaticScopeAction::Declare {
+                    OwnedScopeAction::Declare {
                         name_slot,
                         namespace,
                         entity_kind,
                         visibility,
                     } => {
                         if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *name_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             let sym = ctx.interner.intern(&name);
@@ -652,12 +879,15 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             );
                         }
                     }
-                    StaticScopeAction::Reference {
+                    OwnedScopeAction::Reference {
                         name_slot,
                         namespace,
                     } => {
+                        if binding_sites.contains(&nid) {
+                            continue;
+                        }
                         if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *name_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             graph.add_ref(Ref {
@@ -672,51 +902,83 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             });
                         }
                     }
-                    StaticScopeAction::Import { path_slot, is_star } => {
+                    OwnedScopeAction::Import { path_slot, is_star } => {
                         if let Some(path) =
-                            text_at_slot(arena, nid, path_slot as usize, self.static_token_text)
+                            import_path(arena, nid, *path_slot as usize, self.static_token_text)
                         {
                             let clean = strip_quotes(&path);
                             if !clean.is_empty() {
-                                local_imports.push(RawImportSpec {
-                                    specifier: clean.into(),
-                                    relative_level: clean
-                                        .bytes()
-                                        .take_while(|&b| b == b'.')
-                                        .count() as u8,
-                                });
+                                let import = RawImportSpec {
+                                    specifier: clean.trim_start_matches('.').into(),
+                                    relative_level: clean.bytes().take_while(|&b| b == b'.').count()
+                                        as u8,
+                                };
+                                local_imports.push(import.clone());
                                 if let Some(local) = ctx.ast_ids.local_of(nid) {
                                     let imp_scope = graph.new_tagged_scope(ScopeTag::Module);
                                     graph.add_edge(
                                         node_scope,
-                                        if is_star {
+                                        if *is_star {
                                             EdgeLabel::StarImp
                                         } else {
                                             EdgeLabel::Imp
                                         },
                                         imp_scope,
                                     );
-                                    let mod_name =
-                                        clean.rsplit(['/', '.']).next().unwrap_or(clean);
-                                    graph.add_decl(
-                                        node_scope,
-                                        Namespace::Value,
-                                        ctx.interner.intern(mod_name),
-                                        CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
-                                        DeclMeta {
-                                            visibility: Visibility::Private,
-                                            entity_kind: EntityKind::Module,
-                                            assoc_scope: Some(imp_scope),
-                                            type_term: None,
-                                        },
-                                    );
+                                    for (declaration, name) in import_bindings(
+                                        arena,
+                                        nid,
+                                        *path_slot as usize,
+                                        clean,
+                                        &self.tables.language_name,
+                                        self.static_token_text,
+                                    ) {
+                                        let local =
+                                            ctx.ast_ids.local_of(declaration).unwrap_or(local);
+                                        let original = if declaration != nid {
+                                            text_at_slot(
+                                                arena,
+                                                declaration,
+                                                0,
+                                                self.static_token_text,
+                                            )
+                                            .map(|name| ctx.interner.intern(&name))
+                                        } else {
+                                            None
+                                        };
+                                        imported_names.insert(
+                                            CanonicalAstId::new(
+                                                ctx.file_id,
+                                                ctx.boundary_id,
+                                                local,
+                                            ),
+                                            (import.clone(), original),
+                                        );
+
+                                        graph.add_decl(
+                                            node_scope,
+                                            Namespace::Value,
+                                            ctx.interner.intern(&name),
+                                            CanonicalAstId::new(
+                                                ctx.file_id,
+                                                ctx.boundary_id,
+                                                local,
+                                            ),
+                                            DeclMeta {
+                                                visibility: Visibility::Private,
+                                                entity_kind: EntityKind::Module,
+                                                assoc_scope: Some(imp_scope),
+                                                type_term: None,
+                                            },
+                                        );
+                                    }
                                 }
                             }
                         }
                     }
-                    StaticScopeAction::Export { name_slot } => {
+                    OwnedScopeAction::Export { name_slot } => {
                         if let Some(name) =
-                            text_at_slot(arena, nid, name_slot as usize, self.static_token_text)
+                            text_at_slot(arena, nid, *name_slot as usize, self.static_token_text)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
                             graph.add_decl(
@@ -733,62 +995,149 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             );
                         }
                     }
-                    StaticScopeAction::MemberAccess {
+                    OwnedScopeAction::MemberAccess {
                         recv_slot,
-                        member_slot: _,
+                        member_slot,
                     } => {
-                        if let Some(recv) =
-                            text_at_slot(arena, nid, recv_slot as usize, self.static_token_text)
+                        if let Some(recv) = semantic_child(nid, *recv_slot as usize)
                             && let Some(local) = ctx.ast_ids.local_of(nid)
+                            && let Some(name) = text_at_slot(
+                                arena,
+                                nid,
+                                *member_slot as usize,
+                                self.static_token_text,
+                            )
                         {
-                            graph.add_ref(Ref {
-                                scope: node_scope,
-                                namespace: Namespace::Value,
-                                name: ctx.interner.intern(&recv),
-                                canonical_ast_id: CanonicalAstId::new(
-                                    ctx.file_id,
-                                    ctx.boundary_id,
-                                    local,
-                                ),
-                            });
+                            let name = name.trim_start_matches('.').trim();
+                            if !name.is_empty()
+                                && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+                            {
+                                let cid = CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local);
+                                members.insert(cid, (recv, ctx.interner.intern(name)));
+                            }
                         }
                     }
-                    StaticScopeAction::NarrowingGuard { .. } => {
+                    OwnedScopeAction::NarrowingGuard { .. } => {
                         let narrowed_scope = graph.new_tagged_scope(ScopeTag::Block);
                         graph.add_edge(narrowed_scope, EdgeLabel::Lex, node_scope);
                         node_scope = narrowed_scope;
                         next_non_class = narrowed_scope;
                         next_non_comp = narrowed_scope;
                     }
-                    StaticScopeAction::Raw { .. } => {}
+                    OwnedScopeAction::Raw { .. } => {}
                 }
             }
 
-            for rule in self.tables.typing_rules {
+            for rule in &self.tables.typing_rules {
                 if rule.node_kind != hdr.kind {
                     continue;
                 }
-                match rule.action {
-                    StaticTypingAction::SelfAttrWrite { .. } => {
+                match &rule.action {
+                    OwnedTypingAction::SelfAttrWrite { .. } => {
                         has_self_attr_write = true;
                     }
-                    StaticTypingAction::Literal { .. }
-                    | StaticTypingAction::Annotation { .. }
-                    | StaticTypingAction::CallReturn { .. }
-                    | StaticTypingAction::MemberType { .. }
-                    | StaticTypingAction::AssignFlow { .. }
-                    | StaticTypingAction::Raw { .. } => {}
+                    OwnedTypingAction::CallReturn { callee_slot } => {
+                        if let Some(target) = semantic_child(nid, *callee_slot as usize)
+                            && let Some(local) = ctx.ast_ids.local_of(nid)
+                        {
+                            calls.insert(
+                                CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
+                                target,
+                            );
+                        }
+                    }
+                    OwnedTypingAction::Annotation { type_slot } => {
+                        if let Some(name) =
+                            text_at_slot(arena, nid, *type_slot as usize, self.static_token_text)
+                            && let Some(local) = ctx.ast_ids.local_of(nid)
+                        {
+                            annotations.insert(
+                                CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
+                                ctx.interner.intern(&name),
+                            );
+                        }
+                    }
+                    OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } => {
+                        let Some(write) =
+                            assignment(arena, nid, *lhs_slot, *rhs_slot, self.static_token_text)
+                        else {
+                            continue;
+                        };
+                        has_self_attr_write |= is_python && write.self_field().is_some();
+                        let is_short = || {
+                            text_at_slot(arena, nid, *rhs_slot as usize, self.static_token_text)
+                                .is_some_and(|t| t.starts_with(":="))
+                        };
+                        if !write.binds
+                            || (!is_python && !is_short())
+                            || !write.lhs.split(',').all(|name| identifier(name.trim()))
+                        {
+                            continue;
+                        }
+                        let Some(DecodedSlot::LocalNode(lhs)) = arena
+                            .node_slots(nid)
+                            .get(*lhs_slot as usize)
+                            .map(|s| s.decode())
+                        else {
+                            continue;
+                        };
+                        let mut names = vec![NodeId(lhs)];
+                        while let Some(node) = names.pop() {
+                            let kind = arena.nodes[node.0 as usize].kind;
+                            if let Some(slot) =
+                                self.tables.scope_rules.iter().find_map(|r| match r.action {
+                                    OwnedScopeAction::Reference { name_slot, .. }
+                                        if r.node_kind == kind =>
+                                    {
+                                        Some(name_slot)
+                                    }
+                                    _ => None,
+                                })
+                                && let Some(name) =
+                                    text_at_slot(arena, node, slot as usize, self.static_token_text)
+                                && let Some(local) = ctx.ast_ids.local_of(node)
+                            {
+                                let symbol = ctx.interner.intern(&name);
+                                if name != "_"
+                                    && graph
+                                        .lookup_local(node_scope, Namespace::Value, symbol)
+                                        .is_empty()
+                                {
+                                    binding_sites.insert(node);
+                                    graph.add_decl(
+                                        node_scope,
+                                        Namespace::Value,
+                                        symbol,
+                                        CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
+                                        DeclMeta {
+                                            visibility: Visibility::Private,
+                                            entity_kind: EntityKind::Value,
+                                            assoc_scope: None,
+                                            type_term: None,
+                                        },
+                                    );
+                                }
+                            } else {
+                                names.extend(arena.node_slots(node).iter().rev().filter_map(|s| {
+                                    match s.decode() {
+                                        DecodedSlot::LocalNode(child) => Some(NodeId(child)),
+                                        _ => None,
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    OwnedTypingAction::Literal { .. }
+                    | OwnedTypingAction::MemberType { .. }
+                    | OwnedTypingAction::Raw { .. } => {}
                 }
             }
 
             for slot in arena.node_slots(nid).iter().rev() {
                 match slot.decode() {
-                    DecodedSlot::LocalNode(child) => stack.push((
-                        NodeId(child),
-                        node_scope,
-                        next_non_class,
-                        next_non_comp,
-                    )),
+                    DecodedSlot::LocalNode(child) => {
+                        stack.push((NodeId(child), node_scope, next_non_class, next_non_comp))
+                    }
                     DecodedSlot::BoundaryStub(stub_idx) => {
                         if let Some(stub) = arena.boundary_stubs.get(stub_idx as usize) {
                             stub_entry_scopes.insert(stub.boundary_id, node_scope);
@@ -799,7 +1148,32 @@ impl SemanticDriver for TableDrivenSemanticDriver {
             }
         }
 
+        let mut types = BTreeMap::new();
+        for d in graph.decls.values() {
+            if d.meta.entity_kind == EntityKind::Type {
+                types.insert(d.name, d.id);
+            }
+        }
+        for d in graph.decls.values_mut() {
+            if let Some(name) = annotations.get(&d.canonical_ast_id) {
+                let ty = types
+                    .get(name)
+                    .map_or(crate::TypeTerm::Dynamic, |&type_decl| {
+                        crate::TypeTerm::Nominal {
+                            type_decl,
+                            args: Box::new([]),
+                        }
+                    });
+                d.meta.type_term = Some(crate::TypeTerm::Callable {
+                    params: Box::new([]),
+                    ret: Box::new(ty),
+                });
+            }
+        }
         BodyScopeGraph {
+            members,
+            calls,
+            imported_names,
             boundary_id: ctx.boundary_id,
             entry_port,
             graph,
@@ -817,6 +1191,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lignin_std::{StaticScopeAction, StaticTypingAction};
     use lignin_std::{StaticScopeRule, StaticTypingRule};
     use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
 
@@ -912,7 +1287,9 @@ mod tests {
         assert_eq!(&*body.local_imports[0].specifier, "os");
         assert!(body.graph.decls.len() >= 1);
         assert_eq!(body.graph.refs.len(), 1);
-        let res = body.graph.resolve_ref(&body.graph.refs[0], drv.scope_config());
+        let res = body
+            .graph
+            .resolve_ref(&body.graph.refs[0], drv.scope_config());
         assert!(matches!(res, crate::scope::Resolution::Exact(_)));
     }
 }

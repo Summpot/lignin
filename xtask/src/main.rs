@@ -1,3 +1,7 @@
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+mod audit;
 mod bench_report;
 mod verify_corpus;
 mod verify_lir;
@@ -37,8 +41,14 @@ fn main() {
         }
         "codegen" => {
             for (gpath, gdir) in [
-                ("grammars/lig/lig.lig", "crates/lignin-lang-lig/src/generated"),
-                ("grammars/python/python.lig", "crates/lignin-lang-python/src/generated"),
+                (
+                    "grammars/lig/lig.lig",
+                    "crates/lignin-lang-lig/src/generated",
+                ),
+                (
+                    "grammars/python/python.lig",
+                    "crates/lignin-lang-python/src/generated",
+                ),
                 ("grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
             ] {
                 lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &root.join(gdir))
@@ -52,22 +62,31 @@ fn main() {
             let s2_dir = root.join("target/bootstrap/stage2");
 
             // 1. Structural Stage 0 audit (Spec 07 §3.1): Stage 0 must NOT duplicate DFA / FIRST-FOLLOW / form decoding
-            let stage0_src = std::fs::read_to_string(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"))
-                .expect("read stage0 lib.rs");
-            for forbidden in ["CompiledDfa", "first_sets", "follow_sets", "lower_pratt", "LirStmt::"] {
+            let stage0_src =
+                std::fs::read_to_string(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"))
+                    .expect("read stage0 lib.rs");
+            for forbidden in [
+                "CompiledDfa",
+                "first_sets",
+                "follow_sets",
+                "lower_pratt",
+                "LirStmt::",
+            ] {
                 if stage0_src.contains(forbidden) {
-                    eprintln!("Stage 0 structural violation: found `{forbidden}` in lignin-bootstrap-stage0/src/lib.rs");
+                    eprintln!(
+                        "Stage 0 structural violation: found `{forbidden}` in lignin-bootstrap-stage0/src/lib.rs"
+                    );
                     std::process::exit(1);
                 }
             }
-            println!("Stage 0 structural purity (zero DFA/FIRST-FOLLOW/form-decoding duplication): OK");
+            println!(
+                "Stage 0 structural purity (zero DFA/FIRST-FOLLOW/form-decoding duplication): OK"
+            );
 
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &s0_dir)
                 .expect("stage0 failed");
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir)
-                .expect("stage1 failed");
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s2_dir)
-                .expect("stage2 failed");
+            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir).expect("stage1 failed");
+            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s2_dir).expect("stage2 failed");
 
             let files = ["ast.rs", "parser_lir.rs", "sem_tables.rs"];
             let mut ok = true;
@@ -89,8 +108,16 @@ fn main() {
 
             // Also verify Python and Go `src/generated/` are byte-identical to fresh codegen output
             for (name, gpath, gdir) in [
-                ("python", "grammars/python/python.lig", "crates/lignin-lang-python/src/generated"),
-                ("go", "grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
+                (
+                    "python",
+                    "grammars/python/python.lig",
+                    "crates/lignin-lang-python/src/generated",
+                ),
+                (
+                    "go",
+                    "grammars/go/go.lig",
+                    "crates/lignin-lang-go/src/generated",
+                ),
             ] {
                 let tmp_dir = root.join(format!("target/bootstrap/verify_{name}"));
                 lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &tmp_dir)
@@ -99,7 +126,9 @@ fn main() {
                     let h_fresh = sha256_file(&tmp_dir.join(f));
                     let h_checked = sha256_file(&root.join(gdir).join(f));
                     if h_fresh != h_checked {
-                        eprintln!("MISMATCH in {name}/{f}: checked-in {h_checked} != fresh {h_fresh}");
+                        eprintln!(
+                            "MISMATCH in {name}/{f}: checked-in {h_checked} != fresh {h_fresh}"
+                        );
                         ok = false;
                     }
                 }
@@ -115,7 +144,11 @@ fn main() {
             }
             let rt = tree.live_root.text(static_token_text);
             if rt != src {
-                eprintln!("lossless round-trip failed on lig.lig (len {} vs {})", rt.len(), src.len());
+                eprintln!(
+                    "lossless round-trip failed on lig.lig (len {} vs {})",
+                    rt.len(),
+                    src.len()
+                );
                 ok = false;
             }
 
@@ -156,7 +189,9 @@ fn main() {
             let ir0 = lignin_bootstrap_stage0::decode_stage0(sample).expect("stage0 decode sample");
             let ir1 = lignin_codegen::decode_codegen(sample).expect("stage1 decode sample");
             if ir0 != ir1 {
-                eprintln!("SurfaceGrammarIr mismatch between Stage 0 and Stage 1 on full-syntax sample!");
+                eprintln!(
+                    "SurfaceGrammarIr mismatch between Stage 0 and Stage 1 on full-syntax sample!"
+                );
                 ok = false;
             } else {
                 println!("Full-syntax parity (Stage 0 == Stage 1): OK");
@@ -187,7 +222,9 @@ fn main() {
             if !ok {
                 std::process::exit(1);
             }
-            println!("Fixpoint verification PASSED (Stage 0 == Stage 1 == Stage 2 == src/generated/, 0 diagnostics, 100% lossless, feature gates OK).");
+            println!(
+                "Fixpoint verification PASSED (Stage 0 == Stage 1 == Stage 2 == src/generated/, 0 diagnostics, 100% lossless, feature gates OK)."
+            );
         }
         "verify-lir" => {
             if !verify_lir::run_verify_lir(&grammar_path) {
@@ -200,11 +237,30 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "audit-scan" => audit::scan(
+            Path::new(&args[2]),
+            &args[3],
+            args.get(4).map(|s| s.parse().unwrap()).unwrap_or_default(),
+        ),
+        "bench-audit" => {
+            let status = std::process::Command::new("python")
+                .arg(repo_root().join("xtask/benchmarks/audit.py"))
+                .arg(std::env::current_exe().unwrap())
+                .args(&args[2..])
+                .status()
+                .expect("run audit benchmark");
+            if !status.success() {
+                std::process::exit(1);
+            }
+        }
+        "bench-scan" => bench_report::bench_scan(std::path::Path::new(&args[2])),
         "bench-report" => {
             bench_report::run_bench_report();
         }
         other => {
-            eprintln!("unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | verify-corpus | bench-report");
+            eprintln!(
+                "unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | verify-corpus | bench-report | bench-audit"
+            );
             std::process::exit(1);
         }
     }

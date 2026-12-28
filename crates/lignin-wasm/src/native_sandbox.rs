@@ -8,7 +8,24 @@ use lignin_sem::{
     HookResolution, LocalSemanticView, MacroExpansionHook, MacroExpansionOutput,
     MemberResolutionHook, PreprocessSourceHook, PreprocessedSource, TypeReductionHook, TypeTerm,
 };
+use wasmtime::component::{Component, Linker as ComponentLinker};
 use wasmtime::{Config, Engine, Linker, Module, ResourceLimiter, Store};
+
+mod projects {
+    wasmtime::component::bindgen!({path:"wit",world:"project-discovery"});
+}
+mod members {
+    wasmtime::component::bindgen!({path:"wit",world:"member-resolution"});
+}
+mod reductions {
+    wasmtime::component::bindgen!({path:"wit",world:"type-reduction"});
+}
+mod preprocess {
+    wasmtime::component::bindgen!({path:"wit",world:"preprocess-source"});
+}
+mod macros {
+    wasmtime::component::bindgen!({path:"wit",world:"macro-expansion"});
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct SandboxConfig {
@@ -98,13 +115,26 @@ impl WasmtimeSandbox {
         }
     }
 
+    pub fn load_project_hook(
+        &self,
+        plugin_name: impl Into<String>,
+        wasm_bytes: &[u8],
+    ) -> Result<WasmtimeProjectHook, wasmtime::Error> {
+        Ok(WasmtimeProjectHook {
+            plugin_name: plugin_name.into(),
+            engine: self.engine.clone(),
+            module: Component::new(&self.engine, wasm_bytes)?,
+            cfg: self.cfg,
+        })
+    }
+
     pub fn load_member_hook(
         &self,
         plugin_name: impl Into<String>,
         wasm_bytes: &[u8],
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeMemberHook, wasmtime::Error> {
-        let module = Module::new(&self.engine, wasm_bytes)?;
+        let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeMemberHook {
             plugin_name: plugin_name.into(),
             engine: self.engine.clone(),
@@ -120,7 +150,7 @@ impl WasmtimeSandbox {
         wasm_bytes: &[u8],
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeTypeHook, wasmtime::Error> {
-        let module = Module::new(&self.engine, wasm_bytes)?;
+        let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeTypeHook {
             plugin_name: plugin_name.into(),
             engine: self.engine.clone(),
@@ -136,7 +166,7 @@ impl WasmtimeSandbox {
         wasm_bytes: &[u8],
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeMacroHook, wasmtime::Error> {
-        let module = Module::new(&self.engine, wasm_bytes)?;
+        let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeMacroHook {
             plugin_name: plugin_name.into(),
             engine: self.engine.clone(),
@@ -152,7 +182,7 @@ impl WasmtimeSandbox {
         wasm_bytes: &[u8],
         cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimePreprocessHook, wasmtime::Error> {
-        let module = Module::new(&self.engine, wasm_bytes)?;
+        let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimePreprocessHook {
             plugin_name: plugin_name.into(),
             engine: self.engine.clone(),
@@ -182,10 +212,120 @@ fn new_sandbox_store(
     Ok(store)
 }
 
+type TypeNode = (u8, u32, u32);
+
+fn encode_term(term: &TypeTerm) -> Vec<TypeNode> {
+    fn emit(term: &TypeTerm, nodes: &mut Vec<TypeNode>) {
+        use lignin_sem::WrapperKind;
+        let node = match term {
+            TypeTerm::Dynamic => (0, 0, 0),
+            TypeTerm::Nominal { type_decl, args } => {
+                for arg in args {
+                    emit(arg, nodes);
+                }
+                (1, type_decl.0, args.len() as u32)
+            }
+            TypeTerm::Wrapper { kind, inner } => {
+                emit(inner, nodes);
+                (
+                    2,
+                    match kind {
+                        WrapperKind::Ptr => 0,
+                        WrapperKind::Ref => 1,
+                        WrapperKind::Optional => 2,
+                    },
+                    1,
+                )
+            }
+            TypeTerm::Callable { params, ret } => {
+                for arg in params {
+                    emit(arg, nodes);
+                }
+                emit(ret, nodes);
+                (3, 0, params.len() as u32 + 1)
+            }
+            TypeTerm::TypeParam(id) => (4, id.0, 0),
+            TypeTerm::Union(items) => {
+                for item in items {
+                    emit(item, nodes);
+                }
+                (5, 0, items.len() as u32)
+            }
+        };
+        nodes.push(node);
+    }
+    let mut nodes = Vec::new();
+    emit(term, &mut nodes);
+    nodes
+}
+
+fn decode_term(nodes: &[TypeNode]) -> Option<TypeTerm> {
+    use lignin_sem::{MAX_TYPE_TERM_DEPTH, MAX_TYPE_TERM_NODES, MAX_UNION_ARITY, WrapperKind};
+    if nodes.len() > MAX_TYPE_TERM_NODES {
+        return None;
+    }
+    let mut stack: Vec<TypeTerm> = Vec::new();
+    for &(tag, payload, arity) in nodes {
+        let mut children = stack.split_off(stack.len().checked_sub(arity as usize)?);
+        let term = match (tag, payload, arity) {
+            (0, 0, 0) => TypeTerm::Dynamic,
+            (1, id, _) => TypeTerm::Nominal {
+                type_decl: DeclId(id),
+                args: children.into(),
+            },
+            (2, kind, 1) => TypeTerm::Wrapper {
+                kind: match kind {
+                    0 => WrapperKind::Ptr,
+                    1 => WrapperKind::Ref,
+                    2 => WrapperKind::Optional,
+                    _ => return None,
+                },
+                inner: Box::new(children.pop()?),
+            },
+            (3, 0, _) => TypeTerm::Callable {
+                ret: Box::new(children.pop()?),
+                params: children.into(),
+            },
+            (4, id, 0) => TypeTerm::TypeParam(DeclId(id)),
+            (5, 0, 1..) if children.len() <= MAX_UNION_ARITY => TypeTerm::Union(children.into()),
+            _ => return None,
+        };
+        stack.push(term);
+    }
+    (stack.len() == 1).then(|| stack[0].normalize_bounded(MAX_TYPE_TERM_DEPTH))
+}
+
+pub struct WasmtimeProjectHook {
+    plugin_name: String,
+    engine: Engine,
+    module: Component,
+    cfg: SandboxConfig,
+}
+
+pub type ProjectOutput = (Vec<(String, String)>, Vec<(String, String, String)>);
+impl WasmtimeProjectHook {
+    pub fn discover_project(
+        &self,
+        root: &str,
+        config: &str,
+        paths: &[String],
+        manifests: &[(String, String)],
+    ) -> Result<ProjectOutput, String> {
+        let fault = |e: wasmtime::Error| format!("PLUGIN_FAULT[{}]: {e}", self.plugin_name);
+        let mut store = new_sandbox_store(&self.engine, self.cfg).map_err(fault)?;
+        let linker = ComponentLinker::new(&self.engine);
+        let bindings = projects::ProjectDiscovery::instantiate(&mut store, &self.module, &linker)
+            .map_err(fault)?;
+        bindings
+            .call_discover_project(&mut store, root, config, paths, manifests)
+            .map_err(fault)
+    }
+}
+
 pub struct WasmtimeMemberHook {
     pub plugin_name: String,
     engine: Engine,
-    module: Module,
+    module: Component,
     cfg: SandboxConfig,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
@@ -193,9 +333,9 @@ pub struct WasmtimeMemberHook {
 impl MemberResolutionHook for WasmtimeMemberHook {
     fn resolve_member(
         &self,
-        _view: &LocalSemanticView<'_>,
+        view: &LocalSemanticView<'_>,
         recv_type: &TypeTerm,
-        _arg_types: &[TypeTerm],
+        arg_types: &[TypeTerm],
         member_name: &str,
     ) -> HookResolution {
         if let Some(ref flag) = self.cancel_flag
@@ -203,7 +343,10 @@ impl MemberResolutionHook for WasmtimeMemberHook {
         {
             return HookResolution::PluginFault(Diagnostic::warning(
                 DiagnosticCode(9002),
-                format!("PLUGIN_FAULT[{}]: cancelled before execution", self.plugin_name),
+                format!(
+                    "PLUGIN_FAULT[{}]: cancelled before execution",
+                    self.plugin_name
+                ),
                 TextRange::new(TextSize(0), TextSize(0)),
             ));
         }
@@ -213,24 +356,28 @@ impl MemberResolutionHook for WasmtimeMemberHook {
             Err(e) => return plugin_fault(&self.plugin_name, format!("store setup failed: {e}")),
         };
 
-        // 零环境权限 Linker：不挂载任何 WASI / 系统调用
-        let linker = Linker::new(&self.engine);
-        let instance = match linker.instantiate(&mut store, &self.module) {
-            Ok(inst) => inst,
-            Err(e) => return plugin_fault(&self.plugin_name, format!("instantiate trap: {e}")),
-        };
-        let func = match instance.get_typed_func::<(i32, i32), i32>(&mut store, "resolve_member") {
-            Ok(f) => f,
-            Err(e) => return plugin_fault(&self.plugin_name, format!("missing resolve_member: {e}")),
-        };
-
-        let dig = recv_type.digest128();
-        let recv_arg = i32::from_le_bytes(dig.0[0..4].try_into().unwrap());
-        let name_len = member_name.len() as i32;
-
-        match func.call(&mut store, (recv_arg, name_len)) {
-            Ok(v) if v >= 0 => HookResolution::Resolved(vec![DeclId(v as u32)]),
-            Ok(_) => HookResolution::Fallback,
+        let linker = ComponentLinker::new(&self.engine);
+        let bindings =
+            match members::MemberResolution::instantiate(&mut store, &self.module, &linker) {
+                Ok(bindings) => bindings,
+                Err(e) => return plugin_fault(&self.plugin_name, format!("instantiate trap: {e}")),
+            };
+        let declarations = view
+            .graph
+            .decls
+            .values()
+            .map(|d| (d.id.0, d.scope.0, d.name.0))
+            .collect::<Vec<_>>();
+        let arguments = arg_types.iter().map(encode_term).collect::<Vec<_>>();
+        match bindings.call_resolve_member(
+            &mut store,
+            &declarations,
+            &encode_term(recv_type),
+            &arguments,
+            member_name,
+        ) {
+            Ok(Some(ids)) => HookResolution::Resolved(ids.into_iter().map(DeclId).collect()),
+            Ok(None) => HookResolution::Fallback,
             Err(e) => plugin_fault(&self.plugin_name, format!("sandbox trap: {e}")),
         }
     }
@@ -239,7 +386,7 @@ impl MemberResolutionHook for WasmtimeMemberHook {
 pub struct WasmtimeTypeHook {
     pub plugin_name: String,
     engine: Engine,
-    module: Module,
+    module: Component,
     cfg: SandboxConfig,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
@@ -257,21 +404,13 @@ impl TypeReductionHook for WasmtimeTypeHook {
         }
         let mut store = new_sandbox_store(&self.engine, self.cfg)
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
-        let linker = Linker::new(&self.engine);
-        let inst = linker
-            .instantiate(&mut store, &self.module)
+        let linker = ComponentLinker::new(&self.engine);
+        let bindings = reductions::TypeReduction::instantiate(&mut store, &self.module, &linker)
             .map_err(|e| fault_diag(&self.plugin_name, format!("instantiate trap: {e}")))?;
-        let func = inst
-            .get_typed_func::<i32, i32>(&mut store, "reduce_type")
-            .map_err(|e| fault_diag(&self.plugin_name, format!("missing reduce_type: {e}")))?;
-        let dig = term.digest128();
-        let arg = i32::from_le_bytes(dig.0[0..4].try_into().unwrap());
-        match func.call(&mut store, arg) {
-            Ok(v) if v >= 0 => Ok(TypeTerm::Nominal {
-                type_decl: DeclId(v as u32),
-                args: Box::new([]),
-            }),
-            Ok(_) => Ok(term.clone()),
+        match bindings.call_reduce_type(&mut store, &encode_term(term)) {
+            Ok(Some(nodes)) => decode_term(&nodes)
+                .ok_or_else(|| fault_diag(&self.plugin_name, "invalid type term".into())),
+            Ok(None) => Ok(term.clone()),
             Err(e) => Err(fault_diag(&self.plugin_name, format!("sandbox trap: {e}"))),
         }
     }
@@ -280,7 +419,7 @@ impl TypeReductionHook for WasmtimeTypeHook {
 pub struct WasmtimeMacroHook {
     pub plugin_name: String,
     engine: Engine,
-    module: Module,
+    module: Component,
     cfg: SandboxConfig,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
@@ -289,6 +428,7 @@ impl MacroExpansionHook for WasmtimeMacroHook {
     fn expand_macro(
         &self,
         call_node: &lignin_syntax::GreenSubtree,
+        syntax: &dyn lignin_std::SyntaxDriver,
     ) -> Result<MacroExpansionOutput, Diagnostic> {
         if let Some(ref flag) = self.cancel_flag
             && flag.load(Ordering::SeqCst)
@@ -297,29 +437,47 @@ impl MacroExpansionHook for WasmtimeMacroHook {
         }
         let mut store = new_sandbox_store(&self.engine, self.cfg)
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
-        let linker = Linker::new(&self.engine);
-        let inst = linker
-            .instantiate(&mut store, &self.module)
+        let linker = ComponentLinker::new(&self.engine);
+        let bindings = macros::MacroExpansion::instantiate(&mut store, &self.module, &linker)
             .map_err(|e| fault_diag(&self.plugin_name, format!("instantiate trap: {e}")))?;
-        let func = inst
-            .get_typed_func::<(i32, i32), i32>(&mut store, "expand_macro")
-            .map_err(|e| fault_diag(&self.plugin_name, format!("missing expand_macro: {e}")))?;
-        let n_nodes = call_node.arena.nodes.len() as i32;
-        let n_toks = call_node.arena.tokens.len() as i32;
-        match func.call(&mut store, (n_nodes, n_toks)) {
-            Ok(_) => Ok(MacroExpansionOutput {
-                virtual_arena: call_node.clone(),
-                expansion_map: lignin_sem::ExpansionMap::new(),
-            }),
-            Err(e) => Err(fault_diag(&self.plugin_name, format!("sandbox trap: {e}"))),
-        }
+        let text = call_node.text(|kind| syntax.static_token_text(kind));
+        let out = bindings
+            .call_expand_macro(&mut store, &text)
+            .map_err(|e| fault_diag(&self.plugin_name, format!("sandbox trap: {e}")))?;
+        let virtual_arena = if let Some((kind, source)) = out {
+            if source.is_empty() || source.contains('\0') {
+                return Err(fault_diag(&self.plugin_name, "invalid macro output".into()));
+            }
+            let sigil = lignin_std::TemplateSigil {
+                open: "\0".into(),
+                close: "".into(),
+            };
+            let parsed = syntax
+                .parse_template_fragment(lignin_base::RuleId(kind), &source, sigil)
+                .map_err(|e| fault_diag(&self.plugin_name, e.message.to_string()))?;
+            if parsed.root.header().has_error()
+                || parsed.root.text(|kind| syntax.static_token_text(kind)) != source
+            {
+                return Err(fault_diag(
+                    &self.plugin_name,
+                    "invalid expansion fragment".into(),
+                ));
+            }
+            parsed.root
+        } else {
+            call_node.clone()
+        };
+        Ok(MacroExpansionOutput {
+            virtual_arena,
+            expansion_map: Default::default(),
+        })
     }
 }
 
 pub struct WasmtimePreprocessHook {
     pub plugin_name: String,
     engine: Engine,
-    module: Module,
+    module: Component,
     cfg: SandboxConfig,
     cancel_flag: Option<Arc<AtomicBool>>,
 }
@@ -333,21 +491,30 @@ impl PreprocessSourceHook for WasmtimePreprocessHook {
         }
         let mut store = new_sandbox_store(&self.engine, self.cfg)
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
-        let linker = Linker::new(&self.engine);
-        let inst = linker
-            .instantiate(&mut store, &self.module)
+        let linker = ComponentLinker::new(&self.engine);
+        let bindings = preprocess::PreprocessSource::instantiate(&mut store, &self.module, &linker)
             .map_err(|e| fault_diag(&self.plugin_name, format!("instantiate trap: {e}")))?;
-        let func = inst
-            .get_typed_func::<i32, i32>(&mut store, "preprocess")
-            .map_err(|e| fault_diag(&self.plugin_name, format!("missing preprocess: {e}")))?;
-        match func.call(&mut store, raw_source.len() as i32) {
-            Ok(_) => Ok(PreprocessedSource {
-                text: Arc::from(raw_source),
-                line_map: Box::new([]),
-                allows_rewrite: false,
-            }),
-            Err(e) => Err(fault_diag(&self.plugin_name, format!("sandbox trap: {e}"))),
+        let (text, map) = bindings
+            .call_preprocess(&mut store, raw_source)
+            .map_err(|e| fault_diag(&self.plugin_name, format!("sandbox trap: {e}")))?;
+        let lines = |s: &str| s.bytes().filter(|&b| b == b'\n').count() as u32;
+        let original = lines(raw_source);
+        let generated = lines(&text);
+        if map.windows(2).any(|w| w[0].0 >= w[1].0)
+            || map
+                .iter()
+                .any(|&(to, from)| to > generated || from > original)
+        {
+            return Err(fault_diag(
+                &self.plugin_name,
+                "invalid preprocessor line map".into(),
+            ));
         }
+        Ok(PreprocessedSource {
+            text: Arc::from(text),
+            line_map: map.into_boxed_slice(),
+            allows_rewrite: false,
+        })
     }
 }
 

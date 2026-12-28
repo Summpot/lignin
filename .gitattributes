@@ -1,0 +1,2 @@
+*.lig text eol=lf
+**/generated/*.rs text eol=lf

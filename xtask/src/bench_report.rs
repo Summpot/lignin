@@ -5,15 +5,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
-use lignin_base::{Digest32, LanguageId, TextRange, TextSize};
-use lignin_db::{
-    DatalogSession, DiskCache, LanguageBundle, RootKind, VfsPath, Workspace,
-};
+use lignin_base::{LanguageId, TextRange, TextSize};
+use lignin_db::{DatalogSession, DiskCache, LanguageBundle, RootKind, VfsPath, Workspace};
 use lignin_lang_go::{GoLanguage, parse_go};
 use lignin_lang_python::{PythonLanguage, parse_python};
-use lignin_ql::{
-    CanonicalPredicateSet, STDLIB_MAY_LEAK_LIGQ, parse_ligq, plan_active_predicates, pred_key,
-};
+use lignin_ql::{CanonicalPredicateSet, STDLIB_MAY_LEAK_LIGQ, active_predicate_names, parse_ligq};
 use lignin_sem::{CfgSyntaxKinds, StaticSemanticLanguage, TableDrivenSemanticDriver};
 use lignin_std::StaticSyntaxAdapter;
 use lignin_syntax::GreenArena;
@@ -21,7 +17,7 @@ use lignin_wasm::{
     FuelInstrumentConfig, SandboxConfig, WasmtimeSandbox, instrument_wasm_fuel,
     run_instrumented_without_engine_fuel,
 };
-use rayon::prelude::*;
+use std::path::{Path, PathBuf};
 use wasm_encoder::{
     BlockType, CodeSection, ExportKind, ExportSection, Function, FunctionSection, Instruction,
     Module, TypeSection, ValType,
@@ -101,12 +97,21 @@ fn build_python_realistic_corpus(funcs: usize) -> String {
 }
 
 fn arena_bytes(a: &GreenArena) -> usize {
-    a.nodes.len() * std::mem::size_of::<lignin_syntax::NodeHeader>()
-        + a.slots.len() * std::mem::size_of::<lignin_syntax::TaggedSlot>()
-        + a.tokens.len() * std::mem::size_of::<lignin_syntax::TokenData>()
-        + a.trivia.len() * std::mem::size_of::<lignin_syntax::TriviaData>()
-        + a.token_text.len()
-        + a.trivia_text.len()
+    a.allocated_bytes()
+        + a.externals
+            .iter()
+            .map(|child| arena_bytes(&child.arena))
+            .sum::<usize>()
+}
+
+fn ast_id_bytes(tree: &lignin_syntax::LigninFileTree) -> usize {
+    std::iter::once(&tree.skeleton_ast_ids)
+        .chain(tree.boundaries.entries.iter().map(|e| &e.ast_ids))
+        .map(|ids| {
+            (ids.node_to_local.len() + ids.local_to_node.len()) * 4
+                + std::mem::size_of_val(ids.as_ref())
+        })
+        .sum()
 }
 
 fn build_inf_wasm() -> Vec<u8> {
@@ -156,9 +161,10 @@ pub fn run_bench_report() {
     let mut go_real_ids_sz = 0usize;
     for _ in 0..go_real_iters {
         let tr = parse_go(black_box(&go_real));
-        go_real_sz = arena_bytes(&tr.live_root.arena);
-        go_real_ids_sz = tr.skeleton_ast_ids.node_to_local.len() * 4
-            + tr.skeleton_ast_ids.local_to_node.len() * 4;
+        if go_real_sz == 0 {
+            go_real_sz = arena_bytes(&tr.live_root.arena);
+            go_real_ids_sz = ast_id_bytes(&tr);
+        }
         black_box(tr.erased_skeleton.arena.structural_digest);
     }
     let go_real_mb_s =
@@ -170,8 +176,11 @@ pub fn run_bench_report() {
         let a = &tr.live_root.arena;
         let kb = go_real.len() as f64 / 1024.0;
         println!(
-            "Go REALISTIC AOT:          {go_real_mb_s:7.2} MB/s  (target >= 30 MB/s)"
+            "Go live + erased + IDs:     {:7.2}x",
+            (go_real_sz + go_real_ids_sz + tr.erased_skeleton.arena.allocated_bytes()) as f64
+                / go_real.len() as f64
         );
+        println!("Go REALISTIC AOT:          {go_real_mb_s:7.2} MB/s  (target >= 30 MB/s)");
         println!(
             "Go REALISTIC GreenArena:   {go_real_inf:7.2}x      (target <= 5.5x) | Arena+AstId: {go_real_inf_ids:.2}x (target <= 6.5x)"
         );
@@ -198,9 +207,10 @@ pub fn run_bench_report() {
     let mut py_real_ids_sz = 0usize;
     for _ in 0..py_real_iters {
         let tr = parse_python(black_box(&py_real));
-        py_real_sz = arena_bytes(&tr.live_root.arena);
-        py_real_ids_sz = tr.skeleton_ast_ids.node_to_local.len() * 4
-            + tr.skeleton_ast_ids.local_to_node.len() * 4;
+        if py_real_sz == 0 {
+            py_real_sz = arena_bytes(&tr.live_root.arena);
+            py_real_ids_sz = ast_id_bytes(&tr);
+        }
         black_box(tr.erased_skeleton.arena.structural_digest);
     }
     let py_real_mb_s =
@@ -212,8 +222,11 @@ pub fn run_bench_report() {
         let a = &tr.live_root.arena;
         let kb = py_real.len() as f64 / 1024.0;
         println!(
-            "Python REALISTIC AOT:      {py_real_mb_s:7.2} MB/s  (target >= 20 MB/s)"
+            "Python live + erased + IDs: {:7.2}x",
+            (py_real_sz + py_real_ids_sz + tr.erased_skeleton.arena.allocated_bytes()) as f64
+                / py_real.len() as f64
         );
+        println!("Python REALISTIC AOT:      {py_real_mb_s:7.2} MB/s  (target >= 20 MB/s)");
         println!(
             "Python REALISTIC Arena:    {py_real_inf:7.2}x      (target <= 5.5x) | Arena+AstId: {py_real_inf_ids:.2}x (target <= 6.5x)"
         );
@@ -277,7 +290,12 @@ pub fn run_bench_report() {
         facts: None,
         cfg_kinds: CfgSyntaxKinds::default(),
     });
-    let fid = ws.add_file(VfsPath::new("bench.go"), RootKind::Workspace, LanguageId(2), &big_go);
+    let fid = ws.add_file(
+        VfsPath::new("bench.go"),
+        RootKind::Workspace,
+        LanguageId(2),
+        &big_go,
+    );
 
     // Tier 1: edit inside the first function body (alternating same-length replacements after initial shrink)
     let marker = "retryCount > maxRetryLimit";
@@ -307,11 +325,7 @@ pub fn run_bench_report() {
     for step in 0..20 {
         let s0 = Instant::now();
         if step % 2 == 0 {
-            ws.edit_file(
-                fid,
-                TextRange::empty(TextSize(insert_pos as u32)),
-                new_fn,
-            );
+            ws.edit_file(fid, TextRange::empty(TextSize(insert_pos as u32)), new_fn);
         } else {
             ws.edit_file(
                 fid,
@@ -325,22 +339,14 @@ pub fn run_bench_report() {
         t2_samples.push(s0.elapsed().as_nanos());
     }
     let t2_p99 = percentile_ms(&mut t2_samples, 0.99);
-    let speedup = if t2_p99 > 0.0 {
-        full_ms / t2_p99
-    } else {
-        0.0
-    };
+    let speedup = if t2_p99 > 0.0 { full_ms / t2_p99 } else { 0.0 };
     println!(
         "10k-line Go full parse:    {full_ms:7.3} ms    ({} lines, {} B)",
         big_go.lines().count(),
         big_go.len()
     );
-    println!(
-        "Tier 1 in-body edit P99:   {t1_p99:7.3} ms    (target <= 0.5 ms)"
-    );
-    println!(
-        "Tier 2 header insert P99:  {t2_p99:7.3} ms    (800x15L, speedup {speedup:.1}x)"
-    );
+    println!("Tier 1 in-body edit P99:   {t1_p99:7.3} ms    (target <= 0.5 ms)");
+    println!("Tier 2 header insert P99:  {t2_p99:7.3} ms    (800x15L, speedup {speedup:.1}x)");
 
     // 4b. Tier 2 on 200x50-line Go file (~10,000 lines, realistic function body ratio)
     let mut big_go_50l = String::from("package servicehandler\n\n");
@@ -362,7 +368,12 @@ pub fn run_bench_report() {
         facts: None,
         cfg_kinds: CfgSyntaxKinds::default(),
     });
-    let fid50 = ws50.add_file(VfsPath::new("bench50.go"), RootKind::Workspace, LanguageId(2), &big_go_50l);
+    let fid50 = ws50.add_file(
+        VfsPath::new("bench50.go"),
+        RootKind::Workspace,
+        LanguageId(2),
+        &big_go_50l,
+    );
     let ins50 = big_go_50l.find("func HandleBatch_0").unwrap();
     let mut t2_50_samples = Vec::with_capacity(20);
     for step in 0..20 {
@@ -370,42 +381,63 @@ pub fn run_bench_report() {
         if step % 2 == 0 {
             ws50.edit_file(fid50, TextRange::empty(TextSize(ins50 as u32)), new_fn);
         } else {
-            ws50.edit_file(fid50, TextRange::new(TextSize(ins50 as u32), TextSize((ins50 + new_fn.len()) as u32)), "");
+            ws50.edit_file(
+                fid50,
+                TextRange::new(
+                    TextSize(ins50 as u32),
+                    TextSize((ins50 + new_fn.len()) as u32),
+                ),
+                "",
+            );
         }
         t2_50_samples.push(s0.elapsed().as_nanos());
     }
     let t2_50_p99 = percentile_ms(&mut t2_50_samples, 0.99);
     println!(
         "Tier 2 (200x140L) P99:     {t2_50_p99:7.3} ms    (full={f50_ms:.2}ms, speedup {:.1}x, target <= 2.0ms / >= 15x)",
-        if t2_50_p99 > 0.0 { f50_ms / t2_50_p99 } else { 0.0 }
+        if t2_50_p99 > 0.0 {
+            f50_ms / t2_50_p99
+        } else {
+            0.0
+        }
     );
 
     // 4c. Cranelift JIT vs AOT throughput ratio on lig.lig, Go, and Python
     let lig_src = std::fs::read_to_string("grammars/lig/lig.lig").expect("read lig.lig");
     let lig_ir = lignin_codegen::decode_codegen(&lig_src).expect("decode lig.lig");
-    let lig_low = lignin_grammar_lower::lower_grammar(lig_src.as_bytes(), &lig_ir).expect("lower lig.lig");
-    let jit_lig = lignin_lir_cranelift::compile_lir_jit(&lig_low.lir, Some(&lig_low.compiled)).expect("jit compile lig");
+    let lig_low =
+        lignin_grammar_lower::lower_grammar(lig_src.as_bytes(), &lig_ir).expect("lower lig.lig");
+    let jit_lig = lignin_lir_cranelift::compile_lir_jit(&lig_low.lir, Some(&lig_low.compiled))
+        .expect("jit compile lig");
     let lig_big = lig_src.repeat(10);
     let lig_iters = 20usize;
     let aot_t = Instant::now();
     for _ in 0..lig_iters {
         black_box(lignin_lang_lig::parse_lig(black_box(&lig_big)));
     }
-    let aot_mb_s = (lig_big.len() * lig_iters) as f64 / (1024.0 * 1024.0) / aot_t.elapsed().as_secs_f64();
+    let aot_mb_s =
+        (lig_big.len() * lig_iters) as f64 / (1024.0 * 1024.0) / aot_t.elapsed().as_secs_f64();
     let jit_t = Instant::now();
     for _ in 0..lig_iters {
         black_box(jit_lig.run(black_box(&lig_big), 10_000_000));
     }
-    let jit_mb_s = (lig_big.len() * lig_iters) as f64 / (1024.0 * 1024.0) / jit_t.elapsed().as_secs_f64();
+    let jit_mb_s =
+        (lig_big.len() * lig_iters) as f64 / (1024.0 * 1024.0) / jit_t.elapsed().as_secs_f64();
     println!(
         "Cranelift JIT (lig x10):   {jit_mb_s:7.2} MB/s  (AOT={aot_mb_s:.2} MB/s, ratio={:.2}x, target >= 20 MB/s / <= 1.5x)",
-        if jit_mb_s > 0.0 { aot_mb_s / jit_mb_s } else { 0.0 }
+        if jit_mb_s > 0.0 {
+            aot_mb_s / jit_mb_s
+        } else {
+            0.0
+        }
     );
 
     let go_gsrc = std::fs::read_to_string("grammars/go/go.lig").expect("read go.lig");
     let go_ir = lignin_codegen::decode_codegen(&go_gsrc).expect("decode go.lig");
-    let go_low = lignin_grammar_lower::lower_grammar(go_gsrc.as_bytes(), &go_ir).expect("lower go.lig");
-    let jit_go = lignin_lir_cranelift::compile_lir_jit(&go_low.lir, Some(&go_low.compiled)).expect("jit compile go");
+    let go_low =
+        lignin_grammar_lower::lower_grammar(go_gsrc.as_bytes(), &go_ir).expect("lower go.lig");
+    let jit_go = lignin_lir_cranelift::compile_lir_jit(&go_low.lir, Some(&go_low.compiled))
+        .expect("jit compile go");
     let aot_go_ref = parse_go(&go_real);
     let jit_go_check = jit_go.run(&go_real, 50_000_000);
     assert!(
@@ -422,16 +454,23 @@ pub fn run_bench_report() {
     for _ in 0..jit_go_iters {
         black_box(jit_go.run(black_box(&go_real), 50_000_000));
     }
-    let jit_go_mb_s = (go_real.len() * jit_go_iters) as f64 / (1024.0 * 1024.0) / t_jgo.elapsed().as_secs_f64();
+    let jit_go_mb_s =
+        (go_real.len() * jit_go_iters) as f64 / (1024.0 * 1024.0) / t_jgo.elapsed().as_secs_f64();
     println!(
         "Cranelift JIT (Go real):   {jit_go_mb_s:7.2} MB/s  (AOT={go_real_mb_s:.2} MB/s, ratio={:.2}x, target >= 20 MB/s / <= 1.5x)",
-        if jit_go_mb_s > 0.0 { go_real_mb_s / jit_go_mb_s } else { 0.0 }
+        if jit_go_mb_s > 0.0 {
+            go_real_mb_s / jit_go_mb_s
+        } else {
+            0.0
+        }
     );
 
     let py_gsrc = std::fs::read_to_string("grammars/python/python.lig").expect("read python.lig");
     let py_ir = lignin_codegen::decode_codegen(&py_gsrc).expect("decode python.lig");
-    let py_low = lignin_grammar_lower::lower_grammar(py_gsrc.as_bytes(), &py_ir).expect("lower python.lig");
-    let jit_py = lignin_lir_cranelift::compile_lir_jit(&py_low.lir, Some(&py_low.compiled)).expect("jit compile py");
+    let py_low =
+        lignin_grammar_lower::lower_grammar(py_gsrc.as_bytes(), &py_ir).expect("lower python.lig");
+    let jit_py = lignin_lir_cranelift::compile_lir_jit(&py_low.lir, Some(&py_low.compiled))
+        .expect("jit compile py");
     let aot_py_ref = parse_python(&py_real);
     let jit_py_check = jit_py.run(&py_real, 50_000_000);
     assert!(
@@ -448,13 +487,18 @@ pub fn run_bench_report() {
     for _ in 0..jit_py_iters {
         black_box(jit_py.run(black_box(&py_real), 50_000_000));
     }
-    let jit_py_mb_s = (py_real.len() * jit_py_iters) as f64 / (1024.0 * 1024.0) / t_jpy.elapsed().as_secs_f64();
+    let jit_py_mb_s =
+        (py_real.len() * jit_py_iters) as f64 / (1024.0 * 1024.0) / t_jpy.elapsed().as_secs_f64();
     println!(
         "Cranelift JIT (Py real):   {jit_py_mb_s:7.2} MB/s  (AOT={py_real_mb_s:.2} MB/s, ratio={:.2}x, target >= 20 MB/s / <= 1.5x)",
-        if jit_py_mb_s > 0.0 { py_real_mb_s / jit_py_mb_s } else { 0.0 }
+        if jit_py_mb_s > 0.0 {
+            py_real_mb_s / jit_py_mb_s
+        } else {
+            0.0
+        }
     );
 
-    // 4d. wasm32 .wasm frontend with Wasm SIMD128 in local Node V8 (target >= 15 MB/s)
+    // 4d. V8 SIMD primitive throughput and full wasm32 builtin parser throughput.
     {
         let tmp_wasm = std::env::temp_dir().join("lignin_bench_lig.wasm");
         lignin_codegen::compile_codegen_wasm_to_file(
@@ -469,11 +513,9 @@ const bytes = fs.readFileSync({wasm_path:?});
 const mod = new WebAssembly.Module(bytes);
 const noop = () => {{}};
 const zero = () => 0;
-const one = () => 1;
 const imports = {{
   lignin_host: {{
-    enter_call: one, exit_call: noop, consume_fuel: one, trap: noop,
-    current_pos: zero, prev_kind: zero, peek_kind: zero, peek_text_eq: zero,
+    loop_head: () => -1n, trap: noop, peek_kind: zero, peek_text_eq: zero,
     bump: noop, emit_missing: noop, emit_empty: noop,
     start_node: zero, finish_node: noop, precede: zero,
     checkpoint: zero, rollback: noop, reshape_events: noop,
@@ -520,9 +562,7 @@ console.log(mb_s.toFixed(2) + " " + acc);
                     .next()
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0.0);
-                println!(
-                    "Node V8 Wasm SIMD128 scan: {mb_s:7.2} MB/s  (target >= 15 MB/s)"
-                );
+                println!("Node V8 Wasm SIMD128 scan: {mb_s:7.2} MB/s  (scanner only)");
             }
             Ok(out) => {
                 eprintln!(
@@ -537,6 +577,54 @@ console.log(mb_s.toFixed(2) + " " + acc);
         let _ = std::fs::remove_file(&tmp_wasm);
     }
 
+    if let Some(module) = std::env::var_os("LIGNIN_WASM_BINDGEN_MODULE") {
+        use std::{io::Write, process::Stdio};
+        let script = r#"
+const api=require(require('node:path').resolve(process.argv[1]));
+const language=process.argv[2];
+const source=require("node:fs").readFileSync(0,"utf8");
+const host = new api.LanguageHost();
+host.load_language_pack(language,require("node:fs").readFileSync(process.argv[3]));
+const builtin=()=>api.parse_summary(language,source);
+const dynamic=()=>host.parse(language,source);
+require("node:assert/strict").deepEqual(dynamic(),builtin());
+for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
+    for(let i=0;i<8;i++) parse();
+    const start=performance.now(),iters=40;
+    for(let i=0;i<iters;i++) {
+        const [len,bodies,errors]=parse();
+        if(len!==Buffer.byteLength(source) || bodies!==200 || errors!==0) throw new Error([len,bodies,errors]);
+    }
+    const mbps=Buffer.byteLength(source)*iters/1048576/((performance.now()-start)/1000);
+    console.log("Node V8 wasm32 "+language+" full "+kind+" parse: "+mbps.toFixed(2)+" MB/s");
+}
+"#;
+        for (language, source, ir) in [("go", &go_real, &go_low), ("python", &py_real, &py_low)] {
+            let path =
+                std::env::temp_dir().join(format!("lignin-{}-{language}.wasm", std::process::id()));
+            let pack = lignin_lir_wasm::emit_wasm_module(&ir.lir, Some(&ir.compiled))
+                .expect("compile language pack");
+            std::fs::write(&path, pack).unwrap();
+            let mut child = Command::new("node")
+                .args(["-e", script])
+                .arg(&module)
+                .arg(language)
+                .arg(&path)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("run Node parser");
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(source.as_bytes())
+                .unwrap();
+            let status = child.wait().unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(status.success(), "Node full parse failed");
+        }
+    }
+
     // 5. Tier 1 sanity check for Python
     let big_py = build_python_realistic_corpus(800);
     let mut ws_py = Workspace::new();
@@ -547,7 +635,12 @@ console.log(mb_s.toFixed(2) + " " + acc);
         facts: None,
         cfg_kinds: CfgSyntaxKinds::default(),
     });
-    let pfid = ws_py.add_file(VfsPath::new("bench.py"), RootKind::Workspace, LanguageId(1), &big_py);
+    let pfid = ws_py.add_file(
+        VfsPath::new("bench.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        &big_py,
+    );
     let pmarker = "retry_limit > 5";
     let poff = big_py.find(pmarker).expect("py marker");
     let mut pt1_samples = Vec::with_capacity(20);
@@ -570,13 +663,14 @@ console.log(mb_s.toFixed(2) + " " + acc);
     );
 
     // 6. Tier B Wasmtime engine Fuel fuse latency
+    let component = include_bytes!("../../crates/lignin-wasm/tests/fixtures/member-loop.wat");
     let inf_wasm = build_inf_wasm();
     let sandbox = WasmtimeSandbox::new(SandboxConfig {
         fuel_budget: 20_000,
         max_memory_bytes: 1024 * 1024,
     })
     .unwrap();
-    let hook = sandbox.load_member_hook("inf", &inf_wasm, None).unwrap();
+    let hook = sandbox.load_member_hook("inf", component, None).unwrap();
     let sg = lignin_sem::ScopeGraph::new();
     let cfg = lignin_sem::ScopeLanguageConfig::go();
     let view = lignin_sem::LocalSemanticView {
@@ -616,7 +710,10 @@ console.log(mb_s.toFixed(2) + " " + acc);
         })
         .unwrap();
         let ch = csb.cancel_handle();
-        let h_live = Arc::new(csb.load_member_hook("cancel", &inf_wasm, Some(ch.flag())).unwrap());
+        let h_live = Arc::new(
+            csb.load_member_hook("cancel", component, Some(ch.flag()))
+                .unwrap(),
+        );
         let ch2 = ch.clone();
         let t_cancel = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let t_cancel_w = Arc::clone(&t_cancel);
@@ -647,12 +744,15 @@ console.log(mb_s.toFixed(2) + " " + acc);
         ws_inc.register_language(LanguageBundle {
             language_id: LanguageId(2),
             syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-            semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
-                *GoLanguage::sem_fact_tables(),
-                GoLanguage::scope_config().clone(),
-            ))),
+            semantic: Some(Arc::new(
+                TableDrivenSemanticDriver::new(
+                    *GoLanguage::sem_fact_tables(),
+                    GoLanguage::scope_config().clone(),
+                )
+                .with_static_token_text(lignin_lang_go::ast::static_token_text),
+            )),
             facts: Some(Arc::new(lignin_lang_go::fact_projector())),
-            cfg_kinds: CfgSyntaxKinds::default(),
+            cfg_kinds: CfgSyntaxKinds::from_sem_tables(GoLanguage::sem_fact_tables()),
         });
         let mut fids = Vec::new();
         for i in 0..40 {
@@ -665,16 +765,9 @@ console.log(mb_s.toFixed(2) + " " + acc);
             ));
         }
         let prog = parse_ligq(STDLIB_MAY_LEAK_LIGQ).unwrap();
-        let mut active: CanonicalPredicateSet = plan_active_predicates(&prog);
-        let k_func = pred_key("u_function_decl", 1);
-        active.insert(k_func);
-        let mut pred_names = std::collections::BTreeMap::new();
-        pred_names.insert(k_func, "u_function_decl".to_string());
-        let mut sess = DatalogSession::new();
-        for r in prog.rules {
-            sess.engine.add_rule(r);
-        }
-        sess.sync_from_snapshot(&ws_inc.snapshot(), &pred_names, &active).unwrap();
+        let pred_names = active_predicate_names(&prog);
+        let active = CanonicalPredicateSet(pred_names.keys().copied().collect());
+        let mut sess = DatalogSession::run_program(&ws_inc.snapshot(), &prog).unwrap();
         let sample_src = build_go_realistic_corpus(10);
         let m_off = sample_src.find("retryCount > maxRetryLimit").unwrap();
         let mut cur_len = "retryCount > maxRetryLimit".len();
@@ -692,7 +785,8 @@ console.log(mb_s.toFixed(2) + " " + acc);
                 rep,
             );
             cur_len = rep.len();
-            sess.sync_from_snapshot(&ws_inc.snapshot(), &pred_names, &active).unwrap();
+            sess.sync_from_snapshot(&ws_inc.snapshot(), &pred_names, &active)
+                .unwrap();
             inc_samples.push(s0.elapsed().as_nanos());
         }
         println!(
@@ -701,97 +795,151 @@ console.log(mb_s.toFixed(2) + " " + acc);
         );
     }
 
-    // 10. 1M LOC (~40 MB) parallel cold start (target <= 10.0 s) & 1% changed CI warm start via .lignin-cache/ (target <= 2.0 s)
-    {
-        // 340 files x ~135 KB (~44.1 MB, > 1,000,000 LOC) realistic Go+Python mix
-        let go_unit = build_go_realistic_corpus(210);
-        let py_unit = build_python_realistic_corpus(230);
-        let num_files = 340usize;
-        let total_bytes: usize = (0..num_files)
-            .map(|i| if i % 2 == 0 { go_unit.len() } else { py_unit.len() })
-            .sum();
-        let total_loc: usize = (0..num_files)
-            .map(|i| {
-                if i % 2 == 0 {
-                    go_unit.lines().count()
-                } else {
-                    py_unit.lines().count()
-                }
-            })
-            .sum();
+    bench_workspace();
+}
 
-        let t_cold = Instant::now();
-        let parsed: Vec<(usize, [u8; 16], usize)> = (0..num_files)
-            .into_par_iter()
-            .map(|i| {
-                if i % 2 == 0 {
-                    let tr = parse_go(&go_unit);
-                    (i, tr.erased_skeleton.arena.structural_digest.0, tr.boundaries.entries.len())
-                } else {
-                    let tr = parse_python(&py_unit);
-                    (i, tr.erased_skeleton.arena.structural_digest.0, tr.boundaries.entries.len())
-                }
-            })
-            .collect();
-        let cold_s = t_cold.elapsed().as_secs_f64();
-        let warm_footprint_mb = (parsed.len() * 2048) as f64 / (1024.0 * 1024.0);
-        println!(
-            "1M LOC parallel cold scan: {:7.3} s     ({:.1} MB, {} LOC, target <= 10.0 s, Warm meta ~{:.1} MB << 1.5 GB)",
-            cold_s,
-            total_bytes as f64 / (1024.0 * 1024.0),
-            total_loc,
-            warm_footprint_mb
-        );
+struct CorpusDir(PathBuf);
+impl Drop for CorpusDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
-        // CI cross-process warm start: write L1 headers in one batch, then hydrate 99% untouched + parse 1% (3 files)
-        let cache_path = std::env::temp_dir().join("lignin_bench_1m_cache.redb");
-        let _ = std::fs::remove_file(&cache_path);
-        let cache = Arc::new(DiskCache::open(&cache_path).unwrap());
-        let go_dig = Digest32([0x11; 32]);
-        let py_dig = Digest32([0x22; 32]);
-        let mut batch = Vec::with_capacity(num_files);
-        for i in 0..num_files {
-            let txt = if i % 2 == 0 { &go_unit } else { &py_unit };
-            let mut h = blake3::Hasher::new();
-            h.update(&i.to_le_bytes());
-            h.update(txt.as_bytes());
-            let ch = Digest32(*h.finalize().as_bytes());
-            batch.push((
-                lignin_db::L1CoreKey {
-                    lignin_version: 1,
-                    grammar_digest: if i % 2 == 0 { go_dig } else { py_dig },
-                    syntax_target_hash: 0,
-                    file_content_hash: ch,
-                },
-                lignin_db::L1FileHeader {
-                    skeleton_digest: parsed[i].1,
-                    boundaries: Vec::new(),
-                },
-            ));
-        }
-        cache.put_l1_headers_batch(&batch).unwrap();
-
-        let t_warm = Instant::now();
-        let mut cache_hits = 0usize;
-        let mut reparsed = 0usize;
-        for i in 0..num_files {
-            if i < 4 {
-                // ~1% changed files -> full reparse
-                if i % 2 == 0 {
-                    black_box(parse_go(&go_unit));
-                } else {
-                    black_box(parse_python(&py_unit));
-                }
-                reparsed += 1;
-            } else if cache.get_l1_header(batch[i].0).unwrap().is_some() {
-                cache_hits += 1;
+fn bench_workspace() {
+    use crate::verify_corpus::{discover_valid_go_files, discover_valid_python_files};
+    use std::io::Write;
+    let root = crate::repo_root();
+    let dir = std::env::temp_dir().join(format!("lignin-corpus-{}", std::process::id()));
+    std::fs::create_dir(&dir).expect("create isolated benchmark directory");
+    let corpus = CorpusDir(dir);
+    let mut loc = 0usize;
+    let mut bytes = 0;
+    let mut hash = blake3::Hasher::new();
+    let mut files = Vec::new();
+    for (ext, mut paths) in [
+        ("go", discover_valid_go_files(&root)),
+        ("py", discover_valid_python_files(&root)),
+    ] {
+        paths.sort();
+        let start = loc;
+        for path in paths {
+            let src = std::fs::read_to_string(path).unwrap();
+            let copy = corpus.0.join(format!("{:05}.{ext}", files.len()));
+            std::fs::write(&copy, &src).unwrap();
+            hash.update(ext.as_bytes());
+            hash.update(blake3::hash(src.as_bytes()).as_bytes());
+            files.push(copy);
+            bytes += src.len();
+            loc += src.lines().count();
+            if loc - start >= 500_000 {
+                break;
             }
         }
-        let warm_s = t_warm.elapsed().as_secs_f64();
-        let _ = std::fs::remove_file(&cache_path);
-        println!(
-            "1M LOC CI warm (1% edit):  {:7.3} s     (hits={cache_hits}/{num_files}, parsed={reparsed}, target <= 2.0 s / 4.5 s)",
-            warm_s
+        assert!(
+            loc - start >= 500_000,
+            "insufficient validated {ext} standard library corpus"
         );
     }
+    println!(
+        "Workspace corpus: {loc} LOC, {:.2} MiB in {} files, blake3 {}",
+        bytes as f64 / 1048576.0,
+        files.len(),
+        hash.finalize()
+    );
+    let scan = |label: &str, expected: usize| {
+        let now = Instant::now();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .arg("bench-scan")
+            .arg(&corpus.0)
+            .output()
+            .unwrap();
+        let seconds = now.elapsed().as_secs_f64();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result = String::from_utf8(out.stdout).unwrap();
+        let (parsed, hits) = result
+            .trim()
+            .split_once(' ')
+            .expect("benchmark child result");
+        println!(
+            "1M LOC {label} syntax queries: {seconds:.3} s, parsed={parsed}/{}, hits={hits}",
+            files.len()
+        );
+        assert_eq!(parsed.parse::<usize>().unwrap(), expected);
+        hits.to_owned()
+    };
+    let cold = scan("cold", files.len());
+    let changed = files.len().div_ceil(100);
+    for (i, path) in files.iter().step_by(100).enumerate() {
+        let comment = if path.extension().unwrap() == "py" {
+            "#"
+        } else {
+            "//"
+        };
+        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(file, "\n{comment} benchmark edit {i}").unwrap();
+    }
+    let warm = scan("warm (1% edited)", changed);
+    assert_eq!(cold, warm, "comment edits changed the query result");
+}
+
+pub fn bench_scan(dir: &Path) {
+    let mut ws = Workspace::new();
+    let mut paths = Vec::new();
+    for file in std::fs::read_dir(dir).unwrap() {
+        let path = file.unwrap().path();
+        let lang = match path.extension().and_then(|e| e.to_str()) {
+            Some("go") => LanguageId(2),
+            Some("py") => LanguageId(1),
+            _ => continue,
+        };
+        paths.push((path, lang));
+    }
+    paths.sort();
+    ws.register_language(LanguageBundle {
+        language_id: LanguageId(2),
+        syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
+        semantic: Some(Arc::new(
+            TableDrivenSemanticDriver::new(
+                *GoLanguage::sem_fact_tables(),
+                GoLanguage::scope_config().clone(),
+            )
+            .with_static_token_text(lignin_lang_go::ast::static_token_text),
+        )),
+        facts: Some(Arc::new(lignin_lang_go::fact_projector())),
+        cfg_kinds: CfgSyntaxKinds::from_sem_tables(GoLanguage::sem_fact_tables()),
+    });
+    ws.register_language(LanguageBundle {
+        language_id: LanguageId(1),
+        syntax: Arc::new(StaticSyntaxAdapter::<PythonLanguage>::default()),
+        semantic: Some(Arc::new(
+            TableDrivenSemanticDriver::new(
+                *PythonLanguage::sem_fact_tables(),
+                PythonLanguage::scope_config().clone(),
+            )
+            .with_static_token_text(lignin_lang_python::ast::static_token_text),
+        )),
+        facts: Some(Arc::new(lignin_lang_python::fact_projector())),
+        cfg_kinds: CfgSyntaxKinds::from_sem_tables(PythonLanguage::sem_fact_tables()),
+    });
+    ws.attach_disk_cache(Arc::new(DiskCache::open(&dir.join("cache.redb")).unwrap()));
+    ws.add_disk_files(&paths, RootKind::Workspace).unwrap();
+    let prog = parse_ligq(
+        r#"
+(query (match ?n (CallExpr)) (emit-diagnostic :kind "call" :node ?n))
+(query (match ?n (FunctionDecl)) (emit-diagnostic :kind "function" :node ?n))
+"#,
+    )
+    .unwrap();
+    let session = DatalogSession::run_program(&ws.snapshot(), &prog).unwrap();
+    let rows = prog
+        .queries
+        .iter()
+        .map(|q| session.engine.relation(&q.rule.head.predicate).len())
+        .collect::<Vec<_>>();
+    assert!(rows.iter().all(|n| *n > 0));
+    println!("{} {:?}", ws.parse_count(), rows);
 }

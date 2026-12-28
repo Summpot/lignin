@@ -18,20 +18,50 @@ use smallvec::{SmallVec, smallvec};
 use crate::engine::DatalogEngine;
 use crate::lang::LigqProgram;
 
+/// A single-word shared handle keeps packed tuples compact even for
+/// predicates without strings. Ordering and equality use the text itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FactString(Arc<String>);
+
+impl From<String> for FactString {
+    fn from(text: String) -> Self {
+        Self(Arc::new(text))
+    }
+}
+
+impl From<&str> for FactString {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::ops::Deref for FactString {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl AsRef<str> for FactString {
+    fn as_ref(&self) -> &str {
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FactValue {
     Ast(SessionAstId),
     Sym(SymbolId),
     Type(TypeTermId),
     Int(i64),
-    Str(Box<str>),
+    Str(FactString),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FactTuple(pub SmallVec<[FactValue; 4]>);
+pub struct FactTuple(pub SmallVec<[FactValue; 3]>);
 
 impl FactTuple {
-    pub fn new(vals: impl Into<SmallVec<[FactValue; 4]>>) -> Self {
+    pub fn new(vals: impl Into<SmallVec<[FactValue; 3]>>) -> Self {
         Self(vals.into())
     }
 }
@@ -44,16 +74,68 @@ pub enum SessionAgnosticValue {
     Sym(SymbolId),
     Type(TypeTermId),
     Int(i64),
-    Str(Box<str>),
+    Str(FactString),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionAgnosticRow(pub SmallVec<[SessionAgnosticValue; 4]>);
+pub struct SessionAgnosticRow(pub SmallVec<[SessionAgnosticValue; 3]>);
+
+/// Rows of a single predicate have a common arity. Keep only the occupied
+/// columns and one row count per block, including for a true nullary fact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactRows {
+    flat: Box<[SessionAgnosticValue]>,
+    count: usize,
+}
+
+impl FactRows {
+    pub fn from_flat(count: usize, values: Vec<SessionAgnosticValue>) -> Option<Self> {
+        if count == 0 && !values.is_empty()
+            || count > 1 && (values.is_empty() || values.len() % count != 0)
+        {
+            return None;
+        }
+        Some(Self {
+            flat: values.into_boxed_slice(),
+            count,
+        })
+    }
+
+    pub fn values(&self) -> &[SessionAgnosticValue] {
+        &self.flat
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &[SessionAgnosticValue]> {
+        let arity = self.flat.len() / self.count.max(1);
+        (0..self.count).map(move |i| &self.flat[i * arity..(i + 1) * arity])
+    }
+}
+
+impl From<Vec<SessionAgnosticRow>> for FactRows {
+    fn from(rows: Vec<SessionAgnosticRow>) -> Self {
+        let count = rows.len();
+        let arity = rows.first().map_or(0, |row| row.0.len());
+        let mut values = Vec::with_capacity(count * arity);
+        for row in rows {
+            assert_eq!(row.0.len(), arity, "predicate arity mismatch");
+            values.extend(row.0);
+        }
+        Self::from_flat(count, values).expect("fact rows must be deduplicated")
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionAgnosticFactSlice {
     pub predicate: CanonicalPredicateKey,
-    pub rows: Box<[SessionAgnosticRow]>,
+    pub rows: FactRows,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,7 +158,7 @@ impl SessionAgnosticFactSink {
                     pred,
                     Arc::new(SessionAgnosticFactSlice {
                         predicate: pred,
-                        rows: rows.into_boxed_slice(),
+                        rows: rows.into(),
                     }),
                 )
             })
@@ -109,6 +191,7 @@ pub fn pred_key(name: &str, arity: u16) -> CanonicalPredicateKey {
         name,
         "resolves_to"
             | "entity_kind"
+            | "private_decl"
             | "local_type_of"
             | "unresolved_member_access"
             | "effective_type_member"
@@ -150,27 +233,84 @@ pub fn trait_pred_name(trait_name: &str) -> String {
 
 /// 静态规划活跃规则集实际引用的 EDB 谓词集合（规格 05 §2.2）
 pub fn plan_active_predicates(program: &LigqProgram) -> CanonicalPredicateSet {
-    let mut set = CanonicalPredicateSet::default();
-    let mut collect_rule = |rule: &crate::engine::CoreRule| {
-        for atom in &rule.positive_body {
-            set.insert(pred_key(&atom.predicate, atom.terms.len() as u16));
-        }
-        for neg in &rule.negated_body {
-            if !neg.is_ne_constraint {
-                set.insert(pred_key(&neg.predicate, neg.terms.len() as u16));
+    CanonicalPredicateSet(active_predicate_names(program).into_keys().collect())
+}
+
+pub fn active_predicate_names(program: &LigqProgram) -> BTreeMap<CanonicalPredicateKey, String> {
+    let rules = program
+        .rules
+        .iter()
+        .chain(program.queries.iter().map(|q| &q.rule))
+        .chain(program.rewrites.iter().map(|rw| &rw.when_rule));
+    let derived: BTreeSet<_> = rules.clone().map(|r| &r.head.predicate).collect();
+    let mut names = BTreeMap::new();
+    for rule in rules {
+        for (name, arity) in rule
+            .positive_body
+            .iter()
+            .map(|a| (&a.predicate, a.terms.len()))
+            .chain(
+                rule.negated_body
+                    .iter()
+                    .filter(|n| !n.is_ne_constraint)
+                    .map(|a| (&a.predicate, a.terms.len())),
+            )
+        {
+            if !derived.contains(name) {
+                names.insert(pred_key(name, arity as u16), name.clone());
             }
         }
-    };
-    for r in &program.rules {
-        collect_rule(r);
     }
-    for q in &program.queries {
-        collect_rule(&q.rule);
-    }
-    for rw in &program.rewrites {
-        collect_rule(&rw.when_rule);
-    }
-    set
+    names
+}
+
+pub fn is_cfg_predicate(key: CanonicalPredicateKey) -> bool {
+    static KEYS: std::sync::LazyLock<BTreeSet<CanonicalPredicateKey>> =
+        std::sync::LazyLock::new(|| {
+            [
+                ("cfg_entry", 2),
+                ("cfg_exit", 2),
+                ("cfg_succ", 3),
+                ("cfg_branch", 3),
+                ("cfg_dom_interval", 3),
+                ("cfg_pdom_interval", 3),
+                ("cfg_normal_pdom_interval", 3),
+                ("cfg_node_boundary", 2),
+                ("cfg_nonterminating", 1),
+                ("acquire_failed", 2),
+                ("acquire_ok", 2),
+                ("closes_res", 2),
+                ("escapes_res", 2),
+            ]
+            .map(|(n, a)| pred_key(n, a))
+            .into()
+        });
+    KEYS.contains(&key)
+}
+
+pub fn is_sem_predicate(key: CanonicalPredicateKey) -> bool {
+    static KEYS: std::sync::LazyLock<BTreeSet<CanonicalPredicateKey>> =
+        std::sync::LazyLock::new(|| {
+            [
+                ("resolves_to", 2),
+                ("call_callee", 2),
+                ("call_target", 2),
+                ("call_receiver", 2),
+                ("plugin_fault", 2),
+                ("entity_kind", 2),
+                ("private_decl", 1),
+                ("local_type_of", 2),
+                ("unresolved_member_access", 3),
+                ("effective_type_member", 4),
+                ("type_nominal", 2),
+                ("type_arg", 3),
+                ("type_wrapper", 3),
+                ("type_union_member", 2),
+            ]
+            .map(|(n, a)| pred_key(n, a))
+            .into()
+        });
+    KEYS.contains(&key)
 }
 
 /// 会话私有双向表：(FileId, BoundaryId) <-> BoundaryInternId(u32)
@@ -208,8 +348,8 @@ impl BoundaryInternTable {
         let local_b = self.intern(file, boundary);
         let mut out = Vec::with_capacity(slice.rows.len());
         for row in slice.rows.iter() {
-            let mut vals = SmallVec::with_capacity(row.0.len());
-            for v in row.0.iter() {
+            let mut vals = SmallVec::with_capacity(row.len());
+            for v in row {
                 vals.push(match v {
                     SessionAgnosticValue::LocalNode(ln) => {
                         FactValue::Ast(SessionAstId::pack(local_b, *ln))
@@ -253,6 +393,7 @@ pub fn load_slice_into_engine(
 }
 
 pub trait FactProjector: Send + Sync + 'static {
+    fn node_schema(&self, kind: u16) -> Option<(&str, &[(String, usize)])>;
     fn project_boundary_facts(
         &self,
         ctx: &SemanticBuildCtx<'_>,
@@ -263,7 +404,9 @@ pub trait FactProjector: Send + Sync + 'static {
 }
 
 pub struct TableDrivenFactProjector {
-    pub tables: Arc<StaticSemFactTables>,
+    pub tables: Arc<lignin_std::OwnedSemFactTables>,
+    schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
+    dynamic_syntax: Option<Arc<dyn lignin_std::SyntaxDriver>>,
     pub static_text: Option<fn(u16) -> Option<&'static str>>,
 }
 
@@ -273,8 +416,39 @@ impl TableDrivenFactProjector {
         static_text: Option<fn(u16) -> Option<&'static str>>,
     ) -> Self {
         Self {
-            tables,
+            tables: Arc::new(lignin_std::OwnedSemFactTables::from_static(&tables, "")),
+            schema: BTreeMap::new(),
+            dynamic_syntax: None,
             static_text,
+        }
+    }
+
+    pub fn with_schema(mut self, fields: &[(u16, &str, &[(&str, usize)])]) -> Self {
+        self.schema = fields
+            .iter()
+            .map(|(k, n, f)| {
+                (
+                    *k,
+                    (
+                        n.to_string(),
+                        f.iter().map(|(name, i)| (name.to_string(), *i)).collect(),
+                    ),
+                )
+            })
+            .collect();
+        self
+    }
+
+    pub fn from_owned(
+        tables: Arc<lignin_std::OwnedSemFactTables>,
+        syntax: Arc<dyn lignin_std::SyntaxDriver>,
+        schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
+    ) -> Self {
+        Self {
+            tables,
+            static_text: None,
+            dynamic_syntax: Some(syntax),
+            schema,
         }
     }
 }
@@ -284,6 +458,11 @@ fn no_static_text(_: u16) -> Option<&'static str> {
 }
 
 impl FactProjector for TableDrivenFactProjector {
+    fn node_schema(&self, kind: u16) -> Option<(&str, &[(String, usize)])> {
+        self.schema
+            .get(&kind)
+            .map(|(name, fields)| (name.as_str(), fields.as_slice()))
+    }
     fn project_boundary_facts(
         &self,
         ctx: &SemanticBuildCtx<'_>,
@@ -292,8 +471,19 @@ impl FactProjector for TableDrivenFactProjector {
         out: &mut SessionAgnosticFactSink,
     ) {
         let arena = &boundary.arena;
-        let static_text = self.static_text.unwrap_or(no_static_text);
+        let static_text = |k| {
+            self.dynamic_syntax
+                .as_ref()
+                .and_then(|d| d.static_token_text(k))
+                .or_else(|| self.static_text.unwrap_or(no_static_text)(k))
+        };
 
+        let call_arg = pred_key("call_argument", 3);
+        let fn_param = pred_key("function_parameter", 3);
+        let want_arg = active_preds.contains(call_arg);
+        let want_param = active_preds.contains(fn_param);
+        let k_import_binding = pred_key("import_binding", 2);
+        let want_import_binding = active_preds.contains(k_import_binding);
         let k_node_kind = pred_key("node_kind", 2);
         let k_node_kind_name = pred_key("node_kind_name", 2);
         let k_is_incomplete = pred_key("is_incomplete", 1);
@@ -317,12 +507,18 @@ impl FactProjector for TableDrivenFactProjector {
         // Precompute trait predicate keys for this language's trait impls
         let mut active_traits_by_kind: BTreeMap<
             u16,
-            Vec<(&lignin_std::StaticTraitImpl, CanonicalPredicateKey)>,
+            Vec<(&lignin_std::OwnedTraitImpl, CanonicalPredicateKey)>,
         > = BTreeMap::new();
-        for ti in self.tables.trait_impls {
-            let tpred = trait_pred_name(ti.trait_name);
+        for ti in &self.tables.trait_impls {
+            let tpred = trait_pred_name(&ti.trait_name);
             let tkey = pred_key(&tpred, 1);
-            if active_preds.contains(tkey) || want_u_slot || want_node_kind_name {
+            if active_preds.contains(tkey)
+                || want_u_slot
+                || want_node_kind_name
+                || (want_arg && ti.trait_name == "CallExpr")
+                || (want_param && ti.trait_name == "FunctionDecl")
+                || (want_import_binding && ti.trait_name == "ImportDecl")
+            {
                 active_traits_by_kind
                     .entry(ti.node_kind)
                     .or_default()
@@ -331,6 +527,11 @@ impl FactProjector for TableDrivenFactProjector {
         }
 
         let mut list_buf: Vec<SessionAgnosticValue> = Vec::new();
+        let mut single_token = if want_token_text {
+            vec![None; arena.nodes.len()]
+        } else {
+            Vec::new()
+        };
 
         for (i, hdr) in arena.nodes.iter().enumerate() {
             let nid = NodeId(i as u32);
@@ -349,7 +550,7 @@ impl FactProjector for TableDrivenFactProjector {
                 );
             }
 
-            let is_err = hdr.has_error() || hdr.is_bogus();
+            let is_err = hdr.has_error() || hdr.is_bogus() || hdr.is_incomplete();
             let has_missing = slots
                 .iter()
                 .any(|s| matches!(s.decode(), DecodedSlot::MissingRequired));
@@ -378,37 +579,232 @@ impl FactProjector for TableDrivenFactProjector {
                 );
             }
 
+            if (want_node_kind_name || want_slot)
+                && let Some((name, fields)) = self.schema.get(&hdr.kind)
+            {
+                if want_node_kind_name {
+                    let qualified = format!("{}::{}", self.tables.language_name, name);
+                    out.push(
+                        k_node_kind_name,
+                        SessionAgnosticRow(smallvec![
+                            SessionAgnosticValue::LocalNode(local),
+                            SessionAgnosticValue::Str(qualified.into())
+                        ]),
+                    );
+                }
+                if want_slot {
+                    for (field, index) in fields {
+                        let Some(slot) = slots.get(*index) else {
+                            continue;
+                        };
+                        let value = match slot.decode() {
+                            DecodedSlot::LocalNode(c) => ctx
+                                .ast_ids
+                                .local_of(NodeId(c))
+                                .map(SessionAgnosticValue::LocalNode),
+                            DecodedSlot::LocalToken(t) => Some(SessionAgnosticValue::LocalNode(
+                                LocalNodeIndex(0x4000_0000 | t),
+                            )),
+                            DecodedSlot::BoundaryStub(i) => {
+                                Some(SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                                    ctx.file_id,
+                                    arena.boundary_stubs[i as usize].boundary_id,
+                                    LocalNodeIndex(0),
+                                )))
+                            }
+                            _ => None,
+                        };
+                        if let Some(v) = value {
+                            out.push(
+                                k_slot,
+                                SessionAgnosticRow(smallvec![
+                                    SessionAgnosticValue::LocalNode(local),
+                                    SessionAgnosticValue::Str(field.as_str().into()),
+                                    v
+                                ]),
+                            );
+                        }
+                    }
+                }
+            }
+
             if let Some(impls) = active_traits_by_kind.get(&hdr.kind) {
                 for (ti, tkey) in impls {
+                    let positions = match ti.trait_name.as_str() {
+                        "CallExpr" if want_arg => Some(("args", call_arg)),
+                        "FunctionDecl" if want_param => Some(("params", fn_param)),
+                        _ => None,
+                    };
+                    if let Some((field, key)) = positions
+                        && let Some(slot) = ti
+                            .methods
+                            .iter()
+                            .find(|m| m.name == field)
+                            .and_then(|m| m.slot_index)
+                        && let Some(DecodedSlot::LocalNode(list)) =
+                            slots.get(slot as usize).map(|s| s.decode())
+                    {
+                        let mut container = NodeId(list);
+                        let children = |node| {
+                            arena
+                                .node_slots(node)
+                                .iter()
+                                .filter_map(|s| match s.decode() {
+                                    DecodedSlot::LocalNode(raw) => Some(NodeId(raw)),
+                                    _ => None,
+                                })
+                        };
+                        while !arena.nodes[container.0 as usize].is_list() {
+                            let Some(inner) = children(container).next() else {
+                                break;
+                            };
+                            container = inner;
+                        }
+                        let mut index = 0;
+                        for mut item in children(container) {
+                            loop {
+                                let kind = arena.nodes[item.0 as usize].kind;
+                                if key == fn_param
+                                    && self.tables.trait_impls.iter().any(|ti| {
+                                        ti.trait_name == "ParamDecl" && ti.node_kind == kind
+                                    })
+                                {
+                                    break;
+                                }
+                                let name = self.schema.get(&kind).map(|s| s.0.as_str());
+                                if key == call_arg
+                                    && !matches!(
+                                        name,
+                                        Some("ArgItem" | "CallArg" | "TypeOrExpr" | "Expr") | None
+                                    )
+                                {
+                                    break;
+                                }
+                                let Some(child) = children(item).next() else {
+                                    break;
+                                };
+                                item = child;
+                            }
+                            if key == fn_param
+                                && !self.tables.trait_impls.iter().any(|ti| {
+                                    ti.trait_name == "ParamDecl"
+                                        && ti.node_kind == arena.nodes[item.0 as usize].kind
+                                })
+                            {
+                                continue;
+                            }
+                            if let Some(element) = ctx.ast_ids.local_of(item) {
+                                out.push(
+                                    key,
+                                    SessionAgnosticRow(smallvec![
+                                        SessionAgnosticValue::LocalNode(local),
+                                        SessionAgnosticValue::Int(index),
+                                        SessionAgnosticValue::LocalNode(element)
+                                    ]),
+                                );
+                            }
+                            index += 1;
+                        }
+                    }
+                    if want_import_binding && ti.trait_name == "ImportDecl" {
+                        // Only remove an import statement when every binding can be removed together.
+                        let mut stack = vec![nid];
+                        let mut bindings = Vec::new();
+                        let mut protected = false;
+                        while let Some(node) = stack.pop() {
+                            let kind = arena.nodes[node.0 as usize].kind;
+                            if self.tables.scope_rules.iter().any(|r| {
+                                r.node_kind == kind
+                                    && matches!(
+                                        r.action,
+                                        lignin_std::OwnedScopeAction::Import { .. }
+                                    )
+                            }) && let Some(binding) = ctx.ast_ids.local_of(node)
+                            {
+                                bindings.push(binding);
+                            }
+                            for slot in arena.node_slots(node) {
+                                match slot.decode() {
+                                    DecodedSlot::LocalNode(child) => stack.push(NodeId(child)),
+                                    DecodedSlot::LocalToken(t)
+                                        if self.tables.language_name == "go" =>
+                                    {
+                                        protected |= matches!(
+                                            arena.token_str(t, &static_text),
+                                            "." | "_" | "\"C\"" | "`C`"
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if !protected {
+                            for binding in bindings {
+                                out.push(
+                                    k_import_binding,
+                                    SessionAgnosticRow(smallvec![
+                                        SessionAgnosticValue::LocalNode(local),
+                                        SessionAgnosticValue::LocalNode(binding)
+                                    ]),
+                                );
+                            }
+                        }
+                    }
                     if active_preds.contains(*tkey) {
                         out.push(
                             *tkey,
                             SessionAgnosticRow(smallvec![SessionAgnosticValue::LocalNode(local)]),
                         );
                     }
-                    if want_node_kind_name {
+                    if want_node_kind_name && self.schema.is_empty() {
                         let qualified = format!("{}::{}", self.tables.language_name, ti.node_name);
                         out.push(
                             k_node_kind_name,
                             SessionAgnosticRow(smallvec![
                                 SessionAgnosticValue::LocalNode(local),
-                                SessionAgnosticValue::Str(qualified.into_boxed_str()),
+                                SessionAgnosticValue::Str(qualified.into()),
                             ]),
                         );
                     }
                     if want_u_slot {
-                        for m in ti.methods {
+                        for m in &ti.methods {
                             let Some(sidx) = m.slot_index else {
                                 continue;
                             };
                             let Some(slot) = slots.get(sidx as usize) else {
                                 continue;
                             };
+                            let slot = if ti.trait_name == "MemberAccess"
+                                && m.name == "member"
+                                && let DecodedSlot::LocalNode(child) = slot.decode()
+                            {
+                                arena
+                                    .node_slots(NodeId(child))
+                                    .iter()
+                                    .rev()
+                                    .find(|s| matches!(s.decode(), DecodedSlot::LocalToken(_)))
+                                    .unwrap_or(slot)
+                            } else {
+                                slot
+                            };
                             let val = match slot.decode() {
-                                DecodedSlot::LocalNode(c) => {
-                                    ctx.ast_ids.local_of(NodeId(c)).map(SessionAgnosticValue::LocalNode)
+                                DecodedSlot::LocalNode(c) => ctx
+                                    .ast_ids
+                                    .local_of(NodeId(c))
+                                    .map(SessionAgnosticValue::LocalNode),
+                                DecodedSlot::LocalToken(t) => {
+                                    Some(SessionAgnosticValue::LocalNode(LocalNodeIndex(
+                                        0x4000_0000 | t,
+                                    )))
                                 }
-                                DecodedSlot::LocalToken(t) => Some(SessionAgnosticValue::Int(t as i64)),
+                                DecodedSlot::BoundaryStub(i) => {
+                                    Some(SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                                        ctx.file_id,
+                                        arena.boundary_stubs[i as usize].boundary_id,
+                                        LocalNodeIndex(0),
+                                    )))
+                                }
+
                                 _ => None,
                             };
                             if let Some(v) = val {
@@ -416,7 +812,7 @@ impl FactProjector for TableDrivenFactProjector {
                                     k_u_slot,
                                     SessionAgnosticRow(smallvec![
                                         SessionAgnosticValue::LocalNode(local),
-                                        SessionAgnosticValue::Str(m.name.into()),
+                                        SessionAgnosticValue::Str(m.name.as_str().into()),
                                         v,
                                     ]),
                                 );
@@ -440,12 +836,20 @@ impl FactProjector for TableDrivenFactProjector {
                             }
                             v
                         }
-                        DecodedSlot::LocalToken(t) => Some(SessionAgnosticValue::Int(t as i64)),
+                        DecodedSlot::LocalToken(t) => Some(SessionAgnosticValue::LocalNode(
+                            LocalNodeIndex(0x4000_0000 | t),
+                        )),
+                        DecodedSlot::BoundaryStub(i) => {
+                            Some(SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
+                                ctx.file_id,
+                                arena.boundary_stubs[i as usize].boundary_id,
+                                LocalNodeIndex(0),
+                            )))
+                        }
+
                         _ => None,
                     };
-                    if want_slot
-                        && let Some(v) = val
-                    {
+                    if want_slot && let Some(v) = val {
                         out.push(
                             k_slot,
                             SessionAgnosticRow(smallvec![
@@ -456,7 +860,46 @@ impl FactProjector for TableDrivenFactProjector {
                         );
                     }
                 }
-                if want_list_len && (hdr.is_list() || !list_buf.is_empty()) {
+                let container = self.schema.get(&hdr.kind).is_some_and(|(name, _)| {
+                    matches!(
+                        name.as_str(),
+                        "CallArgs"
+                            | "ArgList"
+                            | "ParamList"
+                            | "BlockSuite"
+                            | "Block"
+                            | "SingleLineSuite"
+                    )
+                });
+                if container && (want_list_len || want_list_elem) {
+                    list_buf.clear();
+                    let mut children = slots;
+                    while let Some(node) = children.iter().find_map(|s| match s.decode() {
+                        DecodedSlot::LocalNode(n) => Some(NodeId(n)),
+                        _ => None,
+                    }) {
+                        let head = &arena.nodes[node.0 as usize];
+                        children = arena.node_slots(node);
+                        if head.is_list() {
+                            for elem in children {
+                                if let DecodedSlot::LocalNode(n) = elem.decode()
+                                    && let Some(l) = ctx.ast_ids.local_of(NodeId(n))
+                                {
+                                    list_buf.push(SessionAgnosticValue::LocalNode(l));
+                                }
+                            }
+                            break;
+                        }
+                        if !self
+                            .schema
+                            .get(&head.kind)
+                            .is_some_and(|(name, _)| name == "ArgList")
+                        {
+                            break;
+                        }
+                    }
+                }
+                if want_list_len && (container || hdr.is_list() || !list_buf.is_empty()) {
                     out.push(
                         k_list_len,
                         SessionAgnosticRow(smallvec![
@@ -480,37 +923,32 @@ impl FactProjector for TableDrivenFactProjector {
             }
 
             if want_token_text {
-                let mut tok_count = 0usize;
-                let mut single_tok_text: Option<&str> = None;
-                let mut has_child_node = false;
+                let mut token = None;
                 for slot in slots {
-                    match slot.decode() {
-                        DecodedSlot::LocalToken(t) => {
-                            let txt = arena.token_str(t, static_text);
-                            if !txt.is_empty() {
-                                tok_count += 1;
-                                single_tok_text = Some(txt);
-                            }
+                    let child = match slot.decode() {
+                        DecodedSlot::LocalToken(t) if arena.tokens[t as usize].is_virtual() => {
+                            continue;
                         }
-                        DecodedSlot::LocalNode(_)
-                        | DecodedSlot::External(_)
-                        | DecodedSlot::BoundaryStub(_) => {
-                            has_child_node = true;
-                        }
-                        _ => {}
+                        DecodedSlot::Empty => continue,
+                        DecodedSlot::LocalToken(t) => Some(t),
+                        DecodedSlot::LocalNode(n) => single_token[n as usize],
+                        _ => None,
+                    };
+                    if child.is_none() || token.is_some() {
+                        token = None;
+                        break;
                     }
+                    token = child;
                 }
-                if !has_child_node
-                    && tok_count == 1
-                    && let Some(txt) = single_tok_text
-                {
-                    let trimmed = txt.trim();
-                    if !trimmed.is_empty() {
+                single_token[i] = token;
+                if let Some(t) = token {
+                    let txt = arena.token_str(t, static_text);
+                    if !txt.is_empty() {
                         out.push(
                             k_token_text,
                             SessionAgnosticRow(smallvec![
                                 SessionAgnosticValue::LocalNode(local),
-                                SessionAgnosticValue::Str(trimmed.into()),
+                                SessionAgnosticValue::Str(txt.into()),
                             ]),
                         );
                     }
@@ -524,7 +962,7 @@ impl FactProjector for TableDrivenFactProjector {
                 out.push(
                     k_token_text,
                     SessionAgnosticRow(smallvec![
-                        SessionAgnosticValue::Int(t as i64),
+                        SessionAgnosticValue::LocalNode(LocalNodeIndex(0x4000_0000 | t)),
                         SessionAgnosticValue::Str(txt.into()),
                     ]),
                 );
@@ -538,7 +976,7 @@ impl FactProjector for TableDrivenFactProjector {
 pub fn project_sem_facts(
     resolved: &ResolvedBody,
     scope_graph: &ScopeGraph,
-    type_interner: &mut TypeInterner,
+    type_interner: &TypeInterner,
     type_ids: &[TypeTermId],
     effective_members: &[EffectiveTypeMember],
     unresolved_members: &[(CanonicalAstId, CanonicalAstId, SymbolId)],
@@ -558,22 +996,49 @@ pub fn project_sem_facts(
 
     if active_preds.contains(k_resolves_to) {
         for (&ref_id, res) in &resolved.resolutions {
-            if let Resolution::Exact(decl_id) = res {
+            if let Resolution::Exact(decl_id) = res
+                && let Some(decl) = scope_graph.decls.get(decl_id)
+            {
                 out.push(
                     k_resolves_to,
                     SessionAgnosticRow(smallvec![
                         SessionAgnosticValue::CanonicalAst(ref_id),
-                        SessionAgnosticValue::Int(decl_id.0 as i64),
+                        SessionAgnosticValue::CanonicalAst(decl.canonical_ast_id),
                     ]),
                 );
             }
         }
     }
 
+    let fault = pred_key("plugin_fault", 2);
+    if active_preds.contains(fault) {
+        for (&id, res) in &resolved.resolutions {
+            if let Resolution::PluginFault(detail) = res {
+                out.push(
+                    fault,
+                    SessionAgnosticRow(smallvec![
+                        SessionAgnosticValue::CanonicalAst(id),
+                        SessionAgnosticValue::Str(detail.as_ref().into())
+                    ]),
+                );
+            }
+        }
+    }
+
+    let private = pred_key("private_decl", 1);
+    let want_private = active_preds.contains(private);
     let want_ek = active_preds.contains(k_entity_kind);
     let want_lt = active_preds.contains(k_local_type_of);
-    if want_ek || want_lt {
-        for (&decl_id, decl) in &scope_graph.decls {
+    if want_ek || want_lt || want_private {
+        for decl in scope_graph.decls.values() {
+            if want_private && decl.meta.visibility == lignin_sem::Visibility::Private {
+                out.push(
+                    private,
+                    SessionAgnosticRow(smallvec![SessionAgnosticValue::CanonicalAst(
+                        decl.canonical_ast_id
+                    )]),
+                );
+            }
             if want_ek {
                 let kind_str = match decl.meta.entity_kind {
                     EntityKind::Module => "Module",
@@ -583,14 +1048,12 @@ pub fn project_sem_facts(
                 out.push(
                     k_entity_kind,
                     SessionAgnosticRow(smallvec![
-                        SessionAgnosticValue::Int(decl_id.0 as i64),
+                        SessionAgnosticValue::CanonicalAst(decl.canonical_ast_id),
                         SessionAgnosticValue::Str(kind_str.into()),
                     ]),
                 );
             }
-            if want_lt
-                && let Some(ref tt) = decl.meta.type_term
-            {
+            if want_lt && let Some(ref tt) = decl.meta.type_term {
                 let tid = type_interner.intern(tt.clone());
                 out.push(
                     k_local_type_of,
@@ -714,12 +1177,185 @@ fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticV
     }
 }
 
+/// Project common file ownership operations. Tokens exclude comments and layout markers.
+/// An acquisition's identity is its statement, so reusing a variable never merges openings.
+pub fn project_resource_facts(
+    cfg: &BodyCfg,
+    tree: &GreenSubtree,
+    ids: &lignin_syntax::LocalAstIdMap,
+    syntax: &dyn lignin_std::SyntaxDriver,
+    kinds: &lignin_sem::CfgSyntaxKinds,
+    active: &CanonicalPredicateSet,
+    out: &mut SessionAgnosticFactSink,
+) {
+    let [open, close, escape, failed] =
+        ["acquire_ok", "closes_res", "escapes_res", "acquire_failed"].map(|p| pred_key(p, 2));
+    if ![open, close, escape, failed]
+        .iter()
+        .any(|k| active.contains(*k))
+    {
+        return;
+    }
+    let arena = &tree.arena;
+    let mut resources = BTreeMap::new();
+    let mut errors = BTreeMap::new();
+    let mut tokens = Vec::new();
+    let mut stack = Vec::new();
+    let mut by_source: Vec<_> = cfg
+        .node_to_local
+        .iter()
+        .map(|(&cid, &local)| (local, cid))
+        .collect();
+    by_source.sort_unstable();
+    let branches: BTreeMap<_, _> = cfg
+        .branch_edges
+        .iter()
+        .filter(|e| matches!(e.kind, CfgBranchKind::True | CfgBranchKind::False))
+        .map(|e| ((e.from, e.kind == CfgBranchKind::True), e.to))
+        .collect();
+    for (local, cid) in by_source {
+        let Some(node) = ids.node_of(local) else {
+            continue;
+        };
+        let kind = arena.nodes[node.0 as usize].kind;
+        let branch = kinds.branch_kinds.contains(&kind);
+        let ret = kinds.return_kinds.contains(&kind);
+        let finalizer = kinds.finally_kinds.contains(&kind);
+        let scoped = kinds.scoped_cleanup_kinds.contains(&kind);
+        let deferred = kinds.unconditional_cleanup_kinds.contains(&kind);
+        if !branch
+            && !scoped
+            && !ret
+            && !finalizer
+            && !deferred
+            && !kinds.stmt_kinds.contains(&kind)
+        {
+            continue;
+        }
+        tokens.clear();
+        stack.extend(arena.node_slots(node).iter().rev().copied());
+        while let Some(slot) = stack.pop() {
+            match slot.decode() {
+                DecodedSlot::LocalNode(n) => {
+                    let k = arena.nodes[n as usize].kind;
+                    if (branch || scoped) && kinds.block_kinds.contains(&k) {
+                        stack.clear();
+                        break;
+                    }
+                    if finalizer
+                        && (kinds.branch_kinds.contains(&k) || kinds.loop_kinds.contains(&k))
+                    {
+                        continue;
+                    }
+                    stack.extend(arena.node_slots(NodeId(n)).iter().rev().copied());
+                }
+                DecodedSlot::LocalToken(t) => {
+                    let text = arena.token_str(t, |k| syntax.static_token_text(k));
+                    if !text.is_empty() {
+                        tokens.push(text);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let here = cfg_node_value(cfg, cid);
+        let mut emit = |key, a, b| {
+            if active.contains(key) {
+                out.push(key, SessionAgnosticRow(smallvec![a, b]));
+            }
+        };
+        if branch {
+            for w in tokens.windows(3) {
+                if w[2] == "nil"
+                    && matches!(w[1], "!=" | "==")
+                    && let Some(&res) = errors.get(w[0])
+                    && let Some(&dest) = branches.get(&(cid, w[1] == "!="))
+                {
+                    emit(
+                        failed,
+                        cfg_node_value(cfg, dest),
+                        SessionAgnosticValue::LocalNode(res),
+                    );
+                }
+            }
+            continue;
+        }
+        if scoped {
+            for w in tokens.windows(2) {
+                if matches!(w[0], "with" | ",")
+                    && let Some(&res) = resources.get(w[1])
+                {
+                    emit(close, here.clone(), SessionAgnosticValue::LocalNode(res));
+                }
+            }
+            continue;
+        }
+        if ret {
+            for (i, t) in tokens.iter().enumerate().skip(1) {
+                if matches!(tokens[i - 1], "return" | "," | "(")
+                    && !matches!(tokens.get(i + 1), Some(&"." | &"(" | &"["))
+                    && let Some(&res) = resources.get(t)
+                {
+                    emit(escape, here.clone(), SessionAgnosticValue::LocalNode(res));
+                }
+            }
+        } else if let Some(i) = tokens.iter().position(|t| matches!(*t, ":=" | "=")) {
+            let lhs = &tokens[..i];
+            let rhs = &tokens[i + 1..];
+            let name = if lhs.first() == Some(&"var") {
+                lhs.get(1)
+            } else {
+                lhs.first()
+            };
+            if let Some(&name) = name
+                && name != "_"
+                && (rhs.starts_with(&["open", "("])
+                    || (rhs.starts_with(&["os", "."])
+                        && matches!(
+                            rhs.get(2),
+                            Some(&"Open" | &"OpenFile" | &"Create" | &"CreateTemp")
+                        )
+                        && rhs.get(3) == Some(&"(")))
+            {
+                resources.insert(name, local);
+                if let Some(&err) = lhs.get(2)
+                    && lhs.get(1) == Some(&",")
+                    && err != "_"
+                {
+                    errors.insert(err, local);
+                }
+                emit(open, here.clone(), here.clone());
+            }
+        }
+        for w in tokens.windows(4) {
+            if w[1] == "."
+                && matches!(w[2], "close" | "Close")
+                && w[3] == "("
+                && let Some(&res) = resources.get(w[0])
+            {
+                emit(close, here.clone(), SessionAgnosticValue::LocalNode(res));
+            }
+        }
+    }
+}
+
 /// 将按需块内轻量 CFG 投影为会话无关 EDB 切片（规格 05 §2.4）
 pub fn project_cfg_facts(
     cfg: &BodyCfg,
     active_preds: &CanonicalPredicateSet,
     out: &mut SessionAgnosticFactSink,
 ) {
+    let nonterminating = pred_key("cfg_nonterminating", 1);
+    if active_preds.contains(nonterminating) {
+        for edge in &cfg.branch_edges {
+            if edge.kind == CfgBranchKind::LoopBack && !cfg.pdom_intervals.contains_key(&edge.to) {
+                out.push(
+                    nonterminating,
+                    SessionAgnosticRow(smallvec![cfg_node_value(cfg, edge.from)]),
+                );
+            }
+        }
+    }
     let k_entry = pred_key("cfg_entry", 2);
     let k_exit = pred_key("cfg_exit", 2);
     let k_succ = pred_key("cfg_succ", 3);
@@ -729,7 +1365,7 @@ pub fn project_cfg_facts(
     let k_npdom = pred_key("cfg_normal_pdom_interval", 3);
     let k_node_bnd = pred_key("cfg_node_boundary", 2);
 
-    let bval = SessionAgnosticValue::Int(cfg.boundary_id.0 as i64);
+    let bval = SessionAgnosticValue::LocalNode(LocalNodeIndex(0));
 
     if active_preds.contains(k_node_bnd) {
         for raw_id in 0..cfg.node_count as u32 {
@@ -834,6 +1470,8 @@ pub struct RevisionToken(pub u64);
 #[derive(Clone, Debug)]
 pub struct DirtySliceBatch {
     pub revision: RevisionToken,
+    /// Full snapshots replace the active set. Deltas use empty slices for retractions.
+    pub full: bool,
     pub slices: Vec<(FileId, BoundaryId, Arc<SessionAgnosticFactSlice>)>,
 }
 
@@ -850,7 +1488,13 @@ pub trait IncrementalFactSource {
         since_rev: RevisionToken,
         active_preds: &CanonicalPredicateSet,
     ) -> DirtySliceBatch;
-    fn resolve_canonical_id(&self, id: SessionAstId) -> CanonicalAstId;
+    fn resolve_canonical_id(
+        &self,
+        interns: &BoundaryInternTable,
+        id: SessionAstId,
+    ) -> Option<CanonicalAstId> {
+        interns.resolve_canonical(id)
+    }
     fn materialize_boundary(
         &self,
         file: FileId,
@@ -863,6 +1507,19 @@ mod tests {
     use super::*;
     use lignin_std::{StaticTraitImpl, StaticTraitMethod};
     use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
+
+    #[test]
+    fn fact_rows_keep_nullary_truth_distinct_from_empty_relations() {
+        let empty = FactRows::from_flat(0, vec![]).unwrap();
+        let truth = FactRows::from_flat(1, vec![]).unwrap();
+        assert_ne!(empty, truth);
+        assert!(empty.is_empty());
+        assert_eq!(truth.iter().next(), Some(&[][..]));
+        assert!(FactRows::from_flat(0, vec![SessionAgnosticValue::Int(1)]).is_none());
+        assert!(FactRows::from_flat(2, vec![]).is_none());
+        assert!(FactRows::from_flat(2, vec![SessionAgnosticValue::Int(1)]).is_none());
+        assert!(std::mem::size_of::<FactValue>() <= 16);
+    }
 
     #[test]
     fn trait_pred_name_converts_pascal_case() {

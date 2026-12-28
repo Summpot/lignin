@@ -13,13 +13,13 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use lignin_base::{
-    BoundaryId, Diagnostic, DiagnosticCode, Digest32, EncodedBoundaryState, LanguageId,
-    LocalNodeIndex, RuleId, TextRange, TextSize,
+    BoundaryId, Diagnostic, DiagnosticCode, Digest32, EncodedBoundaryState, LanguageId, RuleId,
+    TextRange, TextSize,
 };
 use lignin_grammar_ir::{
     AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr,
-    CompiledScopeAction, CompiledTypingAction, LexModeAction, LirExpr, LirModule, LirStmt,
-    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
+    CompiledScopeAction, CompiledTypingAction, LexModeAction, LirExpr, LirModule, LirStmt, LirType,
+    LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
 use lignin_std::{
     BoundaryParseOutput, DynBoundaryReuseCtx, LayoutCheckOutcome, LayoutMetric, LayoutRule,
@@ -29,8 +29,8 @@ use lignin_std::{
 };
 use lignin_syntax::{
     BoundaryTable, BoundaryTermination, FlatEvent, HostRuntime, LayoutFlags, LayoutFrame,
-    LigninFileTree, LocalAstIdMap, ParseBoundaryState, ParseCheckpoint, RawImportSpec,
-    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
+    LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink,
+    TreeSinkConfig, TriviaKind, simd,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -99,9 +99,7 @@ fn compute_dfa_simd_hints(dfa: &CompiledDfa) -> Vec<JitSimdSelfLoop> {
             continue;
         }
         // 4. Line comment / quoted string body: almost all printable ASCII self-loop except 1 or 2 stop bytes
-        let non_loop: Vec<u8> = (0u8..128)
-            .filter(|&b| row[b as usize] != st16)
-            .collect();
+        let non_loop: Vec<u8> = (0u8..128).filter(|&b| row[b as usize] != st16).collect();
         if non_loop.len() == 1 && dfa.non_ascii_next.get(st) == Some(&st16) {
             hints.push(JitSimdSelfLoop::UntilByte(non_loop[0]));
             continue;
@@ -130,6 +128,7 @@ pub struct JitExecState<'a> {
     has_lexical_asi: bool,
     asi_token: u16,
     asi_triggers: &'a [u16],
+    anchor_slots: &'a BTreeMap<u16, Vec<usize>>,
     non_erased_boundary_rules: &'a [u16],
     delim_open_kinds: &'a [u16],
     delim_close_kinds: &'a [u16],
@@ -145,7 +144,6 @@ pub struct JitExecState<'a> {
     reuse_table: Option<(&'a BoundaryTable, u32, isize)>,
     reuse_cursor: usize,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
-    recent_anchor_bytes: Vec<u8>,
     anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
 }
 
@@ -180,6 +178,7 @@ impl<'a> JitExecState<'a> {
             has_lexical_asi: module.has_lexical_asi,
             asi_token: module.asi_token,
             asi_triggers: &module.asi_triggers,
+            anchor_slots: &module.anchor_slots,
             non_erased_boundary_rules: &module.non_erased_boundary_rules,
             delim_open_kinds: &module.delim_open_kinds,
             delim_close_kinds: &module.delim_close_kinds,
@@ -195,7 +194,6 @@ impl<'a> JitExecState<'a> {
             reuse_table,
             reuse_cursor: 0,
             boundary_stack: Vec::new(),
-            recent_anchor_bytes: Vec::new(),
             anchor_counts: BTreeMap::new(),
         }
     }
@@ -257,9 +255,7 @@ impl<'a> JitExecState<'a> {
                         JitSimdSelfLoop::AsciiDigits => simd::scan_ascii_digits(bytes, i),
                         JitSimdSelfLoop::AsciiWs => simd::scan_ascii_ws(bytes, i),
                         JitSimdSelfLoop::UntilByte(b) => simd::scan_until_byte(bytes, i, b),
-                        JitSimdSelfLoop::UntilTwo(a, b) => {
-                            simd::scan_until_any2(bytes, i, a, b)
-                        }
+                        JitSimdSelfLoop::UntilTwo(a, b) => simd::scan_until_any2(bytes, i, a, b),
                     };
                     if jumped > i {
                         i = jumped;
@@ -320,7 +316,10 @@ impl<'a> JitExecState<'a> {
         let step = if bytes[pos] < 128 {
             1
         } else {
-            self.source[pos..].chars().next().map_or(1, |c| c.len_utf8())
+            self.source[pos..]
+                .chars()
+                .next()
+                .map_or(1, |c| c.len_utf8())
         };
         (0x0FFD, pos + step)
     }
@@ -550,8 +549,11 @@ impl<'a> JitExecState<'a> {
             let b = self.bytes[self.pos];
             if mode == 0 && self.has_ws_trivia && (b == b' ' || b == b'\t') {
                 let end = simd::scan_ascii_ws(self.bytes, self.pos).min(limit);
-                self.rt
-                    .push_trivia(TriviaKind::Space as u8, self.pos as u32, (end - self.pos) as u32);
+                self.rt.push_trivia(
+                    TriviaKind::Space as u8,
+                    self.pos as u32,
+                    (end - self.pos) as u32,
+                );
                 self.pos = end;
                 continue;
             }
@@ -606,6 +608,7 @@ impl<'a> JitExecState<'a> {
         while idx < entries.len() && entries[idx].lex_range.start().0 == old_pos {
             let e = &entries[idx];
             if e.rule_id.0 == rule_id
+                && e.subtree.arena.externals.is_empty()
                 && e.entry_state.lex_mode.0 == self.rt.lex_mode
                 && e.entry_state.ctx_mask == self.rt.ctx_mask
                 && e.entry_state.prev_kind == self.rt.prev_kind
@@ -614,6 +617,25 @@ impl<'a> JitExecState<'a> {
                 let new_start = self.pos as u32;
                 let new_end = (e.lex_range.end().0 as isize + delta) as u32;
                 if (new_end as usize) <= self.bytes.len() && new_end >= new_start {
+                    let parent = self
+                        .boundary_stack
+                        .last()
+                        .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
+                    let (owner, key) =
+                        lignin_syntax::abi::boundary_anchor(&self.rt.events, self.bytes, |kind| {
+                            self.anchor_slots.get(&kind).map(Vec::as_slice)
+                        });
+                    let count = self
+                        .anchor_counts
+                        .entry((parent, owner, key.clone()))
+                        .or_default();
+                    if self.non_erased_boundary_rules.contains(&owner)
+                        || BoundaryId::compute(parent, owner, &key, *count) != e.id
+                    {
+                        return false;
+                    }
+                    *count += 1;
+                    self.rt.clear_scan_cache();
                     let cloned = e.clone();
                     self.pos = new_end as usize;
                     self.prev_tok_end = new_end as usize;
@@ -641,38 +663,32 @@ impl<'a> JitExecState<'a> {
             .boundary_stack
             .last()
             .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
-        let anchor_key = if self.recent_anchor_bytes.is_empty() {
-            b"__anon__".to_vec()
-        } else {
-            self.recent_anchor_bytes.clone()
-        };
+        let (owner, anchor_key) =
+            lignin_syntax::abi::boundary_anchor(&self.rt.events, &self.bytes, |kind| {
+                self.anchor_slots.get(&kind).map(Vec::as_slice)
+            });
         let occ_entry = self
             .anchor_counts
-            .entry((parent_bid, rule_id, anchor_key.clone()))
+            .entry((parent_bid, owner, anchor_key.clone()))
             .or_insert(0);
         let occ = *occ_entry;
         *occ_entry += 1;
-        let bid = BoundaryId::compute(parent_bid, rule_id, &anchor_key, occ);
+        let bid = BoundaryId::compute(parent_bid, owner, &anchor_key, occ);
         let es = self.rt.snapshot_boundary_state();
         let prev_pop = self.last_popped_col.take();
-        let is_erased = !self.non_erased_boundary_rules.contains(&rule_id);
-        let mid = self
-            .rt
-            .enter_boundary(bid, RuleId(rule_id), is_erased, false, self.pos as u32, es);
+        let is_erased = !self.non_erased_boundary_rules.contains(&owner);
+        let mid =
+            self.rt
+                .enter_boundary(bid, RuleId(rule_id), is_erased, false, self.pos as u32, es);
         self.boundary_stack.push((mid, bid, prev_pop, self.pos));
     }
 
     fn exit_boundary(&mut self) {
-        if let Some((mid, _bid, prev_pop, start_pos)) = self.boundary_stack.pop() {
+        if let Some((mid, _bid, prev_pop, _start_pos)) = self.boundary_stack.pop() {
             let xs = self.rt.snapshot_boundary_state();
             let popped = self.last_popped_col;
-            let slice = self.source.get(start_pos..self.pos).unwrap_or("");
-            let (has_self_write, local_imports) = scan_boundary_meta(slice);
-            if let Some(m) = self.rt.boundary_metas.get_mut(mid as usize) {
-                m.has_self_attr_write = has_self_write;
-                m.local_imports = local_imports;
-                m.is_single_line = popped.is_none() && !slice.contains('\n');
-            }
+            self.rt
+                .collect_boundary_metadata(mid, self.source, self.pos, popped);
             self.rt.exit_boundary(mid, self.pos as u32, xs, popped);
             self.last_popped_col = prev_pop;
         }
@@ -710,8 +726,7 @@ impl<'a> JitExecState<'a> {
             return;
         }
         if e.is_virtual_asi() {
-            self.rt
-                .push_virtual_before_trivia(e.token_kind, u32::MAX);
+            self.rt.push_virtual_before_trivia(e.token_kind, u32::MAX);
             self.rt.prev_kind = e.next_prev_kind;
             return;
         }
@@ -719,8 +734,7 @@ impl<'a> JitExecState<'a> {
             self.flush_trivia_until(e.token_start as usize);
         }
         if self.is_virtual(e.token_kind) {
-            self.rt
-                .push_virtual_before_trivia(e.token_kind, u32::MAX);
+            self.rt.push_virtual_before_trivia(e.token_kind, u32::MAX);
         } else {
             let dyn_text = self.is_dynamic(e.token_kind);
             if e.token_kind == 0x0FFD {
@@ -729,15 +743,6 @@ impl<'a> JitExecState<'a> {
                     "unexpected character",
                     TextRange::new(TextSize(e.token_start), TextSize(e.token_end)),
                 ));
-            } else if dyn_text
-                && self.boundary_stack.is_empty()
-                && let Some(tb) = self.bytes.get(e.token_start as usize..e.token_end as usize)
-                && tb
-                    .first()
-                    .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_' || *b >= 0x80)
-            {
-                self.recent_anchor_bytes.clear();
-                self.recent_anchor_bytes.extend_from_slice(tb);
             }
             self.rt.push_token(
                 e.token_kind,
@@ -793,49 +798,6 @@ impl<'a> JitExecState<'a> {
             self.rt.finish_node();
         }
     }
-}
-
-fn scan_boundary_meta(slice: &str) -> (bool, Box<[RawImportSpec]>) {
-    let mut has_self_write = false;
-    let mut imports = Vec::new();
-    for raw_line in slice.lines() {
-        let line = raw_line.trim();
-        if !has_self_write
-            && let Some(pos) = line.find("self.")
-        {
-            let rest = &line[pos + 5..];
-            let attr_len = rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            if attr_len > 0 {
-                let after = rest[attr_len..].trim_start();
-                if (after.starts_with('=') && !after.starts_with("==")) || after.starts_with(':') {
-                    has_self_write = true;
-                }
-            }
-        }
-        if let Some(rest) = line.strip_prefix("import ") {
-            let path = rest.split([' ', ',', ';', '#']).next().unwrap_or("").trim();
-            if !path.is_empty() {
-                imports.push(RawImportSpec {
-                    specifier: path.into(),
-                    relative_level: 0,
-                });
-            }
-        } else if let Some(rest) = line.strip_prefix("from ")
-            && let Some((mod_part, _imp_part)) = rest.split_once(" import ")
-        {
-            let mp = mod_part.trim();
-            let dots = mp.bytes().take_while(|b| *b == b'.').count() as u8;
-            let raw_path = mp[dots as usize..].trim();
-            imports.push(RawImportSpec {
-                specifier: raw_path.into(),
-                relative_level: dots,
-            });
-        }
-    }
-    (has_self_write, imports.into_boxed_slice())
 }
 
 fn try_lex_delimited(bytes: &[u8], pos: usize, d: &CompiledDelimited) -> Option<usize> {
@@ -1224,8 +1186,7 @@ extern "C" fn jit_emit_virtual(
 ) {
     let st = unsafe { &mut *ctx };
     if before_trivia != 0 {
-        st.rt
-            .push_virtual_before_trivia(kind as u16, threshold_col);
+        st.rt.push_virtual_before_trivia(kind as u16, threshold_col);
     } else {
         st.rt.push_virtual_at_token(kind as u16);
     }
@@ -1427,7 +1388,11 @@ fn declare_host_funcs(
         )?,
         checkpoint: decl("jit_checkpoint", &[ptr_ty], Some(types::I32))?,
         rollback: decl("jit_rollback", &[ptr_ty, types::I32], None)?,
-        reshape_events: decl("jit_reshape_events", &[ptr_ty, types::I32, types::I32], None)?,
+        reshape_events: decl(
+            "jit_reshape_events",
+            &[ptr_ty, types::I32, types::I32],
+            None,
+        )?,
         src_byte: decl("jit_src_byte", &[ptr_ty, types::I32], Some(types::I32))?,
         src_slice_eq: decl(
             "jit_src_slice_eq",
@@ -1483,7 +1448,11 @@ fn declare_host_funcs(
             &[ptr_ty, types::I32, types::I32, types::I32],
             None,
         )?,
-        recovery_contains: decl("jit_recovery_contains", &[ptr_ty, types::I32], Some(types::I32))?,
+        recovery_contains: decl(
+            "jit_recovery_contains",
+            &[ptr_ty, types::I32],
+            Some(types::I32),
+        )?,
         try_reuse_boundary: decl(
             "jit_try_reuse_boundary",
             &[ptr_ty, types::I32],
@@ -1527,6 +1496,7 @@ pub struct CraneliftJitModule {
     has_lexical_asi: bool,
     asi_token: u16,
     asi_triggers: Vec<u16>,
+    anchor_slots: BTreeMap<u16, Vec<usize>>,
     non_erased_boundary_rules: Vec<u16>,
     delim_open_kinds: Vec<u16>,
     delim_close_kinds: Vec<u16>,
@@ -2021,6 +1991,9 @@ pub fn compile_lir_jit(
         has_lexical_asi: lir.has_lexical_asi,
         asi_token: lir.asi_token,
         asi_triggers: lir.asi_triggers.clone(),
+        anchor_slots: compiled
+            .map(|c| c.boundary_anchor_slots())
+            .unwrap_or_default(),
         non_erased_boundary_rules,
         delim_open_kinds,
         delim_close_kinds,
@@ -2146,10 +2119,9 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                     if !self.terminated {
                         let exit_tag = self.i32_const(1);
                         let r3 = self.i32_const(*rule_id as i64);
-                        self.builder.ins().call(
-                            self.host["boundary_hook"],
-                            &[self.ctx_val, exit_tag, r3],
-                        );
+                        self.builder
+                            .ins()
+                            .call(self.host["boundary_hook"], &[self.ctx_val, exit_tag, r3]);
                         self.builder.ins().jump(after_blk, &[]);
                     }
 
@@ -2295,15 +2267,24 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                 let mut next_check = self.builder.create_block();
                 self.builder.ins().jump(next_check, &[]);
 
-                for (val, body) in arms {
+                for (keys, body) in lignin_grammar_ir::lir::group_switch_arms(arms) {
                     let check_blk = next_check;
                     let arm_blk = self.builder.create_block();
                     next_check = self.builder.create_block();
 
                     self.builder.switch_to_block(check_blk);
                     self.builder.seal_block(check_blk);
-                    let target = self.i32_const(*val as i64);
-                    let eq = self.builder.ins().icmp(IntCC::Equal, sv32, target);
+                    let mut eq =
+                        self.builder
+                            .ins()
+                            .icmp_imm_s(IntCC::Equal, sv32, keys[0] as i32 as i64);
+                    for &key in &keys[1..] {
+                        let same =
+                            self.builder
+                                .ins()
+                                .icmp_imm_s(IntCC::Equal, sv32, key as i32 as i64);
+                        eq = self.builder.ins().bor(eq, same);
+                    }
                     self.builder.ins().brif(eq, arm_blk, &[], next_check, &[]);
 
                     self.builder.switch_to_block(arm_blk);
@@ -2470,7 +2451,8 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                 let new_m = self.builder.inst_results(call)[0];
                 let target_ty = lir_ty(self.var_tys[*marker_local as usize]);
                 let coerced = self.coerce_int(new_m, target_ty);
-                self.builder.def_var(self.vars[*marker_local as usize], coerced);
+                self.builder
+                    .def_var(self.vars[*marker_local as usize], coerced);
             }
             LirStmt::Rollback { checkpoint_local } => {
                 let cp = self.builder.use_var(self.vars[*checkpoint_local as usize]);
@@ -2627,10 +2609,10 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                 let v1 = self.i32_const(b1);
                 let v2 = self.i32_const(b2);
                 let v3 = self.i32_const(b3);
-                let c = self.builder.ins().call(
-                    self.host["scan_simd"],
-                    &[self.ctx_val, tv, p32, v1, v2, v3],
-                );
+                let c = self
+                    .builder
+                    .ins()
+                    .call(self.host["scan_simd"], &[self.ctx_val, tv, p32, v1, v2, v3]);
                 self.builder.inst_results(c)[0]
             }
             LirExpr::CtxMaskGet => {
@@ -2915,7 +2897,8 @@ impl CraneliftJitModule {
         };
         let popped_col = st.last_popped_col;
         let consumed = slice.get(..st.pos).unwrap_or(slice);
-        let (has_self_attr_write, local_imports) = scan_boundary_meta(consumed);
+        let (has_self_attr_write, local_imports) =
+            lignin_syntax::abi::scan_boundary_meta(consumed, &st.rt.events);
         let actual_term = match popped_col {
             Some(col) => BoundaryTermination::LayoutDedent { body_min_col: col },
             None if matches!(termination, BoundaryTermination::SingleLineSuite)
@@ -2950,77 +2933,27 @@ impl CraneliftJitModule {
         sigil: TemplateSigil,
         fuel: u64,
     ) -> Result<TemplateGreenArena, TemplateError> {
-        let open = sigil.open.as_ref();
-        let close = sigil.close.as_ref();
-        if open.is_empty() {
-            return Err(TemplateError {
-                message: "empty template sigil".into(),
-            });
-        }
-        let mut rewritten = String::with_capacity(snippet.len() + 32);
-        let mut placeholders: Vec<(String, String)> = Vec::new();
-        let mut rest = snippet;
-        while let Some(idx) = rest.find(open) {
-            rewritten.push_str(&rest[..idx]);
-            let after_open = &rest[idx + open.len()..];
-            let (var_name, consumed) = if close.is_empty() {
-                let end = after_open
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    .count();
-                (&after_open[..end], end)
-            } else if let Some(cend) = after_open.find(close) {
-                (&after_open[..cend], cend + close.len())
-            } else {
-                return Err(TemplateError {
-                    message: format!("unclosed template sigil `{close}`").into(),
-                });
-            };
-            if var_name.is_empty() {
-                rewritten.push_str(open);
-                rest = after_open;
-                continue;
-            }
-            let ph = format!("__lignin_meta_{}__", placeholders.len());
-            placeholders.push((ph.clone(), var_name.to_string()));
-            rewritten.push_str(&ph);
-            rest = &after_open[consumed..];
-        }
-        rewritten.push_str(rest);
-
-        let mut st = JitExecState::new(&rewritten, self, None, None, fuel);
-        let (ptr, ret) = if rule_id.0 == 0 {
-            (self.root_ptr, self.root_ret)
-        } else {
-            self.rule_func_ptrs
-                .get(&rule_id.0)
-                .copied()
-                .unwrap_or((self.root_ptr, self.root_ret))
-        };
-        self.invoke_fn_ptr(ptr, ret, &mut st);
-        st.finish_trailing();
-        let built = TreeSink::build(&rewritten, &st.rt.events, TreeSinkConfig::simple(|_| None));
-        let ids = LocalAstIdMap::build(BoundaryId::ROOT, &built.subtree);
-        let mut slots: Vec<(LocalNodeIndex, Box<str>)> = Vec::new();
-        let arena = &built.subtree.arena;
-        for ni in 0..arena.nodes.len() {
-            let nid = lignin_base::NodeId(ni as u32);
-            let Some(local) = ids.local_of(nid) else {
-                continue;
-            };
-            for sl in arena.node_slots(nid) {
-                if let lignin_syntax::DecodedSlot::LocalToken(ti) = sl.decode() {
-                    let txt = arena.token_str(ti, |k| self.static_text(k));
-                    if let Some((_, vname)) = placeholders.iter().find(|(ph, _)| ph == txt) {
-                        slots.push((local, vname.clone().into_boxed_str()));
-                    }
-                }
-            }
-        }
-        Ok(TemplateGreenArena {
-            root: built.subtree,
-            meta_var_slots: slots.into_boxed_slice(),
-        })
+        lignin_std::ast::parse_template_with(
+            snippet,
+            sigil,
+            |k| self.static_text(k),
+            |rewritten| {
+                let mut st = JitExecState::new(rewritten, self, None, None, fuel);
+                let (ptr, ret) = if rule_id.0 == 0 {
+                    (self.root_ptr, self.root_ret)
+                } else {
+                    self.rule_func_ptrs
+                        .get(&rule_id.0)
+                        .copied()
+                        .unwrap_or((self.root_ptr, self.root_ret))
+                };
+                self.invoke_fn_ptr(ptr, ret, &mut st);
+                st.finish_trailing();
+                let built =
+                    TreeSink::build(rewritten, &st.rt.events, TreeSinkConfig::simple(|_| None));
+                Ok(built.subtree)
+            },
+        )
     }
 }
 
@@ -3065,7 +2998,13 @@ impl SyntaxDriver for DynamicLigLanguage {
 
     fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
         let fuel = 1_000_000u64.saturating_add(128 * source.len() as u64);
-        let r = reuse.map(|ctx| (ctx.prev_tree.boundaries.as_ref(), ctx.edit_old_end, ctx.delta));
+        let r = reuse.map(|ctx| {
+            (
+                ctx.prev_tree.boundaries.as_ref(),
+                ctx.edit_old_end,
+                ctx.delta,
+            )
+        });
         self.jit.run_with_reuse(source, r, fuel).tree
     }
 
@@ -3103,7 +3042,8 @@ impl SyntaxDriver for DynamicLigLanguage {
         sigil: TemplateSigil,
     ) -> Result<TemplateGreenArena, TemplateError> {
         let fuel = 1_000_000u64.saturating_add(128 * snippet.len() as u64);
-        self.jit.run_template_fragment(rule_id, snippet, sigil, fuel)
+        self.jit
+            .run_template_fragment(rule_id, snippet, sigil, fuel)
     }
 }
 

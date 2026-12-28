@@ -1,0 +1,38 @@
+package lignin:language;
+
+/// Line-map entries are zero-based pairs of generated and original line numbers.
+world preprocess-source {
+    export preprocess: func(source: string) -> tuple<string, list<tuple<u32, u32>>>;
+}
+
+/// The result carries the grammar rule kind and the expansion source text.
+/// None keeps the original call site.
+world macro-expansion {
+    export expand-macro: func(call: string) -> option<tuple<u16, string>>;
+}
+
+/// Each declaration contains its ID, enclosing scope ID and interned name ID.
+/// A type is a postorder sequence of (tag, payload, child-count) nodes.
+/// Tags 0..5 denote dynamic, nominal, wrapper, callable, type parameter and union.
+/// Nominal and type parameter payloads are declaration IDs. Wrapper payloads
+/// 0..2 denote pointer, reference and optional. A callable's last child is its result.
+world member-resolution {
+    export resolve-member: func(
+        declarations: list<tuple<u32, u32, u32>>,
+        receiver: list<tuple<u8, u32, u32>>,
+        arguments: list<list<tuple<u8, u32, u32>>>,
+        member: string,
+    ) -> option<list<u32>>;
+}
+
+/// The same postorder encoding is used in both directions. None preserves the input.
+world type-reduction {
+    export reduce-type: func(term: list<tuple<u8, u32, u32>>) -> option<list<tuple<u8, u32, u32>>>;
+}
+
+/// Source paths are relative to the project root. Only build manifests carry content.
+/// Results are (source-path, unit-name) and (origin-unit, specifier, target-unit).
+world project-discovery {
+    export discover-project: func(root: string, config: string, paths: list<string>, manifests: list<tuple<string, string>>)
+        -> tuple<list<tuple<string, string>>, list<tuple<string, string, string>>>;
+}

@@ -49,6 +49,45 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
+    let _ = writeln!(
+        out,
+        "pub static NODE_FIELDS: &[(u16, &str, &[(&str, usize)])] = &["
+    );
+    for schema in &compiled.node_schemas {
+        let fields = schema
+            .fields
+            .iter()
+            .map(|f| (&f.name, f.slot_index))
+            .collect::<Vec<_>>();
+        let _ = writeln!(
+            out,
+            "    ({}, {:?}, &{fields:?}),",
+            schema.syntax_kind, schema.name
+        );
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(out, "pub static SLOT_GUARDS: &[(u16, usize, u8, u8)] = &[");
+    for schema in &compiled.node_schemas {
+        for field in &schema.fields {
+            if field.min_bp != 0 || field.ctx_mask != 0 {
+                let _ = writeln!(
+                    out,
+                    "    ({}, {}, {}, {}),",
+                    schema.syntax_kind, field.slot_index, field.min_bp, field.ctx_mask
+                );
+            }
+        }
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(out, "pub static OPERATOR_BPS: &[(u16, u8)] = &[");
+    for rule in &compiled.rules {
+        if let lignin_grammar_ir::compiled::CompiledRuleBody::Pratt { precs, .. } = &rule.body {
+            for op in precs {
+                let _ = writeln!(out, "    ({}, {}),", op.op_kind, op.bp);
+            }
+        }
+    }
+    let _ = writeln!(out, "];");
     // static_token_text helper
     let _ = writeln!(
         out,
@@ -122,10 +161,40 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             let _ = writeln!(out, "        )");
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "    fn cast(node: SyntaxNode) -> Option<Self> {{");
+            let _ = writeln!(out, "        let kind = SyntaxKind::from_raw(node.kind());");
             let _ = writeln!(
                 out,
-                "        let kind = SyntaxKind::from_raw(node.kind());"
+                "        if kind == SyntaxKind::{} {{",
+                to_pascal_case(sname)
             );
+            let _ = writeln!(
+                out,
+                "            if let Some(child) = node.child_at_slot(0, static_token_text) {{ return Self::cast(child); }}"
+            );
+            if s.variants
+                .iter()
+                .any(|v| compiled.tokens.iter().any(|t| t.name == *v))
+            {
+                let _ = writeln!(
+                    out,
+                    "            if let Some(token) = node.token_at_slot(0, static_token_text) {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "                return match SyntaxKind::from_raw(token.kind()) {{"
+                );
+                for v in &s.variants {
+                    if compiled.tokens.iter().any(|t| t.name == *v) {
+                        let name = to_pascal_case(v);
+                        let _ = writeln!(
+                            out,
+                            "                    SyntaxKind::{name} => Some(Self::{name}(token)),"
+                        );
+                    }
+                }
+                let _ = writeln!(out, "                    _=>None, }};\n            }}");
+            }
+            let _ = writeln!(out, "        }}");
             for v in &s.variants {
                 let is_tok = compiled.tokens.iter().any(|t| &t.name == v);
                 let vname = to_pascal_case(v);
@@ -199,7 +268,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
         if schema.is_choice {
             continue;
         }
-        emit_universal_trait_impl(&mut out, ti, schema, &mut emitted_symbol_decl);
+        emit_universal_trait_impl(&mut out, ti, schema, &mut emitted_symbol_decl, compiled);
     }
 
     out
@@ -272,7 +341,10 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
         FieldCardinality::Optional => {
             if f.is_token {
                 let _ = writeln!(out, "    pub fn {fname}(&self) -> Option<SyntaxToken> {{");
-                let _ = writeln!(out, "        self.0.token_at_slot({idx}, static_token_text)");
+                let _ = writeln!(
+                    out,
+                    "        self.0.token_at_slot({idx}, static_token_text)"
+                );
                 let _ = writeln!(out, "    }}");
             } else {
                 let ty = &f.type_name;
@@ -359,11 +431,6 @@ fn emit_symbol_decl_if_needed(
     let _ = writeln!(out, "impl utraits::SymbolDecl for {node_name} {{");
     let _ = writeln!(out, "    fn name_text(&self) -> SyntaxResult<&str> {{");
     if let Some(f) = name_field {
-        let _ = writeln!(out, "        let _ = static_token_text;");
-        let _ = writeln!(
-            out,
-            "        self.0.green().arena.tokens.get(0).map(|_| \"\");"
-        );
         let slot = f.slot_index;
         if f.is_token && f.sub_slot_index.is_none() {
             let _ = writeln!(
@@ -371,7 +438,10 @@ fn emit_symbol_decl_if_needed(
                 "        match self.0.slot({slot}).decode() {{ lignin_syntax::DecodedSlot::LocalToken(ti) => Ok(self.0.green().arena.token_str(ti, static_token_text)), _ => Err(SyntaxError::MissingToken {{ slot: {slot} }}) }}"
             );
         } else {
-            let _ = writeln!(out, "        Err(SyntaxError::MissingToken {{ slot: {slot} }})");
+            let _ = writeln!(
+                out,
+                "        Err(SyntaxError::MissingToken {{ slot: {slot} }})"
+            );
         }
     } else {
         let _ = writeln!(out, "        Err(SyntaxError::MissingToken {{ slot: 0 }})");
@@ -387,12 +457,17 @@ fn emit_universal_trait_impl(
     ti: &lignin_grammar_ir::CompiledTraitImpl,
     schema: &CompiledNodeSchema,
     emitted_symbol_decl: &mut std::collections::BTreeSet<String>,
+    compiled: &CompiledGrammarIr,
 ) {
     let node = &ti.node_name;
     let name_f = find_method_field(ti, schema, "name");
     match ti.trait_name.as_str() {
         "SymbolDecl" => {
             emit_symbol_decl_if_needed(out, node, name_f, emitted_symbol_decl);
+        }
+        "ParamDecl" => {
+            emit_symbol_decl_if_needed(out, node, name_f, emitted_symbol_decl);
+            let _ = writeln!(out, "impl utraits::ParamDecl for {node} {{}}");
         }
         "FunctionDecl" => {
             emit_symbol_decl_if_needed(out, node, name_f, emitted_symbol_decl);
@@ -404,7 +479,7 @@ fn emit_universal_trait_impl(
                 let expr = emit_node_slot_expr(pf);
                 let _ = writeln!(
                     out,
-                    "        {expr}.map(|n| n.children(static_token_text)).unwrap_or_default()"
+                    "        {expr}.map(|n| n.list_elements(static_token_text)).unwrap_or_default()"
                 );
             } else {
                 let _ = writeln!(out, "        Vec::new()");
@@ -446,7 +521,10 @@ fn emit_universal_trait_impl(
                 .find(|(m, _)| m == "cleanup-kind" || m == "cleanup_kind")
                 .map(|(_, b)| b.as_str())
                 .unwrap_or("");
-            let variant = if kind_expr.contains("Defer") || kind_expr.contains("defer") {
+            let variant = if node == "DeferStmt"
+                || kind_expr.contains("Defer")
+                || kind_expr.contains("defer")
+            {
                 "utraits::CleanupKind::DeferLifo"
             } else if kind_expr.contains("Finally") || kind_expr.contains("finally") {
                 "utraits::CleanupKind::FinallyBlock"
@@ -454,6 +532,8 @@ fn emit_universal_trait_impl(
                 "utraits::CleanupKind::ContextManagerExit"
             };
             let body_f = find_method_field(ti, schema, "cleanup")
+                .or_else(|| find_method_field(ti, schema, "call"))
+                .or_else(|| find_method_field(ti, schema, "items"))
                 .or_else(|| find_method_field(ti, schema, "body"))
                 .or_else(|| find_method_field(ti, schema, "expr"));
             let _ = writeln!(out, "impl utraits::CleanupScope for {node} {{");
@@ -461,8 +541,30 @@ fn emit_universal_trait_impl(
                 out,
                 "    fn cleanup_kind(&self) -> utraits::CleanupKind {{ {variant} }}"
             );
-            let _ = writeln!(out, "    fn is_unconditional_in_scope(&self) -> bool {{ true }}");
-            let _ = writeln!(out, "    fn cleanup_node(&self) -> SyntaxResult<SyntaxNode> {{");
+            let conditional = compiled
+                .sem_tables
+                .trait_impls
+                .iter()
+                .filter(|r| matches!(r.trait_name.as_str(), "Branch" | "Loop"))
+                .filter_map(|t| compiled.node_schemas.iter().find(|s| s.name == t.node_name))
+                .map(|s| s.syntax_kind.to_string())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if variant.ends_with("DeferLifo") && !conditional.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "    fn is_unconditional_in_scope(&self) -> bool {{ let mut cur=self.0.parent(); while let Some(node)=cur {{ if matches!(node.kind(),{conditional}) {{return false;}} cur=node.parent(); }} true }}"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "    fn is_unconditional_in_scope(&self) -> bool {{ true }}"
+                );
+            }
+            let _ = writeln!(
+                out,
+                "    fn cleanup_node(&self) -> SyntaxResult<SyntaxNode> {{"
+            );
             if let Some(bf) = body_f {
                 let expr = emit_node_slot_expr(bf);
                 let _ = writeln!(
@@ -481,7 +583,10 @@ fn emit_universal_trait_impl(
             let callee_f = find_method_field(ti, schema, "callee");
             let args_f = find_method_field(ti, schema, "args");
             let _ = writeln!(out, "impl utraits::CallExpr for {node} {{");
-            let _ = writeln!(out, "    fn callee_node(&self) -> SyntaxResult<SyntaxNode> {{");
+            let _ = writeln!(
+                out,
+                "    fn callee_node(&self) -> SyntaxResult<SyntaxNode> {{"
+            );
             if let Some(cf) = callee_f {
                 let expr = emit_node_slot_expr(cf);
                 let _ = writeln!(
@@ -498,7 +603,7 @@ fn emit_universal_trait_impl(
                 let expr = emit_node_slot_expr(af);
                 let _ = writeln!(
                     out,
-                    "        {expr}.map(|n| n.children(static_token_text)).unwrap_or_default()"
+                    "        {expr}.map(|n| n.list_elements(static_token_text)).unwrap_or_default()"
                 );
             } else {
                 let _ = writeln!(out, "        Vec::new()");
@@ -511,6 +616,7 @@ fn emit_universal_trait_impl(
             let cond_f = find_method_field(ti, schema, "cond")
                 .or_else(|| find_method_field(ti, schema, "condition"));
             let then_f = find_method_field(ti, schema, "then")
+                .or_else(|| find_method_field(ti, schema, "consequence"))
                 .or_else(|| find_method_field(ti, schema, "body"));
             let else_f = find_method_field(ti, schema, "else")
                 .or_else(|| find_method_field(ti, schema, "else_body"));
@@ -522,7 +628,10 @@ fn emit_universal_trait_impl(
                 let _ = writeln!(out, "        None");
             }
             let _ = writeln!(out, "    }}");
-            let _ = writeln!(out, "    fn then_branch(&self) -> SyntaxResult<SyntaxNode> {{");
+            let _ = writeln!(
+                out,
+                "    fn then_branch(&self) -> SyntaxResult<SyntaxNode> {{"
+            );
             if let Some(tf) = then_f {
                 let expr = emit_node_slot_expr(tf);
                 let _ = writeln!(
@@ -547,7 +656,10 @@ fn emit_universal_trait_impl(
         "Loop" => {
             let body_f = find_method_field(ti, schema, "body");
             let _ = writeln!(out, "impl utraits::Loop for {node} {{");
-            let _ = writeln!(out, "    fn body_node(&self) -> SyntaxResult<SyntaxNode> {{");
+            let _ = writeln!(
+                out,
+                "    fn body_node(&self) -> SyntaxResult<SyntaxNode> {{"
+            );
             if let Some(bf) = body_f {
                 let expr = emit_node_slot_expr(bf);
                 let _ = writeln!(
@@ -641,6 +753,18 @@ fn emit_universal_trait_impl(
             let _ = writeln!(out, "}}");
             let _ = writeln!(out);
         }
+        "IdentifierRef" => {
+            if let Some(f) = find_method_field(ti, schema, "name") {
+                let slot = f.slot_index;
+                let _ = writeln!(out, "impl utraits::IdentifierRef for {node} {{");
+                let _ = writeln!(out, "    fn ident_text(&self) -> SyntaxResult<&str> {{");
+                let _ = writeln!(
+                    out,
+                    "        match self.0.slot({slot}).decode() {{ lignin_syntax::DecodedSlot::LocalToken(i) => Ok(self.0.green().arena.token_str(i, static_token_text)), _ => Err(SyntaxError::MissingToken {{ slot: {slot} }}) }}"
+                );
+                let _ = writeln!(out, "    }}\n}}");
+            }
+        }
         "MemberAccess" => {
             let recv_f = find_method_field(ti, schema, "receiver")
                 .or_else(|| find_method_field(ti, schema, "recv"));
@@ -662,14 +786,11 @@ fn emit_universal_trait_impl(
             }
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "    fn member_name(&self) -> SyntaxResult<&str> {{");
-            if let Some(mf) = mem_f
-                && mf.is_token
-                && mf.sub_slot_index.is_none()
-            {
+            if let Some(mf) = mem_f {
                 let slot = mf.slot_index;
                 let _ = writeln!(
                     out,
-                    "        match self.0.slot({slot}).decode() {{ lignin_syntax::DecodedSlot::LocalToken(ti) => Ok(self.0.green().arena.token_str(ti, static_token_text)), _ => Err(SyntaxError::MissingToken {{ slot: {slot} }}) }}"
+                    "        self.0.member_at_slot({slot}, static_token_text).ok_or(SyntaxError::MissingToken {{slot:{slot}}})"
                 );
             } else {
                 let _ = writeln!(out, "        Err(SyntaxError::MissingToken {{ slot: 0 }})");

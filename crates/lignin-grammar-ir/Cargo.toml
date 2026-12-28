@@ -7,3 +7,8 @@ license.workspace = true
 [dependencies]
 lignin-base.workspace = true
 thiserror.workspace = true
+
+rkyv = {workspace=true,optional=true}
+
+[features]
+wasm-tables = ["dep:rkyv"]

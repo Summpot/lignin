@@ -47,7 +47,10 @@ pub struct PluginConfig {
     pub name: String,
     pub kind: String,
     pub path: String,
-    pub sha256: Option<String>,
+    pub digest: Option<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    pub hook: Option<String>,
 }
 
 impl LigninConfig {
@@ -61,13 +64,13 @@ impl LigninConfig {
                 .go
                 .goos
                 .clone()
-                .unwrap_or_else(|| std::env::consts::OS.to_string())
+                .unwrap_or_else(|| normalize_goos(std::env::consts::OS).to_string())
                 .into_boxed_str(),
             goarch: self
                 .go
                 .goarch
                 .clone()
-                .unwrap_or_else(|| std::env::consts::ARCH.to_string())
+                .unwrap_or_else(|| normalize_goarch(std::env::consts::ARCH).to_string())
                 .into_boxed_str(),
             cgo: self.go.cgo.unwrap_or(true),
             tags: self
@@ -156,6 +159,7 @@ pub struct CompilationUnit {
     pub public_all: Option<Arc<[Box<str>]>>,
     /// 是否为 PEP 420 命名空间包
     pub is_namespace_pkg: bool,
+    pub is_package_init: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -205,12 +209,167 @@ pub struct WorkspaceLayout {
     pub third_party_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
     pub stdlib_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
     pub target_profile: TargetProfile,
+    pub project_imports: BTreeMap<(UnitId, String), CanonicalUnitKey>,
 }
 
 impl WorkspaceLayout {
+    pub fn discover(vfs: &VfsSnapshot, profile: &TargetProfile) -> Self {
+        let mut layout = Self {
+            target_profile: profile.clone(),
+            ..Self::default()
+        };
+        for mut part in [
+            GoProjectDiscoverer.discover(vfs, profile),
+            PythonProjectDiscoverer.discover(vfs, profile),
+            LigProjectDiscoverer.discover(vfs, profile),
+        ] {
+            let base = layout.units.len() as u32;
+            for (_, mut unit) in part.units {
+                unit.id.0 += base;
+                layout.units.insert(unit.id, unit);
+            }
+            for (dest, src) in [
+                (&mut layout.by_name, &mut part.by_name),
+                (&mut layout.stub_by_name, &mut part.stub_by_name),
+                (&mut layout.third_party_stubs, &mut part.third_party_stubs),
+                (&mut layout.stdlib_stubs, &mut part.stdlib_stubs),
+            ] {
+                dest.extend(
+                    std::mem::take(src)
+                        .into_iter()
+                        .map(|(k, id)| (k, UnitId(id.0 + base))),
+                );
+            }
+        }
+        layout
+    }
+
+    pub fn apply_project_mapping(
+        &mut self,
+        vfs: &VfsSnapshot,
+        languages: &BTreeMap<FileId, LanguageId>,
+        mut mapping: ProjectMapping,
+    ) -> Result<(), String> {
+        let mut files = BTreeSet::new();
+        let mut groups = BTreeMap::<CanonicalUnitKey, (LanguageId, Vec<FileId>)>::new();
+        mapping.members.sort();
+        for (path, name) in mapping.members {
+            let file = vfs
+                .file_id(&VfsPath::new(&path))
+                .ok_or_else(|| format!("unknown project path {path}"))?;
+            let &lang = languages
+                .get(&file)
+                .ok_or_else(|| format!("missing syntax for {path}"))?;
+            if !files.insert(file)
+                || name.trim().is_empty()
+                || name.contains('\0')
+                || vfs.entry(file).unwrap().root_kind != RootKind::Workspace
+            {
+                return Err(format!("invalid project assignment for {path}"));
+            }
+            let (language, group) = groups
+                .entry(CanonicalUnitKey(name.into()))
+                .or_insert((lang, Vec::new()));
+            if *language != lang {
+                return Err(format!("mixed languages in compilation unit for {path}"));
+            }
+            group.push(file);
+        }
+        let mut updated = self.clone();
+        let mut next = updated.units.last_key_value().map_or(0, |(id, _)| id.0 + 1);
+        let mut empty = BTreeSet::new();
+        for unit in updated.units.values_mut() {
+            if unit
+                .files
+                .iter()
+                .chain(unit.test_overlay_files.iter())
+                .any(|f| files.contains(f))
+            {
+                for members in [&mut unit.files, &mut unit.test_overlay_files] {
+                    *members = members
+                        .iter()
+                        .copied()
+                        .filter(|f| !files.contains(f))
+                        .collect();
+                }
+                if unit.files.is_empty() && unit.test_overlay_files.is_empty() {
+                    empty.insert(unit.id);
+                }
+            }
+        }
+        updated.units.retain(|id, _| !empty.contains(id));
+        for index in [
+            &mut updated.by_name,
+            &mut updated.stub_by_name,
+            &mut updated.third_party_stubs,
+            &mut updated.stdlib_stubs,
+        ] {
+            index.retain(|_, id| !empty.contains(id));
+        }
+        for (name, (lang, members)) in groups {
+            if updated.by_name.contains_key(&name) {
+                return Err(format!("duplicate project unit {}", name.0));
+            }
+            let id = UnitId(next);
+            next += 1;
+            updated.by_name.insert(name.clone(), id);
+            updated.units.insert(
+                id,
+                CompilationUnit {
+                    id,
+                    language: lang,
+                    root_kind: RootKind::Workspace,
+                    canonical_name: name,
+                    files: members.into(),
+                    test_overlay_files: Arc::from([]),
+                    visibility_boundary: None,
+                    unit_layout_hash: self.target_profile.layout_hash(),
+                    public_all: None,
+                    is_namespace_pkg: false,
+                    is_package_init: false,
+                },
+            );
+        }
+        mapping.imports.sort();
+        for (origin, specifier, target) in mapping.imports {
+            let key = CanonicalUnitKey(origin.into());
+            let &id = updated
+                .by_name
+                .get(&key)
+                .ok_or_else(|| format!("unknown origin unit {}", key.0))?;
+            let name = CanonicalUnitKey(target.into());
+            if specifier.is_empty()
+                || name.0.is_empty()
+                || updated
+                    .project_imports
+                    .insert((id, specifier.clone()), name.clone())
+                    .is_some()
+            {
+                return Err(format!("invalid import mapping for {specifier}"));
+            }
+            let unit = updated.units.get_mut(&id).unwrap();
+            let mut h = blake3::Hasher::new();
+            h.update(&unit.unit_layout_hash.to_le_bytes());
+            h.update(&(specifier.len() as u64).to_le_bytes());
+            h.update(specifier.as_bytes());
+            h.update(name.0.as_bytes());
+            unit.unit_layout_hash =
+                u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+        }
+        *self = updated;
+        Ok(())
+    }
+
     pub fn resolve_import(&self, req: &ImportRequest) -> ImportResolution {
         // Go `internal/` 最内层精确路径段可见性守卫（Go 规范要求匹配最后一个 `internal` 段，规格 08 §3.1）
-        let segments: Vec<&str> = req.specifier.split('/').collect();
+        let mapped = (req.relative_level == 0 && !self.project_imports.is_empty())
+            .then(|| {
+                self.project_imports
+                    .get(&(req.origin_unit, req.specifier.clone()))
+            })
+            .flatten();
+        let specifier = mapped.map_or(req.specifier.as_str(), |name| name.0.as_ref());
+        let segments: Vec<&str> = specifier.split('/').collect();
         if let Some(internal_idx) = segments.iter().rposition(|&s| s == "internal") {
             let allowed_prefix = segments[..internal_idx].join("/");
             if let Some(origin_unit) = self.units.get(&req.origin_unit) {
@@ -230,12 +389,13 @@ impl WorkspaceLayout {
                 return ImportResolution::Unresolved(UnresolvedReason::NotFound);
             };
             let parts: Vec<&str> = origin_unit.canonical_name.0.split('.').collect();
-            if (req.relative_level as usize) > parts.len() {
+            let drop = req.relative_level as usize - usize::from(origin_unit.is_package_init);
+            if drop >= parts.len() {
                 return ImportResolution::Unresolved(
                     UnresolvedReason::RelativeImportBeyondTopLevel,
                 );
             }
-            let keep = parts.len() - req.relative_level as usize;
+            let keep = parts.len() - drop;
             let mut prefix = parts[..keep].join(".");
             if !req.specifier.is_empty() {
                 if !prefix.is_empty() {
@@ -245,11 +405,28 @@ impl WorkspaceLayout {
             }
             CanonicalUnitKey(prefix.into_boxed_str())
         } else {
-            CanonicalUnitKey(req.specifier.clone().into_boxed_str())
+            CanonicalUnitKey(specifier.into())
         };
 
         // 4 级 PEP 561 `.pyi` 类型桩覆盖优先级：同级 .pyi -> *-stubs -> Stdlib Typeshed -> .py
-        let impl_unit = self.by_name.get(&target_name).copied();
+        let origin = self.units.get(&req.origin_unit).map(|u| u.language);
+        let impl_unit = self.by_name.get(&target_name).copied().and_then(|id| {
+            if origin.is_none() || self.units.get(&id).map(|u| u.language) == origin {
+                return Some(id);
+            }
+            self.units
+                .values()
+                .find(|u| Some(u.language) == origin && u.canonical_name == target_name)
+                .map(|u| u.id)
+        });
+        if origin.is_some_and(|lang| lang != LanguageId(1)) {
+            return impl_unit.map_or(
+                ImportResolution::ExternalOpaque {
+                    canonical_name: target_name,
+                },
+                ImportResolution::Unit,
+            );
+        }
         if let Some(&stub_unit) = self.stub_by_name.get(&target_name) {
             return ImportResolution::StubShadowed {
                 stub_unit,
@@ -277,6 +454,22 @@ impl WorkspaceLayout {
             }
         }
     }
+}
+
+/// Project hook paths refer only to files already present in the VFS.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectMapping {
+    pub members: Vec<(String, String)>,
+    pub imports: Vec<(String, String, String)>,
+}
+
+pub trait ProjectDiscovererHook: Send + Sync {
+    fn discover_project(
+        &self,
+        root: &str,
+        config: &str,
+        vfs: &VfsSnapshot,
+    ) -> Result<ProjectMapping, String>;
 }
 
 pub trait ProjectDiscoverer {
@@ -391,8 +584,18 @@ fn go_package_name(src: &str) -> Option<&str> {
 fn is_unix_goos(goos: &str) -> bool {
     matches!(
         goos,
-        "aix" | "android" | "darwin" | "dragonfly" | "freebsd" | "hurd" | "illumos" | "ios"
-            | "linux" | "netbsd" | "openbsd" | "solaris"
+        "aix"
+            | "android"
+            | "darwin"
+            | "dragonfly"
+            | "freebsd"
+            | "hurd"
+            | "illumos"
+            | "ios"
+            | "linux"
+            | "netbsd"
+            | "openbsd"
+            | "solaris"
     )
 }
 
@@ -533,12 +736,26 @@ pub fn parse_go_build_directives(source: &str, profile: &TargetProfile) -> bool 
 /// 检查 Go 平台文件名后缀约束（如 `_linux.go`, `_amd64.go`, `_linux_amd64_test.go`）
 pub fn matches_go_filename_constraints(path: &str, profile: &TargetProfile) -> bool {
     const KNOWN_OS: &[&str] = &[
-        "aix", "android", "darwin", "dragonfly", "freebsd", "hurd", "illumos", "ios", "js",
-        "linux", "netbsd", "openbsd", "plan9", "solaris", "wasip1", "windows",
+        "aix",
+        "android",
+        "darwin",
+        "dragonfly",
+        "freebsd",
+        "hurd",
+        "illumos",
+        "ios",
+        "js",
+        "linux",
+        "netbsd",
+        "openbsd",
+        "plan9",
+        "solaris",
+        "wasip1",
+        "windows",
     ];
     const KNOWN_ARCH: &[&str] = &[
-        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle",
-        "ppc64", "ppc64le", "riscv64", "s390x", "wasm",
+        "386", "amd64", "arm", "arm64", "loong64", "mips", "mips64", "mips64le", "mipsle", "ppc64",
+        "ppc64le", "riscv64", "s390x", "wasm",
     ];
 
     let fname = path.rsplit('/').next().unwrap_or(path);
@@ -581,11 +798,20 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
 
         // 收集 go.mod replace 哈希混入 unit_layout_hash
         let mut mod_replace_hash = 0u64;
+        let mut modules = BTreeMap::new();
         for (_, entry) in vfs.files() {
             if entry.path.as_str().ends_with("go.mod")
                 && let Some(text) = &entry.text
             {
                 let info = parse_go_mod(text);
+                if let Some(module) = info.module_path {
+                    let dir = entry
+                        .path
+                        .as_str()
+                        .rsplit_once('/')
+                        .map_or("", |(dir, _)| dir);
+                    modules.insert(dir, module);
+                }
                 let mut h = blake3::Hasher::new();
                 for (k, v) in &info.replaces {
                     h.update(k.as_bytes());
@@ -593,7 +819,8 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                     h.update(v.as_bytes());
                     h.update(b"\n");
                 }
-                mod_replace_hash ^= u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+                mod_replace_hash ^=
+                    u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
             }
         }
         let unit_layout_hash = profile.layout_hash() ^ mod_replace_hash;
@@ -618,14 +845,25 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             if !parse_go_build_directives(src, profile) {
                 continue;
             }
-            let dir = p
-                .rsplit_once('/')
-                .map(|(d, _)| d)
-                .unwrap_or("")
-                .to_string();
+            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("").to_string();
             let is_test_file = p.ends_with("_test.go");
             let pkg_name = go_package_name(src).unwrap_or("");
-            let bucket = by_pkg_dir.entry(dir).or_default();
+            let mut prefix = dir.as_str();
+            let canonical = loop {
+                if let Some(module) = modules.get(prefix) {
+                    let suffix = dir[prefix.len()..].trim_start_matches('/');
+                    break if suffix.is_empty() {
+                        module.clone()
+                    } else {
+                        format!("{module}/{suffix}")
+                    };
+                }
+                if prefix.is_empty() {
+                    break dir;
+                }
+                prefix = prefix.rsplit_once('/').map_or("", |(p, _)| p);
+            };
+            let bucket = by_pkg_dir.entry(canonical).or_default();
             if is_test_file && pkg_name.ends_with("_test") {
                 bucket.blackbox_test.push(fid);
             } else if is_test_file {
@@ -658,6 +896,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                         unit_layout_hash,
                         public_all: None,
                         is_namespace_pkg: false,
+                        is_package_init: false,
                     },
                 );
             }
@@ -679,6 +918,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                         unit_layout_hash,
                         public_all: None,
                         is_namespace_pkg: false,
+                        is_package_init: false,
                     },
                 );
             }
@@ -835,6 +1075,7 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                     unit_layout_hash: profile.layout_hash(),
                     public_all,
                     is_namespace_pkg: is_ns,
+                    is_package_init: p.ends_with("/__init__.py") || p.ends_with("/__init__.pyi"),
                 },
             );
         }
@@ -867,6 +1108,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                     unit_layout_hash: 0,
                     public_all: None,
                     is_namespace_pkg: false,
+                    is_package_init: false,
                 },
             );
         }
@@ -892,6 +1134,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                     unit_layout_hash: 0,
                     public_all: None,
                     is_namespace_pkg: false,
+                    is_package_init: false,
                 },
             );
         }
@@ -907,8 +1150,11 @@ mod tests {
     #[test]
     fn go_internal_segment_guard_and_build_constraints() {
         let mut vfs = Vfs::new();
-        let f_app =
-            vfs.set_file_str(VfsPath::new("acme/app/main.go"), RootKind::Workspace, "package app");
+        let f_app = vfs.set_file_str(
+            VfsPath::new("acme/app/main.go"),
+            RootKind::Workspace,
+            "package app",
+        );
         let f_helper = vfs.set_file_str(
             VfsPath::new("acme/other/internal_helpers/h.go"),
             RootKind::Workspace,
@@ -933,7 +1179,11 @@ mod tests {
         };
         let layout = GoProjectDiscoverer.discover(&snap, &profile);
         let app_uid = layout.by_name[&CanonicalUnitKey("acme/app".into())];
-        assert!(layout.by_name.contains_key(&CanonicalUnitKey("acme/app_test".into())));
+        assert!(
+            layout
+                .by_name
+                .contains_key(&CanonicalUnitKey("acme/app_test".into()))
+        );
 
         // Denied: cross-tree internal/
         let denied = layout.resolve_import(&ImportRequest {
@@ -962,11 +1212,26 @@ mod tests {
         let _ = f_helper;
 
         // Recursive-descent //go:build with parens
-        assert!(eval_go_build_constraint("(linux || darwin) && !(arm64 || windows)", &profile));
-        assert!(!eval_go_build_constraint("(linux && arm64) || windows", &profile));
-        assert!(parse_go_build_directives("//go:build linux && amd64\npackage p\n", &profile));
-        assert!(!parse_go_build_directives("// +build windows\npackage p\n", &profile));
-        assert!(matches_go_filename_constraints("net_linux_amd64.go", &profile));
+        assert!(eval_go_build_constraint(
+            "(linux || darwin) && !(arm64 || windows)",
+            &profile
+        ));
+        assert!(!eval_go_build_constraint(
+            "(linux && arm64) || windows",
+            &profile
+        ));
+        assert!(parse_go_build_directives(
+            "//go:build linux && amd64\npackage p\n",
+            &profile
+        ));
+        assert!(!parse_go_build_directives(
+            "// +build windows\npackage p\n",
+            &profile
+        ));
+        assert!(matches_go_filename_constraints(
+            "net_linux_amd64.go",
+            &profile
+        ));
         assert!(!matches_go_filename_constraints("net_windows.go", &profile));
     }
 

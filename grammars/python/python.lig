@@ -333,7 +333,7 @@
     (field name DottedName) (? (seq "as" IDENT)))
 
   (node FromImportStmt
-    "from" (* (alt "..." ".")) (? DottedName) "import"
+    "from" (* (alt "..." ".")) (? (field module DottedName)) "import"
     (alt
       "*"
       (seq "(" (ImportAliasParen :allow-nl true :no-in false :no-if false) ")")
@@ -383,7 +383,7 @@
 
   (node SimpleOrAssignStmt
     (field lhs ExprList)
-    (alt
+    (field tail (alt
       (seq ":" (alt
         (guard (has-preceding-newline) MatchSuite)
         (seq Expr (? (seq "=" ExprList)) (py-stmt-end))))
@@ -406,7 +406,7 @@
         (py-stmt-end))
       ";"
       (virtual NEWLINE :anchor before-trivia
-               :when (or (has-preceding-newline) (at-eof)))))
+               :when (or (has-preceding-newline) (at-eof))))))
 
   (choice Suite
     (guard (has-preceding-newline) BlockSuite)
@@ -437,12 +437,14 @@
     AssertStmt
     SimpleOrAssignStmt)
 
+  (node ParamName (field name IDENT))
+
   (node ParamItem
     (alt
       "/"
-      (seq "**" IDENT (? (seq ":" Expr)))
-      (seq "*" (? (seq IDENT (? (seq ":" Expr)))))
-      (seq IDENT (? (seq ":" Expr)) (? (seq "=" Expr))))
+      (seq "**" ParamName (? (seq ":" Expr)))
+      (seq "*" (? (seq ParamName (? (seq ":" Expr)))))
+      (seq ParamName (? (seq ":" Expr)) (? (seq "=" Expr))))
     (? ","))
 
   (node ExprList
@@ -451,10 +453,12 @@
          (seq "," (? (guard (or allow-nl (not (has-preceding-newline))) Expr))))))
 
   ;; Python Pratt 表达式（携带 `:ctx (allow-nl bool false) (no-in bool false) (no-if bool false)`）
+  (node NameExpr (field name IDENT))
+
   (pratt Expr
     (:ctx (allow-nl bool false) (no-in bool false) (no-if bool false))
     (atom
-      IDENT
+      NameExpr
       NUMBER
       TSTRING
       TSSTRING
@@ -475,10 +479,10 @@
       (prefix  80 UnaryExpr "+" "-" "~")
       (prefix  35 NotExpr "not")
       (prefix   5 StarExpr "*")
-      (postfix 95 ImplicitStrConcat StrAtom)
-      (postfix 90 CallExpr CallArgs)
-      (postfix 90 SubscriptExpr SubscriptArgs)
-      (postfix 90 AttrExpr AttrTail)
+      (postfix 95 (ImplicitStrConcat StrAtom))
+      (postfix 90 (CallExpr CallArgs))
+      (postfix 90 (SubscriptExpr SubscriptArgs))
+      (postfix 90 (AttrExpr AttrTail))
       (infix   82 :assoc right PowExpr "**")
       (infix   70 :assoc left MulExpr "*" "/" "//" "%" "@")
       (infix   60 :assoc left AddExpr "+" "-")
@@ -486,12 +490,12 @@
       (infix   52 :assoc left BitAndExpr "&")
       (infix   51 :assoc left BitXorExpr "^")
       (infix   50 :assoc left BitOrExpr "|")
-      (postfix 40 NotInExpr NotInTail)
-      (postfix 40 IsExpr IsTail)
+      (postfix 40 (NotInExpr NotInTail))
+      (postfix 40 (IsExpr IsTail))
       (infix   40 :assoc left CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
       (infix   30 :assoc left AndExpr "and")
       (infix   20 :assoc left OrExpr "or")
-      (postfix 10 TernaryExpr TernaryTail)
+      (postfix 10 (TernaryExpr TernaryTail))
       (infix    8 :assoc right NamedExpr ":=")))
 
   (node StrAtom
@@ -622,6 +626,9 @@
       (seq Expr (? (seq ":" Expr)))))
 
   ;; 通用语法 Trait 映射（L1 / L2 / L3）
+  (impl ParamDecl :for ParamName
+    (fn name () :ret Identifier (. self name)))
+
   (impl FunctionDecl :for FuncDef
     (fn name   () :ret Identifier (. self name))
     (fn params () :ret (List Param) (. self params))
@@ -649,10 +656,34 @@
   (impl ReturnLike :for ReturnStmt
     (fn value () :ret ExprList (. self value)))
 
+  (impl CallExpr :for CallExpr
+    (fn callee () :ret Expr (. self lhs))
+    (fn args () :ret CallArgs (. self op)))
+
+  (impl IdentifierRef :for NameExpr
+    (fn name () :ret Identifier (. self name)))
+
+  (impl MemberAccess :for AttrExpr
+    (fn receiver () :ret Expr (. self lhs))
+    (fn member () :ret Identifier (. self op)))
+
+  (impl Block :for BlockSuite
+    (fn stmts () :ret (List Stmt) (. self stmts)))
+
   (scope python
-    (export FuncDef.name)
-    (export ClassDef.name)
-    (import ImportName.name))
+    (declare FuncDef name)
+    (open-scope FuncDef function)
+    (declare ParamName name :vis private)
+    (declare ClassDef name :kind type)
+    (open-scope ClassDef class)
+    (open-scope CompFor comprehension)
+    (reference NameExpr name)
+    (import ImportName name)
+    (import FromImportStmt module)
+    (member-access AttrExpr lhs op))
 
   (typing python
-    (rule FuncDef.ret)))
+    (assign-flow SimpleOrAssignStmt lhs tail)
+    (annotation FuncDef ret)
+    (call-return CallExpr lhs)
+    (member-type AttrExpr lhs op)))

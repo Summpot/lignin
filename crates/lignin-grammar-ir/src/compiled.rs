@@ -42,6 +42,10 @@ pub enum SimdScanHint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "wasm-tables",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub struct CompiledDelimited {
     pub open_prefix: String,
     pub close_quote: String,
@@ -75,6 +79,10 @@ pub struct CompiledMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "wasm-tables",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub struct CompiledDfa {
     /// 每个状态 128 项 ASCII 转移（u16::MAX 表示无转移）
     pub states: Vec<[u16; 128]>,
@@ -168,9 +176,19 @@ pub enum CompiledRuleBody {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledSeqItem {
-    Token { kind: u16, required: bool },
-    TokText { kind: u16, text: String },
-    Rule { name: String, syntax_kind: u16, required: bool },
+    Token {
+        kind: u16,
+        required: bool,
+    },
+    TokText {
+        kind: u16,
+        text: String,
+    },
+    Rule {
+        name: String,
+        syntax_kind: u16,
+        required: bool,
+    },
     CallWithCtx {
         name: String,
         syntax_kind: u16,
@@ -183,13 +201,28 @@ pub enum CompiledSeqItem {
         group_kind: u16,
         items: Vec<CompiledSeqItem>,
     },
-    RepeatZero { item: Box<CompiledSeqItem>, list_kind: u16 },
-    RepeatOne { item: Box<CompiledSeqItem>, list_kind: u16 },
+    RepeatZero {
+        item: Box<CompiledSeqItem>,
+        list_kind: u16,
+    },
+    RepeatOne {
+        item: Box<CompiledSeqItem>,
+        list_kind: u16,
+    },
     Seq(Vec<CompiledSeqItem>),
     Alt(Vec<CompiledSeqItem>),
-    Field { name: String, item: Box<CompiledSeqItem> },
-    Guard { pred: String, item: Box<CompiledSeqItem> },
-    WithLexMode { mode_id: u16, items: Vec<CompiledSeqItem> },
+    Field {
+        name: String,
+        item: Box<CompiledSeqItem>,
+    },
+    Guard {
+        pred: String,
+        item: Box<CompiledSeqItem>,
+    },
+    WithLexMode {
+        mode_id: u16,
+        items: Vec<CompiledSeqItem>,
+    },
     Virtual {
         kind: u16,
         anchor_before_trivia: bool,
@@ -250,19 +283,37 @@ pub struct CompiledNodeSchema {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledScopeAction {
-    OpenScope { tag: String },
+    OpenScope {
+        tag: String,
+    },
     Declare {
         name_slot: u16,
         namespace: String,
         entity_kind: String,
         visibility: String,
     },
-    Reference { name_slot: u16, namespace: String },
-    Import { path_slot: u16, is_star: bool },
-    Export { name_slot: u16 },
-    MemberAccess { recv_slot: u16, member_slot: u16 },
-    NarrowingGuard { cond_slot: u16, body_slot: u16 },
-    Raw { desc: String },
+    Reference {
+        name_slot: u16,
+        namespace: String,
+    },
+    Import {
+        path_slot: u16,
+        is_star: bool,
+    },
+    Export {
+        name_slot: u16,
+    },
+    MemberAccess {
+        recv_slot: u16,
+        member_slot: u16,
+    },
+    NarrowingGuard {
+        cond_slot: u16,
+        body_slot: u16,
+    },
+    Raw {
+        desc: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,4 +354,32 @@ pub struct CompiledTraitImpl {
     pub node_name: String,
     pub node_kind: u16,
     pub methods: Vec<(String, String)>,
+}
+
+impl CompiledGrammarIr {
+    /// 声明节点种类到复合锚点槽位的映射。相同块规则可以由多个声明共享。
+    pub fn boundary_anchor_slots(&self) -> BTreeMap<u16, Vec<usize>> {
+        self.rules
+            .iter()
+            .filter(|r| r.boundary_target.is_some())
+            .map(|r| {
+                let schema = self
+                    .node_schemas
+                    .iter()
+                    .find(|schema| schema.syntax_kind == r.syntax_kind);
+                let slots = r
+                    .boundary_anchor
+                    .iter()
+                    .filter_map(|name| {
+                        schema?
+                            .fields
+                            .iter()
+                            .find(|field| field.name == *name)
+                            .map(|field| field.slot_index)
+                    })
+                    .collect();
+                (r.syntax_kind, slots)
+            })
+            .collect()
+    }
 }

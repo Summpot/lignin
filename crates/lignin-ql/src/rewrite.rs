@@ -85,6 +85,15 @@ pub enum RewriteAction {
     },
 }
 
+impl RewriteAction {
+    pub fn target(&self) -> CanonicalAstId {
+        match self {
+            Self::Replace { target, .. } | Self::Delete { target } => *target,
+            Self::InsertBefore { anchor, .. } | Self::InsertAfter { anchor, .. } => *anchor,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RewritePlan {
     pub actions: Vec<RewriteAction>,
@@ -92,7 +101,11 @@ pub struct RewritePlan {
 
 /// 守卫一：运算符优先级 + 子树级 ctx 禁令双重自动加括号判定（规格 05 §4.3）
 #[inline]
-pub const fn needs_parens(child_bp: u8, child_ctx_hazard_mask: u8, slot_meta: SlotRewriteMeta) -> bool {
+pub const fn needs_parens(
+    child_bp: u8,
+    child_ctx_hazard_mask: u8,
+    slot_meta: SlotRewriteMeta,
+) -> bool {
     child_bp < slot_meta.min_bp || (child_ctx_hazard_mask & slot_meta.ctx_mask) != 0
 }
 
@@ -101,7 +114,7 @@ pub fn needs_token_separator(left: &str, right: &str) -> bool {
     let (Some(lc), Some(rc)) = (left.chars().last(), right.chars().next()) else {
         return false;
     };
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     if is_word(lc) && is_word(rc) {
         return true;
     }
@@ -141,10 +154,7 @@ pub fn check_newline_hazard(
     match filter {
         NewlineFilterKind::None => NewlineGuardResult::Safe,
         NewlineFilterKind::LexicalAsi => {
-            let last_tok = left_ctx
-                .split_whitespace()
-                .last()
-                .unwrap_or("");
+            let last_tok = left_ctx.split_whitespace().last().unwrap_or("");
             if matches!(last_tok, "return" | "break" | "continue" | "fallthrough") {
                 return NewlineGuardResult::Reject(format!(
                     "LexicalAsi hazard: newline after `{last_tok}` would insert an illegal semicolon"
@@ -347,6 +357,9 @@ pub fn render_native_template(
 
     match sigil {
         Some((open, close)) => {
+            if open.is_empty() || close.is_empty() {
+                return body.to_owned();
+            }
             let mut out = String::with_capacity(body.len());
             let mut rest = body;
             while let Some(start) = rest.find(open) {
@@ -468,17 +481,16 @@ pub fn generate_unified_diff(path: &str, old_src: &str, new_src: &str) -> String
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum HygieneError {
-    #[error("accidental capture/shadowing on ref {ref_id:?}: expected {expected:?}, got {actual:?}")]
+    #[error(
+        "accidental capture/shadowing on ref {ref_id:?}: expected {expected:?}, got {actual:?}"
+    )]
     BindingChanged {
         ref_id: CanonicalAstId,
         expected: Option<DeclId>,
         actual: Option<DeclId>,
     },
     #[error("duplicate definition in scope for namespace {namespace:?} name `{name}`")]
-    DuplicateDefinition {
-        namespace: Namespace,
-        name: String,
-    },
+    DuplicateDefinition { namespace: Namespace, name: String },
 }
 
 /// 守卫四：基于 RewriteOriginMap 与只读 ShadowSemanticOverlay 的事务后态语义卫生校验
@@ -492,7 +504,11 @@ pub struct ShadowSemanticOverlay {
 
 impl ShadowSemanticOverlay {
     /// 通过 `renamed_boundaries` 映射迁移后的 `BoundaryId`
-    pub fn resolve_post_boundary(&self, origin_map: &RewriteOriginMap, old_b: BoundaryId) -> BoundaryId {
+    pub fn resolve_post_boundary(
+        &self,
+        origin_map: &RewriteOriginMap,
+        old_b: BoundaryId,
+    ) -> BoundaryId {
         for &(from, to) in origin_map.renamed_boundaries.iter() {
             if from == old_b {
                 return to;
@@ -514,11 +530,7 @@ impl ShadowSemanticOverlay {
                 _ => continue,
             };
             if let Some(&old_decl) = self.pre_bindings.get(&old_ref) {
-                let expected = self
-                    .decl_remaps
-                    .get(&old_decl)
-                    .copied()
-                    .unwrap_or(old_decl);
+                let expected = self.decl_remaps.get(&old_decl).copied().unwrap_or(old_decl);
                 let actual = self.post_bindings.get(&old_ref).copied();
                 if actual != Some(expected) {
                     errors.push(HygieneError::BindingChanged {
@@ -567,11 +579,7 @@ impl ShadowSemanticOverlay {
                 _ => continue,
             };
             if let Some(&old_decl) = self.pre_bindings.get(&old_ref) {
-                let expected = self
-                    .decl_remaps
-                    .get(&old_decl)
-                    .copied()
-                    .unwrap_or(old_decl);
+                let expected = self.decl_remaps.get(&old_decl).copied().unwrap_or(old_decl);
                 let new_cid =
                     CanonicalAstId::new(file_id, post_boundary, LocalNodeIndex(new_idx as u32));
                 let actual = post_bindings_by_new_id.get(&new_cid).copied();
@@ -631,7 +639,7 @@ pub struct RewriteContext<'a> {
     pub static_text: fn(u16) -> Option<&'static str>,
     pub encoding: SourceEncodingGuard,
     pub newline_filter: NewlineFilterKind,
-    pub target_indent: Option<LayoutIndentFrame>,
+    pub target_indent: Option<&'a dyn Fn(LocalNodeIndex) -> Option<LayoutIndentFrame>>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
     /// 替换新子树的运算符绑定优先级表（按目标节点键控；未提供时自动静态推断）
     pub node_bps: BTreeMap<LocalNodeIndex, u8>,
@@ -685,22 +693,19 @@ fn infer_replacement_bp(text: &str) -> u8 {
     min_bp
 }
 
-fn check_token_fusion(
-    left: &str,
-    right: &str,
-    probe: Option<&dyn Fn(&str) -> usize>,
-) -> bool {
+fn check_token_fusion(left: &str, right: &str, probe: Option<&dyn Fn(&str) -> usize>) -> bool {
     if let Some(lex_first_len) = probe {
-        let lt = left.trim_end();
-        let rt = right.trim_start();
-        if !lt.is_empty() && !rt.is_empty() {
-            // 取左端最后一个非空白词素与右端第一个非空白词素拼接探测
-            let ltok = lt.split_whitespace().last().unwrap_or(lt);
-            let rtok = rt.split_whitespace().next().unwrap_or(rt);
-            let combined = format!("{ltok}{rtok}");
-            if lex_first_len(&combined) != ltok.len() {
-                return true;
+        let mut last = left;
+        while !last.is_empty() {
+            let end = lex_first_len(last);
+            if end == last.len() {
+                let joined = format!("{last}{right}");
+                return lex_first_len(&joined) > end;
             }
+            if end == 0 || !last.is_char_boundary(end) {
+                break;
+            }
+            last = &last[end..];
         }
     }
     needs_token_separator(left, right)
@@ -737,13 +742,14 @@ pub fn build_rewrite_plan_from_engine(
     rewrites: &[LigqRewrite],
     engine: &DatalogEngine,
     interns: &BoundaryInternTable,
-    root: &GreenSubtree,
-    ast_ids: &LocalAstIdMap,
-    static_text: fn(u16) -> Option<&'static str>,
-    parse_snippet: &dyn Fn(&str) -> GreenSubtree,
+    resolve_text: &dyn Fn(CanonicalAstId) -> Option<String>,
 ) -> Result<RewritePlan, RewriteError> {
     let mut ordered: Vec<&LigqRewrite> = rewrites.iter().collect();
-    ordered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.name.cmp(&b.name)));
+    ordered.sort_by(|a, b| {
+        b.priority
+            .cmp(&a.priority)
+            .then_with(|| a.name.cmp(&b.name))
+    });
 
     let mut plan = RewritePlan::default();
     let mut claimed: BTreeMap<CanonicalAstId, i32> = BTreeMap::new();
@@ -761,13 +767,9 @@ pub fn build_rewrite_plan_from_engine(
                     FactValue::Ast(sid) => {
                         if let Some(cid) = interns.resolve_canonical(*sid) {
                             ast_bindings.insert(var.clone(), cid);
-                            if let Some(&nid) = ast_ids.local_to_node.get(cid.local.0 as usize) {
-                                let sub = GreenSubtree {
-                                    arena: Arc::clone(&root.arena),
-                                    node: nid,
-                                };
-                                str_bindings.insert(var.clone(), sub.text(static_text));
-                            }
+                            let text =
+                                resolve_text(cid).ok_or(RewriteError::TargetNotFound(cid))?;
+                            str_bindings.insert(var.clone(), text);
                         }
                     }
                     FactValue::Str(s) => {
@@ -781,18 +783,10 @@ pub fn build_rewrite_plan_from_engine(
             }
 
             let resolve_template = |tpl: &TemplateSpec| -> GreenSubtree {
+                let parse_snippet = |text: &str| build_synthetic_text_node(text, 0x0fe1, 0x0fe0);
                 match tpl {
                     TemplateSpec::Var(v) => {
-                        if let Some(cid) = ast_bindings.get(v)
-                            && let Some(&nid) = ast_ids.local_to_node.get(cid.local.0 as usize)
-                        {
-                            return GreenSubtree {
-                                arena: Arc::clone(&root.arena),
-                                node: nid,
-                            };
-                        }
-                        let txt = str_bindings.get(v).cloned().unwrap_or_default();
-                        parse_snippet(&txt)
+                        parse_snippet(str_bindings.get(v).map_or(v.as_str(), String::as_str))
                     }
                     TemplateSpec::Native { sigil, body, .. } => {
                         let sig = sigil.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
@@ -945,7 +939,12 @@ fn extract_outer_trivia(
     let mut first_tok: Option<u32> = None;
     let mut last_tok: Option<u32> = None;
 
-    fn collect_toks(arena: &GreenArena, nid: NodeId, first: &mut Option<u32>, last: &mut Option<u32>) {
+    fn collect_toks(
+        arena: &GreenArena,
+        nid: NodeId,
+        first: &mut Option<u32>,
+        last: &mut Option<u32>,
+    ) {
         for slot in arena.node_slots(nid) {
             match slot.decode() {
                 DecodedSlot::LocalToken(t) => {
@@ -965,14 +964,20 @@ fn extract_outer_trivia(
         let (l, _) = arena.split_token_trivia(ft);
         for i in l {
             let td = arena.trivia[i];
-            lead.push((TriviaKind::from_u8(td.kind()), arena.trivia_str(i).to_string()));
+            lead.push((
+                TriviaKind::from_u8(td.kind()),
+                arena.trivia_str(i).to_string(),
+            ));
         }
     }
     if let Some(lt) = last_tok {
         let (_, tr) = arena.split_token_trivia(lt);
         for i in tr {
             let td = arena.trivia[i];
-            trail.push((TriviaKind::from_u8(td.kind()), arena.trivia_str(i).to_string()));
+            trail.push((
+                TriviaKind::from_u8(td.kind()),
+                arena.trivia_str(i).to_string(),
+            ));
         }
     }
     (lead, trail)
@@ -1021,7 +1026,16 @@ fn attach_outer_trivia(
         text_len,
         1,
     )];
-    let digest = compute_structural_digest(&nodes, &slots, &tokens, &trivia, &inner, &trivia_text, &[], &[]);
+    let digest = compute_structural_digest(
+        &nodes,
+        &slots,
+        &tokens,
+        &trivia,
+        &inner,
+        &trivia_text,
+        &[],
+        &[],
+    );
     GreenSubtree {
         arena: Arc::new(GreenArena {
             structural_digest: digest,
@@ -1039,7 +1053,7 @@ fn attach_outer_trivia(
 }
 
 fn build_parent_with_slot_edits(
-    arena: &GreenArena,
+    arena: &Arc<GreenArena>,
     parent_nid: NodeId,
     deleted: &BTreeSet<usize>,
     inserts_before: &BTreeMap<usize, Vec<GreenSubtree>>,
@@ -1077,19 +1091,13 @@ fn build_parent_with_slot_edits(
             DecodedSlot::LocalNode(c) => {
                 skip_next_sep = false;
                 new_parts.push(GreenSubtree {
-                    arena: Arc::new(GreenArena {
-                        structural_digest: arena.structural_digest,
-                        nodes: arena.nodes.clone(),
-                        slots: arena.slots.clone(),
-                        tokens: arena.tokens.clone(),
-                        trivia: arena.trivia.clone(),
-                        token_text: arena.token_text.clone(),
-                        trivia_text: arena.trivia_text.clone(),
-                        externals: arena.externals.clone(),
-                        boundary_stubs: arena.boundary_stubs.clone(),
-                    }),
+                    arena: Arc::clone(arena),
                     node: NodeId(c),
                 });
+            }
+            DecodedSlot::External(idx) => {
+                skip_next_sep = false;
+                new_parts.push(arena.externals[idx as usize].clone());
             }
             DecodedSlot::LocalToken(t) => {
                 let txt = arena.token_str(t, static_text);
@@ -1107,7 +1115,11 @@ fn build_parent_with_slot_edits(
                 for i in trail {
                     full.push_str(arena.trivia_str(i));
                 }
-                new_parts.push(build_synthetic_text_node(&full, 0x0FE1, arena.tokens[t as usize].kind()));
+                new_parts.push(build_synthetic_text_node(
+                    &full,
+                    0x0FE1,
+                    arena.tokens[t as usize].kind(),
+                ));
             }
             _ => {}
         }
@@ -1142,19 +1154,22 @@ pub fn execute_rewrite_plan(
     plan: &RewritePlan,
 ) -> Result<RewriteResult, RewriteError> {
     if ctx.encoding == SourceEncodingGuard::LossyTranscoded {
-        return Err(RewriteError::LossyEncodingRefused(ctx.file_path.to_string()));
+        return Err(RewriteError::LossyEncodingRefused(
+            ctx.file_path.to_string(),
+        ));
     }
 
     let old_source = ctx.root.text(ctx.static_text);
     let mut seen_targets: BTreeSet<CanonicalAstId> = BTreeSet::new();
     for act in &plan.actions {
-        let target = match act {
-            RewriteAction::Replace { target, .. } | RewriteAction::Delete { target } => *target,
-            RewriteAction::InsertBefore { anchor, .. }
-            | RewriteAction::InsertAfter { anchor, .. } => *anchor,
-        };
-        if matches!(act, RewriteAction::Replace { .. } | RewriteAction::Delete { .. })
-            && !seen_targets.insert(target)
+        let target = act.target();
+        if target.file != ctx.file_id || target.boundary != ctx.boundary_id {
+            return Err(RewriteError::TargetNotFound(target));
+        }
+        if matches!(
+            act,
+            RewriteAction::Replace { .. } | RewriteAction::Delete { .. }
+        ) && !seen_targets.insert(target)
         {
             return Err(RewriteError::Conflict(target));
         }
@@ -1192,7 +1207,9 @@ pub fn execute_rewrite_plan(
     let mut sorted_actions: Vec<&RewriteAction> = plan.actions.iter().collect();
     sorted_actions.sort_by_key(|a| {
         let local = match a {
-            RewriteAction::Replace { target, .. } | RewriteAction::Delete { target } => target.local.0,
+            RewriteAction::Replace { target, .. } | RewriteAction::Delete { target } => {
+                target.local.0
+            }
             RewriteAction::InsertBefore { anchor, .. }
             | RewriteAction::InsertAfter { anchor, .. } => anchor.local.0,
         };
@@ -1238,10 +1255,18 @@ pub fn execute_rewrite_plan(
 
                 // 守卫三：缩进重排
                 let mut rep_text = rep.text(ctx.static_text);
-                if let Some(frame) = ctx.target_indent
+                if let Some(frame) = ctx.target_indent.and_then(|get| get(target.local))
                     && rep_text.contains('\n')
                 {
-                    rep_text = reindent_to_frame(&rep_text, frame, 0);
+                    // The target's own trivia retains the indentation on the first line.
+                    let source_cols = rep_text
+                        .bytes()
+                        .take_while(|&b| matches!(b, b' ' | b'\t'))
+                        .map(|b| if b == b'\t' { 4 } else { 1 })
+                        .sum();
+                    rep_text = reindent_to_frame(&rep_text, frame, source_cols)
+                        .trim_start_matches([' ', '\t'])
+                        .to_owned();
                     let hdr = rep.arena.nodes[rep.node.0 as usize];
                     rep = build_synthetic_text_node(&rep_text, hdr.kind, 0x0FE0);
                 }
@@ -1283,9 +1308,15 @@ pub fn execute_rewrite_plan(
                     };
 
                     let mut adjusted = rep_text.clone();
+                    // Earlier statements on another physical line cannot force continuation.
+                    let line_prefix = if lead.iter().any(|(_, text)| text.contains('\n')) {
+                        ""
+                    } else {
+                        left_txt.rsplit('\n').next().unwrap_or("")
+                    };
                     match check_newline_hazard(
                         ctx.newline_filter,
-                        &left_txt,
+                        line_prefix,
                         &adjusted,
                         &right_txt,
                         false,
@@ -1298,14 +1329,16 @@ pub fn execute_rewrite_plan(
                             return Err(RewriteError::NewlineHazard(msg));
                         }
                     }
-                    if !left_txt.is_empty()
+                    if lead.is_empty()
+                        && !left_txt.is_empty()
                         && !left_txt.ends_with([' ', '\t', '\r', '\n'])
                         && !adjusted.starts_with([' ', '\t', '\r', '\n'])
                         && check_token_fusion(&left_txt, &adjusted, ctx.raw_lex_probe)
                     {
                         adjusted.insert(0, ' ');
                     }
-                    if !right_txt.is_empty()
+                    if trail.is_empty()
+                        && !right_txt.is_empty()
                         && !adjusted.ends_with([' ', '\t', '\r', '\n'])
                         && !right_txt.starts_with([' ', '\t', '\r', '\n'])
                         && check_token_fusion(&adjusted, &right_txt, ctx.raw_lex_probe)
@@ -1422,7 +1455,11 @@ pub fn run_rewrite_pipeline<F>(
     mut apply_step: F,
 ) -> Result<(GreenSubtree, LocalAstIdMap, usize), RewriteError>
 where
-    F: FnMut(&str, &GreenSubtree, &LocalAstIdMap) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
+    F: FnMut(
+        &str,
+        &GreenSubtree,
+        &LocalAstIdMap,
+    ) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
 {
     let mut tree = initial_tree;
     let mut ids = initial_ids;
@@ -1437,7 +1474,11 @@ where
         apply_step: &mut F,
     ) -> Result<bool, RewriteError>
     where
-        F: FnMut(&str, &GreenSubtree, &LocalAstIdMap) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
+        F: FnMut(
+            &str,
+            &GreenSubtree,
+            &LocalAstIdMap,
+        ) -> Result<Option<(GreenSubtree, LocalAstIdMap)>, RewriteError>,
     {
         let mut any_changed = false;
         for step in steps {
@@ -1457,7 +1498,8 @@ where
                     steps: inner,
                 } => {
                     for _ in 0..*max_iters {
-                        let changed = exec_steps(inner, tree, ids, applied, static_text, apply_step)?;
+                        let changed =
+                            exec_steps(inner, tree, ids, applied, static_text, apply_step)?;
                         if !changed {
                             break;
                         }
@@ -1469,7 +1511,14 @@ where
         Ok(any_changed)
     }
 
-    exec_steps(steps, &mut tree, &mut ids, &mut applied, static_text, &mut apply_step)?;
+    exec_steps(
+        steps,
+        &mut tree,
+        &mut ids,
+        &mut applied,
+        static_text,
+        &mut apply_step,
+    )?;
     Ok((tree, ids, applied))
 }
 
@@ -1521,7 +1570,14 @@ mod tests {
         assert!(py_out.starts_with("    def f():"));
 
         let go = "s := `\nraw_col_0\n`\nreturn s";
-        let go_out = reindent_to_frame(go, LayoutIndentFrame { style: IndentStyle::Tabs, depth: 1 }, 0);
+        let go_out = reindent_to_frame(
+            go,
+            LayoutIndentFrame {
+                style: IndentStyle::Tabs,
+                depth: 1,
+            },
+            0,
+        );
         assert!(go_out.contains("\nraw_col_0\n"));
         assert!(go_out.starts_with("\ts := `"));
     }
@@ -1557,7 +1613,10 @@ mod tests {
             CanonicalAstId::new(FileId(1), BoundaryId(20), LocalNodeIndex(0)),
             DeclId(2),
         );
-        assert!(good.verify_hygiene_post_compaction(FileId(1), &renamed_map, &by_new).is_ok());
+        assert!(
+            good.verify_hygiene_post_compaction(FileId(1), &renamed_map, &by_new)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1570,11 +1629,7 @@ mod tests {
             "db.Exec(\"SELECT 1\")"
         );
         assert_eq!(
-            render_native_template(
-                "@{client}.Exec(`raw`, @{sql})",
-                Some(("@{", "}")),
-                &b
-            ),
+            render_native_template("@{client}.Exec(`raw`, @{sql})", Some(("@{", "}")), &b),
             "db.Exec(`raw`, \"SELECT 1\")"
         );
 
@@ -1687,7 +1742,10 @@ mod tests {
             externals: Box::new([]),
             boundary_stubs: Box::new([]),
         });
-        rep = GreenSubtree { arena, node: NodeId(0) };
+        rep = GreenSubtree {
+            arena,
+            node: NodeId(0),
+        };
 
         let mut slot_metas = BTreeMap::new();
         slot_metas.insert(

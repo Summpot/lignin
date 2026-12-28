@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lignin_base::{Digest32, FileId};
+use lignin_base::{Diagnostic, Digest32, FileId, LineCol, LineIndex, TextRange, TextSize};
 use lignin_ql::RematerializeError;
+use lignin_sem::{PreprocessSourceHook, PreprocessedSource};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VfsPath(pub Box<str>);
@@ -63,6 +64,70 @@ pub struct VfsFileEntry {
     pub encoding: EncodingStatus,
     pub content_hash: Digest32,
     pub text: Option<Arc<str>>,
+    pub preprocessed: Option<Arc<PreprocessedSource>>,
+    pub preprocess_faults: Arc<[Diagnostic]>,
+}
+
+impl VfsFileEntry {
+    pub fn analysis_text(&self) -> Option<&Arc<str>> {
+        self.preprocessed
+            .as_ref()
+            .map(|view| &view.text)
+            .or(self.text.as_ref())
+    }
+
+    pub fn allows_rewrite(&self) -> bool {
+        self.encoding.allows_rewrite()
+            && self.root_kind == RootKind::Workspace
+            && self.preprocess_faults.is_empty()
+            && self
+                .preprocessed
+                .as_ref()
+                .is_none_or(|view| view.allows_rewrite)
+    }
+
+    pub fn original_position(&self, point: LineCol) -> LineCol {
+        let Some(view) = &self.preprocessed else {
+            return point;
+        };
+        let upper = view
+            .line_map
+            .partition_point(|(generated, _)| *generated <= point.line);
+        if upper == 0 {
+            return point;
+        }
+        let (generated, original) = view.line_map[upper - 1];
+        LineCol {
+            line: original.saturating_add(point.line - generated),
+            col: point.col,
+        }
+    }
+
+    pub fn original_diagnostics(&self, diags: &Arc<[Diagnostic]>) -> Arc<[Diagnostic]> {
+        let Some(view) = &self.preprocessed else {
+            return diags.clone();
+        };
+        let mut out = diags.to_vec();
+        if !view.line_map.is_empty()
+            && !diags.is_empty()
+            && let Some(src) = &self.text
+        {
+            let expanded = LineIndex::new(&view.text);
+            let original = LineIndex::new(src);
+            let map = |offset| {
+                original
+                    .offset_from_utf8(self.original_position(expanded.line_col_utf8(offset)))
+                    .unwrap_or(TextSize(src.len() as u32))
+                    .min(TextSize(src.len() as u32))
+            };
+            for d in &mut out {
+                let start = map(d.range.start);
+                d.range = TextRange::new(start, map(d.range.end).max(start));
+            }
+        }
+        out.extend_from_slice(&self.preprocess_faults);
+        out.into()
+    }
 }
 
 /// 检测 Python PEP 263 编码声明（如 `# -*- coding: latin-1 -*-` 或 `# coding=cp1252`）
@@ -70,7 +135,13 @@ fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
     let mut lines = bytes.split(|&b| b == b'\n').take(2);
     for line in &mut lines {
         let s = String::from_utf8_lossy(line);
-        let lower = s.to_ascii_lowercase();
+        let lower = s.trim_start().to_ascii_lowercase();
+        if !lower.starts_with('#') {
+            if lower.is_empty() {
+                continue;
+            }
+            break;
+        }
         if let Some(idx) = lower.find("coding") {
             let rest = lower[idx + 6..].trim_start();
             let rest = rest
@@ -82,7 +153,8 @@ fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
                     .collect();
-                if !enc.is_empty() && !matches!(enc.as_str(), "utf-8" | "utf8" | "utf_8" | "ascii") {
+                if !enc.is_empty() && !matches!(enc.as_str(), "utf-8" | "utf8" | "utf_8" | "ascii")
+                {
                     return Some(enc);
                 }
             }
@@ -91,8 +163,10 @@ fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
     None
 }
 
-fn decode_bytes(bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
-    if detect_non_utf8_coding_cookie(bytes).is_some() {
+fn decode_bytes(path: &VfsPath, bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
+    if (path.as_str().ends_with(".py") || path.as_str().ends_with(".pyi"))
+        && detect_non_utf8_coding_cookie(bytes).is_some()
+    {
         // 显式按 Latin-1 单字节映射并标记为 LossyTranscoded（只读降级，禁止写回）
         let s: String = bytes.iter().map(|&b| b as char).collect();
         return (Arc::from(s), EncodingStatus::LossyTranscoded);
@@ -114,6 +188,27 @@ pub struct VfsSnapshot {
 }
 
 impl VfsSnapshot {
+    /// Project-relative names retain the original FileIds and disk handles.
+    pub fn relative_to(&self, root: &Path) -> Self {
+        let root = VfsPath::from_os_path(root);
+        let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
+        let mut entries = (*self.entries).clone();
+        for entry in entries.values_mut() {
+            if let Some(path) = entry.path.as_str().strip_prefix(&prefix) {
+                entry.path = VfsPath::new(path);
+            }
+        }
+        let by_path = entries
+            .iter()
+            .map(|(&id, e)| (e.path.clone(), id))
+            .collect();
+        Self {
+            revision: self.revision,
+            entries: Arc::new(entries),
+            by_path: Arc::new(by_path),
+        }
+    }
+
     pub fn entry(&self, file_id: FileId) -> Option<&VfsFileEntry> {
         self.entries.get(&file_id)
     }
@@ -147,14 +242,23 @@ impl VfsSnapshot {
         if actual != entry.content_hash {
             return Err(RematerializeError::ExternalDrift { file: file_id });
         }
-        let (decoded, _) = decode_bytes(&bytes);
+        let (decoded, _) = decode_bytes(&entry.path, &bytes);
         Ok(decoded)
+    }
+
+    pub fn load_analysis_text(&self, file: FileId) -> Result<Arc<str>, RematerializeError> {
+        let raw = self.load_or_verify_text(file)?;
+        Ok(self
+            .entry(file)
+            .and_then(|e| e.preprocessed.as_ref())
+            .map(|view| view.text.clone())
+            .unwrap_or(raw))
     }
 
     pub fn allows_rewrite(&self, file_id: FileId) -> bool {
         self.entries
             .get(&file_id)
-            .is_some_and(|e| e.encoding.allows_rewrite() && e.root_kind == RootKind::Workspace)
+            .is_some_and(VfsFileEntry::allows_rewrite)
     }
 
     pub fn check_content_hash(&self, file_id: FileId, disk_bytes: &[u8]) -> Result<(), ()> {
@@ -209,7 +313,13 @@ fn parse_gitignore_rules(dir: &Path, base_prefix: &str, out: &mut Vec<IgnoreRule
 
 fn default_ignore_rules(root: &Path, extra_ignores: &[String]) -> Vec<IgnoreRule> {
     let mut rules = Vec::new();
-    for d in [".git", "target", ".lignin-cache", "node_modules", "__pycache__"] {
+    for d in [
+        ".git",
+        "target",
+        ".lignin-cache",
+        "node_modules",
+        "__pycache__",
+    ] {
         rules.push(IgnoreRule {
             negated: false,
             base_prefix: String::new(),
@@ -295,6 +405,80 @@ impl Vfs {
         Self::default()
     }
 
+    pub fn entry(&self, file: FileId) -> Option<&VfsFileEntry> {
+        self.entries.get(&file)
+    }
+
+    pub fn remove(&mut self, file: FileId) -> bool {
+        let Some(entry) = self.entries.remove(&file) else {
+            return false;
+        };
+        self.by_path.remove(&entry.path);
+        self.revision.0 += 1;
+        true
+    }
+
+    pub(crate) fn preprocess(&mut self, file: FileId, hooks: &[Arc<dyn PreprocessSourceHook>]) {
+        if hooks.is_empty() {
+            return;
+        }
+        let entry = self.entries.get_mut(&file).unwrap();
+        let raw = entry.text.clone().unwrap();
+        let mut text = raw.clone();
+        let mut allows_rewrite = true;
+        let mut faults = Vec::new();
+        let mut line_map = Vec::<(u32, u32)>::new();
+        for hook in hooks {
+            match hook.preprocess(&text) {
+                Ok(view) => {
+                    allows_rewrite &= view.allows_rewrite && view.text == text;
+                    if !view.line_map.is_empty() {
+                        let mut mapping = view.line_map.into_vec();
+                        mapping.sort_by_key(|&(generated, _)| generated);
+                        // Compose the breakpoints of both piecewise-linear source maps.
+                        let mut combined = Vec::new();
+                        for (i, &(dst, src)) in mapping.iter().enumerate() {
+                            let offset = line_map.partition_point(|&(line, _)| line <= src);
+                            let original = if offset == 0 {
+                                src
+                            } else {
+                                let (from, to) = line_map[offset - 1];
+                                to.saturating_add(src - from)
+                            };
+                            combined.push((dst, original));
+                            for &(line, to) in &line_map[offset..] {
+                                let next = dst.saturating_add(line - src);
+                                if mapping.get(i + 1).is_some_and(|&(end, _)| next >= end) {
+                                    break;
+                                }
+                                combined.push((next, to));
+                            }
+                        }
+                        line_map = combined;
+                    }
+                    text = view.text;
+                }
+                Err(diag) => {
+                    faults.push(diag);
+                    allows_rewrite = false;
+                }
+            }
+        }
+        entry.preprocessed = Some(Arc::new(PreprocessedSource {
+            text,
+            line_map: line_map.into(),
+            allows_rewrite,
+        }));
+        entry.preprocess_faults = faults.into();
+    }
+
+    pub fn edit_utf8(&mut self, file: FileId, source: &str) {
+        let entry = self.entries.get_mut(&file).expect("registered source");
+        entry.content_hash = Digest32(*blake3::hash(source.as_bytes()).as_bytes());
+        entry.text = Some(Arc::from(source));
+        self.revision.0 += 1;
+    }
+
     pub fn set_file_bytes(&mut self, path: VfsPath, root_kind: RootKind, bytes: &[u8]) -> FileId {
         self.set_file_bytes_with_os_path(path, None, root_kind, bytes)
     }
@@ -307,7 +491,7 @@ impl Vfs {
         bytes: &[u8],
     ) -> FileId {
         let hash = Digest32(*blake3::hash(bytes).as_bytes());
-        let (text, encoding) = decode_bytes(bytes);
+        let (text, encoding) = decode_bytes(&path, bytes);
 
         let file_id = if let Some(&existing) = self.by_path.get(&path) {
             existing
@@ -327,6 +511,8 @@ impl Vfs {
                 root_kind,
                 encoding,
                 content_hash: hash,
+                preprocessed: None,
+                preprocess_faults: Arc::default(),
                 text: Some(text),
             },
         );
@@ -338,7 +524,11 @@ impl Vfs {
         self.set_file_bytes(path, root_kind, text.as_bytes())
     }
 
-    pub fn set_disk_file(&mut self, os_path: &Path, root_kind: RootKind) -> std::io::Result<FileId> {
+    pub fn set_disk_file(
+        &mut self,
+        os_path: &Path,
+        root_kind: RootKind,
+    ) -> std::io::Result<FileId> {
         let canon = std::fs::canonicalize(os_path)?;
         let bytes = std::fs::read(&canon)?;
         let vpath = VfsPath::from_os_path(&canon);
@@ -354,8 +544,8 @@ impl Vfs {
         let canon = std::fs::canonicalize(os_path)?;
         let bytes = std::fs::read(&canon)?;
         let hash = Digest32(*blake3::hash(&bytes).as_bytes());
-        let (_, encoding) = decode_bytes(&bytes);
         let vpath = VfsPath::from_os_path(&canon);
+        let (_, encoding) = decode_bytes(&vpath, &bytes);
 
         let file_id = if let Some(&existing) = self.by_path.get(&vpath) {
             existing
@@ -375,6 +565,8 @@ impl Vfs {
                 root_kind,
                 encoding,
                 content_hash: hash,
+                preprocessed: None,
+                preprocess_faults: Arc::default(),
                 text: None,
             },
         );
@@ -389,10 +581,18 @@ impl Vfs {
         root_kind: RootKind,
         extra_ignores: &[String],
     ) -> std::io::Result<Vec<FileId>> {
+        Self::discover_paths(root, extra_ignores)?
+            .into_iter()
+            .map(|path| self.set_disk_file(&path, root_kind))
+            .collect()
+    }
+
+    /// 遍历时只读取忽略规则，文件内容由语言筛选后的加载器读取。
+    pub fn discover_paths(root: &Path, extra_ignores: &[String]) -> std::io::Result<Vec<PathBuf>> {
         let canon_root = std::fs::canonicalize(root)?;
         let mut rules = default_ignore_rules(&canon_root, extra_ignores);
 
-        let mut seen_canon: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut seen_canon = BTreeSet::from([canon_root.clone()]);
         let mut stack: Vec<(PathBuf, String)> = vec![(canon_root.clone(), String::new())];
         let mut loaded = Vec::new();
 
@@ -400,47 +600,39 @@ impl Vfs {
             if !rel_dir.is_empty() {
                 parse_gitignore_rules(&dir, &rel_dir, &mut rules);
             }
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+            let mut entries = std::fs::read_dir(&dir)?.collect::<std::io::Result<Vec<_>>>()?;
             entries.sort_by_key(|e| e.path());
             for entry in entries {
                 let raw_path = entry.path();
                 let Ok(canon) = std::fs::canonicalize(&raw_path) else {
                     continue;
                 };
-                if !seen_canon.insert(canon.clone()) {
-                    continue;
-                }
                 let rel = raw_path
                     .strip_prefix(&canon_root)
                     .unwrap_or(&raw_path)
                     .to_string_lossy()
                     .replace('\\', "/");
-                if is_ignored_rules(&rel, &rules) {
+                if is_ignored_rules(&rel, &rules)
+                    || !canon.starts_with(&canon_root)
+                    || !seen_canon.insert(canon.clone())
+                {
                     continue;
                 }
                 if canon.is_dir() {
                     stack.push((canon, rel));
-                } else if canon.is_file()
-                    && let Ok(bytes) = std::fs::read(&canon)
-                {
-                    let vpath = VfsPath::from_os_path(&canon);
-                    loaded.push(self.set_file_bytes_with_os_path(
-                        vpath,
-                        Some(canon),
-                        root_kind,
-                        &bytes,
-                    ));
+                } else if canon.is_file() {
+                    loaded.push(canon);
                 }
             }
         }
+        loaded.sort();
         Ok(loaded)
     }
 
     pub fn evict_text(&mut self, file_id: FileId) {
-        if let Some(entry) = self.entries.get_mut(&file_id) {
+        if let Some(entry) = self.entries.get_mut(&file_id)
+            && entry.os_path.is_some()
+        {
             entry.text = None;
         }
     }

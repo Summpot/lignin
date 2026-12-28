@@ -59,6 +59,16 @@ impl ExpansionMap {
         self.by_expanded.insert(entry.expanded_id, entry);
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = &ExpansionEntry> {
+        self.by_expanded.values()
+    }
+
+    pub fn expanded_at(&self, call_site: TextRange) -> impl Iterator<Item = CanonicalAstId> + '_ {
+        self.entries()
+            .filter(move |entry| entry.call_site == call_site)
+            .map(|entry| entry.expanded_id)
+    }
+
     pub fn lookup(&self, expanded_id: CanonicalAstId) -> Option<&ExpansionEntry> {
         self.by_expanded.get(&expanded_id)
     }
@@ -77,7 +87,11 @@ pub struct MacroExpansionOutput {
 
 /// 槽位 3：语法 / Token-Tree 级宏展开（原始 GreenArena 保持不可变）
 pub trait MacroExpansionHook: Send + Sync + 'static {
-    fn expand_macro(&self, call_node: &GreenSubtree) -> Result<MacroExpansionOutput, Diagnostic>;
+    fn expand_macro(
+        &self,
+        call_node: &GreenSubtree,
+        syntax: &dyn lignin_std::SyntaxDriver,
+    ) -> Result<MacroExpansionOutput, Diagnostic>;
 }
 
 /// Stage 0 词法前预处理器输出（如 C/C++ `#define` / `#ifdef`，默认禁止写回）

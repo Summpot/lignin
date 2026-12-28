@@ -1,7 +1,8 @@
 //! 运行时混合增量 Semi-Naive Datalog 内核（Z-Set + DRed + 30%/预算熔断回退 + 确定性 Functor，规格 05 §3）
 
+use lignin_base::SessionAstId;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use smallvec::SmallVec;
 use thiserror::Error;
@@ -80,11 +81,7 @@ pub struct CoreRule {
 }
 
 impl CoreRule {
-    pub fn new(
-        head: Atom,
-        positive_body: Vec<Atom>,
-        negated_body: Vec<NegatedAtom>,
-    ) -> Self {
+    pub fn new(head: Atom, positive_body: Vec<Atom>, negated_body: Vec<NegatedAtom>) -> Self {
         Self {
             head,
             positive_body,
@@ -127,6 +124,7 @@ pub struct SccState {
 pub struct DatalogEngine {
     rules: Vec<CoreRule>,
     /// EDB 存储（Z-Set 引用计数）
+    edb_indexes: BTreeMap<String, AstColumns>,
     edb_counts: BTreeMap<String, BTreeMap<FactTuple, isize>>,
     /// IDB 存储（非递归层 Z-Set 引用计数 / 递归层存活集合）
     idb_counts: BTreeMap<String, BTreeMap<FactTuple, isize>>,
@@ -190,13 +188,233 @@ impl FunctorBudgetTracker {
     }
 }
 
-/// 惰性 Join-Key 切片索引：按已绑定列构造 `BTreeMap<key, Vec<&FactTuple>>`
-fn join_atom_indexed(
-    atom: &Atom,
-    rel: &BTreeSet<FactTuple>,
-    bindings: &[Binding],
+/// An index on a non-leading AST column maps the bound ID to possible
+/// first-column IDs. Counts distinguish repeated pairs in wider relations.
+type AstIndex = BTreeMap<(SessionAstId, SessionAstId), usize>;
+
+#[derive(Clone, Default)]
+struct AstColumns(Vec<OnceLock<Option<AstIndex>>>);
+
+impl AstColumns {
+    fn adjust(&mut self, tuple: &FactTuple, add: bool) {
+        for (col, cell) in self.0.iter_mut().enumerate().skip(1) {
+            let Some(state) = cell.get_mut() else {
+                continue;
+            };
+            let Some(index) = state else { continue };
+            let Some(FactValue::Ast(key)) = tuple.0.get(col) else {
+                continue;
+            };
+            let Some(FactValue::Ast(head)) = tuple.0.first() else {
+                *state = None;
+                continue;
+            };
+            let pair = (*key, *head);
+            if add {
+                *index.entry(pair).or_default() += 1;
+            } else if let Some(n) = index.get_mut(&pair) {
+                *n -= 1;
+                if *n == 0 {
+                    index.remove(&pair);
+                }
+            }
+        }
+    }
+}
+
+/// A rule can read an EDB or IDB count map directly. A union is materialized
+/// only for predicates that have both extensional and derived rows.
+enum RelationView<'a> {
+    Counts(&'a BTreeMap<FactTuple, isize>, Option<&'a AstColumns>),
+    Previous {
+        indexes: Option<&'a AstColumns>,
+        current: &'a BTreeMap<FactTuple, isize>,
+        inserted: Option<&'a BTreeSet<FactTuple>>,
+        deleted: Option<&'a BTreeSet<FactTuple>>,
+    },
+    Set(&'a BTreeSet<FactTuple>),
+    Owned(BTreeSet<FactTuple>),
+}
+
+/// Merge retained and retracted rows in canonical order without copying the
+/// whole relation on each edit. The two inputs are sorted and disjoint.
+fn previous_rows<'a>(
+    live: impl Iterator<Item = (&'a FactTuple, &'a isize)> + 'a,
+    inserted: Option<&'a BTreeSet<FactTuple>>,
+    deleted: impl Iterator<Item = &'a FactTuple> + 'a,
+) -> Box<dyn Iterator<Item = &'a FactTuple> + 'a> {
+    let mut retained = live
+        .filter_map(move |(t, &n)| (n > 0 && !inserted.is_some_and(|s| s.contains(t))).then_some(t))
+        .peekable();
+    let mut deleted = deleted.peekable();
+    Box::new(std::iter::from_fn(move || {
+        match (retained.peek(), deleted.peek()) {
+            (Some(t), Some(d)) if d < t => deleted.next(),
+            (Some(_), _) => retained.next(),
+            _ => deleted.next(),
+        }
+    }))
+}
+
+impl RelationView<'_> {
+    fn ast_index(&self, col: usize) -> Option<(&AstIndex, Option<&BTreeSet<FactTuple>>)> {
+        let (current, indexes, deleted) = match self {
+            Self::Counts(current, Some(indexes)) => (*current, *indexes, None),
+            Self::Previous {
+                current,
+                indexes: Some(indexes),
+                deleted,
+                ..
+            } => (*current, *indexes, *deleted),
+            _ => return None,
+        };
+        if deleted.is_some_and(|rows| {
+            rows.iter()
+                .any(|t| !matches!(t.0.first(), Some(FactValue::Ast(_))))
+        }) {
+            return None;
+        }
+        let index = indexes
+            .0
+            .get(col)?
+            .get_or_init(|| {
+                let mut rows = AstIndex::new();
+                for tuple in current.keys() {
+                    let Some(FactValue::Ast(key)) = tuple.0.get(col) else {
+                        continue;
+                    };
+                    let Some(FactValue::Ast(head)) = tuple.0.first() else {
+                        return None;
+                    };
+                    *rows.entry((*key, *head)).or_default() += 1;
+                }
+                Some(rows)
+            })
+            .as_ref()?;
+        Some((index, deleted))
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Counts(map, _) => map.len(),
+            Self::Previous {
+                indexes: _,
+                current,
+                inserted,
+                deleted,
+            } => {
+                current.len() + deleted.map_or(0, BTreeSet::len) - inserted.map_or(0, BTreeSet::len)
+            }
+            Self::Set(set) => set.len(),
+            Self::Owned(set) => set.len(),
+        }
+    }
+
+    fn contains(&self, key: &FactTuple) -> bool {
+        match self {
+            Self::Previous {
+                indexes: _,
+                current,
+                inserted,
+                deleted,
+            } => {
+                deleted.is_some_and(|d| d.contains(key))
+                    || !inserted.is_some_and(|s| s.contains(key)) && current.contains_key(key)
+            }
+            Self::Counts(map, _) => map.get(key).is_some_and(|&n| n > 0),
+            Self::Set(set) => set.contains(key),
+            Self::Owned(set) => set.contains(key),
+        }
+    }
+
+    fn rows(&self) -> Box<dyn Iterator<Item = &FactTuple> + '_> {
+        match self {
+            Self::Previous {
+                indexes: _,
+                current,
+                inserted,
+                deleted,
+            } => previous_rows(
+                current.iter(),
+                *inserted,
+                deleted.iter().flat_map(|d| d.iter()),
+            ),
+            Self::Counts(map, _) => Box::new(map.iter().filter_map(|(t, &n)| (n > 0).then_some(t))),
+            Self::Set(set) => Box::new(set.iter()),
+            Self::Owned(set) => Box::new(set.iter()),
+        }
+    }
+
+    fn from_key(&self, key: &FactTuple) -> Box<dyn Iterator<Item = &FactTuple> + '_> {
+        match self {
+            Self::Previous {
+                indexes: _,
+                current,
+                inserted,
+                deleted,
+            } => previous_rows(
+                current.range(key..),
+                *inserted,
+                deleted.map(|d| d.range(key..)).into_iter().flatten(),
+            ),
+            Self::Counts(map, _) => {
+                Box::new(map.range(key..).filter_map(|(t, &n)| (n > 0).then_some(t)))
+            }
+            Self::Set(set) => Box::new(set.range(key..)),
+            Self::Owned(set) => Box::new(set.range(key..)),
+        }
+    }
+}
+
+/// Keep the delta small by following shared variables, even when the changed
+/// atom occurs last in a rule. Source positions still select old/new relations.
+fn join_body<'a>(
+    rule: &CoreRule,
+    delta: Option<(usize, &BTreeSet<FactTuple>)>,
+    provider: impl Fn(usize, &str) -> RelationView<'a>,
 ) -> Vec<Binding> {
-    if bindings.is_empty() || rel.is_empty() {
+    let mut bindings = vec![Binding::new()];
+    let mut remaining: SmallVec<[usize; 8]> = (0..rule.positive_body.len()).collect();
+    if let Some((pos, rows)) = delta {
+        remaining.remove(pos);
+        bindings = join_atom_indexed(
+            &rule.positive_body[pos],
+            &RelationView::Set(rows),
+            &bindings,
+        );
+    }
+    while !remaining.is_empty() && !bindings.is_empty() {
+        let choice = remaining
+            .iter()
+            .enumerate()
+            .max_by_key(|&(i, &pos)| {
+                let terms = &rule.positive_body[pos].terms;
+                let shared = terms
+                    .iter()
+                    .filter(|term| {
+                        matches!(term,
+                Term::Var(v) if v != "_" && bindings[0].contains_key(v))
+                    })
+                    .count();
+                let constants = terms
+                    .iter()
+                    .filter(|term| matches!(term, Term::Const(_)))
+                    .count();
+                (shared, constants, std::cmp::Reverse(i))
+            })
+            .unwrap()
+            .0;
+        let pos = remaining.remove(choice);
+        let atom = &rule.positive_body[pos];
+        let rows = provider(pos, &atom.predicate);
+        bindings = join_atom_indexed(atom, &rows, &bindings);
+    }
+    bindings
+}
+
+/// 惰性 Join-Key 切片索引：按已绑定列构造 `BTreeMap<key, Vec<&FactTuple>>`
+fn join_atom_indexed(atom: &Atom, rel: &RelationView<'_>, bindings: &[Binding]) -> Vec<Binding> {
+    if bindings.is_empty() || rel.len() == 0 {
         return Vec::new();
     }
     let arity = atom.terms.len();
@@ -211,9 +429,71 @@ fn join_atom_indexed(
     }
 
     let mut out = Vec::new();
-    if !key_cols.is_empty() && rel.len() >= 8 {
+    if let Some(&col) = key_cols.first()
+        && col != 0
+        && rel.len() >= 64
+        && bindings.len() <= rel.len()
+        && bindings
+            .iter()
+            .all(|b| matches!(eval_term(&atom.terms[col], b), Some(FactValue::Ast(_))))
+        && let Some((index, deleted)) = rel.ast_index(col)
+    {
+        for b in bindings {
+            let Some(FactValue::Ast(key)) = eval_term(&atom.terms[col], b) else {
+                continue;
+            };
+            let mut heads: SmallVec<[SessionAstId; 4]> = index
+                .range((key, SessionAstId(0))..=(key, SessionAstId(u64::MAX)))
+                .map(|(&(_, head), _)| head)
+                .collect();
+            if let Some(rows) = deleted {
+                for t in rows {
+                    if t.0.get(col) == Some(&FactValue::Ast(key))
+                        && let Some(FactValue::Ast(id)) = t.0.first()
+                    {
+                        heads.push(*id);
+                    }
+                }
+                heads.sort_unstable();
+                heads.dedup();
+            }
+            for head in heads {
+                let prefix = FactTuple(smallvec::smallvec![FactValue::Ast(head)]);
+                for tuple in rel
+                    .from_key(&prefix)
+                    .take_while(|t| t.0.starts_with(&prefix.0))
+                {
+                    if tuple.0.len() == arity
+                        && let Some(nb) = unify_tuple(atom, tuple, b)
+                    {
+                        out.push(nb);
+                    }
+                }
+            }
+        }
+    } else if key_cols.first() == Some(&0) && bindings.len() <= rel.len() {
+        // A leading key is already indexed by the relation's lexicographic order.
+        for b in bindings {
+            let key = FactTuple(
+                key_cols
+                    .iter()
+                    .copied()
+                    .zip(0..)
+                    .take_while(|(c, i)| c == i)
+                    .filter_map(|(col, _)| eval_term(&atom.terms[col], b))
+                    .collect(),
+            );
+            for tuple in rel.from_key(&key).take_while(|t| t.0.starts_with(&key.0)) {
+                if tuple.0.len() == arity
+                    && let Some(nb) = unify_tuple(atom, tuple, b)
+                {
+                    out.push(nb);
+                }
+            }
+        }
+    } else if !key_cols.is_empty() && rel.len() >= 8 {
         let mut index: BTreeMap<SmallVec<[FactValue; 4]>, Vec<&FactTuple>> = BTreeMap::new();
-        for tuple in rel {
+        for tuple in rel.rows() {
             if tuple.0.len() != arity {
                 continue;
             }
@@ -248,7 +528,7 @@ fn join_atom_indexed(
         }
     } else {
         for b in bindings {
-            for tuple in rel {
+            for tuple in rel.rows() {
                 if tuple.0.len() != arity {
                     continue;
                 }
@@ -340,6 +620,7 @@ impl DatalogEngine {
         Self {
             rules: Vec::new(),
             edb_counts: BTreeMap::new(),
+            edb_indexes: BTreeMap::new(),
             idb_counts: BTreeMap::new(),
             sccs: Vec::new(),
             pred_to_scc: BTreeMap::new(),
@@ -370,7 +651,9 @@ impl DatalogEngine {
     pub fn register_sem_type_functors(
         &mut self,
         type_interner: Arc<lignin_sem::TypeInterner>,
-        member_types: Arc<BTreeMap<lignin_base::DeclId, (lignin_sem::TypeTerm, Vec<lignin_base::DeclId>)>>,
+        member_types: Arc<
+            BTreeMap<lignin_base::DeclId, (lignin_sem::TypeTerm, Vec<lignin_base::DeclId>)>,
+        >,
         callable_params: Arc<BTreeMap<lignin_base::TypeTermId, Vec<lignin_base::DeclId>>>,
     ) {
         let ti_key = Arc::clone(&type_interner);
@@ -438,13 +721,20 @@ impl DatalogEngine {
     }
 
     pub fn insert_edb(&mut self, pred: &str, tuple: FactTuple) {
-        let entry = self
-            .edb_counts
-            .entry(pred.to_string())
-            .or_default()
-            .entry(tuple)
-            .or_insert(0);
-        *entry += 1;
+        let counts = if let Some(tbl) = self.edb_counts.get_mut(pred) {
+            tbl
+        } else {
+            self.edb_counts.entry(pred.to_owned()).or_default()
+        };
+        match counts.entry(tuple) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                if let Some(columns) = self.edb_indexes.get_mut(pred) {
+                    columns.adjust(slot.key(), true);
+                }
+                slot.insert(1);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => *slot.get_mut() += 1,
+        }
     }
 
     pub fn remove_edb(&mut self, pred: &str, tuple: &FactTuple) {
@@ -454,8 +744,55 @@ impl DatalogEngine {
             *cnt -= 1;
             if *cnt <= 0 {
                 tbl.remove(tuple);
+                if let Some(columns) = self.edb_indexes.get_mut(pred) {
+                    columns.adjust(tuple, false);
+                }
             }
         }
+    }
+
+    fn view(&self, pred: &str) -> RelationView<'_> {
+        match (self.edb_counts.get(pred), self.idb_counts.get(pred)) {
+            (Some(m), None) => RelationView::Counts(m, self.edb_indexes.get(pred)),
+            (None, Some(m)) => RelationView::Counts(m, None),
+            (None, None) => RelationView::Owned(BTreeSet::new()),
+            (Some(_), Some(_)) => RelationView::Owned(self.relation(pred)),
+        }
+    }
+
+    fn previous_view<'a>(
+        &'a self,
+        pred: &str,
+        added: &'a BTreeMap<String, BTreeSet<FactTuple>>,
+        removed: &'a BTreeMap<String, BTreeSet<FactTuple>>,
+    ) -> RelationView<'a> {
+        let inserted = added.get(pred).filter(|r| !r.is_empty());
+        let deleted = removed.get(pred).filter(|r| !r.is_empty());
+        if inserted.is_none() && deleted.is_none() {
+            return self.view(pred);
+        }
+        match self.view(pred) {
+            RelationView::Counts(current, indexes) => RelationView::Previous {
+                indexes,
+                current,
+                inserted,
+                deleted,
+            },
+            _ => {
+                let mut old = self.relation(pred);
+                if let Some(rows) = inserted {
+                    old.retain(|t| !rows.contains(t));
+                }
+                if let Some(rows) = deleted {
+                    old.extend(rows.iter().cloned());
+                }
+                RelationView::Owned(old)
+            }
+        }
+    }
+
+    pub fn relation_len(&self, pred: &str) -> usize {
+        self.view(pred).len()
     }
 
     pub fn relation(&self, pred: &str) -> BTreeSet<FactTuple> {
@@ -620,7 +957,21 @@ impl DatalogEngine {
     }
 
     /// 全量分层求值（Semi-Naive 不动点）
+    fn prepare_indexes(&mut self) {
+        for (name, table) in &self.edb_counts {
+            if let Some((tuple, _)) = table.first_key_value()
+                && !self.edb_indexes.contains_key(name)
+            {
+                self.edb_indexes.insert(
+                    name.clone(),
+                    AstColumns(vec![OnceLock::new(); tuple.0.len()]),
+                );
+            }
+        }
+    }
+
     pub fn evaluate_all(&mut self) -> Result<(), DatalogError> {
+        self.prepare_indexes();
         if self.sccs.is_empty() {
             self.stratify()?;
         }
@@ -642,16 +993,6 @@ impl DatalogEngine {
             self.stratify()?;
         }
 
-        // 记录变更前受到直接影响的 EDB 关系快照（用于精确 Z-Set/DRed 过删）
-        let mut touched_edb_preds: BTreeSet<String> = BTreeSet::new();
-        for (p, _) in added.iter().chain(removed.iter()) {
-            touched_edb_preds.insert(p.clone());
-        }
-        let mut old_rel_snapshot: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
-        for p in &touched_edb_preds {
-            old_rel_snapshot.insert(p.clone(), self.relation(p));
-        }
-
         // 更新 EDB 引用计数并提取净增删集合（0->1 与 1->0 跃迁）
         let mut pred_added: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
         let mut pred_removed: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
@@ -666,6 +1007,9 @@ impl DatalogEngine {
             let prev = *entry;
             *entry += 1;
             if prev == 0 && *entry > 0 {
+                if let Some(indexes) = self.edb_indexes.get_mut(p) {
+                    indexes.adjust(t, true);
+                }
                 pred_added.entry(p.clone()).or_default().insert(t.clone());
             }
         }
@@ -677,6 +1021,9 @@ impl DatalogEngine {
                 *cnt -= 1;
                 if *cnt <= 0 {
                     tbl.remove(t);
+                    if let Some(indexes) = self.edb_indexes.get_mut(p) {
+                        indexes.adjust(t, false);
+                    }
                     if prev > 0 {
                         if !pred_added.get_mut(p).is_some_and(|s| s.remove(t)) {
                             pred_removed.entry(p.clone()).or_default().insert(t.clone());
@@ -686,6 +1033,7 @@ impl DatalogEngine {
             }
         }
 
+        self.prepare_indexes();
         for idx in 0..self.sccs.len() {
             let scc_preds = self.sccs[idx].predicates.clone();
             let scc_rules: Vec<CoreRule> = self
@@ -708,7 +1056,9 @@ impl DatalogEngine {
                 }
                 for a in &r.positive_body {
                     if pred_added.get(&a.predicate).is_some_and(|s| !s.is_empty())
-                        || pred_removed.get(&a.predicate).is_some_and(|s| !s.is_empty())
+                        || pred_removed
+                            .get(&a.predicate)
+                            .is_some_and(|s| !s.is_empty())
                     {
                         dep_changed = true;
                     }
@@ -716,7 +1066,9 @@ impl DatalogEngine {
                 for n in &r.negated_body {
                     if !n.is_ne_constraint
                         && (pred_added.get(&n.predicate).is_some_and(|s| !s.is_empty())
-                            || pred_removed.get(&n.predicate).is_some_and(|s| !s.is_empty()))
+                            || pred_removed
+                                .get(&n.predicate)
+                                .is_some_and(|s| !s.is_empty()))
                     {
                         dep_changed = true;
                         neg_changed = true;
@@ -728,34 +1080,35 @@ impl DatalogEngine {
                 continue;
             }
 
-            // 快照变更前本层 IDB 元组
-            let old_scc_tuples = self.snapshot_idb(&scc_preds);
-            let scc_total: usize = old_scc_tuples.values().map(|s| s.len()).sum();
-
             if !self.sccs[idx].is_recursive {
-                // 非递归层：纯正向且无聚合时执行 O(|Δ|) Z-Set 双线性差分
                 self.sccs[idx].last_fallback_used = false;
                 if has_agg || neg_changed {
+                    let before = self.snapshot_idb(&scc_preds);
                     self.eval_scc_clean(idx);
+                    let after = self.snapshot_idb(&scc_preds);
+                    for p in &scc_preds {
+                        record_diff(
+                            p,
+                            before.get(p),
+                            after.get(p),
+                            &mut pred_added,
+                            &mut pred_removed,
+                        );
+                    }
                 } else {
-                    self.update_nonrec_zset(
-                        &scc_rules,
-                        &old_rel_snapshot,
-                        &pred_added,
-                        &pred_removed,
-                    );
-                }
-                let new_scc_tuples = self.snapshot_idb(&scc_preds);
-                for p in &scc_preds {
-                    let old_set = old_scc_tuples.get(p);
-                    let new_set = new_scc_tuples.get(p);
-                    record_diff(p, old_set, new_set, &mut old_rel_snapshot, &mut pred_added, &mut pred_removed);
+                    self.update_nonrec_zset(&scc_rules, &mut pred_added, &mut pred_removed);
                 }
                 continue;
             }
 
+            let scc_total: usize = scc_preds
+                .iter()
+                .filter_map(|p| self.idb_counts.get(p))
+                .map(BTreeMap::len)
+                .sum();
             // 递归 SCC：检查 was_budget_exceeded 强制干净重算（规格 05 §2.3）
             if self.sccs[idx].was_budget_exceeded {
+                let old_scc_tuples = self.snapshot_idb(&scc_preds);
                 self.sccs[idx].last_fallback_used = true;
                 self.eval_scc_clean(idx);
                 let new_scc_tuples = self.snapshot_idb(&scc_preds);
@@ -764,7 +1117,6 @@ impl DatalogEngine {
                         p,
                         old_scc_tuples.get(p),
                         new_scc_tuples.get(p),
-                        &mut old_rel_snapshot,
                         &mut pred_added,
                         &mut pred_removed,
                     );
@@ -790,18 +1142,14 @@ impl DatalogEngine {
                             r,
                             pos,
                             rem,
-                            &|p| {
-                                old_rel_snapshot
-                                    .get(p)
-                                    .cloned()
-                                    .unwrap_or_else(|| self.relation(p))
-                            },
+                            &|p| self.previous_view(p, &pred_added, &pred_removed),
                             &mut budget,
                         );
                         for t in derived {
-                            if old_scc_tuples
+                            if self
+                                .idb_counts
                                 .get(&r.head.predicate)
-                                .is_some_and(|s| s.contains(&t))
+                                .is_some_and(|s| s.contains_key(&t))
                                 && over_deleted
                                     .entry(r.head.predicate.clone())
                                     .or_default()
@@ -834,18 +1182,14 @@ impl DatalogEngine {
                             &flipped,
                             pos,
                             added_neg,
-                            &|p| {
-                                old_rel_snapshot
-                                    .get(p)
-                                    .cloned()
-                                    .unwrap_or_else(|| self.relation(p))
-                            },
+                            &|p| self.previous_view(p, &pred_added, &pred_removed),
                             &mut budget,
                         );
                         for t in derived {
-                            if old_scc_tuples
+                            if self
+                                .idb_counts
                                 .get(&r.head.predicate)
-                                .is_some_and(|s| s.contains(&t))
+                                .is_some_and(|s| s.contains_key(&t))
                                 && over_deleted
                                     .entry(r.head.predicate.clone())
                                     .or_default()
@@ -880,18 +1224,14 @@ impl DatalogEngine {
                                 r,
                                 pos,
                                 front,
-                                &|p| {
-                                    old_rel_snapshot
-                                        .get(p)
-                                        .cloned()
-                                        .unwrap_or_else(|| self.relation(p))
-                                },
+                                &|p| self.previous_view(p, &pred_added, &pred_removed),
                                 &mut budget,
                             );
                             for t in derived {
-                                if old_scc_tuples
+                                if self
+                                    .idb_counts
                                     .get(&r.head.predicate)
-                                    .is_some_and(|s| s.contains(&t))
+                                    .is_some_and(|s| s.contains_key(&t))
                                     && over_deleted
                                         .entry(r.head.predicate.clone())
                                         .or_default()
@@ -914,6 +1254,7 @@ impl DatalogEngine {
                 || (scc_total > 0
                     && (over_del_count as f64) / (scc_total as f64) >= OVER_DELETE_FALLBACK_RATIO)
             {
+                let old_scc_tuples = self.snapshot_idb(&scc_preds);
                 self.sccs[idx].last_fallback_used = true;
                 self.eval_scc_clean(idx);
                 let new_scc_tuples = self.snapshot_idb(&scc_preds);
@@ -922,7 +1263,6 @@ impl DatalogEngine {
                         p,
                         old_scc_tuples.get(p),
                         new_scc_tuples.get(p),
-                        &mut old_rel_snapshot,
                         &mut pred_added,
                         &mut pred_removed,
                     );
@@ -939,115 +1279,110 @@ impl DatalogEngine {
                 }
             }
 
-            // Phase 3: Rederive surviving tuples in over_deleted + seed new additions
-            let mut total = self.snapshot_idb(&scc_preds);
-            let mut delta: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
-
-            // 3a. Rederive from remaining total + updated EDB/lower strata
-            for r in &scc_rules {
-                let derived = self.eval_rule_with_provider(r, &|p| self.relation(p), &mut budget);
-                for t in derived {
-                    if total
-                        .get(&r.head.predicate)
-                        .is_some_and(|s| s.contains(&t))
-                    {
-                        continue;
+            // Bind the head to the over-deleted rows when looking for alternate
+            // proofs. New derivations must consume a positive insertion or a
+            // deletion in a lower stratum that released a negated condition.
+            let mut candidates = BTreeMap::<String, BTreeSet<FactTuple>>::new();
+            for rule in &scc_rules {
+                let head = &rule.head.predicate;
+                let rows = candidates.entry(head.clone()).or_default();
+                if rule.negated_body.iter().any(|n| {
+                    !n.is_ne_constraint
+                        && pred_removed
+                            .get(&n.predicate)
+                            .is_some_and(|s| !s.is_empty())
+                }) {
+                    rows.extend(self.eval_rule_with_provider(rule, &|p| self.view(p), &mut budget));
+                    continue;
+                }
+                if let Some(deleted) = over_deleted.get(head).filter(|s| !s.is_empty()) {
+                    let mut probe = rule.clone();
+                    let pos = probe.positive_body.len();
+                    probe.positive_body.push(rule.head.clone());
+                    let proven = self.eval_rule_with_overrides(
+                        &probe,
+                        pos,
+                        deleted,
+                        &|p| self.view(p),
+                        &mut budget,
+                    );
+                    rows.extend(proven.into_iter().filter(|t| deleted.contains(t)));
+                }
+                for (pos, atom) in rule.positive_body.iter().enumerate() {
+                    if let Some(added) = pred_added.get(&atom.predicate).filter(|s| !s.is_empty()) {
+                        rows.extend(self.eval_rule_with_overrides(
+                            rule,
+                            pos,
+                            added,
+                            &|p| self.view(p),
+                            &mut budget,
+                        ));
                     }
-                    total
-                        .entry(r.head.predicate.clone())
-                        .or_default()
-                        .insert(t.clone());
-                    delta
-                        .entry(r.head.predicate.clone())
-                        .or_default()
-                        .insert(t);
                 }
             }
 
-            // 3b. Semi-Naive fixpoint from delta
-            let mut total_count: usize = total.values().map(|s| s.len()).sum();
-            while !delta.is_empty() {
-                let mut next_delta: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
-                for r in &scc_rules {
-                    for (pos, atom) in r.positive_body.iter().enumerate() {
-                        if let Some(dset) = delta.get(&atom.predicate)
-                            && !dset.is_empty()
-                        {
-                            let derived = self.eval_rule_with_overrides(
-                                r,
-                                pos,
-                                dset,
-                                &|p| {
-                                    if scc_preds.contains(p) {
-                                        total.get(p).cloned().unwrap_or_default()
-                                    } else {
-                                        self.relation(p)
-                                    }
-                                },
-                                &mut budget,
-                            );
-                            for t in derived {
-                                if total
-                                    .get(&r.head.predicate)
-                                    .is_some_and(|s| s.contains(&t))
-                                {
-                                    continue;
-                                }
-                                if total_count >= self.max_tuples_per_scc {
-                                    self.sccs[idx].was_budget_exceeded = true;
-                                    break;
-                                }
-                                total
-                                    .entry(r.head.predicate.clone())
-                                    .or_default()
-                                    .insert(t.clone());
-                                next_delta
-                                    .entry(r.head.predicate.clone())
-                                    .or_default()
-                                    .insert(t);
-                                total_count += 1;
-                            }
+            // Publish each frontier atomically. Keep a separate net delta for
+            // higher strata so rederived rows never leak out as insertions.
+            let mut total_count = scc_total - over_del_count;
+            let mut inserted = BTreeMap::<String, BTreeSet<FactTuple>>::new();
+            loop {
+                for (head, rows) in &mut candidates {
+                    let counts = self.idb_counts.entry(head.clone()).or_default();
+                    rows.retain(|t| {
+                        if counts.contains_key(t) {
+                            return false;
                         }
-                    }
-                    if self.sccs[idx].was_budget_exceeded {
-                        break;
-                    }
+                        if total_count >= self.max_tuples_per_scc {
+                            self.sccs[idx].was_budget_exceeded = true;
+                            return false;
+                        }
+                        counts.insert(t.clone(), 1);
+                        total_count += 1;
+                        if !over_deleted.get_mut(head).is_some_and(|s| s.remove(t)) {
+                            inserted.entry(head.clone()).or_default().insert(t.clone());
+                        }
+                        true
+                    });
                 }
-                if self.sccs[idx].was_budget_exceeded {
+                if candidates.values().all(BTreeSet::is_empty) || self.sccs[idx].was_budget_exceeded
+                {
                     break;
                 }
-                delta = next_delta;
+                let delta = std::mem::take(&mut candidates);
+                for rule in &scc_rules {
+                    for (pos, atom) in rule.positive_body.iter().enumerate() {
+                        if let Some(new_rows) = delta.get(&atom.predicate).filter(|s| !s.is_empty())
+                        {
+                            let derived = self.eval_rule_with_overrides(
+                                rule,
+                                pos,
+                                new_rows,
+                                &|p| self.view(p),
+                                &mut budget,
+                            );
+                            candidates
+                                .entry(rule.head.predicate.clone())
+                                .or_default()
+                                .extend(derived);
+                        }
+                    }
+                }
             }
 
             if budget.exceeded {
                 self.sccs[idx].was_budget_exceeded = true;
-                self.diagnostics.push(EngineDiagnostic::TypeFlowBudgetExceeded {
-                    scc_predicates: scc_preds.iter().cloned().collect(),
-                    limit: self.max_functor_new_terms_per_scc_eval,
-                });
-            }
-
-            for p in &scc_preds {
-                let tbl = self.idb_counts.entry(p.clone()).or_default();
-                tbl.clear();
-                if let Some(set) = total.get(p) {
-                    for t in set {
-                        tbl.insert(t.clone(), 1);
-                    }
-                }
+                self.diagnostics
+                    .push(EngineDiagnostic::TypeFlowBudgetExceeded {
+                        scc_predicates: scc_preds.iter().cloned().collect(),
+                        limit: self.max_functor_new_terms_per_scc_eval,
+                    });
             }
             self.sccs[idx].last_fallback_used = false;
-
-            let new_scc_tuples = self.snapshot_idb(&scc_preds);
-            for p in &scc_preds {
-                record_diff(
-                    p,
-                    old_scc_tuples.get(p),
-                    new_scc_tuples.get(p),
-                    &mut old_rel_snapshot,
-                    &mut pred_added,
-                    &mut pred_removed,
-                );
+            for (p, rows) in over_deleted {
+                pred_removed.entry(p).or_default().extend(rows);
+            }
+            for (p, rows) in inserted {
+                pred_added.entry(p).or_default().extend(rows);
             }
         }
         Ok(())
@@ -1075,10 +1410,12 @@ impl DatalogEngine {
     fn update_nonrec_zset(
         &mut self,
         scc_rules: &[CoreRule],
-        old_rel_snapshot: &BTreeMap<String, BTreeSet<FactTuple>>,
-        pred_added: &BTreeMap<String, BTreeSet<FactTuple>>,
-        pred_removed: &BTreeMap<String, BTreeSet<FactTuple>>,
+        pred_added: &mut BTreeMap<String, BTreeSet<FactTuple>>,
+        pred_removed: &mut BTreeMap<String, BTreeSet<FactTuple>>,
     ) {
+        // A join row introduced at one position can be cancelled by a
+        // subsequent position of the same rule. Apply signed multiplicities once.
+        let mut changes = BTreeMap::<(String, FactTuple), isize>::new();
         let mut budget = FunctorBudgetTracker::new(self.max_functor_new_terms_per_scc_eval);
         for r in scc_rules {
             let n = r.positive_body.len();
@@ -1088,13 +1425,8 @@ impl DatalogEngine {
             let mut rem_all: Vec<(String, Vec<FactTuple>)> = Vec::new();
             let mut add_all: Vec<(String, Vec<FactTuple>)> = Vec::new();
             {
-                let get_old = |p: &str| {
-                    old_rel_snapshot
-                        .get(p)
-                        .cloned()
-                        .unwrap_or_else(|| self.relation(p))
-                };
-                let get_new = |p: &str| self.relation(p);
+                let get_old = |p: &str| self.previous_view(p, pred_added, pred_removed);
+                let get_new = |p: &str| self.view(p);
 
                 // 逐步将每个体谓词从 old 切换为 new，确保多谓词同时变动时双线性差分严格精确
                 let mut switched: BTreeSet<usize> = BTreeSet::new();
@@ -1143,22 +1475,29 @@ impl DatalogEngine {
                     switched.insert(i);
                 }
             }
-            for (head_pred, derived) in rem_all {
-                let tbl = self.idb_counts.entry(head_pred).or_default();
-                for t in derived {
-                    if let Some(c) = tbl.get_mut(&t) {
-                        *c -= 1;
-                        if *c <= 0 {
-                            tbl.remove(&t);
-                        }
+            for (sign, batches) in [(-1, rem_all), (1, add_all)] {
+                for (pred, derived) in batches {
+                    for tuple in derived {
+                        *changes.entry((pred.clone(), tuple)).or_default() += sign;
                     }
                 }
             }
-            for (head_pred, derived) in add_all {
-                let tbl = self.idb_counts.entry(head_pred).or_default();
-                for t in derived {
-                    *tbl.entry(t).or_insert(0) += 1;
+        }
+        for ((pred, tuple), change) in changes {
+            if change == 0 {
+                continue;
+            }
+            let table = self.idb_counts.entry(pred.clone()).or_default();
+            let previous = table.get(&tuple).copied().unwrap_or_default();
+            let current = previous + change;
+            if current > 0 {
+                table.insert(tuple.clone(), current);
+                if previous == 0 {
+                    pred_added.entry(pred).or_default().insert(tuple);
                 }
+            } else if previous > 0 {
+                table.remove(&tuple);
+                pred_removed.entry(pred).or_default().insert(tuple);
             }
         }
     }
@@ -1192,7 +1531,7 @@ impl DatalogEngine {
 
         if !self.sccs[scc_idx].is_recursive {
             for r in &scc_rules {
-                let derived = self.eval_rule_with_provider(r, &|p| self.relation(p), &mut budget);
+                let derived = self.eval_rule_with_provider(r, &|p| self.view(p), &mut budget);
                 let tbl = self.idb_counts.entry(r.head.predicate.clone()).or_default();
                 for t in derived {
                     *tbl.entry(t).or_insert(0) += 1;
@@ -1200,10 +1539,11 @@ impl DatalogEngine {
             }
             if budget.exceeded {
                 self.sccs[scc_idx].was_budget_exceeded = true;
-                self.diagnostics.push(EngineDiagnostic::TypeFlowBudgetExceeded {
-                    scc_predicates: preds.iter().cloned().collect(),
-                    limit: self.max_functor_new_terms_per_scc_eval,
-                });
+                self.diagnostics
+                    .push(EngineDiagnostic::TypeFlowBudgetExceeded {
+                        scc_predicates: preds.iter().cloned().collect(),
+                        limit: self.max_functor_new_terms_per_scc_eval,
+                    });
             }
             return;
         }
@@ -1215,19 +1555,13 @@ impl DatalogEngine {
 
         // Round 0: 非递归基规则种子
         for r in &scc_rules {
-            let has_rec = r
-                .positive_body
-                .iter()
-                .any(|a| preds.contains(&a.predicate));
+            let has_rec = r.positive_body.iter().any(|a| preds.contains(&a.predicate));
             if has_rec {
                 continue;
             }
-            let derived = self.eval_rule_with_provider(r, &|p| self.relation(p), &mut budget);
+            let derived = self.eval_rule_with_provider(r, &|p| self.view(p), &mut budget);
             for t in derived {
-                if total
-                    .get(&r.head.predicate)
-                    .is_some_and(|s| s.contains(&t))
-                {
+                if total.get(&r.head.predicate).is_some_and(|s| s.contains(&t)) {
                     continue;
                 }
                 if total_derived >= self.max_tuples_per_scc {
@@ -1238,10 +1572,7 @@ impl DatalogEngine {
                     .entry(r.head.predicate.clone())
                     .or_default()
                     .insert(t.clone());
-                delta
-                    .entry(r.head.predicate.clone())
-                    .or_default()
-                    .insert(t);
+                delta.entry(r.head.predicate.clone()).or_default().insert(t);
                 total_derived += 1;
             }
             if self.sccs[scc_idx].was_budget_exceeded {
@@ -1277,18 +1608,18 @@ impl DatalogEngine {
                         d_set,
                         &|p| {
                             if preds.contains(p) {
-                                total.get(p).cloned().unwrap_or_default()
+                                total
+                                    .get(p)
+                                    .map(RelationView::Set)
+                                    .unwrap_or_else(|| RelationView::Owned(BTreeSet::new()))
                             } else {
-                                self.relation(p)
+                                self.view(p)
                             }
                         },
                         &mut budget,
                     );
                     for t in derived {
-                        if total
-                            .get(&r.head.predicate)
-                            .is_some_and(|s| s.contains(&t))
-                        {
+                        if total.get(&r.head.predicate).is_some_and(|s| s.contains(&t)) {
                             continue;
                         }
                         if total_derived >= self.max_tuples_per_scc {
@@ -1318,10 +1649,11 @@ impl DatalogEngine {
 
         if budget.exceeded {
             self.sccs[scc_idx].was_budget_exceeded = true;
-            self.diagnostics.push(EngineDiagnostic::TypeFlowBudgetExceeded {
-                scc_predicates: preds.iter().cloned().collect(),
-                limit: self.max_functor_new_terms_per_scc_eval,
-            });
+            self.diagnostics
+                .push(EngineDiagnostic::TypeFlowBudgetExceeded {
+                    scc_predicates: preds.iter().cloned().collect(),
+                    limit: self.max_functor_new_terms_per_scc_eval,
+                });
         }
 
         for (p, set) in total {
@@ -1332,143 +1664,102 @@ impl DatalogEngine {
         }
     }
 
-    fn eval_rule_with_provider(
+    fn eval_rule_with_provider<'a>(
         &self,
         rule: &CoreRule,
-        provider: &dyn Fn(&str) -> BTreeSet<FactTuple>,
+        provider: &dyn Fn(&str) -> RelationView<'a>,
         budget: &mut FunctorBudgetTracker,
     ) -> Vec<FactTuple> {
-        let mut bindings: Vec<Binding> = vec![BTreeMap::new()];
-        for atom in &rule.positive_body {
-            let rel = provider(&atom.predicate);
-            bindings = join_atom_indexed(atom, &rel, &bindings);
-            if bindings.is_empty() {
-                return Vec::new();
-            }
-        }
+        let bindings = join_body(rule, None, |_, name| provider(name));
         self.finish_rule_bindings(rule, bindings, provider, budget)
     }
 
-    fn eval_rule_with_overrides(
+    fn eval_rule_with_overrides<'a>(
         &self,
         rule: &CoreRule,
         override_pos: usize,
         override_rel: &BTreeSet<FactTuple>,
-        provider: &dyn Fn(&str) -> BTreeSet<FactTuple>,
+        provider: &dyn Fn(&str) -> RelationView<'a>,
         budget: &mut FunctorBudgetTracker,
     ) -> Vec<FactTuple> {
-        let mut bindings: Vec<Binding> = vec![BTreeMap::new()];
-        // 先 join override_pos 以缩小候选集
-        bindings = join_atom_indexed(&rule.positive_body[override_pos], override_rel, &bindings);
-        if bindings.is_empty() {
-            return Vec::new();
-        }
-        for (i, atom) in rule.positive_body.iter().enumerate() {
-            if i == override_pos {
-                continue;
-            }
-            let rel = provider(&atom.predicate);
-            bindings = join_atom_indexed(atom, &rel, &bindings);
-            if bindings.is_empty() {
-                return Vec::new();
-            }
-        }
+        let bindings = join_body(rule, Some((override_pos, override_rel)), |_, name| {
+            provider(name)
+        });
         self.finish_rule_bindings(rule, bindings, provider, budget)
     }
 
-    fn eval_rule_with_pos_fn(
+    fn eval_rule_with_pos_fn<'a>(
         &self,
         rule: &CoreRule,
         override_pos: usize,
         override_rel: &BTreeSet<FactTuple>,
-        pos_provider: &dyn Fn(usize, &str) -> BTreeSet<FactTuple>,
+        pos_provider: &dyn Fn(usize, &str) -> RelationView<'a>,
         budget: &mut FunctorBudgetTracker,
     ) -> Vec<FactTuple> {
-        let mut bindings: Vec<Binding> = vec![BTreeMap::new()];
-        bindings = join_atom_indexed(&rule.positive_body[override_pos], override_rel, &bindings);
-        if bindings.is_empty() {
-            return Vec::new();
-        }
-        for (i, atom) in rule.positive_body.iter().enumerate() {
-            if i == override_pos {
-                continue;
-            }
-            let rel = pos_provider(i, &atom.predicate);
-            bindings = join_atom_indexed(atom, &rel, &bindings);
-            if bindings.is_empty() {
-                return Vec::new();
-            }
-        }
-        let fallback_provider = |p: &str| self.relation(p);
+        let bindings = join_body(rule, Some((override_pos, override_rel)), pos_provider);
+        let fallback_provider = |p: &str| self.view(p);
         self.finish_rule_bindings(rule, bindings, &fallback_provider, budget)
     }
 
-    fn finish_rule_bindings(
+    fn finish_rule_bindings<'a>(
         &self,
         rule: &CoreRule,
         bindings: Vec<Binding>,
-        provider: &dyn Fn(&str) -> BTreeSet<FactTuple>,
+        provider: &dyn Fn(&str) -> RelationView<'a>,
         budget: &mut FunctorBudgetTracker,
     ) -> Vec<FactTuple> {
-        // 1. 过滤否定原子与比较谓词
-        let mut filtered: Vec<Binding> = Vec::with_capacity(bindings.len());
-        'b: for b in bindings {
-            for neg in &rule.negated_body {
-                if neg.is_ne_constraint {
-                    if neg.terms.len() == 2
-                        && let (Some(a), Some(c)) =
-                            (eval_term(&neg.terms[0], &b), eval_term(&neg.terms[1], &b))
-                        && a == c
-                    {
-                        continue 'b;
-                    }
-                    continue;
-                }
-                let rel = provider(&neg.predicate);
-                let mut tuple = SmallVec::with_capacity(neg.terms.len());
-                let mut has_wildcard = false;
-                for t in &neg.terms {
-                    if matches!(t, Term::Var(v) if v == "_") {
-                        has_wildcard = true;
-                        break;
-                    }
-                    match eval_term(t, &b) {
-                        Some(v) => tuple.push(v),
-                        None => {
-                            has_wildcard = true;
-                            break;
-                        }
-                    }
-                }
-                if !has_wildcard {
-                    if rel.contains(&FactTuple(tuple)) {
-                        continue 'b;
-                    }
-                } else {
-                    // 支持否定原子中的通配符 `_`（如 `(not (type_union_member ?tid _))`）：
-                    // 只要关系中存在任意与已绑定列匹配的元组即判定否定不成立
-                    let matched = rel.iter().any(|cand| {
-                        if cand.0.len() != neg.terms.len() {
-                            return false;
-                        }
-                        neg.terms.iter().zip(cand.0.iter()).all(|(term, val)| match term {
-                            Term::Var(v) if v == "_" => true,
-                            Term::Var(v) => b.get(v).is_none_or(|bound| bound == val),
-                            Term::Const(c) => c == val,
-                        })
+        // 各正原子产出的绑定具有相同的列。每个否定原子只读取一次关系，
+        // 对含通配符的关系投影已绑定列，避免为每个候选行复制并扫描全表。
+        let mut filtered = bindings;
+        for neg in &rule.negated_body {
+            let Some(first) = filtered.first() else {
+                break;
+            };
+            if neg.is_ne_constraint {
+                if let [lhs, rhs] = neg.terms.as_slice() {
+                    filtered.retain(|b| {
+                        !matches!((eval_term(lhs, b), eval_term(rhs, b)),
+                                  (Some(a), Some(c)) if a == c)
                     });
-                    if matched {
-                        continue 'b;
-                    }
                 }
+                continue;
             }
-            for cmp in &rule.comparisons {
-                if !eval_comparison(cmp, &b) {
-                    continue 'b;
-                }
+
+            let rel = provider(&neg.predicate);
+            if rel.len() == 0 {
+                continue;
             }
-            filtered.push(b);
+            let columns: SmallVec<[usize; 4]> = neg
+                .terms
+                .iter()
+                .enumerate()
+                .filter_map(|(i, term)| match term {
+                    Term::Var(v) if v == "_" || !first.contains_key(v) => None,
+                    _ => Some(i),
+                })
+                .collect();
+            let arity = neg.terms.len();
+            let keys = if columns.len() == arity {
+                rel
+            } else {
+                RelationView::Owned(
+                    rel.rows()
+                        .filter(|tuple| tuple.0.len() == arity)
+                        .map(|tuple| {
+                            FactTuple(columns.iter().map(|&i| tuple.0[i].clone()).collect())
+                        })
+                        .collect(),
+                )
+            };
+            filtered.retain(|b| {
+                let key = columns
+                    .iter()
+                    .filter_map(|&i| eval_term(&neg.terms[i], b))
+                    .collect();
+                !keys.contains(&FactTuple(key))
+            });
         }
+        filtered.retain(|b| rule.comparisons.iter().all(|cmp| eval_comparison(cmp, b)));
 
         // 2. 执行 External Functors（按跨运行确定性规范序排序后求值，规格 05 §2.3）
         if !rule.functors.is_empty() {
@@ -1600,7 +1891,6 @@ fn record_diff(
     pred: &str,
     old_set: Option<&BTreeSet<FactTuple>>,
     new_set: Option<&BTreeSet<FactTuple>>,
-    old_rel_snapshot: &mut BTreeMap<String, BTreeSet<FactTuple>>,
     pred_added: &mut BTreeMap<String, BTreeSet<FactTuple>>,
     pred_removed: &mut BTreeMap<String, BTreeSet<FactTuple>>,
 ) {
@@ -1608,9 +1898,6 @@ fn record_diff(
     let os = old_set.unwrap_or(&empty);
     let ns = new_set.unwrap_or(&empty);
     if os != ns {
-        old_rel_snapshot
-            .entry(pred.to_string())
-            .or_insert_with(|| os.clone());
         let added = pred_added.entry(pred.to_string()).or_default();
         let removed = pred_removed.entry(pred.to_string()).or_default();
         for t in ns.difference(os) {
@@ -1626,6 +1913,150 @@ fn record_diff(
 mod tests {
     use super::*;
     use smallvec::smallvec;
+
+    #[test]
+    fn simultaneous_edits_match_clean_self_joins_and_downstream_recursion() {
+        let prog = crate::parse_ligq(
+            r#"
+            (rule (two ?a ?b) (step ?a ?x) (step ?x ?b))
+            (rule (linked ?a ?b) (two ?a ?x) (link ?x ?b))
+            (rule (walk ?a ?b) (linked ?a ?b))
+            (rule (walk ?a ?b) (walk ?a ?x) (linked ?x ?b))
+        "#,
+        )
+        .unwrap();
+        let tuple = |a, b| {
+            FactTuple(smallvec![
+                FactValue::Ast(SessionAstId(a)),
+                FactValue::Ast(SessionAstId(b))
+            ])
+        };
+        let mut engine = DatalogEngine::new();
+        for r in prog.rules {
+            engine.add_rule(r);
+        }
+        for i in 0..80 {
+            engine.insert_edb("step", tuple(i, i + 1));
+            engine.insert_edb("link", tuple(i, i + 1));
+        }
+        engine.evaluate_all().unwrap();
+        for i in 0..15 {
+            let removed = vec![
+                ("step".to_string(), tuple(i, i + 1)),
+                ("link".to_string(), tuple(i + 2, i + 3)),
+            ];
+            let added = vec![
+                ("step".to_string(), tuple(i, 79 - i)),
+                ("link".to_string(), tuple(i + 2, i)),
+            ];
+            for (ins, del) in [(&added, &removed), (&removed, &added)] {
+                let mut clean = engine.clone();
+                for (p, t) in del {
+                    clean.remove_edb(p, t);
+                }
+                for (p, t) in ins {
+                    clean.insert_edb(p, t.clone());
+                }
+                clean.evaluate_all().unwrap();
+                engine.apply_delta(ins, del).unwrap();
+                assert_eq!(engine.idb_counts, clean.idb_counts, "edit {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn delta_join_follows_an_argument_before_visiting_the_call_graph() {
+        let atom = |name: &str, a: &str, b: &str| Atom {
+            predicate: name.into(),
+            terms: vec![Term::Var(a.into()), Term::Var(b.into())],
+        };
+        let rule = CoreRule::new(
+            atom("out", "?f", "?t"),
+            vec![
+                atom("call_target", "?s", "?f"),
+                atom("argument", "?s", "?a"),
+                atom("type", "?a", "?t"),
+            ],
+            vec![],
+        );
+        let rows =
+            |x, y| BTreeSet::from([FactTuple(smallvec![FactValue::Int(x), FactValue::Int(y)])]);
+        let order = std::cell::RefCell::new(Vec::new());
+        let joined = join_body(&rule, Some((2, &rows(7, 9))), |pos, _| {
+            order.borrow_mut().push(pos);
+            RelationView::Owned(if pos == 0 { rows(4, 6) } else { rows(4, 7) })
+        });
+        assert_eq!(order.into_inner(), [1, 0]);
+        assert_eq!(joined[0]["?f"], FactValue::Int(6));
+    }
+
+    #[test]
+    fn negation_reads_each_relation_once_and_projects_wildcards() {
+        let x = Term::Var("?x".into());
+        let rule = CoreRule::new(
+            Atom {
+                predicate: "available".into(),
+                terms: vec![x.clone()],
+            },
+            vec![Atom {
+                predicate: "items".into(),
+                terms: vec![x.clone()],
+            }],
+            vec![
+                NegatedAtom {
+                    predicate: "blocked".into(),
+                    terms: vec![
+                        Term::Const(FactValue::Int(7)),
+                        Term::Var("_".into()),
+                        x.clone(),
+                    ],
+                    is_ne_constraint: false,
+                },
+                NegatedAtom {
+                    predicate: "deleted".into(),
+                    terms: vec![x],
+                    is_ne_constraint: false,
+                },
+            ],
+        );
+        let reads = std::cell::Cell::new(0);
+        let row = |x| FactTuple(smallvec![FactValue::Int(x)]);
+        let result = DatalogEngine::new().eval_rule_with_provider(
+            &rule,
+            &|predicate| {
+                reads.set(reads.get() + 1);
+                RelationView::Owned(match predicate {
+                    "items" => (0..100).map(row).collect(),
+                    "blocked" => [
+                        FactTuple(smallvec![
+                            FactValue::Int(7),
+                            FactValue::Int(4),
+                            FactValue::Int(8)
+                        ]),
+                        FactTuple(smallvec![
+                            FactValue::Int(6),
+                            FactValue::Int(4),
+                            FactValue::Int(9)
+                        ]),
+                        row(7),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    "deleted" => [row(3)].into_iter().collect(),
+                    _ => unreachable!(),
+                })
+            },
+            &mut FunctorBudgetTracker::new(10),
+        );
+        assert_eq!(reads.get(), 3);
+        assert_eq!(
+            result,
+            (0..100)
+                .filter(|x| !matches!(x, 3 | 8))
+                .map(row)
+                .collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn may_leak_reachability_go_and_python_cases() {
@@ -1728,9 +2159,18 @@ mod tests {
         eng.insert_edb("closes_res", FactTuple(smallvec![s("n2"), s("f_defer_ok")]));
         eng.insert_edb("cfg_succ", FactTuple(smallvec![s("n2"), s("EXIT"), norm()]));
 
-        eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_cond_defer"), s("c1")]));
-        eng.insert_edb("cfg_succ", FactTuple(smallvec![s("c1"), s("c_defer"), cond_cl()]));
-        eng.insert_edb("closes_res", FactTuple(smallvec![s("c_defer"), s("f_cond_defer")]));
+        eng.insert_edb(
+            "acquire_ok",
+            FactTuple(smallvec![s("f_cond_defer"), s("c1")]),
+        );
+        eng.insert_edb(
+            "cfg_succ",
+            FactTuple(smallvec![s("c1"), s("c_defer"), cond_cl()]),
+        );
+        eng.insert_edb(
+            "closes_res",
+            FactTuple(smallvec![s("c_defer"), s("f_cond_defer")]),
+        );
         eng.insert_edb("cfg_succ", FactTuple(smallvec![s("c1"), s("EXIT"), norm()]));
 
         eng.insert_edb("acquire_ok", FactTuple(smallvec![s("f_escape"), s("e1")]));
@@ -1788,9 +2228,15 @@ mod tests {
 
         // 5-node chain: 1->2->3->4->5 (10 reach pairs) + redundant shortcut 1->5
         for i in 1..5i64 {
-            eng.insert_edb("edge", FactTuple(smallvec![FactValue::Int(i), FactValue::Int(i + 1)]));
+            eng.insert_edb(
+                "edge",
+                FactTuple(smallvec![FactValue::Int(i), FactValue::Int(i + 1)]),
+            );
         }
-        eng.insert_edb("edge", FactTuple(smallvec![FactValue::Int(1), FactValue::Int(5)]));
+        eng.insert_edb(
+            "edge",
+            FactTuple(smallvec![FactValue::Int(1), FactValue::Int(5)]),
+        );
         eng.evaluate_all().unwrap();
         let initial_count = eng.relation("reach").len();
         assert_eq!(initial_count, 10);
@@ -1799,7 +2245,10 @@ mod tests {
         // Remove just (1, 5) shortcut: (1, 5) is over-deleted (1/10 = 10% < 30%) and MUST be rederived via 1->2->3->4->5!
         eng.apply_delta(
             &[],
-            &[("edge".into(), FactTuple(smallvec![FactValue::Int(1), FactValue::Int(5)]))],
+            &[(
+                "edge".into(),
+                FactTuple(smallvec![FactValue::Int(1), FactValue::Int(5)]),
+            )],
         )
         .unwrap();
         assert!(
@@ -1815,7 +2264,10 @@ mod tests {
         // Now remove (1, 2): over-deletes (1,2),(1,3),(1,4),(1,5) = 4/10 = 40% >= 30% => triggers clean fallback!
         eng.apply_delta(
             &[],
-            &[("edge".into(), FactTuple(smallvec![FactValue::Int(1), FactValue::Int(2)]))],
+            &[(
+                "edge".into(),
+                FactTuple(smallvec![FactValue::Int(1), FactValue::Int(2)]),
+            )],
         )
         .unwrap();
         assert!(
@@ -1893,17 +2345,32 @@ mod tests {
             ],
             vec![],
         ));
-        eng.insert_edb("a", FactTuple(smallvec![FactValue::Int(1), FactValue::Int(10)]));
-        eng.insert_edb("a", FactTuple(smallvec![FactValue::Int(1), FactValue::Int(20)]));
-        eng.insert_edb("b", FactTuple(smallvec![FactValue::Int(10), FactValue::Int(99)]));
-        eng.insert_edb("b", FactTuple(smallvec![FactValue::Int(20), FactValue::Int(99)]));
+        eng.insert_edb(
+            "a",
+            FactTuple(smallvec![FactValue::Int(1), FactValue::Int(10)]),
+        );
+        eng.insert_edb(
+            "a",
+            FactTuple(smallvec![FactValue::Int(1), FactValue::Int(20)]),
+        );
+        eng.insert_edb(
+            "b",
+            FactTuple(smallvec![FactValue::Int(10), FactValue::Int(99)]),
+        );
+        eng.insert_edb(
+            "b",
+            FactTuple(smallvec![FactValue::Int(20), FactValue::Int(99)]),
+        );
         eng.evaluate_all().unwrap();
         assert_eq!(eng.relation("pair").len(), 1);
 
         // Delete one derivation path; pair(1, 99) MUST remain because multiplicity was 2!
         eng.apply_delta(
             &[],
-            &[("a".into(), FactTuple(smallvec![FactValue::Int(1), FactValue::Int(10)]))],
+            &[(
+                "a".into(),
+                FactTuple(smallvec![FactValue::Int(1), FactValue::Int(10)]),
+            )],
         )
         .unwrap();
         assert_eq!(eng.relation("pair").len(), 1);
@@ -1911,7 +2378,10 @@ mod tests {
         // Delete second derivation path; now multiplicity hits 0 and pair(1, 99) vanishes
         eng.apply_delta(
             &[],
-            &[("b".into(), FactTuple(smallvec![FactValue::Int(20), FactValue::Int(99)]))],
+            &[(
+                "b".into(),
+                FactTuple(smallvec![FactValue::Int(20), FactValue::Int(99)]),
+            )],
         )
         .unwrap();
         assert!(eng.relation("pair").is_empty());
@@ -1937,13 +2407,28 @@ mod tests {
             out_var: "?c".into(),
         });
         eng.add_rule(r);
-        eng.insert_edb("item", FactTuple(smallvec![FactValue::Str("a".into()), FactValue::Int(1)]));
-        eng.insert_edb("item", FactTuple(smallvec![FactValue::Str("a".into()), FactValue::Int(2)]));
-        eng.insert_edb("item", FactTuple(smallvec![FactValue::Str("b".into()), FactValue::Int(5)]));
+        eng.insert_edb(
+            "item",
+            FactTuple(smallvec![FactValue::Str("a".into()), FactValue::Int(1)]),
+        );
+        eng.insert_edb(
+            "item",
+            FactTuple(smallvec![FactValue::Str("a".into()), FactValue::Int(2)]),
+        );
+        eng.insert_edb(
+            "item",
+            FactTuple(smallvec![FactValue::Str("b".into()), FactValue::Int(5)]),
+        );
         eng.evaluate_all().unwrap();
         let res = eng.relation("item_count");
-        assert!(res.contains(&FactTuple(smallvec![FactValue::Str("a".into()), FactValue::Int(2)])));
-        assert!(res.contains(&FactTuple(smallvec![FactValue::Str("b".into()), FactValue::Int(1)])));
+        assert!(res.contains(&FactTuple(smallvec![
+            FactValue::Str("a".into()),
+            FactValue::Int(2)
+        ])));
+        assert!(res.contains(&FactTuple(smallvec![
+            FactValue::Str("b".into()),
+            FactValue::Int(1)
+        ])));
 
         // Recursive aggregate MUST be rejected by stratifier
         let mut bad = DatalogEngine::new();
@@ -2021,8 +2506,14 @@ mod tests {
 
         assert_eq!(e1.relation("out"), e2.relation("out"));
         // Largest two (4->8, 3->6) must be kept because canonical key orders descending
-        assert!(e1.relation("out").contains(&FactTuple(smallvec![FactValue::Int(8)])));
-        assert!(e1.relation("out").contains(&FactTuple(smallvec![FactValue::Int(6)])));
+        assert!(
+            e1.relation("out")
+                .contains(&FactTuple(smallvec![FactValue::Int(8)]))
+        );
+        assert!(
+            e1.relation("out")
+                .contains(&FactTuple(smallvec![FactValue::Int(6)]))
+        );
         assert!(matches!(
             e1.diagnostics.first(),
             Some(EngineDiagnostic::TypeFlowBudgetExceeded { limit: 2, .. })
