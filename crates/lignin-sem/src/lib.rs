@@ -12,9 +12,9 @@ pub use driver::{
     SemanticBuildCtx, SemanticDriver, StaticSemanticLanguage, TableDrivenSemanticDriver,
 };
 pub use hooks::{
-    ExpansionEntry, ExpansionMap, HookResolution, LocalSemanticView, MacroExpansionHook,
-    MacroExpansionOutput, MemberResolutionHook, PreprocessSourceHook, PreprocessedSource,
-    TypeReductionHook,
+    ExpansionEntry, ExpansionMap, HookControl, HookResolution, LocalSemanticView,
+    MacroExpansionHook, MacroExpansionOutput, MemberResolutionHook, PreprocessSourceHook,
+    PreprocessedSource, TypeReductionContext, TypeReductionHook,
 };
 pub use scope::{
     BodyScopeGraph, BoundaryInterfaceSummary, BuiltinTypeKind, Decl, DeclMeta, EdgeLabel,
@@ -24,7 +24,7 @@ pub use scope::{
 };
 pub use types::{
     EffectiveTypeMember, FunctorBudget, MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, MAX_FUNCTOR_TYPE_DEPTH,
-    MAX_TYPE_TERM_DEPTH, MAX_TYPE_TERM_NODES, MAX_UNION_ARITY, NarrowingScopeTracker,
-    TypeInterner, TypeTerm, WrapperKind, build_effective_type_members, resolve_member_access,
+    MAX_TYPE_TERM_DEPTH, MAX_TYPE_TERM_NODES, MAX_UNION_ARITY, NarrowingScopeTracker, TypeInterner,
+    TypeTerm, WrapperKind, build_effective_type_members, resolve_member_access,
     resolve_member_access_in_scope, subst_call_return_type, subst_member_type,
 };

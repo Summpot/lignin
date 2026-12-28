@@ -149,6 +149,8 @@ def codemod(args, root, files):
     tar = root / "archive/tar"
     module = root / "base64.py"
     tree = ast.dump(ast.parse(module.read_bytes()))
+    bindings = command(args.binary, "audit-bindings", module).splitlines()
+    assert bindings, "base64 has no reference-to-declaration edges"
     rules = Path(__file__).with_name("codemod.ligq")
     env = {**os.environ, "RAYON_NUM_THREADS": "8"}
     subprocess.run([cli, "rewrite", rules, root, "--apply"], check=True,
@@ -171,6 +173,7 @@ def codemod(args, root, files):
         subprocess.run(["go", action, "-overlay", overlay, "archive/tar"],
                        cwd=root.parent, check=True)
     assert ast.dump(ast.parse(module.read_bytes())) == tree
+    assert command(args.binary, "audit-bindings", module).splitlines() == bindings, "base64 name binding changed"
     project = root.parent / "python-tests"
     project.mkdir()
     target = project / module.name
@@ -182,7 +185,8 @@ def codemod(args, root, files):
                     "unittest.main(module=None, argv=['unittest','test.test_base64'])"],
                    cwd=project, check=True)
     print(f"Codemod passed for {len(files)} source files, {len(changed)} changed. "
-          "archive/tar parsed, built, vetted and tested. base64 compiled with equal AST and passed its tests.")
+          "archive/tar parsed, built, vetted and tested. "
+          f"base64 retained its AST and all {len(bindings)} bindings and passed its tests.")
 
 
 def main():

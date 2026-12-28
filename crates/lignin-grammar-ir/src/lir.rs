@@ -6,12 +6,14 @@
 
 use thiserror::Error;
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirType {
     U32,
     U64,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AluOp {
     Add,
@@ -24,6 +26,7 @@ pub enum AluOp {
     Shr,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Eq,
@@ -35,6 +38,7 @@ pub enum CmpOp {
 }
 
 /// The seven SIMD scanning primitives.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdScanOp {
     AsciiWs,
@@ -47,6 +51,7 @@ pub enum SimdScanOp {
 }
 
 /// Group 4 actions for `LexModeOp`.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LexModeAction {
     /// Read the current lexer mode.
@@ -58,6 +63,7 @@ pub enum LexModeAction {
 }
 
 /// Group 4 indentation metrics corresponding to `lignin_std::LayoutMetric`.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirLayoutMetric {
     CpythonDualTab8 = 0,
@@ -66,6 +72,7 @@ pub enum LirLayoutMetric {
 }
 
 /// Group 4 rules for opening a layout block.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirLayoutRule {
     StrictGreater = 0,
@@ -73,6 +80,7 @@ pub enum LirLayoutRule {
 }
 
 /// Group 4 policies for a dedent that matches no active indentation level.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirMisalignPolicy {
     ConvergeTop = 0,
@@ -80,6 +88,7 @@ pub enum LirMisalignPolicy {
 }
 
 /// Group 5 lookahead queries for `Peek`.
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PeekQuery {
     Kind {
@@ -97,6 +106,7 @@ pub enum PeekQuery {
     },
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RecoveryAction {
     Push,
@@ -105,6 +115,7 @@ pub enum RecoveryAction {
     SkipBalanced,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundaryHookOp {
     Enter,
@@ -112,6 +123,7 @@ pub enum BoundaryHookOp {
     TrySkipReuse,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LirModule {
     pub language_name: String,
@@ -125,6 +137,7 @@ pub struct LirModule {
     pub strings: Vec<String>,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LirFunction {
     pub name: String,
@@ -135,6 +148,7 @@ pub struct LirFunction {
     pub body: Vec<LirStmt>,
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirExpr {
     // 1. Scalar operations
@@ -193,6 +207,7 @@ pub enum LirExpr {
     },
 }
 
+#[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirStmt {
     // 1. Scalar assignments

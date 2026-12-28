@@ -7,7 +7,7 @@ pub use engine::{
     AggOp, AggregateSpec, Atom, CanonicalKeyFn, CompareOp, Comparison, CoreRule,
     DEFAULT_MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, DEFAULT_MAX_TUPLES_PER_SCC, DatalogEngine,
     DatalogError, EngineDiagnostic, ExternalFunctorFn, FunctorCall, NegatedAtom,
-    OVER_DELETE_FALLBACK_RATIO, SccState, Term,
+    OVER_DELETE_FALLBACK_RATIO, SccState, SemanticTypeInputs, Term,
 };
 pub use fact::{
     BoundaryInternTable, CanonicalPredicateSet, DirtySliceBatch, FactProjector, FactRows,

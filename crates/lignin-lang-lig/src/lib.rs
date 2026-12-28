@@ -21,6 +21,12 @@ impl StaticSyntaxLanguage for LigLanguage {
     type BoundaryState = ParseBoundaryState;
     type RootNode = ast::SourceFile;
 
+    fn rewrite_syntax() -> lignin_std::driver::RewriteSyntax<'static> {
+        ast::REWRITE_SYNTAX
+    }
+    fn raw_first_len(source: &str) -> usize {
+        generated::parser_lir::raw_first_len(source)
+    }
     fn language_id() -> LanguageId {
         LanguageId(0)
     }

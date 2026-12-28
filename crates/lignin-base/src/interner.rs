@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dashmap::DashMap;
 use parking_lot::RwLock;
@@ -7,6 +8,7 @@ use crate::id::{SymbolId, TypeTermDigest128, TypeTermId};
 
 /// A sharded string interner that assigns monotonically increasing IDs and never reuses them.
 pub struct ConcurrentInterner {
+    resident: AtomicUsize,
     map: DashMap<Arc<str>, SymbolId>,
     vec: RwLock<Vec<Arc<str>>>,
 }
@@ -20,6 +22,7 @@ impl Default for ConcurrentInterner {
 impl ConcurrentInterner {
     pub fn new() -> Self {
         Self {
+            resident: AtomicUsize::new(0),
             map: DashMap::new(),
             vec: RwLock::new(Vec::new()),
         }
@@ -37,7 +40,15 @@ impl ConcurrentInterner {
         let arc: Arc<str> = Arc::from(text);
         vec.push(Arc::clone(&arc));
         self.map.insert(arc, id);
+        self.resident.fetch_add(
+            text.len() + 2 * size_of::<Arc<str>>() + 2 * size_of::<usize>() + size_of::<SymbolId>(),
+            Ordering::Relaxed,
+        );
         id
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        self.resident.load(Ordering::Relaxed)
     }
 
     pub fn resolve(&self, id: SymbolId) -> Arc<str> {

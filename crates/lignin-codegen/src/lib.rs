@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-use lignin_base::diag::{format_errors, io_error};
 use lignin_base::TextRange;
+use lignin_base::diag::{format_errors, io_error};
 use lignin_grammar_ir::{SExprView, SurfaceGrammarIr, decode_grammar};
 use lignin_grammar_lower::lower_grammar;
 use lignin_lang_lig::ast::{SyntaxKind, static_token_text};
@@ -204,9 +204,23 @@ pub fn decode_codegen(src: &str) -> Result<SurfaceGrammarIr, String> {
     decode_grammar(&forms).map_err(|errors| format_errors(&errors))
 }
 
+pub fn lower_source(
+    src: &str,
+    origin: Option<&Path>,
+) -> Result<lignin_grammar_lower::LowerOutput, String> {
+    let (bytes, ir) = lignin_grammar_lower::link_grammar(src, origin, decode_codegen)?;
+    lower_grammar(&bytes, &ir).map_err(|e| e.to_string())
+}
+
 pub fn compile_codegen(src: &str) -> Result<(String, String, String), String> {
-    let ir = decode_codegen(src)?;
-    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    compile_codegen_from(src, None)
+}
+
+fn compile_codegen_from(
+    src: &str,
+    origin: Option<&Path>,
+) -> Result<(String, String, String), String> {
+    let out = lower_source(src, origin)?;
     let ast_rs = emit_ast(&out.compiled);
     let parser_rs = emit_parser_lir(&out.lir, &out.compiled);
     let sem_rs = emit_sem_tables(&out.compiled);
@@ -215,8 +229,8 @@ pub fn compile_codegen(src: &str) -> Result<(String, String, String), String> {
 
 pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(input_path).map_err(|e| io_error(input_path.display(), e))?;
-    let (ast, parser, tables) =
-        compile_codegen(&src).map_err(|e| format!("{}: {e}", input_path.display()))?;
+    let (ast, parser, tables) = compile_codegen_from(&src, Some(input_path))
+        .map_err(|e| format!("{}: {e}", input_path.display()))?;
     std::fs::create_dir_all(out_dir).map_err(|e| io_error(out_dir.display(), e))?;
     for (name, source) in [
         ("ast.rs", ast),
@@ -230,14 +244,18 @@ pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), S
 }
 
 pub fn compile_codegen_wasm(src: &str) -> Result<Vec<u8>, String> {
-    let ir = decode_codegen(src)?;
-    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    compile_wasm_from(src, None)
+}
+
+fn compile_wasm_from(src: &str, origin: Option<&Path>) -> Result<Vec<u8>, String> {
+    let out = lower_source(src, origin)?;
     lignin_lir_wasm::emit_wasm_module(&out.lir, Some(&out.compiled)).map_err(|e| e.to_string())
 }
 
 pub fn compile_codegen_wasm_to_file(input_path: &Path, out_path: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(input_path).map_err(|e| io_error(input_path.display(), e))?;
-    let wasm = compile_codegen_wasm(&src).map_err(|e| format!("{}: {e}", input_path.display()))?;
+    let wasm = compile_wasm_from(&src, Some(input_path))
+        .map_err(|e| format!("{}: {e}", input_path.display()))?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| io_error(parent.display(), e))?;
     }

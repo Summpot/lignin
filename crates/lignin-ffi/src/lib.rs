@@ -102,22 +102,26 @@ impl WorkspaceHandle {
     pub fn register_member_hook(
         &self,
         hook: Arc<dyn lignin_sem::MemberResolutionHook>,
+        digest: lignin_base::Digest32,
     ) -> Result<(), String> {
         let mut ws = self.0.lock();
         if ws.snapshot().vfs.files().next().is_some() {
             return Err("register hooks before loading source files".into());
         }
+        ws.extend_tier_b_plugin_digest(digest);
         ws.register_member_hook(hook);
         Ok(())
     }
     pub fn register_type_hook(
         &self,
         hook: Arc<dyn lignin_sem::TypeReductionHook>,
+        digest: lignin_base::Digest32,
     ) -> Result<(), String> {
         let mut ws = self.0.lock();
         if ws.snapshot().vfs.files().next().is_some() {
             return Err("register hooks before loading source files".into());
         }
+        ws.extend_tier_b_plugin_digest(digest);
         ws.register_type_hook(hook);
         Ok(())
     }
@@ -183,7 +187,9 @@ impl WorkspaceHandle {
         Ok(())
     }
     pub fn snapshot(&self) -> SnapshotHandle {
-        SnapshotHandle(Arc::new(Mutex::new(self.0.lock().snapshot())))
+        let mut ws = self.0.lock();
+        ws.discover_virtual_project();
+        SnapshotHandle(Arc::new(Mutex::new(ws.snapshot())))
     }
 }
 
@@ -288,33 +294,19 @@ impl SnapshotHandle {
         }
         let mut diff = String::new();
         if !prog.rewrites.is_empty() {
-            let mut workspace = builtin_workspace();
-            let mut targets = Vec::new();
-            for (&id, entry) in snap.vfs.files() {
-                let Some(input) = snap.file_skeleton_input(id) else {
-                    continue;
-                };
-                let lang = *input.language(&snap.db);
-                if lang.0 >= 3 {
-                    return Err("rewrite requires a typed syntax adapter".into());
-                }
-                let text = snap
-                    .vfs
-                    .load_or_verify_text(id)
-                    .map_err(|e| e.to_string())?;
-                let fid = workspace.add_file(
-                    entry.path.clone(),
-                    if snap.vfs.allows_rewrite(id) {
-                        RootKind::Workspace
-                    } else {
-                        RootKind::Library
-                    },
-                    lang,
-                    &text,
-                );
-                targets.push((fid, PathBuf::from(entry.path.as_str()), lang));
-            }
-            for change in rewrite::plan(&mut workspace, &targets, &prog)? {
+            let targets: Vec<_> = snap
+                .vfs
+                .files()
+                .filter_map(|(&id, entry)| {
+                    let input = snap.file_skeleton_input(id)?;
+                    Some((
+                        id,
+                        PathBuf::from(entry.path.as_str()),
+                        *input.language(&snap.db),
+                    ))
+                })
+                .collect();
+            for change in rewrite::plan_snapshot(&snap, &targets, &prog)? {
                 diff.push_str(&change.diff);
             }
         }
@@ -395,3 +387,4 @@ impl AstNodeHandle {
 }
 
 mod exports;
+pub mod views;

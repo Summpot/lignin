@@ -1,3 +1,4 @@
+#[cfg(feature = "mimalloc")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -135,6 +136,14 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         if roots.is_empty() {
             roots.push(root.to_path_buf());
         }
+        if let Ok(work) = std::fs::read_to_string(root.join("go.work")) {
+            for path in lignin_db::parse_go_work(&work) {
+                let module = root.join(path);
+                if module.join("go.mod").is_file() {
+                    roots.push(module);
+                }
+            }
+        }
         for dir in roots {
             paths.extend(
                 Vfs::discover_paths(&dir, &config.ignore)
@@ -146,7 +155,15 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     } else {
         paths.push(target.to_path_buf());
     }
-    let mut manifests = vec!["go.mod", "go.work", "pyproject.toml", "setup.cfg"];
+    let mut manifests = vec![
+        "go.mod",
+        "go.work",
+        "pyproject.toml",
+        "setup.cfg",
+        "lignin.toml",
+        "lignin-grammar.toml",
+        "vendor/modules.txt",
+    ];
     if config
         .plugins
         .iter()
@@ -225,7 +242,8 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     files
 }
 
-fn probe_external_toolchain() {
+fn probe_external_toolchain() -> Vec<(String, PathBuf)> {
+    let mut paths = Vec::new();
     if let Ok(out) = Command::new("go")
         .args(["env", "GOROOT", "GOMODCACHE"])
         .output()
@@ -235,18 +253,23 @@ fn probe_external_toolchain() {
         let mut lines = txt.lines();
         if let (Some(goroot), Some(modcache)) = (lines.next(), lines.next()) {
             println!("toolchain[go]: GOROOT={goroot} GOMODCACHE={modcache}");
+            paths.extend([
+                ("GOROOT".into(), goroot.into()),
+                ("GOMODCACHE".into(), modcache.into()),
+            ]);
         }
     }
     if let Ok(out) = Command::new("python")
-        .args(["-c", "import sys; print(sys.executable)"])
+        .args(["-I","-S","-c", "import sys,sysconfig; print(sys.executable); print(sysconfig.get_path('purelib')); print(sysconfig.get_path('stdlib'))"])
         .output()
         && out.status.success()
     {
-        println!(
-            "toolchain[python]: {}",
-            String::from_utf8_lossy(&out.stdout).trim()
-        );
+        let out=String::from_utf8_lossy(&out.stdout);
+        let mut lines=out.lines();
+        if let Some(exe)=lines.next(){println!("toolchain[python]: {exe}");}
+        paths.extend(lines.map(|p|("PYTHONPATH".into(),p.into())));
     }
+    paths
 }
 
 fn main() {
@@ -257,10 +280,10 @@ fn main() {
             cache_dir,
             probe_toolchain,
         } => {
-            if probe_toolchain {
-                probe_external_toolchain();
-            }
             let mut ws = make_workspace(cache_dir.as_deref());
+            if probe_toolchain {
+                ws.set_toolchain_paths(probe_external_toolchain());
+            }
             let files = load_target_files(&mut ws, &path);
             let snap = ws.snapshot();
             let mut total_diags = 0usize;
@@ -317,7 +340,9 @@ fn main() {
         } => {
             let prog = read_program(&query_file);
             let mut ws = make_workspace(cache_dir.as_deref());
-            load_target_files(&mut ws, &target);
+            let files = load_target_files(&mut ws, &target);
+            let selected: std::collections::BTreeSet<_> =
+                files.iter().map(|(id, _, _)| *id).collect();
             let snap = ws.snapshot();
             let session = DatalogSession::run_program(&snap, &prog)
                 .unwrap_or_else(|e| fail(format!("Datalog error: {e}")));
@@ -330,6 +355,7 @@ fn main() {
                 for h in &hits {
                     if let Some(FactValue::Ast(sid)) = h.0.first()
                         && let Some(cid) = interns.resolve_canonical(*sid)
+                        && selected.contains(&cid.file)
                     {
                         cids.push(cid);
                     }
@@ -345,7 +371,11 @@ fn main() {
                         q.emit.kind
                     );
                 }
-                total_hits += hits.len();
+                total_hits += cids.len()
+                    + hits
+                        .iter()
+                        .filter(|h| !matches!(h.0.first(), Some(FactValue::Ast(_))))
+                        .count();
             }
             println!(
                 "Query OK on {} ({} evaluated, {})",
@@ -368,6 +398,12 @@ fn main() {
             if apply {
                 for change in &changes {
                     let path = &change.path;
+                    if !before.allows_rewrite(change.file) {
+                        fail(format!(
+                            "refusing to write read-only file {}",
+                            path.display()
+                        ));
+                    }
                     let bytes =
                         std::fs::read(path).unwrap_or_else(|e| fail(io_error(path.display(), e)));
                     before

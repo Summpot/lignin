@@ -721,7 +721,7 @@ fn collect_template_calls<'a>(
     }
 }
 
-const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
+pub(crate) const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
     "SymbolDecl",
     "FunctionDecl",
     "TypeDecl",
@@ -742,6 +742,89 @@ const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
     "CleanupScope",
     "ExceptionEdge",
 ];
+
+fn field_item<'a>(item: &'a RuleItem, field: &str) -> Option<&'a RuleItem> {
+    match item {
+        RuleItem::Field { name, rule } if name == field => Some(rule),
+        RuleItem::Optional(r)
+        | RuleItem::RepeatZero(r)
+        | RuleItem::RepeatOne(r)
+        | RuleItem::Guard { item: r, .. }
+        | RuleItem::Field { rule: r, .. } => field_item(r, field),
+        RuleItem::Seq(items)
+        | RuleItem::Alt(items)
+        | RuleItem::WithLexMode { items, .. }
+        | RuleItem::WhenCt { items, .. } => items.iter().find_map(|it| field_item(it, field)),
+        _ => None,
+    }
+}
+
+fn repeated(item: &RuleItem) -> bool {
+    match item {
+        RuleItem::RepeatZero(_) | RuleItem::RepeatOne(_) => true,
+        RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => repeated(rule),
+        _ => false,
+    }
+}
+
+fn projection_matches(ir: &SurfaceGrammarIr, item: &RuleItem, ret: &str) -> bool {
+    let list = ret.strip_prefix("(List ").and_then(|v| v.strip_suffix(')'));
+    let token = matches!(
+        ret,
+        "Identifier" | "SyntaxToken" | "Token" | "Str" | "String"
+    );
+    match item {
+        RuleItem::Optional(r) => projection_matches(
+            ir,
+            r,
+            ret.strip_prefix("(Option ")
+                .and_then(|v| v.strip_suffix(')'))
+                .unwrap_or(ret),
+        ),
+        RuleItem::Guard { item: r, .. } | RuleItem::Field { rule: r, .. } => {
+            projection_matches(ir, r, ret)
+        }
+        RuleItem::RepeatZero(r) | RuleItem::RepeatOne(r) => {
+            list.is_some_and(|ty| projection_matches(ir, r, ty))
+        }
+        RuleItem::Seq(items)
+        | RuleItem::WithLexMode { items, .. }
+        | RuleItem::WhenCt { items, .. } => items
+            .first()
+            .is_some_and(|it| projection_matches(ir, it, ret)),
+        RuleItem::Alt(items) => items.iter().any(|it| projection_matches(ir, it, ret)),
+        RuleItem::TokenOrRule(name) | RuleItem::Call { name, .. } => {
+            if let Some(ty) = list {
+                return name.strip_suffix("List") == Some(ty)
+                    && ir
+                        .nodes
+                        .iter()
+                        .any(|node| node.name == *name && node.items.iter().any(repeated));
+            }
+            if ir.lexers.iter().any(|l| {
+                l.modes
+                    .iter()
+                    .any(|m| m.tokens.iter().any(|t| t.name == *name))
+            }) {
+                return token || name == ret;
+            }
+            if name == ret
+                || ir
+                    .trait_impls
+                    .iter()
+                    .any(|imp| imp.target_node == *name && imp.trait_name == ret)
+            {
+                return true;
+            }
+            // A choice can expose the interface of a concrete arm, e.g. a block suite.
+            if let Some(c) = ir.choices.iter().find(|c| c.name == *name) {
+                return c.branches.iter().any(|b|matches!(&b.item, RuleItem::TokenOrRule(arm) if arm==ret || ir.trait_impls.iter().any(|imp|imp.target_node==*arm && imp.trait_name==ret)));
+            }
+            false
+        }
+        RuleItem::Literal(_) | RuleItem::TokText { .. } | RuleItem::Virtual { .. } => token,
+    }
+}
 
 /// 6. Check `(impl ...)` declarations against the universal trait contracts.
 fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
@@ -785,6 +868,39 @@ fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             continue;
         };
         for m in &ti.methods {
+            let valid_signature = match (ti.trait_name.as_str(), m.name.as_str()) {
+                ("FunctionDecl", "params") => m.ret_type == "(List Param)",
+                ("FunctionDecl", "body") => m.ret_type == "Block",
+                (
+                    "FunctionDecl" | "TypeDecl" | "ParamDecl" | "IdentifierRef" | "SymbolDecl",
+                    "name",
+                )
+                | ("MemberAccess", "member") => m.ret_type == "Identifier",
+                ("Block", "items" | "stmts") => m.ret_type.starts_with("(List "),
+                _ => !m.ret_type.is_empty(),
+            };
+            if !valid_signature
+                || (m
+                    .body_expr
+                    .strip_prefix("(. self ")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .and_then(|field| {
+                        ir.nodes
+                            .iter()
+                            .find(|n| n.name == ti.target_node)
+                            .and_then(|n| n.items.iter().find_map(|it| field_item(it, field)))
+                    })
+                    .is_some_and(|item| !projection_matches(ir, item, &m.ret_type)))
+            {
+                errors.push(ValidationError::TraitImpl {
+                    trait_name: ti.trait_name.clone(),
+                    node: ti.target_node.clone(),
+                    message: format!(
+                        "method `{}` cannot project `{}` as `{}`",
+                        m.name, m.body_expr, m.ret_type
+                    ),
+                });
+            }
             if let Some(rest) = m.body_expr.strip_prefix("(. self ")
                 && let Some(fname) = rest.strip_suffix(')')
                 && !fields.contains(fname)
@@ -866,14 +982,20 @@ fn check_boundary_leak(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
     }
     for sc in &ir.scopes {
         for entry in &sc.raw_entries {
-            let is_interface_rule = entry.contains("export")
-                || entry.contains("module-interface")
-                || entry.contains("module_interface");
-            if is_interface_rule {
+            let atoms: Vec<_> = entry
+                .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+                .filter(|s| !s.is_empty())
+                .collect();
+            if atoms
+                .iter()
+                .any(|a| matches!(*a, "export" | "module-interface" | "module_interface"))
+            {
                 for &(rule, field) in &erased_fields {
-                    let dot_form = format!("{rule}.{field}");
-                    let sexpr_form = format!("{rule} {field}");
-                    if entry.contains(&dot_form) || entry.contains(&sexpr_form) {
+                    if atoms.windows(2).any(|p| p == [rule, field])
+                        || atoms
+                            .iter()
+                            .any(|a| a.split_once('.') == Some((rule, field)))
+                    {
                         errors.push(ValidationError::BoundaryLeak {
                             rule: rule.to_string(),
                             field: field.to_string(),
@@ -901,6 +1023,7 @@ mod tests {
             contributes_interface: false,
             recover: None,
             validate_lhs: None,
+            covers: Vec::new(),
             items: vec![RuleItem::TokenOrRule("B".into())],
         });
         ir.nodes.push(NodeForm {
@@ -911,6 +1034,7 @@ mod tests {
             contributes_interface: false,
             recover: None,
             validate_lhs: None,
+            covers: Vec::new(),
             items: vec![RuleItem::TokenOrRule("A".into())],
         });
         ir.templates.push(TemplateForm {
@@ -1001,6 +1125,7 @@ mod tests {
             contributes_interface: false,
             recover: None,
             validate_lhs: None,
+            covers: Vec::new(),
             items: vec![
                 RuleItem::WithLexMode {
                     mode: "undeclared_mode".into(),
@@ -1031,6 +1156,7 @@ mod tests {
             contributes_interface: false,
             recover: None,
             validate_lhs: None,
+            covers: Vec::new(),
             items: vec![RuleItem::Field {
                 name: "body".into(),
                 rule: Box::new(RuleItem::TokenOrRule("ID".into())),

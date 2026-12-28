@@ -28,6 +28,16 @@ const L1_SLICE_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l1_s
 const L2_SCC_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l2_scc");
 #[cfg(not(target_arch = "wasm32"))]
 const L2_BODY_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("l2_body");
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+const GRAMMAR_TABLE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("tier_a_grammar");
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+#[derive(Archive, Serialize, Deserialize)]
+pub(crate) struct CachedGrammar {
+    pub lir: Vec<u8>,
+    pub runtime: Vec<u8>,
+    pub semantics: Vec<u8>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct L1CoreKey {
@@ -133,6 +143,7 @@ pub struct L1BoundaryMeta {
     pub rule_id: u16,
     pub digest: [u8; 16],
     pub has_self_attr_write: bool,
+    pub contributions: Vec<crate::portable::Contribution>,
     pub local_imports: Vec<(String, u8)>,
     pub lex_range: (u32, u32),
 }
@@ -149,6 +160,7 @@ impl L1BoundaryMeta {
             rule_id: rule_id.0,
             digest: digest.0,
             has_self_attr_write,
+            contributions: Vec::new(),
             local_imports: Vec::new(),
             lex_range: (0, 0),
         }
@@ -165,6 +177,7 @@ impl L1BoundaryMeta {
 
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct L1FileHeader {
+    pub signatures: Vec<crate::signature::Signature>,
     pub skeleton_digest: [u8; 16],
     pub interface_digest: [u8; 32],
     pub exports: Vec<(String, u8, u32)>,
@@ -222,6 +235,7 @@ pub struct FileFactSlicePack {
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SerializedSccInterface {
     pub key_units: Vec<String>,
+    pub modules: Vec<crate::portable::Module>,
     pub iterations: u32,
     pub converged: bool,
     pub interface_digest: [u8; 32],
@@ -325,6 +339,7 @@ pub struct CachedArtifactEnvelope<T> {
     pub local_units: Vec<String>,
     pub local_strings: Vec<String>,
     pub local_type_terms: Vec<SerializedTypeTerm>,
+    pub type_declarations: Vec<(String, u64, u32)>,
     pub payload: T,
 }
 
@@ -468,7 +483,22 @@ pub fn pack_fact_slice_envelope(
         .map(|(u, d)| (u.0.to_string(), d.0))
         .collect();
 
+    let mut type_declarations = Vec::new();
+    let mut canonical = BTreeMap::new();
+    for term in &mut local_type_terms {
+        if let SerializedTypeTerm::Nominal { type_decl: d, .. } | SerializedTypeTerm::TypeParam(d) =
+            term
+            && let Some(key) = type_interner.declaration_key(DeclId(*d))
+        {
+            *d = *canonical.entry(*d).or_insert_with(|| {
+                let local = 0x8000_0000 | type_declarations.len() as u32;
+                type_declarations.push((key.0.0, key.1.0, key.2.0));
+                local
+            });
+        }
+    }
     CachedArtifactEnvelope {
+        type_declarations,
         local_files,
         local_units,
         local_strings,
@@ -502,11 +532,24 @@ pub fn relocate_fact_slice_envelope(
     }
     // 3. Intern local type terms to obtain current `TypeTermId` values.
     let mut type_remap = Vec::with_capacity(env.local_type_terms.len());
-    for i in 0..env.local_type_terms.len() as u32 {
-        type_remap.push(type_interner.intern(SerializedTypeTerm::decode_from_arena(
-            i,
-            &env.local_type_terms,
-        )));
+    let mut terms = env.local_type_terms.clone();
+    for term in &mut terms {
+        if let SerializedTypeTerm::Nominal { type_decl: d, .. } | SerializedTypeTerm::TypeParam(d) =
+            term
+            && *d >= 0x8000_0000
+        {
+            let (unit, bid, local) = env.type_declarations.get((*d & 0x7fff_ffff) as usize)?;
+            *d = type_interner
+                .declaration((
+                    lignin_base::CanonicalUnitKey(unit.clone()),
+                    BoundaryId(*bid),
+                    LocalNodeIndex(*local),
+                ))
+                .0;
+        }
+    }
+    for i in 0..terms.len() as u32 {
+        type_remap.push(type_interner.intern(SerializedTypeTerm::decode_from_arena(i, &terms)));
     }
 
     // 4. Relocate all block slices in a single pass.
@@ -807,9 +850,39 @@ impl DiskCache {
             write_txn.open_table(L1_SLICE_TABLE)?;
             write_txn.open_table(L2_SCC_TABLE)?;
             write_txn.open_table(L2_BODY_TABLE)?;
+            #[cfg(feature = "jit")]
+            write_txn.open_table(GRAMMAR_TABLE)?;
         }
         write_txn.commit()?;
         Ok(Self { db })
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn get_grammar(&self, key: &[u8]) -> Option<CachedGrammar> {
+        let txn = self.db.begin_read().ok()?;
+        let table = txn.open_table(GRAMMAR_TABLE).ok()?;
+        let guard = table.get(key).ok()??;
+        let (checksum, body) = guard.value().split_at_checked(32)?;
+        if checksum != blake3::hash(body).as_bytes() {
+            return None;
+        }
+        decode_rkyv(body)
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn put_grammar(
+        &self,
+        key: &[u8],
+        grammar: &CachedGrammar,
+    ) -> Result<(), redb::Error> {
+        let body = rkyv::to_bytes::<rkyv::rancor::Error>(grammar).expect("serializable grammar");
+        let mut bytes = blake3::hash(&body).as_bytes().to_vec();
+        bytes.extend_from_slice(&body);
+        let txn = self.db.begin_write()?;
+        txn.open_table(GRAMMAR_TABLE)?
+            .insert(key, bytes.as_slice())?;
+        txn.commit()?;
+        Ok(())
     }
 
     pub fn put_l1_header(&self, key: L1CoreKey, header: &L1FileHeader) -> Result<(), redb::Error> {
@@ -975,6 +1048,7 @@ mod tests {
             file_content_hash: Digest32([2; 32]),
         };
         let hdr = L1FileHeader {
+            signatures: Vec::new(),
             imports: vec![],
             diagnostics: vec![],
             skeleton_digest: [3; 16],

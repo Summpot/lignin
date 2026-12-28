@@ -27,7 +27,7 @@ world member-resolution {
 
 /// The same postorder encoding is used in both directions. None preserves the input.
 world type-reduction {
-    export reduce-type: func(term: list<tuple<u8, u32, u32>>) -> option<list<tuple<u8, u32, u32>>>;
+    export reduce-type: func(term: list<tuple<u8, u32, u32>>, interfaces: list<list<tuple<u32, u32, u32>>>) -> option<list<tuple<u8, u32, u32>>>;
 }
 
 /// Source paths are relative to the project root. Only build manifests carry content.

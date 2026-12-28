@@ -2,6 +2,18 @@ const assert = require("node:assert/strict");
 const path = require("node:path");
 const api = require(path.resolve(process.argv[2]));
 const wasm = process.argv[3] === "--wasm";
+const dts = require("node:fs").readFileSync(
+    path.resolve(__dirname, "../../lignin-ffi-node/lignin.d.ts"), "utf8"
+);
+for (const [, name, body] of dts.matchAll(/export class (\w+) \{([^}]*)\}/g)) {
+    const cls = api[name];
+    assert.equal(typeof cls, "function", name);
+    if (!wasm) {
+        for (const [, isStatic, method] of body.matchAll(/^    (static )?(\w+)\(/gm)) {
+            assert.equal(typeof (isStatic ? cls : cls.prototype)[method], "function", name + "." + method);
+        }
+    }
+}
 const ws = new api.Workspace();
 const source = "package p\nfunc f() { old() }\n";
 const file = wasm ? ws.add_file("f.go", source) : ws.addFile("f.go", source);
@@ -11,6 +23,17 @@ ws.edit(file, index, index + 3, "next");
 assert.equal(snap.root(file).text(), source);
 assert.equal(ws.snapshot().root(file).text(), source.replace("old", "next"));
 assert.deepEqual(JSON.parse(snap.diagnostics()), []);
+const goFile = api.GoSourceFile.cast(snap.root(file));
+assert.equal(goFile.package().name(), "p");
+const decls = goFile.decls();
+assert.equal(decls.length, 1);
+const fn = api.GoFuncDecl.cast(decls[0].node());
+assert.equal(fn.name(), "f");
+assert.equal(fn.receiver(), wasm ? undefined : null);
+const body = fn.body().node();
+assert.equal(source.slice(body.start(), body.end()), body.text());
+assert.match(body.text(), /old\(\)/);
+assert.throws(() => api.PythonModule.cast(snap.root(file)));
 const result = snap.query('(query (match ?n (CallExpr)) (emit-diagnostic :kind "hit" :node ?n))');
 const ids = JSON.stringify(JSON.parse(result.rows()).map(row => row.bindings[0].ast));
 const spans = wasm ? snap.resolve_spans(ids) : snap.resolveSpans(ids);
@@ -63,13 +86,21 @@ if (wasm) {
     assert.equal(before.root(goId).text(), source);
     assert.equal(after.root(goId).text(), source.replace("old()", "return"));
     assert.deepEqual(JSON.parse(after.diagnostics()), []);
-    const looping = Uint8Array.from([
-        0,97,115,109,1,0,0,0,
-        1,7,1,96,2,127,127,1,127,
-        3,2,1,0,
-        7,18,1,14,...Buffer.from("resolve_member"),0,0,
-        10,11,1,9,0,3,64,12,0,11,65,0,11,
-    ]);
+    function plugin(name, body) {
+        const section = (id, bytes) => [id, bytes.length, ...bytes];
+        const expose = (name, kind, i) => [name.length, ...Buffer.from(name), kind, i];
+        const code = bytes => [bytes.length + 2, 0, ...bytes, 11];
+        return Uint8Array.from([
+            0,97,115,109,1,0,0,0,
+            ...section(1, [2,96,1,127,1,127,96,2,127,127,1,127]),
+            ...section(3, [2,0,1]),
+            ...section(5, [1,1,1,1]),
+            ...section(7, [3,...expose("memory",2,0),...expose("alloc",0,0),...expose(name,0,1)]),
+            ...section(10, [2,...code([65,32]),...code(body)]),
+        ]);
+    }
+    const loop = [3,64,12,0,11,65,0];
+    const looping = plugin("resolve_member", loop);
     const digest = createHash("sha256").update(looping).digest("hex");
     const pluginWs = new api.Workspace();
     assert.throws(() => pluginWs.install_member_plugin("test", looping, "00".repeat(32), 500n));
@@ -79,13 +110,53 @@ if (wasm) {
         '(query (plugin_fault ?n ?message) (emit-diagnostic :kind "fault" :node ?n))'
     );
     assert.equal(JSON.parse(faults.rows()).length, 2);
-    const typeLoop = Uint8Array.from([
-        0,97,115,109,1,0,0,0,
-        1,6,1,96,1,127,1,127,
-        3,2,1,0,
-        7,15,1,11,...Buffer.from("reduce_type"),0,0,
-        10,11,1,9,0,3,64,12,0,11,65,0,11,
+    const distinct = plugin("resolve_member", [
+        32,0,45,0,20,65,0xe6,0,70,4,127,65,127,5,0,11,
     ]);
+    const names = new api.Workspace();
+    const pin = bytes => createHash("sha256").update(bytes).digest("hex");
+    names.install_member_plugin("names", distinct, pin(distinct), 500n);
+    names.add_file("names.py", "def use(x):\n    x.foo()\n    x.bar()\n");
+    const namesSnap = names.snapshot();
+    const nameHits = JSON.parse(namesSnap.query(
+        '(query (plugin_fault ?n ?message) (emit-diagnostic :kind "fault" :node ?n))'
+    ).rows());
+    assert.equal(nameHits.length, 1);
+    const nameIds = JSON.stringify(nameHits.map(row => row.bindings[0].ast));
+    assert.equal(JSON.parse(namesSnap.resolve_spans(nameIds))[0].line, 2);
+    // The UTF-8 name "foo" ends at byte 23. Copy both declaration IDs.
+    const candidates = plugin("resolve_member", [
+        65,0,65,8,54,2,0,
+        65,0,32,0,40,0,27,54,2,4,
+        65,0,32,0,40,0,39,54,2,8,
+        65,0,
+    ]);
+    const multi = new api.Workspace();
+    multi.install_member_plugin("multi", candidates, pin(candidates), 500n);
+    multi.add_file("candidates.py", "def use(x):\n    a = 1\n    b = 2\n    x.foo()\n");
+    const snapshot = multi.snapshot();
+    const count = (snap, clause) => JSON.parse(snap.query(
+        '(query ' + clause + ' (emit-diagnostic :kind "hit" :node ?n))'
+    ).rows()).length;
+    assert.equal(count(snapshot, "(match ?n (MemberAccess))"), 1);
+    assert.equal(count(snapshot, "(plugin_fault ?n ?message)"), 0);
+    assert.equal(count(snapshot, "(unresolved_member_access ?n ?r ?m)"), 0);
+    assert.equal(count(snapshot, "(match ?n (MemberAccess)) (resolves_to ?n ?d)"), 0);
+
+    // Return Optional[Dynamic]. The next hook checks the wrapper at the end
+    // of the postorder receiver, before the empty argument list.
+    const optional = plugin("reduce_type", [
+        ...[28,2,0,0,0,2,2,1].flatMap((n,i)=>[65,0,65,n,54,2,i*4]),65,0
+    ]);
+    const checkTerm = plugin("resolve_member", [
+        32,0,32,1,106,65,16,107,40,0,0,65,2,70,4,127,65,127,5,0,11,
+    ]);
+    const composed = new api.Workspace();
+    composed.install_type_plugin("optional", optional, pin(optional), 500n);
+    composed.install_member_plugin("check", checkTerm, pin(checkTerm), 500n);
+    composed.add_file("composed.py", "def f(x):\n    x.foo()\n");
+    assert.equal(count(composed.snapshot(), "(plugin_fault ?n ?message)"), 0);
+    const typeLoop = plugin("reduce_type", loop);
     const typed = new api.Workspace();
     const typeDigest = createHash("sha256").update(typeLoop).digest("hex");
     typed.install_type_plugin("bad-type", typeLoop, typeDigest, 500n);
@@ -94,4 +165,11 @@ if (wasm) {
         '(query (plugin_fault ?n "PLUGIN_FAULT[bad-type]: sandbox trap") (emit-diagnostic :kind "fault" :node ?n))'
     );
     assert.equal(JSON.parse(typeFaults.rows()).length, 1);
+    const broken = plugin("reduce_type", [65,0xff,0xff,3]);
+    const bounds = new api.Workspace();
+    bounds.install_type_plugin("bounds", broken, pin(broken), 500n);
+    bounds.add_file("bounds.py", "def f(x):\n    x.foo()\n");
+    assert.equal(JSON.parse(bounds.snapshot().query(
+        '(query (plugin_fault ?n "PLUGIN_FAULT[bounds]: invalid response prefix") (emit-diagnostic :kind "fault" :node ?n))'
+    ).rows()).length, 1);
 }

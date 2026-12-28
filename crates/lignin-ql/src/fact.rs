@@ -194,12 +194,15 @@ pub fn pred_key(name: &str, arity: u16) -> CanonicalPredicateKey {
             | "entity_kind"
             | "private_decl"
             | "local_type_of"
+            | "resolved_member_access"
             | "unresolved_member_access"
             | "effective_type_member"
             | "type_nominal"
             | "type_arg"
             | "type_wrapper"
             | "type_union_member"
+            | "call_explicit_type"
+            | "call_inferred_type"
     ) {
         "sem"
     } else {
@@ -297,10 +300,13 @@ pub fn is_sem_predicate(key: CanonicalPredicateKey) -> bool {
                 ("call_callee", 2),
                 ("call_target", 2),
                 ("call_receiver", 2),
+                ("call_explicit_type", 3),
+                ("call_inferred_type", 3),
                 ("plugin_fault", 2),
                 ("entity_kind", 2),
                 ("private_decl", 1),
                 ("local_type_of", 2),
+                ("resolved_member_access", 3),
                 ("unresolved_member_access", 3),
                 ("effective_type_member", 4),
                 ("type_nominal", 2),
@@ -676,7 +682,13 @@ impl FactProjector for TableDrivenFactProjector {
                                 if key == call_arg
                                     && !matches!(
                                         name,
-                                        Some("ArgItem" | "CallArg" | "TypeOrExpr" | "Expr") | None
+                                        Some(
+                                            "ArgItem"
+                                                | "CallArg"
+                                                | "TypeOrExpr"
+                                                | "NormalExpr"
+                                                | "Expr"
+                                        ) | None
                                     )
                                 {
                                     break;
@@ -867,6 +879,8 @@ impl FactProjector for TableDrivenFactProjector {
                         "CallArgs"
                             | "ArgList"
                             | "ParamList"
+                            | "NamedParamList"
+                            | "UnnamedTypeParamList"
                             | "BlockSuite"
                             | "Block"
                             | "SingleLineSuite"
@@ -1083,14 +1097,20 @@ pub fn project_sem_facts(
 
     if active_preds.contains(k_effective_member) {
         for m in effective_members {
+            let Some(owner) = scope_graph.decls.get(&m.type_decl) else {
+                continue;
+            };
+            let Some(target) = scope_graph.decls.get(&m.target_decl) else {
+                continue;
+            };
             let name = interner.resolve(m.member_name);
             let status = if m.status <= 1 { "Exact" } else { "Ambiguous" };
             out.push(
                 k_effective_member,
                 SessionAgnosticRow(smallvec![
-                    SessionAgnosticValue::Int(m.type_decl.0 as i64),
+                    SessionAgnosticValue::CanonicalAst(owner.canonical_ast_id),
                     SessionAgnosticValue::Str(name.as_ref().into()),
-                    SessionAgnosticValue::Int(m.target_decl.0 as i64),
+                    SessionAgnosticValue::CanonicalAst(target.canonical_ast_id),
                     SessionAgnosticValue::Str(status.into()),
                 ]),
             );
@@ -1108,12 +1128,12 @@ pub fn project_sem_facts(
             };
             match term {
                 TypeTerm::Nominal { type_decl, args } => {
-                    if want_tn {
+                    if want_tn && let Some(decl) = scope_graph.decls.get(&type_decl) {
                         out.push(
                             k_type_nominal,
                             SessionAgnosticRow(smallvec![
                                 SessionAgnosticValue::Type(tid),
-                                SessionAgnosticValue::Int(type_decl.0 as i64),
+                                SessionAgnosticValue::CanonicalAst(decl.canonical_ast_id),
                             ]),
                         );
                     }
@@ -1304,6 +1324,27 @@ pub fn project_resource_facts(
         } else if let Some(i) = tokens.iter().position(|t| matches!(*t, ":=" | "=")) {
             let lhs = &tokens[..i];
             let rhs = &tokens[i + 1..];
+            let value = rhs.strip_suffix(&[";"]).unwrap_or(rhs);
+            let mut value = value;
+            while let ["(", inner @ .., ")"] = value {
+                value = inner;
+            }
+            // A member store transfers the handle itself. An expression computed
+            // from the handle, such as a read or a property, retains ownership.
+            if tokens[i] == "="
+                && let [receiver @ .., ".", member] = lhs
+                && !receiver.is_empty()
+                && !member.is_empty()
+                && !receiver.contains(&",")
+                && let [binding] = value
+                && let Some(&res) = resources.get(binding)
+            {
+                emit(escape, here.clone(), SessionAgnosticValue::LocalNode(res));
+                continue;
+            }
+            if lhs.contains(&".") {
+                continue;
+            }
             let name = if lhs.first() == Some(&"var") {
                 lhs.get(1)
             } else {

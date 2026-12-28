@@ -62,7 +62,10 @@ pub(crate) fn expand(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<Expand
             node,
         };
         for hook in &hooks {
-            let output = match hook.expand_macro(&call, lang.syntax.as_ref()) {
+            db.unwind_if_revision_cancelled();
+            let expanded = hook.expand_macro(&call, lang.syntax.as_ref(), db.hook_control());
+            db.unwind_if_revision_cancelled();
+            let output = match expanded {
                 Ok(output) => output,
                 Err(d) => {
                     result.faults.insert(site, d.message);

@@ -42,6 +42,9 @@ pub enum StaticScopeAction {
         recv_slot: u16,
         member_slot: u16,
     },
+    NameJump {
+        global: bool,
+    },
     NarrowingGuard {
         cond_slot: u16,
         body_slot: u16,
@@ -103,19 +106,40 @@ pub struct OwnedTraitImpl {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OwnedScopeAction {
-    OpenScope { tag: String },
+    OpenScope {
+        tag: String,
+    },
     Declare {
         name_slot: u16,
         namespace: String,
         entity_kind: String,
         visibility: String,
     },
-    Reference { name_slot: u16, namespace: String },
-    Import { path_slot: u16, is_star: bool },
-    Export { name_slot: u16 },
-    MemberAccess { recv_slot: u16, member_slot: u16 },
-    NarrowingGuard { cond_slot: u16, body_slot: u16 },
-    Raw { desc: String },
+    Reference {
+        name_slot: u16,
+        namespace: String,
+    },
+    Import {
+        path_slot: u16,
+        is_star: bool,
+    },
+    Export {
+        name_slot: u16,
+    },
+    MemberAccess {
+        recv_slot: u16,
+        member_slot: u16,
+    },
+    NameJump {
+        global: bool,
+    },
+    NarrowingGuard {
+        cond_slot: u16,
+        body_slot: u16,
+    },
+    Raw {
+        desc: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,9 +206,9 @@ impl OwnedSemFactTables {
                     name: r.name.to_string(),
                     node_kind: r.node_kind,
                     action: match r.action {
-                        StaticScopeAction::OpenScope { tag } => {
-                            OwnedScopeAction::OpenScope { tag: tag.to_string() }
-                        }
+                        StaticScopeAction::OpenScope { tag } => OwnedScopeAction::OpenScope {
+                            tag: tag.to_string(),
+                        },
                         StaticScopeAction::Declare {
                             name_slot,
                             namespace,
@@ -223,6 +247,9 @@ impl OwnedSemFactTables {
                             cond_slot,
                             body_slot,
                         },
+                        StaticScopeAction::NameJump { global } => {
+                            OwnedScopeAction::NameJump { global }
+                        }
                         StaticScopeAction::Raw { desc } => OwnedScopeAction::Raw {
                             desc: desc.to_string(),
                         },
@@ -356,6 +383,10 @@ impl OwnedSemFactTables {
                     out.extend_from_slice(&cond_slot.to_le_bytes());
                     out.extend_from_slice(&body_slot.to_le_bytes());
                 }
+                OwnedScopeAction::NameJump { global } => {
+                    out.push(8);
+                    out.push(u8::from(*global));
+                }
                 OwnedScopeAction::Raw { desc } => {
                     out.push(7);
                     put_str(&mut out, desc);
@@ -413,7 +444,9 @@ impl OwnedSemFactTables {
     pub fn decode_lgsm(bytes: &[u8]) -> Result<Self, String> {
         let mut cur = 4usize;
         let get_u8 = |cur: &mut usize| -> Result<u8, String> {
-            let v = *bytes.get(*cur).ok_or_else(|| "LGSM truncated u8".to_string())?;
+            let v = *bytes
+                .get(*cur)
+                .ok_or_else(|| "LGSM truncated u8".to_string())?;
             *cur += 1;
             Ok(v)
         };
@@ -517,6 +550,9 @@ impl OwnedSemFactTables {
                 6 => OwnedScopeAction::NarrowingGuard {
                     cond_slot: get_u16(&mut cur)?,
                     body_slot: get_u16(&mut cur)?,
+                },
+                8 => OwnedScopeAction::NameJump {
+                    global: get_u8(&mut cur)? != 0,
                 },
                 _ => OwnedScopeAction::Raw {
                     desc: get_str(&mut cur)?,

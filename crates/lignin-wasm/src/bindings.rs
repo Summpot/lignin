@@ -1,7 +1,7 @@
 use crate::{BridgedMemberHook, FuelInstrumentConfig, JsHookBridge, instrument_wasm_fuel};
 use js_sys::{
     Function, Object, Reflect, Uint8Array,
-    WebAssembly::{Instance, Module},
+    WebAssembly::{Instance, Memory, Module},
 };
 use std::{cell::RefCell, sync::Arc};
 use wasm_bindgen::prelude::*;
@@ -26,6 +26,9 @@ lignin_ffi::export_handles!(
     JsValue,
     JsValue::from
 );
+
+use lignin_ffi::bind_views;
+lignin_ffi::export_views!(bind_views [wasm_bindgen,wasm_bindgen,inline,inline,JsValue,JsValue::from]);
 
 #[wasm_bindgen]
 pub struct LanguageHost {
@@ -85,6 +88,8 @@ pub fn instrument_plugin(bytes: &[u8], budget: u64) -> Result<Vec<u8>, JsValue> 
 }
 
 struct PluginInstance {
+    alloc: Function,
+    memory: Memory,
     function: Function,
     fuel: JsValue,
     budget: u64,
@@ -102,51 +107,81 @@ impl Drop for HostBridge {
 }
 
 impl HostBridge {
-    fn call(&self, digest: &[u8], member: Option<&str>) -> Result<Option<u32>, String> {
-        let input: [u8; 4] = digest
-            .get(..4)
-            .ok_or("short type digest")?
-            .try_into()
-            .unwrap();
+    fn call(&self, input: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        fn pointer(value: JsValue) -> Result<i32, String> {
+            let value = value.as_f64().ok_or("synchronous i32 result required")?;
+            let result = value as i32;
+            if f64::from(result) != value || result < -1 {
+                return Err("invalid plugin pointer".into());
+            }
+            Ok(result)
+        }
+        let len = i32::try_from(input.len())
+            .ok()
+            .filter(|n| *n <= 16 * 1024 * 1024)
+            .ok_or("plugin input exceeds memory limit")?;
         INSTANCES.with(|instances| {
             let instances = instances.borrow();
             let hook = instances
                 .get(self.0)
                 .and_then(Option::as_ref)
                 .ok_or("missing plugin instance")?;
-            let arg = i32::from_le_bytes(input);
             Reflect::set(&hook.fuel, &"value".into(), &hook.budget.into())
                 .map_err(|_| "invalid fuel global")?;
-            let value = match member {
-                Some(name) => hook.function.call2(
-                    &JsValue::UNDEFINED,
-                    &arg.into(),
-                    &(name.len() as i32).into(),
-                ),
-                None => hook.function.call1(&JsValue::UNDEFINED, &arg.into()),
+            let ptr = pointer(
+                hook.alloc
+                    .call1(&JsValue::UNDEFINED, &len.into())
+                    .map_err(|_| "sandbox trap")?,
+            )?;
+            let start = u32::try_from(ptr).map_err(|_| "plugin allocation failed")?;
+            let buffer = Uint8Array::new(&hook.memory.buffer());
+            let end = start
+                .checked_add(len as u32)
+                .filter(|n| *n <= buffer.length())
+                .ok_or("invalid input range")?;
+            buffer.subarray(start, end).copy_from(input);
+            let result = pointer(
+                hook.function
+                    .call2(&JsValue::UNDEFINED, &ptr.into(), &len.into())
+                    .map_err(|_| "sandbox trap")?,
+            )?;
+            if result == -1 {
+                return Ok(None);
             }
-            .map_err(|_| "sandbox trap")?;
-            let value = value.as_f64().ok_or("synchronous i32 result required")?;
-            let id = value as i32;
-            if f64::from(id) != value {
-                return Err("invalid declaration ID".into());
-            }
-            Ok((id >= 0).then_some(id as u32))
+            // A guest may grow memory in either export, invalidating all earlier views.
+            let buffer = Uint8Array::new(&hook.memory.buffer());
+            let prefix = result as u32;
+            let data = prefix
+                .checked_add(4)
+                .filter(|n| *n <= buffer.length())
+                .ok_or("invalid response prefix")?;
+            let mut size = [0; 4];
+            buffer.subarray(prefix, data).copy_to(&mut size);
+            let end = data
+                .checked_add(u32::from_le_bytes(size))
+                .filter(|n| *n <= buffer.length())
+                .ok_or("invalid response range")?;
+            Ok(Some(buffer.subarray(data, end).to_vec()))
         })
     }
 }
 
 impl JsHookBridge for HostBridge {
-    fn invoke_member_hook(
-        &self,
-        _name: &str,
-        digest: &[u8; 16],
-        member: &str,
-    ) -> Result<Option<Vec<u32>>, String> {
-        Ok(self.call(digest, Some(member))?.map(|id| vec![id]))
+    fn invoke_member_hook(&self, _name: &str, input: &[u8]) -> Result<Option<Vec<u32>>, String> {
+        self.call(input)?
+            .map(|bytes| {
+                if bytes.len() % 4 != 0 {
+                    return Err("invalid declaration list".into());
+                }
+                Ok(bytes
+                    .chunks_exact(4)
+                    .map(|id| u32::from_le_bytes(id.try_into().unwrap()))
+                    .collect())
+            })
+            .transpose()
     }
     fn invoke_type_hook(&self, _name: &str, term: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.call(term, None)?.map(|id| id.to_le_bytes().to_vec()))
+        self.call(term)
     }
 }
 
@@ -180,10 +215,18 @@ impl Workspace {
     ) -> Result<(), JsValue> {
         let bridge = load_plugin(bytes, sha256, budget, "resolve_member")?;
         self.inner
-            .register_member_hook(Arc::new(BridgedMemberHook {
-                plugin_name: name.to_owned(),
-                bridge,
-            }))
+            .register_member_hook(
+                Arc::new(BridgedMemberHook {
+                    plugin_name: name.to_owned(),
+                    bridge,
+                }),
+                crate::compute_tier_b_plugin_digest(&[
+                    b"member",
+                    name.as_bytes(),
+                    bytes,
+                    &budget.to_le_bytes(),
+                ]),
+            )
             .map_err(JsValue::from)
     }
 
@@ -196,10 +239,18 @@ impl Workspace {
     ) -> Result<(), JsValue> {
         let bridge = load_plugin(bytes, sha256, budget, "reduce_type")?;
         self.inner
-            .register_type_hook(Arc::new(crate::BridgedTypeHook {
-                plugin_name: name.to_owned(),
-                bridge,
-            }))
+            .register_type_hook(
+                Arc::new(crate::BridgedTypeHook {
+                    plugin_name: name.to_owned(),
+                    bridge,
+                }),
+                crate::compute_tier_b_plugin_digest(&[
+                    b"type",
+                    name.as_bytes(),
+                    bytes,
+                    &budget.to_le_bytes(),
+                ]),
+            )
             .map_err(JsValue::from)
     }
 }
@@ -214,9 +265,15 @@ fn load_plugin(
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         match payload.map_err(|e| JsValue::from(e.to_string()))? {
             wasmparser::Payload::MemorySection(memories) => {
+                if memories.count() != 1 {
+                    return Err("plugins must export a single memory".into());
+                }
                 for memory in memories {
                     let memory = memory.map_err(|e| JsValue::from(e.to_string()))?;
-                    if memory.memory64 || memory.maximum.is_none_or(|pages| pages > 256) {
+                    if memory.memory64
+                        || memory.shared
+                        || memory.maximum.is_none_or(|pages| pages > 256)
+                    {
                         return Err("plugin memory must be bounded to 16 MiB".into());
                     }
                 }
@@ -235,6 +292,11 @@ fn load_plugin(
     let instance = Instance::new(&module, &Object::new())?;
     let exports = instance.exports();
     let function = Reflect::get(&exports, &export.into())?.dyn_into::<Function>()?;
+    let alloc = Reflect::get(&exports, &"alloc".into())?.dyn_into::<Function>()?;
+    let memory = Reflect::get(&exports, &"memory".into())?.dyn_into::<Memory>()?;
+    if alloc.length() != 1 || function.length() != 2 {
+        return Err("expected alloc(len) and hook(ptr, len)".into());
+    }
     let fuel = Reflect::get(&exports, &crate::fuel_instrument::FUEL_EXPORT.into())?;
     let bridge = INSTANCES.with(|instances| {
         let mut instances = instances.borrow_mut();
@@ -246,6 +308,8 @@ fn load_plugin(
             instances.push(None);
         }
         instances[slot] = Some(PluginInstance {
+            alloc,
+            memory,
             function,
             fuel,
             budget,

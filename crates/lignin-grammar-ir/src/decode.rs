@@ -474,6 +474,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
     let mut contributes_interface = false;
     let mut recover = None;
     let mut validate_lhs = None;
+    let mut covers = Vec::new();
     let mut items = Vec::new();
 
     for expr in &rest[1..] {
@@ -512,6 +513,21 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
                     recover = Some(decode_recover(&list[1..]));
                     continue;
                 }
+                Some("@cover") => {
+                    let args = list[1..]
+                        .iter()
+                        .map(|arg| {
+                            arg.as_symbol()
+                                .or_else(|| arg.as_string())
+                                .map(str::to_owned)
+                                .ok_or_else(|| {
+                                    DecodeError::new(arg.span(), "expected cover operation or name")
+                                })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    covers.push(args);
+                    continue;
+                }
                 Some("@validate-lhs") => {
                     validate_lhs = Some(decode_validate_lhs(&list[1..]));
                     continue;
@@ -530,6 +546,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
         contributes_interface,
         recover,
         validate_lhs,
+        covers,
         items,
     })
 }
@@ -998,6 +1015,7 @@ fn decode_recover<V: SExprView>(rest: &[V]) -> RecoverAnnotation {
 fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {
     let mut field = String::new();
     let mut allowed = Vec::new();
+    let mut nested = Vec::new();
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_keyword() {
@@ -1007,11 +1025,16 @@ fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {
                 }
                 i += 2;
             }
-            Some(":allowed") => {
+            Some(key @ (":allowed" | ":nested")) => {
+                let kinds = if key == ":allowed" {
+                    &mut allowed
+                } else {
+                    &mut nested
+                };
                 if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
                     for a in list {
                         if let Some(s) = a.as_symbol() {
-                            allowed.push(s.to_string());
+                            kinds.push(s.to_string());
                         }
                     }
                 }
@@ -1020,7 +1043,11 @@ fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {
             _ => i += 1,
         }
     }
-    ValidateLhsAnnotation { field, allowed }
+    ValidateLhsAnnotation {
+        field,
+        allowed,
+        nested,
+    }
 }
 
 fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {

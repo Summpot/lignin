@@ -1,8 +1,9 @@
 //! Native Wasmtime sandbox for Tier B hooks. It limits memory growth, meters fuel and uses epoch
 //! interruption for cancellation.
 
+use crate::bridge::{decode_term, encode_term};
+use lignin_sem::HookControl;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use lignin_base::{DeclId, Diagnostic, DiagnosticCode, TextRange, TextSize};
 use lignin_sem::{
@@ -70,29 +71,7 @@ impl ResourceLimiter for SandboxLimiter {
 
 struct SandboxStoreData {
     limiter: SandboxLimiter,
-}
-
-/// Cross-thread cancellation handle. Setting the flag and advancing the Wasmtime epoch interrupts
-/// running plugins with a target latency of 2 ms.
-#[derive(Clone)]
-pub struct SandboxCancelHandle {
-    engine: Engine,
-    cancelled: Arc<AtomicBool>,
-}
-
-impl SandboxCancelHandle {
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        self.engine.increment_epoch();
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    pub fn flag(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.cancelled)
-    }
+    registration: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// Wasmtime sandbox without WASI, filesystem, network or clock access.
@@ -108,13 +87,6 @@ impl WasmtimeSandbox {
         wc.epoch_interruption(true);
         let engine = Engine::new(&wc)?;
         Ok(Self { engine, cfg })
-    }
-
-    pub fn cancel_handle(&self) -> SandboxCancelHandle {
-        SandboxCancelHandle {
-            engine: self.engine.clone(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        }
     }
 
     pub fn load_project_hook(
@@ -134,7 +106,6 @@ impl WasmtimeSandbox {
         &self,
         plugin_name: impl Into<String>,
         wasm_bytes: &[u8],
-        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeMemberHook, wasmtime::Error> {
         let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeMemberHook {
@@ -142,7 +113,6 @@ impl WasmtimeSandbox {
             engine: self.engine.clone(),
             module,
             cfg: self.cfg,
-            cancel_flag,
         })
     }
 
@@ -150,7 +120,6 @@ impl WasmtimeSandbox {
         &self,
         plugin_name: impl Into<String>,
         wasm_bytes: &[u8],
-        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeTypeHook, wasmtime::Error> {
         let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeTypeHook {
@@ -158,7 +127,6 @@ impl WasmtimeSandbox {
             engine: self.engine.clone(),
             module,
             cfg: self.cfg,
-            cancel_flag,
         })
     }
 
@@ -166,7 +134,6 @@ impl WasmtimeSandbox {
         &self,
         plugin_name: impl Into<String>,
         wasm_bytes: &[u8],
-        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimeMacroHook, wasmtime::Error> {
         let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimeMacroHook {
@@ -174,7 +141,6 @@ impl WasmtimeSandbox {
             engine: self.engine.clone(),
             module,
             cfg: self.cfg,
-            cancel_flag,
         })
     }
 
@@ -182,7 +148,6 @@ impl WasmtimeSandbox {
         &self,
         plugin_name: impl Into<String>,
         wasm_bytes: &[u8],
-        cancel_flag: Option<Arc<AtomicBool>>,
     ) -> Result<WasmtimePreprocessHook, wasmtime::Error> {
         let module = Component::new(&self.engine, wasm_bytes)?;
         Ok(WasmtimePreprocessHook {
@@ -190,7 +155,6 @@ impl WasmtimeSandbox {
             engine: self.engine.clone(),
             module,
             cfg: self.cfg,
-            cancel_flag,
         })
     }
 }
@@ -198,10 +162,12 @@ impl WasmtimeSandbox {
 fn new_sandbox_store(
     engine: &Engine,
     cfg: SandboxConfig,
+    control: &HookControl,
 ) -> Result<Store<SandboxStoreData>, wasmtime::Error> {
     let mut store = Store::new(
         engine,
         SandboxStoreData {
+            registration: None,
             limiter: SandboxLimiter {
                 max_memory_bytes: cfg.max_memory_bytes,
             },
@@ -210,91 +176,21 @@ fn new_sandbox_store(
     store.limiter(|d| &mut d.limiter);
     store.set_fuel(cfg.fuel_budget)?;
     store.set_epoch_deadline(1);
-    store.epoch_deadline_trap();
+    let interrupt = engine.clone();
+    store.data_mut().registration = Some(control.on_interrupt(move || interrupt.increment_epoch()));
+    if control.is_cancelled() {
+        return Err(wasmtime::Error::msg("cancelled"));
+    }
+    let signal = control.clone();
+    store.epoch_deadline_callback(move |_| {
+        // An epoch belongs to the engine, but cancellation belongs to just one database handle.
+        Ok(if signal.is_cancelled() {
+            wasmtime::UpdateDeadline::Interrupt
+        } else {
+            wasmtime::UpdateDeadline::Continue(1)
+        })
+    });
     Ok(store)
-}
-
-type TypeNode = (u8, u32, u32);
-
-fn encode_term(term: &TypeTerm) -> Vec<TypeNode> {
-    fn emit(term: &TypeTerm, nodes: &mut Vec<TypeNode>) {
-        use lignin_sem::WrapperKind;
-        let node = match term {
-            TypeTerm::Dynamic => (0, 0, 0),
-            TypeTerm::Nominal { type_decl, args } => {
-                for arg in args {
-                    emit(arg, nodes);
-                }
-                (1, type_decl.0, args.len() as u32)
-            }
-            TypeTerm::Wrapper { kind, inner } => {
-                emit(inner, nodes);
-                (
-                    2,
-                    match kind {
-                        WrapperKind::Ptr => 0,
-                        WrapperKind::Ref => 1,
-                        WrapperKind::Optional => 2,
-                    },
-                    1,
-                )
-            }
-            TypeTerm::Callable { params, ret } => {
-                for arg in params {
-                    emit(arg, nodes);
-                }
-                emit(ret, nodes);
-                (3, 0, params.len() as u32 + 1)
-            }
-            TypeTerm::TypeParam(id) => (4, id.0, 0),
-            TypeTerm::Union(items) => {
-                for item in items {
-                    emit(item, nodes);
-                }
-                (5, 0, items.len() as u32)
-            }
-        };
-        nodes.push(node);
-    }
-    let mut nodes = Vec::new();
-    emit(term, &mut nodes);
-    nodes
-}
-
-fn decode_term(nodes: &[TypeNode]) -> Option<TypeTerm> {
-    use lignin_sem::{MAX_TYPE_TERM_DEPTH, MAX_TYPE_TERM_NODES, MAX_UNION_ARITY, WrapperKind};
-    if nodes.len() > MAX_TYPE_TERM_NODES {
-        return None;
-    }
-    let mut stack: Vec<TypeTerm> = Vec::new();
-    for &(tag, payload, arity) in nodes {
-        let mut children = stack.split_off(stack.len().checked_sub(arity as usize)?);
-        let term = match (tag, payload, arity) {
-            (0, 0, 0) => TypeTerm::Dynamic,
-            (1, id, _) => TypeTerm::Nominal {
-                type_decl: DeclId(id),
-                args: children.into(),
-            },
-            (2, kind, 1) => TypeTerm::Wrapper {
-                kind: match kind {
-                    0 => WrapperKind::Ptr,
-                    1 => WrapperKind::Ref,
-                    2 => WrapperKind::Optional,
-                    _ => return None,
-                },
-                inner: Box::new(children.pop()?),
-            },
-            (3, 0, _) => TypeTerm::Callable {
-                ret: Box::new(children.pop()?),
-                params: children.into(),
-            },
-            (4, id, 0) => TypeTerm::TypeParam(DeclId(id)),
-            (5, 0, 1..) if children.len() <= MAX_UNION_ARITY => TypeTerm::Union(children.into()),
-            _ => return None,
-        };
-        stack.push(term);
-    }
-    (stack.len() == 1).then(|| stack[0].normalize_bounded(MAX_TYPE_TERM_DEPTH))
 }
 
 pub struct WasmtimeProjectHook {
@@ -314,7 +210,8 @@ impl WasmtimeProjectHook {
         manifests: &[(String, String)],
     ) -> Result<ProjectOutput, String> {
         let fault = |e: wasmtime::Error| format!("PLUGIN_FAULT[{}]: {e}", self.plugin_name);
-        let mut store = new_sandbox_store(&self.engine, self.cfg).map_err(fault)?;
+        let mut store =
+            new_sandbox_store(&self.engine, self.cfg, &HookControl::default()).map_err(fault)?;
         let linker = ComponentLinker::new(&self.engine);
         let bindings = projects::ProjectDiscovery::instantiate(&mut store, &self.module, &linker)
             .map_err(fault)?;
@@ -329,7 +226,6 @@ pub struct WasmtimeMemberHook {
     engine: Engine,
     module: Component,
     cfg: SandboxConfig,
-    cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl MemberResolutionHook for WasmtimeMemberHook {
@@ -340,20 +236,7 @@ impl MemberResolutionHook for WasmtimeMemberHook {
         arg_types: &[TypeTerm],
         member_name: &str,
     ) -> HookResolution {
-        if let Some(ref flag) = self.cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return HookResolution::PluginFault(Diagnostic::warning(
-                DiagnosticCode(9002),
-                format!(
-                    "PLUGIN_FAULT[{}]: cancelled before execution",
-                    self.plugin_name
-                ),
-                TextRange::new(TextSize(0), TextSize(0)),
-            ));
-        }
-
-        let mut store = match new_sandbox_store(&self.engine, self.cfg) {
+        let mut store = match new_sandbox_store(&self.engine, self.cfg, view.control) {
             Ok(s) => s,
             Err(e) => return plugin_fault(&self.plugin_name, format!("store setup failed: {e}")),
         };
@@ -364,12 +247,7 @@ impl MemberResolutionHook for WasmtimeMemberHook {
                 Ok(bindings) => bindings,
                 Err(e) => return plugin_fault(&self.plugin_name, format!("instantiate trap: {e}")),
             };
-        let declarations = view
-            .graph
-            .decls
-            .values()
-            .map(|d| (d.id.0, d.scope.0, d.name.0))
-            .collect::<Vec<_>>();
+        let declarations = crate::bridge::declarations(view.graph);
         let arguments = arg_types.iter().map(encode_term).collect::<Vec<_>>();
         match bindings.call_resolve_member(
             &mut store,
@@ -390,26 +268,25 @@ pub struct WasmtimeTypeHook {
     engine: Engine,
     module: Component,
     cfg: SandboxConfig,
-    cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl TypeReductionHook for WasmtimeTypeHook {
-    fn reduce_type(&self, term: &TypeTerm) -> Result<TypeTerm, Diagnostic> {
-        if let Some(ref flag) = self.cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return Err(Diagnostic::warning(
-                DiagnosticCode(9002),
-                format!("PLUGIN_FAULT[{}]: cancelled", self.plugin_name),
-                TextRange::new(TextSize(0), TextSize(0)),
-            ));
-        }
-        let mut store = new_sandbox_store(&self.engine, self.cfg)
+    fn reduce_type(
+        &self,
+        term: &TypeTerm,
+        context: &lignin_sem::TypeReductionContext<'_>,
+    ) -> Result<TypeTerm, Diagnostic> {
+        let mut store = new_sandbox_store(&self.engine, self.cfg, context.control)
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
         let linker = ComponentLinker::new(&self.engine);
         let bindings = reductions::TypeReduction::instantiate(&mut store, &self.module, &linker)
             .map_err(|e| fault_diag(&self.plugin_name, format!("instantiate trap: {e}")))?;
-        match bindings.call_reduce_type(&mut store, &encode_term(term)) {
+        let interfaces = context
+            .interfaces
+            .iter()
+            .map(|m| crate::bridge::declarations(&m.graph))
+            .collect::<Vec<_>>();
+        match bindings.call_reduce_type(&mut store, &encode_term(term), &interfaces) {
             Ok(Some(nodes)) => decode_term(&nodes)
                 .ok_or_else(|| fault_diag(&self.plugin_name, "invalid type term".into())),
             Ok(None) => Ok(term.clone()),
@@ -423,7 +300,6 @@ pub struct WasmtimeMacroHook {
     engine: Engine,
     module: Component,
     cfg: SandboxConfig,
-    cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl MacroExpansionHook for WasmtimeMacroHook {
@@ -431,13 +307,9 @@ impl MacroExpansionHook for WasmtimeMacroHook {
         &self,
         call_node: &lignin_syntax::GreenSubtree,
         syntax: &dyn lignin_std::SyntaxDriver,
+        control: &HookControl,
     ) -> Result<MacroExpansionOutput, Diagnostic> {
-        if let Some(ref flag) = self.cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return Err(fault_diag(&self.plugin_name, "cancelled".into()));
-        }
-        let mut store = new_sandbox_store(&self.engine, self.cfg)
+        let mut store = new_sandbox_store(&self.engine, self.cfg, control)
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
         let linker = ComponentLinker::new(&self.engine);
         let bindings = macros::MacroExpansion::instantiate(&mut store, &self.module, &linker)
@@ -481,17 +353,11 @@ pub struct WasmtimePreprocessHook {
     engine: Engine,
     module: Component,
     cfg: SandboxConfig,
-    cancel_flag: Option<Arc<AtomicBool>>,
 }
 
 impl PreprocessSourceHook for WasmtimePreprocessHook {
     fn preprocess(&self, raw_source: &str) -> Result<PreprocessedSource, Diagnostic> {
-        if let Some(ref flag) = self.cancel_flag
-            && flag.load(Ordering::SeqCst)
-        {
-            return Err(fault_diag(&self.plugin_name, "cancelled".into()));
-        }
-        let mut store = new_sandbox_store(&self.engine, self.cfg)
+        let mut store = new_sandbox_store(&self.engine, self.cfg, &HookControl::default())
             .map_err(|e| fault_diag(&self.plugin_name, format!("store setup failed: {e}")))?;
         let linker = ComponentLinker::new(&self.engine);
         let bindings = preprocess::PreprocessSource::instantiate(&mut store, &self.module, &linker)

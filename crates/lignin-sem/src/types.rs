@@ -43,6 +43,34 @@ pub enum TypeTerm {
 }
 
 impl TypeTerm {
+    fn resident_bytes(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Nominal { args, .. } | Self::Union(args) => {
+                    args.iter().map(Self::resident_bytes).sum()
+                }
+                Self::Wrapper { inner, .. } => inner.resident_bytes(),
+                Self::Callable { params, ret } => {
+                    ret.resident_bytes() + params.iter().map(Self::resident_bytes).sum::<usize>()
+                }
+                _ => 0,
+            }
+    }
+    fn has_workspace_decl(&self) -> bool {
+        match self {
+            Self::Nominal { type_decl, args } => {
+                type_decl.0 >= 0x8000_0000 || args.iter().any(Self::has_workspace_decl)
+            }
+            Self::TypeParam(type_decl) => type_decl.0 >= 0x8000_0000,
+            Self::Wrapper { inner, .. } => inner.has_workspace_decl(),
+            Self::Union(terms) => terms.iter().any(Self::has_workspace_decl),
+            Self::Callable { params, ret } => {
+                ret.has_workspace_decl() || params.iter().any(Self::has_workspace_decl)
+            }
+            Self::Dynamic => false,
+        }
+    }
+
     /// Computes a deterministic 128-bit structural digest using the current declaration IDs.
     pub fn digest128(&self) -> TypeTermDigest128 {
         let mut h = blake3::Hasher::new();
@@ -266,6 +294,9 @@ impl TypeTerm {
 
 #[derive(Clone, Debug, Default)]
 struct TypeInternerInner {
+    resident: usize,
+    decl_by_key: BTreeMap<(CanonicalUnitKey, BoundaryId, LocalNodeIndex), DeclId>,
+    decl_keys: Vec<(CanonicalUnitKey, BoundaryId, LocalNodeIndex)>,
     by_digest: BTreeMap<TypeTermDigest128, TypeTermId>,
     terms: Vec<(TypeTerm, TypeTermDigest128)>,
 }
@@ -290,9 +321,47 @@ impl TypeInterner {
         Self::default()
     }
 
+    /// Workspace type declarations live in a separate domain from block-local
+    /// graph ordinals. Only their canonical keys may cross a cache boundary.
+    pub fn declaration(&self, key: (CanonicalUnitKey, BoundaryId, LocalNodeIndex)) -> DeclId {
+        let mut g = self.inner.write().unwrap();
+        if let Some(id) = g.decl_by_key.get(&key) {
+            return *id;
+        }
+        let id = DeclId(0x8000_0000 | g.decl_keys.len() as u32);
+        g.resident += 2 * (size_of_val(&key) + key.0.0.len()) + size_of::<DeclId>();
+        g.decl_keys.push(key.clone());
+        g.decl_by_key.insert(key, id);
+        id
+    }
+
+    pub fn declaration_key(
+        &self,
+        id: DeclId,
+    ) -> Option<(CanonicalUnitKey, BoundaryId, LocalNodeIndex)> {
+        let index = id.0.checked_sub(0x8000_0000)? as usize;
+        self.inner.read().unwrap().decl_keys.get(index).cloned()
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        self.inner.read().unwrap().resident
+    }
+
     pub fn intern(&self, term: TypeTerm) -> TypeTermId {
         let bounded = term.normalize_bounded(MAX_TYPE_TERM_DEPTH);
-        let digest = bounded.digest128();
+        let digest = if bounded.has_workspace_decl() {
+            bounded.digest128_canonical(&|id| {
+                self.declaration_key(id).unwrap_or_else(|| {
+                    (
+                        CanonicalUnitKey::new("\0block"),
+                        BoundaryId::ROOT,
+                        LocalNodeIndex(id.0),
+                    )
+                })
+            })
+        } else {
+            bounded.digest128()
+        };
         if let Some(&id) = self.inner.read().unwrap().by_digest.get(&digest) {
             return id;
         }
@@ -301,6 +370,8 @@ impl TypeInterner {
             return id;
         }
         let id = TypeTermId(g.terms.len() as u32);
+        g.resident +=
+            bounded.resident_bytes() + 2 * size_of::<TypeTermDigest128>() + size_of::<TypeTermId>();
         g.terms.push((bounded, digest));
         g.by_digest.insert(digest, id);
         id
@@ -320,6 +391,8 @@ impl TypeInterner {
             return id;
         }
         let id = TypeTermId(g.terms.len() as u32);
+        g.resident +=
+            bounded.resident_bytes() + 2 * size_of::<TypeTermDigest128>() + size_of::<TypeTermId>();
         g.terms.push((bounded, digest));
         g.by_digest.insert(digest, id);
         id
@@ -549,7 +622,9 @@ pub fn build_effective_type_members(
                                     break;
                                 }
                             }
-                            if let TypeTerm::Nominal { type_decl: emb_td, .. } = cur
+                            if let TypeTerm::Nominal {
+                                type_decl: emb_td, ..
+                            } = cur
                                 && let Some(emb_assoc) =
                                     graph.decls.get(emb_td).and_then(|ed| ed.meta.assoc_scope)
                             {
@@ -699,7 +774,11 @@ fn substitute_type_params(term: &TypeTerm, subst: &BTreeMap<DeclId, TypeTerm>) -
     }
 }
 
-fn unify_single_level(pattern: &TypeTerm, actual: &TypeTerm, subst: &mut BTreeMap<DeclId, TypeTerm>) {
+fn unify_single_level(
+    pattern: &TypeTerm,
+    actual: &TypeTerm,
+    subst: &mut BTreeMap<DeclId, TypeTerm>,
+) {
     match (pattern, actual) {
         (TypeTerm::TypeParam(tp), act) => {
             subst.entry(*tp).or_insert_with(|| act.clone());
@@ -915,7 +994,9 @@ mod tests {
                 assert_eq!(type_decl, list_decl);
                 assert_eq!(args.len(), 1);
                 match &args[0] {
-                    TypeTerm::Nominal { args: inner_args, .. } => {
+                    TypeTerm::Nominal {
+                        args: inner_args, ..
+                    } => {
                         assert_eq!(inner_args[0], TypeTerm::Dynamic);
                     }
                     other => panic!("expected widened Nominal shell, got {other:?}"),
@@ -948,9 +1029,18 @@ mod tests {
         }
 
         // Flatten nested unions and remove duplicate members.
-        let t1 = TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) };
-        let t2 = TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) };
-        let t3 = TypeTerm::Nominal { type_decl: DeclId(3), args: Box::new([]) };
+        let t1 = TypeTerm::Nominal {
+            type_decl: DeclId(1),
+            args: Box::new([]),
+        };
+        let t2 = TypeTerm::Nominal {
+            type_decl: DeclId(2),
+            args: Box::new([]),
+        };
+        let t3 = TypeTerm::Nominal {
+            type_decl: DeclId(3),
+            args: Box::new([]),
+        };
         let nested_union = TypeTerm::Union(Box::new([
             t1.clone(),
             TypeTerm::Union(Box::new([t2.clone(), t3.clone(), t1.clone()])),
@@ -1048,29 +1138,66 @@ mod tests {
 
     #[test]
     fn canonical_digest_and_effective_members_and_functors() {
-        let key_fn = |d: DeclId| (CanonicalUnitKey::from("pkg.mod"), BoundaryId::ROOT, LocalNodeIndex(d.0));
+        let key_fn = |d: DeclId| {
+            (
+                CanonicalUnitKey::from("pkg.mod"),
+                BoundaryId::ROOT,
+                LocalNodeIndex(d.0),
+            )
+        };
         let u1 = TypeTerm::Union(Box::new([
-            TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) },
-            TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) },
+            TypeTerm::Nominal {
+                type_decl: DeclId(1),
+                args: Box::new([]),
+            },
+            TypeTerm::Nominal {
+                type_decl: DeclId(2),
+                args: Box::new([]),
+            },
         ]));
         let u2 = TypeTerm::Union(Box::new([
-            TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) },
-            TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) },
+            TypeTerm::Nominal {
+                type_decl: DeclId(2),
+                args: Box::new([]),
+            },
+            TypeTerm::Nominal {
+                type_decl: DeclId(1),
+                args: Box::new([]),
+            },
         ]));
-        assert_eq!(u1.digest128_canonical(&key_fn), u2.digest128_canonical(&key_fn));
+        assert_eq!(
+            u1.digest128_canonical(&key_fn),
+            u2.digest128_canonical(&key_fn)
+        );
 
         let t_param = DeclId(100);
         let box_decl = DeclId(200);
-        let int_ty = TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) };
-        let recv = TypeTerm::Nominal { type_decl: box_decl, args: Box::new([int_ty.clone()]) };
+        let int_ty = TypeTerm::Nominal {
+            type_decl: DeclId(1),
+            args: Box::new([]),
+        };
+        let recv = TypeTerm::Nominal {
+            type_decl: box_decl,
+            args: Box::new([int_ty.clone()]),
+        };
         let mut budget = FunctorBudget::default();
         assert_eq!(
-            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv, &mut budget),
+            subst_member_type(
+                &TypeTerm::TypeParam(t_param),
+                &[t_param],
+                &recv,
+                &mut budget
+            ),
             int_ty
         );
         let after_first = budget.created;
         assert_eq!(
-            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv, &mut budget),
+            subst_member_type(
+                &TypeTerm::TypeParam(t_param),
+                &[t_param],
+                &recv,
+                &mut budget
+            ),
             int_ty
         );
         assert_eq!(budget.created, after_first);
@@ -1091,11 +1218,22 @@ mod tests {
             int_ty
         );
 
-        let str_ty = TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) };
-        let recv_str = TypeTerm::Nominal { type_decl: box_decl, args: Box::new([str_ty]) };
+        let str_ty = TypeTerm::Nominal {
+            type_decl: DeclId(2),
+            args: Box::new([]),
+        };
+        let recv_str = TypeTerm::Nominal {
+            type_decl: box_decl,
+            args: Box::new([str_ty]),
+        };
         budget.max_terms = budget.created;
         assert_eq!(
-            subst_member_type(&TypeTerm::TypeParam(t_param), &[t_param], &recv_str, &mut budget),
+            subst_member_type(
+                &TypeTerm::TypeParam(t_param),
+                &[t_param],
+                &recv_str,
+                &mut budget
+            ),
             TypeTerm::Dynamic
         );
         assert!(budget.exceeded);
@@ -1106,11 +1244,47 @@ mod tests {
         let derived_sc = g.new_scope();
         g.add_edge(derived_sc, EdgeLabel::Embed, base_sc);
         let cid = CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(0));
-        let d_base = g.add_decl(base_sc, Namespace::Value, SymbolId(9), cid, DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
-        let d_over = g.add_decl(derived_sc, Namespace::Value, SymbolId(9), cid, DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Value, assoc_scope: None, type_term: None });
-        let derived_ty = g.add_decl(pkg, Namespace::Type, SymbolId(1), cid, DeclMeta { visibility: Visibility::Public, entity_kind: EntityKind::Type, assoc_scope: Some(derived_sc), type_term: None });
+        let d_base = g.add_decl(
+            base_sc,
+            Namespace::Value,
+            SymbolId(9),
+            cid,
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
+        let d_over = g.add_decl(
+            derived_sc,
+            Namespace::Value,
+            SymbolId(9),
+            cid,
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Value,
+                assoc_scope: None,
+                type_term: None,
+            },
+        );
+        let derived_ty = g.add_decl(
+            pkg,
+            Namespace::Type,
+            SymbolId(1),
+            cid,
+            DeclMeta {
+                visibility: Visibility::Public,
+                entity_kind: EntityKind::Type,
+                assoc_scope: Some(derived_sc),
+                type_term: None,
+            },
+        );
         let eff = build_effective_type_members(&g, &ScopeLanguageConfig::go());
-        let row = eff.iter().find(|r| r.type_decl == derived_ty && r.member_name == SymbolId(9)).unwrap();
+        let row = eff
+            .iter()
+            .find(|r| r.type_decl == derived_ty && r.member_name == SymbolId(9))
+            .unwrap();
         assert_eq!(row.target_decl, d_over);
         assert_eq!(row.status, 0);
         assert_ne!(row.target_decl, d_base);

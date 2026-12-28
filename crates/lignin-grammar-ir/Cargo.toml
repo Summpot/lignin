@@ -9,6 +9,8 @@ lignin-base.workspace = true
 thiserror.workspace = true
 
 rkyv = {workspace=true,optional=true}
+serde = {workspace=true,optional=true,features=["derive"]}
 
 [features]
-wasm-tables = ["dep:rkyv"]
+parser-cache = ["dep:serde", "runtime-tables"]
+runtime-tables = ["dep:rkyv"]

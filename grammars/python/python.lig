@@ -171,7 +171,6 @@
     (guard (peek "type" IDENT "=") TypeAliasStmt)
     (guard (peek "type" IDENT "[") TypeAliasStmt)
     (guard (peek "match" IDENT) MatchStmt)
-    (guard (peek "match" "[") MatchStmt)
     (guard (peek "match" "{") MatchStmt)
     (guard (peek "match" NUMBER) MatchStmt)
     (guard (peek "match" TSTRING) MatchStmt)
@@ -182,15 +181,13 @@
     (guard (peek "match" FSTR_TS_OPEN) MatchStmt)
     (guard (peek "match" FSTR_D_OPEN) MatchStmt)
     (guard (peek "match" FSTR_S_OPEN) MatchStmt)
+    (guard (peek "match" "...") MatchStmt)
     (guard (peek "match" "None") MatchStmt)
     (guard (peek "match" "True") MatchStmt)
     (guard (peek "match" "False") MatchStmt)
     (guard (peek "match" "not") MatchStmt)
     (guard (peek "match" "await") MatchStmt)
-    (guard (peek "match" "-") MatchStmt)
-    (guard (peek "match" "+") MatchStmt)
     (guard (peek "match" "~") MatchStmt)
-    (guard (peek "match" "*") MatchStmt)
     SimpleOrAssignStmt)
 
   (node AsyncStmt
@@ -255,7 +252,7 @@
 
   (node ParamList
     (@recover :until (RPAREN) :consume false)
-    (* ParamItem))
+    (field items (* ParamItem)))
 
   (node ClassDef
     (@boundary :mode interface-container :target body :anchor name)
@@ -383,6 +380,10 @@
     "assert" (field test Expr) (? (seq "," Expr)) (py-stmt-end))
 
   (node SimpleOrAssignStmt
+    (@cover soft-keyword "match" ":" MatchStmt)
+    (@cover assignment AssignStmt ExprStmt ExprList ":" "=" "+=" "-=" "*=" "/=" "//=" "%=" "**=" "&=" "|=" "^=" "<<=" ">>=" "@=")
+    (@validate-lhs :field lhs :allowed (NameExpr AttrExpr SubscriptExpr ParenExpr ListExpr StarExpr)
+      :nested (ParenExpr ParenInner ListExpr ListInner DisplayItems StarExpr))
     (field lhs ExprList)
     (field tail (alt
       (seq ":" (alt
@@ -422,7 +423,7 @@
     (field stmts (+ Stmt)))
 
   (node SingleLineSuite
-    (field stmts (+ SimpleStmtInline)))
+    (field stmts (+ (guard (not (has-preceding-newline)) SimpleStmtInline))))
 
   (choice SimpleStmtInline
     ImportStmt
@@ -541,8 +542,8 @@
 
   (node ArgItem
     (alt
-      (seq "**" Expr)
-      (seq "*" Expr)
+      (guard (peek "**") (seq "**" Expr))
+      (guard (peek "*") (seq "*" Expr))
       (seq Expr (? (alt (seq "=" Expr) (+ CompFor))))))
 
   (node SubscriptArgs
@@ -596,18 +597,19 @@
     "(" (ParenInner :allow-nl true :no-in false :no-if false) ")")
 
   (node ParenInner
-    (? (seq Expr (? (alt
+    (? DisplayItems))
+
+  (node DisplayItems
+    Expr (? (alt
       (+ CompFor)
-      (+ (seq "," (? Expr))))))))
+      (+ (seq "," (? Expr))))))
 
   (node ListExpr
     (@recover :until (RBRACK) :consume false)
     "[" (ListInner :allow-nl true :no-in false :no-if false) "]")
 
   (node ListInner
-    (? (seq Expr (? (alt
-      (+ CompFor)
-      (+ (seq "," (? Expr))))))))
+    (? DisplayItems))
 
   (node DictOrSetExpr
     (@recover :until (RBRACE) :consume false)
@@ -678,13 +680,19 @@
     (declare ClassDef name :kind type)
     (open-scope ClassDef class)
     (open-scope CompFor comprehension)
+    (narrowing-guard IfStmt test body)
+    (narrowing-guard ElifClause test body)
+    (name-jump GlobalStmt global)
+    (name-jump NonlocalStmt nonlocal)
     (reference NameExpr name)
     (import ImportName name)
     (import FromImportStmt module)
     (member-access AttrExpr lhs op))
 
   (typing python
-    (assign-flow SimpleOrAssignStmt lhs tail)
+    (assign-flow AssignStmt lhs tail)
+    (assign-flow NamedExpr lhs op)
+    (assign-flow WithItem target context)
     (annotation FuncDef ret)
     (call-return CallExpr lhs)
     (member-type AttrExpr lhs op)))

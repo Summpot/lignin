@@ -20,6 +20,7 @@ pub struct CompiledGrammarIr {
     pub node_schemas: Vec<CompiledNodeSchema>,
     pub root_rule: Option<String>,
     pub sem_tables: CompiledSemTables,
+    pub nullable_rules: BTreeSet<String>,
     pub first_sets: BTreeMap<String, BTreeSet<u16>>,
     pub follow_sets: BTreeMap<String, BTreeSet<u16>>,
 }
@@ -44,7 +45,7 @@ pub enum SimdScanHint {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    feature = "wasm-tables",
+    feature = "runtime-tables",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub struct CompiledDelimited {
@@ -81,7 +82,7 @@ pub struct CompiledMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    feature = "wasm-tables",
+    feature = "runtime-tables",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub struct CompiledDfa {
@@ -115,6 +116,7 @@ pub struct CompiledCtxParam {
 pub struct CompiledValidateLhs {
     pub field_slot: usize,
     pub allowed_kinds: Vec<u16>,
+    pub nested_kinds: Vec<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,6 +162,8 @@ pub struct CompiledRule {
     pub contributes_interface: bool,
     pub ctx_params: Vec<CompiledCtxParam>,
     pub validate_lhs: Option<CompiledValidateLhs>,
+    pub cover_tables: Vec<Vec<u32>>,
+    pub soft_keyword: Option<(String, String, String)>,
     pub is_ctx_reset: bool,
     pub ctx_hazard_mask: u8,
     pub body: CompiledRuleBody,
@@ -310,6 +314,9 @@ pub enum CompiledScopeAction {
         recv_slot: u16,
         member_slot: u16,
     },
+    NameJump {
+        global: bool,
+    },
     NarrowingGuard {
         cond_slot: u16,
         body_slot: u16,
@@ -359,7 +366,95 @@ pub struct CompiledTraitImpl {
     pub methods: Vec<(String, String)>,
 }
 
+/// Parser metadata needed to re-insert a fragment in its destination context.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "runtime-tables",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
+pub struct CompiledRewrite {
+    pub slots: Vec<(u16, usize, u32, u8)>,
+    pub operators: Vec<(u16, u32)>,
+    pub expressions: Vec<u16>,
+    pub layout: bool,
+    pub asi: bool,
+}
+
 impl CompiledGrammarIr {
+    pub fn pratt_triggers(&self, op: &CompiledPrattPrec) -> Vec<u16> {
+        match &op.postfix_rule {
+            Some(rule) => self
+                .first_sets
+                .get(rule)
+                .into_iter()
+                .flatten()
+                .copied()
+                .collect(),
+            None => op.tokens.clone(),
+        }
+    }
+
+    /// The parser and the rewrite guard must agree on every forbidden operator.
+    pub fn pratt_guard(&self, rule: &CompiledRule, triggers: &[u16]) -> Option<u8> {
+        for (flag, text) in [("no-struct-lit", "{"), ("no-in", "in"), ("no-if", "if")] {
+            if let Some(param) = rule.ctx_params.iter().find(|p| p.name == flag)
+                && self
+                    .tokens
+                    .iter()
+                    .any(|t| t.static_text.as_deref() == Some(text) && triggers.contains(&t.kind))
+            {
+                return Some(param.bit);
+            }
+        }
+        None
+    }
+
+    pub fn context_rules(&self) -> Vec<(u16, u8, bool)> {
+        let mut entries = Vec::new();
+        for r in &self.rules {
+            if r.is_ctx_reset {
+                entries.push((r.syntax_kind, 0, true));
+            }
+            if let CompiledRuleBody::Pratt { precs, .. } = &r.body {
+                for pr in precs.iter().filter(|pr| pr.fixity != PrattFixity::Prefix) {
+                    if let Some(bit) = self.pratt_guard(r, &self.pratt_triggers(pr)) {
+                        entries.push((pr.op_kind, 1u8 << bit, false));
+                    }
+                }
+            }
+        }
+        entries.sort_unstable();
+        entries
+    }
+
+    pub fn rewrite_syntax(&self) -> CompiledRewrite {
+        let mut info = CompiledRewrite {
+            asi: self.asi.is_some(),
+            ..Default::default()
+        };
+        for schema in &self.node_schemas {
+            for field in &schema.fields {
+                if field.min_bp != 0 || field.ctx_mask != 0 {
+                    info.slots.push((
+                        schema.syntax_kind,
+                        field.slot_index,
+                        u32::from(field.min_bp),
+                        field.ctx_mask,
+                    ));
+                }
+            }
+        }
+        for rule in &self.rules {
+            info.layout |= rule.layout_block.is_some();
+            if let CompiledRuleBody::Pratt { precs, .. } = &rule.body {
+                info.expressions.push(rule.syntax_kind);
+                info.operators
+                    .extend(precs.iter().map(|op| (op.op_kind, op.bp)));
+            }
+        }
+        info
+    }
+
     /// Maps each declaration kind to its composite anchor slots. Multiple declarations can share
     /// the same block rule.
     pub fn boundary_anchor_slots(&self) -> BTreeMap<u16, Vec<usize>> {

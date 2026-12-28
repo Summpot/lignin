@@ -1254,6 +1254,8 @@ dependencies = [
  "rkyv",
  "salsa",
  "serde",
+ "serde_json",
+ "sha2",
  "smallvec",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
@@ -1309,6 +1311,7 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "rkyv",
+ "serde",
  "thiserror",
 ]
 
@@ -1376,6 +1379,7 @@ dependencies = [
 name = "lignin-lir-rust"
 version = "0.1.0"
 dependencies = [
+ "lignin-base",
  "lignin-grammar-ir",
 ]
 
@@ -1418,6 +1422,7 @@ dependencies = [
  "lignin-base",
  "lignin-std",
  "lignin-syntax",
+ "rkyv",
  "smallvec",
 ]
 

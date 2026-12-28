@@ -23,6 +23,12 @@ impl StaticSyntaxLanguage for PythonLanguage {
     type BoundaryState = ParseBoundaryState;
     type RootNode = ast::Module;
 
+    fn rewrite_syntax() -> lignin_std::driver::RewriteSyntax<'static> {
+        ast::REWRITE_SYNTAX
+    }
+    fn raw_first_len(source: &str) -> usize {
+        generated::parser_lir::raw_first_len(source)
+    }
     fn language_id() -> LanguageId {
         LanguageId(1)
     }
@@ -49,6 +55,13 @@ impl StaticSyntaxLanguage for PythonLanguage {
             );
         }
         generated::parser_lir::parse_file(source)
+    }
+
+    fn parse_interface(source: &str) -> LigninFileTree {
+        generated::parser_lir::parse_interface(
+            source,
+            BoundaryTermination::LayoutDedent { body_min_col: 0 },
+        )
     }
 
     fn parse_boundary(

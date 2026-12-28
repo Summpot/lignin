@@ -9,17 +9,31 @@ use crate::ast::{
     RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil,
 };
 
+#[derive(Clone, Copy, Debug)]
+pub struct RewriteSyntax<'a> {
+    pub slots: &'a [(u16, usize, u32, u8)],
+    pub operators: &'a [(u16, u32)],
+    pub expressions: &'a [u16],
+    pub layout: bool,
+    pub asi: bool,
+}
+
 pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     type SyntaxKind: RawSyntaxKind;
     type BoundaryState: ParseBoundaryStateTrait;
     type RootNode: AstNode<Lang = Self>;
 
+    fn rewrite_syntax() -> RewriteSyntax<'static>;
+    fn raw_first_len(source: &str) -> usize;
     fn language_id() -> LanguageId;
     fn grammar_digest() -> Digest32;
     fn encode_boundary_state(state: &Self::BoundaryState) -> EncodedBoundaryState;
     fn decode_boundary_state(raw: &EncodedBoundaryState) -> Self::BoundaryState;
 
     fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree;
+    fn parse_interface(source: &str) -> LigninFileTree {
+        Self::parse_file(source, None)
+    }
     fn parse_boundary(
         rule_id: RuleId,
         slice: &str,
@@ -34,6 +48,8 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
 }
 
 pub trait SyntaxDriver: Send + Sync + 'static {
+    fn rewrite_syntax(&self) -> RewriteSyntax<'_>;
+    fn raw_first_len(&self, source: &str) -> usize;
     fn language_id(&self) -> LanguageId;
     fn digest(&self) -> Digest32;
     fn static_token_text(&self, _kind: u16) -> Option<&str> {
@@ -43,6 +59,9 @@ pub trait SyntaxDriver: Send + Sync + 'static {
         |_| None
     }
     fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree;
+    fn parse_interface(&self, source: &str) -> LigninFileTree {
+        self.parse_file(source, None)
+    }
     fn parse_boundary(
         &self,
         rule_id: RuleId,
@@ -67,6 +86,12 @@ impl<L: StaticSyntaxLanguage> Default for StaticSyntaxAdapter<L> {
 }
 
 impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
+    fn rewrite_syntax(&self) -> RewriteSyntax<'_> {
+        L::rewrite_syntax()
+    }
+    fn raw_first_len(&self, source: &str) -> usize {
+        L::raw_first_len(source)
+    }
     fn language_id(&self) -> LanguageId {
         L::language_id()
     }
@@ -91,6 +116,10 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
             _marker: PhantomData,
         });
         L::parse_file(source, converted.as_ref())
+    }
+
+    fn parse_interface(&self, source: &str) -> LigninFileTree {
+        L::parse_interface(source)
     }
 
     fn parse_boundary(

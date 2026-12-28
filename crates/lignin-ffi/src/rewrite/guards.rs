@@ -1,24 +1,18 @@
-use super::{TargetFile, go_ast, lig_ast, py_ast};
-use lignin_base::{
-    BoundaryId, CanonicalAstId, FileId, LanguageId, LocalNodeIndex, NodeId, ScopeId, SymbolId,
-};
-use lignin_db::{DatalogSession, WorkspaceSnapshot, materialize_body_scope_graph};
+use super::TargetFile;
+use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, RuleId, ScopeId, SymbolId};
+use lignin_db::{DatalogSession, LigninDb, WorkspaceSnapshot, materialize_body_scope_graph};
 use lignin_ql::{FactValue, RewriteAction, RewritePlan, SlotRewriteMeta};
 use lignin_sem::{BodyScopeGraph, Namespace, ScopeTag};
-use lignin_syntax::{DecodedSlot, GreenSubtree, LocalAstIdMap};
+use lignin_std::SyntaxDriver;
+use lignin_syntax::{GreenSubtree, LocalAstIdMap, NodeOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn slot_guards(
-    lang: LanguageId,
+    syntax: &dyn SyntaxDriver,
     tree: &GreenSubtree,
     ids: &LocalAstIdMap,
 ) -> BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta> {
-    let guards = match lang.0 {
-        0 => lig_ast::SLOT_GUARDS,
-        1 => py_ast::SLOT_GUARDS,
-        2 => go_ast::SLOT_GUARDS,
-        _ => &[],
-    };
+    let guards = syntax.rewrite_syntax().slots;
     let mut result = BTreeMap::new();
     for (i, &node) in ids.local_to_node.iter().enumerate() {
         let kind = tree.arena.nodes[node.0 as usize].kind;
@@ -32,12 +26,16 @@ pub fn slot_guards(
     result
 }
 
-pub fn replacement_bps(lang: LanguageId, plan: &RewritePlan) -> BTreeMap<LocalNodeIndex, u8> {
-    let Some((text, _)) = super::language(lang) else {
-        return BTreeMap::new();
-    };
+/// Reparse only exact expression fragments, preserving their context masks and
+/// binding powers. A declaration or statement stays in its own grammar context.
+pub fn parse_replacements(
+    syntax: &dyn SyntaxDriver,
+    plan: &mut RewritePlan,
+) -> BTreeMap<LocalNodeIndex, u32> {
+    let rules = syntax.rewrite_syntax();
     let mut result = BTreeMap::new();
-    for action in &plan.actions {
+    let text = |kind| syntax.static_token_text(kind);
+    for action in &mut plan.actions {
         let RewriteAction::Replace {
             target,
             replacement,
@@ -47,34 +45,31 @@ pub fn replacement_bps(lang: LanguageId, plan: &RewritePlan) -> BTreeMap<LocalNo
             continue;
         };
         let source = replacement.text(text);
-        let expr = source.trim();
-        let (tree, bps) = match lang.0 {
-            1 => (
-                lignin_lang_python::parse_python(&format!("value = {expr}\n")),
-                py_ast::OPERATOR_BPS,
-            ),
-            2 => (
-                lignin_lang_go::parse_go(&format!("package p\nvar value = {expr}\n")),
-                go_ast::OPERATOR_BPS,
-            ),
-            _ => continue,
-        };
-        if !tree.diagnostics.is_empty() {
+        if source.is_empty() || source.trim() != source {
             continue;
         }
-        let arena = &tree.live_root.arena;
-        for (i, hdr) in arena.nodes.iter().enumerate().rev() {
-            if (hdr.text_len as usize) < expr.len() {
+        for &rule in rules.expressions {
+            let Ok(parsed) =
+                syntax.parse_template_fragment(RuleId(rule), &source, Default::default())
+            else {
+                continue;
+            };
+            let root = parsed.root;
+            if root.header().has_error()
+                || root.header().is_incomplete()
+                || !parsed.meta_var_slots.is_empty()
+                || root.text(text) != source
+            {
                 continue;
             }
-            if let Some(&(_, bp)) = bps.iter().find(|(kind, _)| *kind == hdr.kind) {
-                let mut buf = String::new();
-                arena.write_node_text(NodeId(i as u32), &mut buf, &text);
-                if buf.trim() == expr {
-                    result.insert(target.local, bp);
-                    break;
-                }
-            }
+            let bp = rules
+                .operators
+                .iter()
+                .find(|(kind, _)| *kind == root.header().kind)
+                .map_or(u32::MAX, |&(_, bp)| bp);
+            result.insert(target.local, bp);
+            *replacement = root;
+            break;
         }
     }
     result
@@ -111,11 +106,121 @@ struct Definition(FileId, BoundaryId, LexicalScope, Namespace, SymbolId);
 
 #[derive(Default)]
 pub struct SemanticState {
-    definitions: BTreeMap<Definition, usize>,
-    bindings: BTreeMap<
-        (FileId, BoundaryId, Namespace, SymbolId),
-        Vec<(CanonicalAstId, Option<Definition>)>,
-    >,
+    definitions: BTreeMap<Definition, Vec<CanonicalAstId>>,
+    bindings: BTreeMap<CanonicalAstId, (SymbolId, CanonicalAstId)>,
+}
+
+/// Offsets in the compacted overlay are local to each block. Parsing a replacement
+/// fragment can expand one text token into many nodes, so local ordinals alone do
+/// not identify the corresponding declaration in the post-state.
+#[derive(Default)]
+pub struct Origins {
+    blocks: BTreeMap<(FileId, BoundaryId), Vec<(NodeOrigin, u32, u16)>>,
+    migrated: BTreeMap<(FileId, BoundaryId), BoundaryId>,
+    nodes: BTreeMap<CanonicalAstId, CanonicalAstId>,
+    exempt: BTreeSet<CanonicalAstId>,
+}
+
+impl Origins {
+    pub fn record(
+        &mut self,
+        file: FileId,
+        result: &lignin_ql::RewriteResult,
+        original: &GreenSubtree,
+        ids: &LocalAstIdMap,
+        syntax: &dyn lignin_std::SyntaxDriver,
+    ) {
+        let map = &result.origin_map;
+        let (offsets, _) = lignin_db::workspace::node_offsets(&result.compacted, 0, syntax, |_| 0);
+        let mut rows = Vec::new();
+        for (origin, node) in map.origins.iter().zip(&result.ast_ids.local_to_node) {
+            let old = match origin {
+                NodeOrigin::Preserved(id) => id,
+                NodeOrigin::ReplacedFrom {
+                    old_id,
+                    allow_rebind,
+                } => {
+                    if *allow_rebind {
+                        self.exempt.insert(*old_id);
+                    }
+                    old_id
+                }
+                NodeOrigin::Synthesized => continue,
+            };
+            let Some(old_node) = ids.node_of(old.local) else {
+                continue;
+            };
+            let kind = original.arena.nodes[old_node.0 as usize].kind;
+            rows.push((origin.clone(), offsets[node.0 as usize], kind));
+        }
+        for &(from, to) in &map.renamed_boundaries {
+            self.migrated.insert((file, from), to);
+        }
+        self.blocks.insert((file, map.boundary_id), rows);
+    }
+
+    pub fn reconcile(
+        &mut self,
+        file: FileId,
+        before: &WorkspaceSnapshot,
+        after: &WorkspaceSnapshot,
+    ) -> Result<(), String> {
+        let old = before.tree(file).ok_or("missing source tree")?;
+        let tree = after.tree(file).ok_or("missing post-state tree")?;
+        let lang = *after.file_skeleton_input(file).unwrap().language(&after.db);
+        let syntax = after.db.shared().languages.read()[&lang].syntax.clone();
+        let a = &old.boundaries.entries;
+        let b = &tree.boundaries.entries;
+        if a.len() == b.len() {
+            for (prev, next) in a.iter().zip(b.iter()) {
+                if prev.rule_id == next.rule_id && prev.id != next.id {
+                    self.migrated.insert((file, prev.id), next.id);
+                }
+            }
+        }
+        for (&(fid, bid), rows) in self
+            .blocks
+            .range((file, BoundaryId::ROOT)..=(file, BoundaryId(u64::MAX)))
+        {
+            let post = self.migrated.get(&(fid, bid)).copied().unwrap_or(bid);
+            let (root, ids) = if post == BoundaryId::ROOT {
+                (&tree.live_root, &tree.skeleton_ast_ids)
+            } else if let Some(entry) = tree.boundaries.find_by_id(post) {
+                (&entry.subtree, &entry.ast_ids)
+            } else {
+                continue;
+            };
+            let (offsets, _) = lignin_db::workspace::node_offsets(root, 0, syntax.as_ref(), |_| 0);
+            let mut by_start = BTreeMap::new();
+            for (local, node) in ids.local_to_node.iter().enumerate() {
+                let kind = root.arena.nodes[node.0 as usize].kind;
+                let id = CanonicalAstId::new(file, post, LocalNodeIndex(local as u32));
+                by_start
+                    .entry((offsets[node.0 as usize], kind))
+                    .or_insert(id);
+            }
+            for (origin, at, kind) in rows {
+                let old = match origin {
+                    NodeOrigin::Preserved(id) | NodeOrigin::ReplacedFrom { old_id: id, .. } => id,
+                    NodeOrigin::Synthesized => continue,
+                };
+                if let Some(&next) = by_start.get(&(*at, *kind)) {
+                    self.nodes.insert(*old, next);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn mapped(&self, mut id: CanonicalAstId) -> Option<CanonicalAstId> {
+        if self.blocks.contains_key(&(id.file, id.boundary)) {
+            return self.nodes.get(&id).copied();
+        }
+        if let Some(&next) = self.migrated.get(&(id.file, id.boundary)) {
+            id.boundary = next;
+        }
+        Some(id)
+    }
 }
 
 impl SemanticState {
@@ -124,8 +229,7 @@ impl SemanticState {
             r#"(query (resolves_to ?ref ?decl) (emit-diagnostic :kind "binding" :node ?ref))"#,
         )?;
         let session = DatalogSession::run_program(snapshot, &prog).map_err(|e| e.to_string())?;
-        let mut targets = BTreeMap::new();
-        let mut refs = Vec::new();
+        let mut refs = BTreeMap::new();
         let mut state = Self::default();
         for &(file, _, _) in files {
             for bid in snapshot.boundary_ids_for_file(file) {
@@ -139,18 +243,16 @@ impl SemanticState {
                 let scopes = lexical_scopes(&body);
                 for decl in body.graph.decls.values() {
                     let key = Definition(file, bid, scopes[&decl.scope], decl.namespace, decl.name);
-                    *state.definitions.entry(key).or_default() += 1;
-                    targets.insert(decl.canonical_ast_id, key);
+                    state
+                        .definitions
+                        .entry(key)
+                        .or_default()
+                        .push(decl.canonical_ast_id);
                 }
-                refs.extend(
-                    body.graph
-                        .refs
-                        .iter()
-                        .map(|r| (r.canonical_ast_id, r.namespace, r.name)),
-                );
+                refs.extend(body.members.iter().map(|(&site, &(_, name))| (site, name)));
+                refs.extend(body.graph.refs.iter().map(|r| (r.canonical_ast_id, r.name)));
             }
         }
-        let mut resolved = BTreeMap::new();
         let interns = &session.bridge.interns;
         for row in session.engine.relation("resolves_to") {
             if let [FactValue::Ast(src), FactValue::Ast(dst)] = row.0.as_slice()
@@ -158,18 +260,10 @@ impl SemanticState {
                     interns.resolve_canonical(*src),
                     interns.resolve_canonical(*dst),
                 )
-                && let Some(&decl) = targets.get(&dst)
+                && let Some(&name) = refs.get(&src)
             {
-                resolved.insert(src, decl);
+                state.bindings.insert(src, (name, dst));
             }
-        }
-        refs.sort_unstable_by_key(|r| r.0);
-        for (id, ns, name) in refs {
-            state
-                .bindings
-                .entry((id.file, id.boundary, ns, name))
-                .or_default()
-                .push((id, resolved.get(&id).copied()));
         }
         Ok(state)
     }
@@ -178,99 +272,84 @@ impl SemanticState {
         &self,
         after: &Self,
         ws: &lignin_db::Workspace,
-        exempt: &BTreeSet<CanonicalAstId>,
+        origins: &Origins,
+        before: &WorkspaceSnapshot,
+        post: &WorkspaceSnapshot,
     ) -> Result<(), String> {
-        for (key, &count) in &after.definitions {
-            if count > 1 && self.definitions.get(key).copied().unwrap_or_default() < count {
+        let location = |snap: &WorkspaceSnapshot, id| {
+            snap.resolve_spans(&[id])
+                .into_iter()
+                .next()
+                .map(|s| {
+                    format!(
+                        "{}:{}:{}: ",
+                        s.path.as_str(),
+                        s.line_col.line + 1,
+                        s.line_col.col + 1
+                    )
+                })
+                .unwrap_or_default()
+        };
+        for (key, sites) in &after.definitions {
+            if sites.len() > 1 && self.definitions.get(key).map_or(0, Vec::len) < sites.len() {
+                let old = self.definitions.get(key);
+                let conflict = sites
+                    .iter()
+                    .copied()
+                    .find(|id| {
+                        old.is_some_and(|prev| {
+                            !prev.iter().any(|&old| origins.mapped(old) == Some(*id))
+                        })
+                    })
+                    .unwrap_or(sites[1]);
                 return Err(format!(
-                    "duplicate definition of {}",
+                    "{}duplicate definition of {}",
+                    location(post, conflict),
                     ws.shared().interner.resolve(key.4)
                 ));
             }
         }
-        for (key, refs) in &self.bindings {
-            let Some(new) = after.bindings.get(key) else {
+        for (&id, &(name, decl)) in &self.bindings {
+            if origins.exempt.contains(&id) {
                 continue;
+            }
+            let Some(new_ref) = origins.mapped(id) else {
+                // A deleted reference has no post-state. An explicit replacement still
+                // has to satisfy the original binding unless it allowed rebinding.
+                let replaced = origins.blocks.get(&(id.file, id.boundary)).is_some_and(|rows|
+                    rows.iter().any(|(origin, _, _)| matches!(origin,
+                        NodeOrigin::Preserved(old_id) | NodeOrigin::ReplacedFrom {old_id, allow_rebind: false} if *old_id == id)));
+                if !replaced {
+                    continue;
+                }
+                return Err(format!(
+                    "{}binding changed for {}",
+                    location(before, id),
+                    ws.shared().interner.resolve(name)
+                ));
             };
-            let preserved = refs.iter().filter(|(id, _)| !exempt.contains(id));
-            let mut cursor = 0;
-            for (_, before) in preserved {
-                let Some(expected) = before else { continue };
-                let Some(i) = new[cursor..]
-                    .iter()
-                    .position(|(_, target)| *target == Some(*expected))
-                else {
-                    return Err(format!(
-                        "binding changed for {}",
-                        ws.shared().interner.resolve(key.3)
-                    ));
-                };
-                cursor += i + 1;
+            let expected = origins.mapped(decl);
+            let actual = after.bindings.get(&new_ref).map(|row| row.1);
+            if expected.is_none() || expected != actual {
+                let location = location(before, id);
+                return Err(format!(
+                    "{location}binding changed for {}",
+                    ws.shared().interner.resolve(name)
+                ));
             }
         }
         Ok(())
     }
 }
 
-pub fn collect_exemptions(
-    snapshot: &WorkspaceSnapshot,
-    plan: &RewritePlan,
-) -> BTreeSet<CanonicalAstId> {
-    let mut exempt = BTreeSet::new();
-    for action in &plan.actions {
-        let (RewriteAction::Replace {
-            target,
-            allow_rebind: true,
-            ..
-        }
-        | RewriteAction::Delete { target }) = action
-        else {
-            continue;
-        };
-        let Some(tree) = snapshot.tree(target.file) else {
-            continue;
-        };
-        let (root, ids) = if target.boundary == BoundaryId::ROOT {
-            (&tree.live_root, &tree.skeleton_ast_ids)
-        } else if let Some(entry) = tree.boundaries.find_by_id(target.boundary) {
-            (&entry.subtree, &entry.ast_ids)
-        } else {
-            continue;
-        };
-        let Some(node) = ids.node_of(target.local) else {
-            continue;
-        };
-        let mut stack = vec![node];
-        while let Some(node) = stack.pop() {
-            if let Some(local) = ids.local_of(node) {
-                exempt.insert(CanonicalAstId::new(target.file, target.boundary, local));
-            }
-            for slot in root.arena.node_slots(node) {
-                if let DecodedSlot::LocalNode(child) = slot.decode() {
-                    stack.push(NodeId(child));
-                }
-            }
-        }
-    }
-    exempt
-}
-
-pub fn raw_probe(lang: LanguageId) -> fn(&str) -> usize {
-    match lang.0 {
-        1 => lignin_lang_python::generated::parser_lir::raw_first_len,
-        2 => lignin_lang_go::generated::parser_lir::raw_first_len,
-        _ => lignin_lang_lig::generated::parser_lir::raw_first_len,
-    }
-}
-
 pub fn indent_frames(
     snap: &WorkspaceSnapshot,
-    lang: LanguageId,
+    syntax: &dyn SyntaxDriver,
     plan: &RewritePlan,
 ) -> BTreeMap<LocalNodeIndex, lignin_ql::LayoutIndentFrame> {
     use lignin_ql::{IndentStyle, LayoutIndentFrame};
     let mut frames = BTreeMap::new();
-    if lang != LanguageId(1) {
+    if !syntax.rewrite_syntax().layout {
         return frames;
     }
     let ids: Vec<_> = plan
@@ -281,7 +360,12 @@ pub fn indent_frames(
                 target,
                 replacement,
                 ..
-            } if replacement.text(py_ast::static_token_text).contains('\n') => Some(*target),
+            } if replacement
+                .text(|k| syntax.static_token_text(k))
+                .contains('\n') =>
+            {
+                Some(*target)
+            }
             _ => None,
         })
         .collect();

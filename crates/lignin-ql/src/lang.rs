@@ -50,15 +50,20 @@ pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
   (function_parameter ?function ?index ?param)
   (flow_type_of ?arg ?tid))
 
-(rule (flow_resolves_to ?node ?member_decl)
+(rule (flow_member_target ?node ?recv ?member_decl)
+  (resolved_member_access ?node ?recv ?member_decl))
+
+(rule (flow_member_target ?node ?recv ?member_decl)
   (unresolved_member_access ?node ?recv ?member_name)
   (flow_type_of ?recv ?recv_tid)
   (type_nominal ?recv_tid ?type_decl)
   (effective_type_member ?type_decl ?member_name ?member_decl "Exact"))
 
+(rule (flow_resolves_to ?node ?member_decl)
+  (flow_member_target ?node _ ?member_decl))
+
 (rule (flow_type_of ?node ?member_tid)
-  (unresolved_member_access ?node ?recv ?member_name)
-  (flow_resolves_to ?node ?member_decl)
+  (flow_member_target ?node ?recv ?member_decl)
   (flow_type_of ?recv ?recv_tid)
   (functor subst_member_type ?member_decl ?recv_tid -> ?member_tid))
 

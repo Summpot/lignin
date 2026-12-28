@@ -21,6 +21,12 @@ impl StaticSyntaxLanguage for GoLanguage {
     type BoundaryState = ParseBoundaryState;
     type RootNode = ast::SourceFile;
 
+    fn rewrite_syntax() -> lignin_std::driver::RewriteSyntax<'static> {
+        ast::REWRITE_SYNTAX
+    }
+    fn raw_first_len(source: &str) -> usize {
+        generated::parser_lir::raw_first_len(source)
+    }
     fn language_id() -> LanguageId {
         LanguageId(2)
     }
@@ -47,6 +53,10 @@ impl StaticSyntaxLanguage for GoLanguage {
             );
         }
         generated::parser_lir::parse_file(source)
+    }
+
+    fn parse_interface(source: &str) -> LigninFileTree {
+        generated::parser_lir::parse_interface(source, BoundaryTermination::ExplicitDelimiter)
     }
 
     fn parse_boundary(

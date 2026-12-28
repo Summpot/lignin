@@ -1,0 +1,5 @@
+(grammar layout
+  (template sep (Item Sep (:trailing bool false)) :pub true
+    Item (* (seq Sep Item)) (when-ct trailing (? Sep)))
+  (template delimited (Left Item Right) :pub true
+    Left Item Right))

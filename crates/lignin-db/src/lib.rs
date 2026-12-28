@@ -3,8 +3,10 @@ pub mod db;
 mod expansion;
 pub mod handle;
 pub use expansion::ExpandedBlock;
+mod portable;
 pub mod project;
 pub mod scc;
+mod signature;
 pub mod vfs;
 pub mod workspace;
 

@@ -1,11 +1,11 @@
-//! Lexer and host-side LIR tables embedded in compiled WebAssembly language packs.
+//! Validated lexer and host-side tables for native JIT and WebAssembly parsers.
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
 pub const HOST_SECTION: &str = "lignin.host.v1";
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
-pub struct WasmTokMeta {
+pub struct TokenMeta {
     pub kind: u16,
     pub is_trivia: bool,
     pub is_virtual: bool,
@@ -17,11 +17,13 @@ pub struct WasmTokMeta {
 }
 
 #[derive(Archive, Serialize, Deserialize)]
-pub struct WasmParserTables {
+pub struct ParserTables {
+    pub rewrite: crate::compiled::CompiledRewrite,
+    pub contexts: Vec<(u16, u8, bool)>,
     pub dfa: CompiledDfa,
     pub mode_dfas: Vec<CompiledDfa>,
-    pub token_meta: BTreeMap<u16, WasmTokMeta>,
-    pub delimited_metas: Vec<WasmTokMeta>,
+    pub token_meta: BTreeMap<u16, TokenMeta>,
+    pub delimited_metas: Vec<TokenMeta>,
     pub has_lexical_asi: bool,
     pub asi_token: u16,
     pub asi_triggers: Vec<u16>,
@@ -35,7 +37,7 @@ pub struct WasmParserTables {
     pub rule_exports: BTreeMap<u16, String>,
     pub schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
 }
-impl WasmParserTables {
+impl ParserTables {
     pub fn from_lir(lir: &LirModule, compiled: Option<&CompiledGrammarIr>) -> Self {
         let mut token_meta = BTreeMap::new();
         let mut delimited_metas = Vec::new();
@@ -53,7 +55,7 @@ impl WasmParserTables {
                         delim_close_kinds.push(t.kind);
                     }
                 }
-                let meta = WasmTokMeta {
+                let meta = TokenMeta {
                     kind: t.kind,
                     is_trivia: t.is_trivia,
                     is_virtual: t.is_virtual,
@@ -99,6 +101,12 @@ impl WasmParserTables {
             }
         }
         Self {
+            contexts: compiled
+                .map(CompiledGrammarIr::context_rules)
+                .unwrap_or_default(),
+            rewrite: compiled
+                .map(CompiledGrammarIr::rewrite_syntax)
+                .unwrap_or_default(),
             rule_exports,
             dfa,
             mode_dfas,

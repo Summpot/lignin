@@ -1,10 +1,10 @@
 pub mod compiled;
 pub mod decode;
 pub mod lir;
+#[cfg(feature = "runtime-tables")]
+pub mod runtime;
 pub mod sexpr;
 pub mod surface;
-#[cfg(feature = "wasm-tables")]
-pub mod wasm;
 
 pub use compiled::{
     CompiledAsi, CompiledBranch, CompiledCtxParam, CompiledDelimited, CompiledDfa,

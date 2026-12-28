@@ -46,17 +46,7 @@ pub enum CraneliftEmitError {
     MissingRoot(String),
 }
 
-#[derive(Clone, Debug)]
-struct JitTokenMeta {
-    kind: u16,
-    is_trivia: bool,
-    is_virtual: bool,
-    trivia_kind: u8,
-    has_newline: bool,
-    newline_if_contains: Option<String>,
-    is_dynamic: bool,
-    delimited: Option<CompiledDelimited>,
-}
+use lignin_grammar_ir::runtime::{ParserTables, TokenMeta as JitTokenMeta};
 
 #[derive(Clone, Copy, Debug)]
 enum JitSimdSelfLoop {
@@ -975,7 +965,8 @@ extern "C" fn jit_rollback(ctx: *mut JitExecState<'_>, cp_id: u32) {
 
 extern "C" fn jit_reshape_events(ctx: *mut JitExecState<'_>, start: u32, op_id: u32) {
     let st = unsafe { &mut *ctx };
-    st.rt.reshape_events(start as usize, op_id as u16);
+    st.rt
+        .reshape_from_tables(start as usize, op_id as u16, st.tables);
 }
 
 extern "C" fn jit_src_byte(ctx: *const JitExecState<'_>, off: u32) -> u32 {
@@ -1492,6 +1483,8 @@ pub struct CraneliftJitModule {
     mode_dfa_simds: Vec<Vec<JitSimdSelfLoop>>,
     token_meta: Vec<Option<JitTokenMeta>>,
     delimited_metas: Vec<JitTokenMeta>,
+    contexts: Vec<(u16, u8, bool)>,
+    rewrite: lignin_grammar_ir::compiled::CompiledRewrite,
     static_texts: BTreeMap<u16, String>,
     has_ws_trivia: bool,
     has_nl_trivia: bool,
@@ -1613,6 +1606,9 @@ pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFac
                         cond_slot: *cond_slot,
                         body_slot: *body_slot,
                     },
+                    CompiledScopeAction::NameJump { global } => {
+                        OwnedScopeAction::NameJump { global: *global }
+                    }
                     CompiledScopeAction::Raw { desc } => {
                         OwnedScopeAction::Raw { desc: desc.clone() }
                     }
@@ -1673,6 +1669,21 @@ pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFac
 pub fn compile_lir_jit(
     lir: &LirModule,
     compiled: Option<&CompiledGrammarIr>,
+) -> Result<CraneliftJitModule, CraneliftEmitError> {
+    let tables = ParserTables::from_lir(lir, compiled);
+    let sem = compiled
+        .map(compiled_to_owned_sem_tables)
+        .unwrap_or_else(|| OwnedSemFactTables {
+            language_name: lir.language_name.clone(),
+            ..Default::default()
+        });
+    compile_with_tables(lir, tables, sem)
+}
+
+pub fn compile_with_tables(
+    lir: &LirModule,
+    tables: ParserTables,
+    sem: OwnedSemFactTables,
 ) -> Result<CraneliftJitModule, CraneliftEmitError> {
     assert_lir_well_formed(lir).map_err(CraneliftEmitError::Verify)?;
 
@@ -1903,74 +1914,35 @@ pub fn compile_lir_jit(
     }
 
     let mut token_meta: Vec<Option<JitTokenMeta>> = Vec::new();
-    let mut delimited_metas = Vec::new();
-    let mut static_texts = BTreeMap::new();
-    let mut has_ws_trivia = false;
-    let mut has_nl_trivia = false;
-    let mut non_erased_boundary_rules = Vec::new();
-    let mut delim_open_kinds = Vec::new();
-    let mut delim_close_kinds = Vec::new();
-    let (dfa, mode_dfas, sem_fact_tables) = if let Some(c) = compiled {
-        for t in &c.tokens {
-            if let Some(s) = &t.static_text {
-                static_texts.insert(t.kind, s.clone());
-                if matches!(s.as_str(), "(" | "[" | "{") {
-                    delim_open_kinds.push(t.kind);
-                } else if matches!(s.as_str(), ")" | "]" | "}") {
-                    delim_close_kinds.push(t.kind);
-                }
-            }
-            if t.is_trivia && t.trivia_kind == 0 {
-                has_ws_trivia = true;
-            }
-            if t.is_trivia && t.trivia_kind == 1 {
-                has_nl_trivia = true;
-            }
-            let meta = JitTokenMeta {
-                kind: t.kind,
-                is_trivia: t.is_trivia,
-                is_virtual: t.is_virtual,
-                trivia_kind: t.trivia_kind,
-                has_newline: t.has_newline,
-                newline_if_contains: t.newline_if_contains.clone(),
-                is_dynamic: t.static_text.is_none() && !t.is_trivia && !t.is_virtual,
-                delimited: t.delimited.clone(),
-            };
-            if meta.delimited.is_some() {
-                delimited_metas.push(meta.clone());
-            }
-            let k = t.kind as usize;
-            if k >= token_meta.len() {
-                token_meta.resize(k + 1, None);
-            }
-            token_meta[k] = Some(meta);
+    let ParserTables {
+        rewrite,
+        contexts,
+        dfa,
+        mode_dfas,
+        delimited_metas,
+        static_kinds: static_texts,
+        non_erased_boundary_rules,
+        delim_open_kinds,
+        delim_close_kinds,
+        anchor_slots,
+        ..
+    } = tables;
+    let has_ws_trivia = tables
+        .token_meta
+        .values()
+        .any(|t| t.is_trivia && t.trivia_kind == 0);
+    let has_nl_trivia = tables
+        .token_meta
+        .values()
+        .any(|t| t.is_trivia && t.trivia_kind == 1);
+    for (kind, meta) in tables.token_meta {
+        let k = kind as usize;
+        if k >= token_meta.len() {
+            token_meta.resize(k + 1, None);
         }
-        for r in &c.rules {
-            if let Some((is_erased, _)) = &r.boundary_target
-                && !*is_erased
-            {
-                non_erased_boundary_rules.push(r.syntax_kind);
-            }
-        }
-        let mdfas = c.modes.iter().map(|m| m.dfa.clone()).collect();
-        let sem = Arc::new(compiled_to_owned_sem_tables(c));
-        (c.dfa.clone(), mdfas, sem)
-    } else {
-        (
-            CompiledDfa {
-                states: Vec::new(),
-                non_ascii_next: Vec::new(),
-                xid_start_next: Vec::new(),
-                xid_continue_next: Vec::new(),
-                accept: Vec::new(),
-            },
-            Vec::new(),
-            Arc::new(OwnedSemFactTables {
-                language_name: lir.language_name.clone(),
-                ..Default::default()
-            }),
-        )
-    };
+        token_meta[k] = Some(meta);
+    }
+    let sem_fact_tables = Arc::new(sem);
 
     let dfa_simd = compute_dfa_simd_hints(&dfa);
     let mode_dfa_simds: Vec<Vec<JitSimdSelfLoop>> =
@@ -1987,15 +1959,15 @@ pub fn compile_lir_jit(
         mode_dfa_simds,
         token_meta,
         delimited_metas,
+        rewrite,
+        contexts,
         static_texts,
         has_ws_trivia,
         has_nl_trivia,
         has_lexical_asi: lir.has_lexical_asi,
         asi_token: lir.asi_token,
         asi_triggers: lir.asi_triggers.clone(),
-        anchor_slots: compiled
-            .map(|c| c.boundary_anchor_slots())
-            .unwrap_or_default(),
+        anchor_slots,
         non_erased_boundary_rules,
         delim_open_kinds,
         delim_close_kinds,
@@ -2829,7 +2801,7 @@ impl CraneliftJitModule {
                 &events,
                 &st.rt.boundary_metas,
                 &st.rt.reused_boundaries,
-                TreeSinkConfig::simple(|_| None),
+                TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
             );
             st.diags.extend(dv.diagnostics);
             LigninFileTree {
@@ -2840,7 +2812,11 @@ impl CraneliftJitModule {
                 diagnostics: st.diags.clone().into(),
             }
         } else {
-            let built = TreeSink::build(source, &events, TreeSinkConfig::simple(|_| None));
+            let built = TreeSink::build(
+                source,
+                &events,
+                TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
+            );
             st.diags.extend(built.diagnostics);
             LigninFileTree {
                 live_root: built.subtree.clone(),
@@ -2877,20 +2853,12 @@ impl CraneliftJitModule {
             .unwrap_or((self.root_ptr, self.root_ret));
         self.invoke_fn_ptr(ptr, ret, &mut st);
 
-        let had_root_finish = st
-            .rt
-            .events
-            .last()
-            .is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);
-        if had_root_finish {
-            st.rt.events.pop();
-        }
-        st.flush_trivia_until(st.bytes.len());
-        if had_root_finish {
-            st.rt.finish_node();
-        }
-
-        let new_end = TextSize(st.pos as u32);
+        // A newly nested boundary or unconsumed suffix requires structural reparsing.
+        let new_end = if st.rt.boundary_metas.is_empty() {
+            TextSize(st.pos as u32)
+        } else {
+            TextSize(0)
+        };
         let exit_state = ParseBoundaryState {
             lex_mode: lignin_base::LexModeId(st.rt.lex_mode),
             ctx_mask: st.rt.ctx_mask,
@@ -2910,7 +2878,11 @@ impl CraneliftJitModule {
             }
             None => BoundaryTermination::ExplicitDelimiter,
         };
-        let built = TreeSink::build(slice, &st.rt.events, TreeSinkConfig::simple(|_| None));
+        let built = TreeSink::build(
+            slice,
+            &st.rt.events,
+            TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
+        );
         st.diags.extend(built.diagnostics);
 
         BoundaryParseOutput {
@@ -2951,8 +2923,11 @@ impl CraneliftJitModule {
                 };
                 self.invoke_fn_ptr(ptr, ret, &mut st);
                 st.finish_trailing();
-                let built =
-                    TreeSink::build(rewritten, &st.rt.events, TreeSinkConfig::simple(|_| None));
+                let built = TreeSink::build(
+                    rewritten,
+                    &st.rt.events,
+                    TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
+                );
                 Ok(built.subtree)
             },
         )
@@ -2986,6 +2961,24 @@ impl DynamicLigLanguage {
 }
 
 impl SyntaxDriver for DynamicLigLanguage {
+    fn rewrite_syntax(&self) -> lignin_std::driver::RewriteSyntax<'_> {
+        let meta = &self.jit.rewrite;
+        lignin_std::driver::RewriteSyntax {
+            slots: &meta.slots,
+            operators: &meta.operators,
+            expressions: &meta.expressions,
+            asi: meta.asi,
+            layout: meta.layout,
+        }
+    }
+    fn raw_first_len(&self, source: &str) -> usize {
+        if source.is_empty() {
+            return 0;
+        }
+        JitExecState::new(source, &self.jit, None, None, u64::MAX)
+            .raw_scan_at(0, 0)
+            .1
+    }
     fn language_id(&self) -> LanguageId {
         self.language_id
     }

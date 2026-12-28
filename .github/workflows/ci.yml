@@ -44,6 +44,7 @@ jobs:
             target/uniffi
           key: ${{ runner.os }}-lignin-${{ hashFiles('Cargo.lock') }}
       - run: cargo test --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked -p lignin-cli --no-default-features
       - run: cargo test --locked --all-features -p lignin-cli --test workspace_cli -- --ignored
       - run: cargo xtask verify-fixpoint
       - run: cargo xtask verify-corpus
@@ -111,7 +112,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: cargo test --locked --release -p lignin-cli --test gate8_gate9
+      - run: cargo test --locked --all-features --release -p lignin-cli --test gate8_gate9
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --locked --release -p lignin-wasm --target wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen

@@ -11,7 +11,7 @@ cranelift-frontend.workspace = true
 cranelift-jit.workspace = true
 cranelift-module.workspace = true
 lignin-base.workspace = true
-lignin-grammar-ir.workspace = true
+lignin-grammar-ir = {workspace=true,features=["runtime-tables"]}
 lignin-std.workspace = true
 lignin-syntax.workspace = true
 sha2.workspace = true

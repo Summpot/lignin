@@ -1,8 +1,11 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod aot_cases;
 mod audit;
 mod bench_report;
+mod bindings;
+mod stages;
 mod verify_corpus;
 mod verify_lir;
 
@@ -89,6 +92,7 @@ fn main() {
                     .unwrap_or_else(|e| panic!("codegen failed for {gpath}: {e}"));
                 println!("Generated Rust files in {gdir}");
             }
+            bindings::declarations(&root, false).expect("generate host type declarations");
         }
         "verify-fixpoint" => {
             let s0_dir = root.join("target/bootstrap/stage0");
@@ -117,9 +121,9 @@ fn main() {
 
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &s0_dir)
                 .unwrap_or_else(|e| panic!("Stage 0 compilation failed: {e}"));
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir)
+            stages::build(&root, 1, &s0_dir, &s1_dir, &grammar_path)
                 .unwrap_or_else(|e| panic!("Stage 1 compilation failed: {e}"));
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s2_dir)
+            stages::build(&root, 2, &s1_dir, &s2_dir, &grammar_path)
                 .unwrap_or_else(|e| panic!("Stage 2 compilation failed: {e}"));
 
             let files = ["ast.rs", "parser_lir.rs", "sem_tables.rs"];
@@ -173,6 +177,7 @@ fn main() {
                 ok &= matches;
             }
 
+            bindings::declarations(&root, true).expect("verify host type declarations");
             // 100% lossless round-trip & 0 diagnostics on grammars/lig/lig.lig
             let src = read_source(&grammar_path);
             let tree = lignin_lang_lig::parse_lig(&src);
@@ -239,6 +244,7 @@ fn main() {
             }
 
             // Check the feature combinations for build dependency cycles.
+            stages::check_static_default(&root).expect_io("default build dependency check failed");
             let check_all = std::process::Command::new("cargo")
                 .args(["check", "--workspace", "--all-features"])
                 .current_dir(&root)
@@ -278,6 +284,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "audit-bindings" => audit::bindings(Path::new(&args[2])),
         "audit-scan" => audit::scan(
             Path::new(&args[2]),
             &args[3],

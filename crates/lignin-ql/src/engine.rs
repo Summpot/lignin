@@ -14,6 +14,14 @@ pub const OVER_DELETE_FALLBACK_RATIO: f64 = 0.30;
 pub const DEFAULT_MAX_TUPLES_PER_SCC: usize = 50_000;
 pub const DEFAULT_MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL: usize = 50_000;
 
+#[derive(Default)]
+pub struct SemanticTypeInputs {
+    pub member_types: BTreeMap<SessionAstId, (lignin_sem::TypeTerm, Vec<lignin_base::DeclId>)>,
+    pub callable_params: BTreeMap<lignin_base::TypeTermId, Vec<lignin_base::DeclId>>,
+    pub explicit: BTreeMap<SessionAstId, Vec<lignin_sem::TypeTerm>>,
+    pub inferred: BTreeMap<SessionAstId, Vec<lignin_sem::TypeTerm>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Term {
     Var(String),
@@ -654,10 +662,7 @@ impl DatalogEngine {
     pub fn register_sem_type_functors(
         &mut self,
         type_interner: Arc<lignin_sem::TypeInterner>,
-        member_types: Arc<
-            BTreeMap<lignin_base::DeclId, (lignin_sem::TypeTerm, Vec<lignin_base::DeclId>)>,
-        >,
-        callable_params: Arc<BTreeMap<lignin_base::TypeTermId, Vec<lignin_base::DeclId>>>,
+        inputs: SemanticTypeInputs,
     ) {
         let ti_key = Arc::clone(&type_interner);
         self.set_canonical_key_fn(Arc::new(move |val: &FactValue| {
@@ -677,16 +682,16 @@ impl DatalogEngine {
         }));
 
         let ti_mem = Arc::clone(&type_interner);
-        let mem_map = Arc::clone(&member_types);
+        let mem_map = inputs.member_types;
         self.register_functor(
             "subst_member_type",
             Arc::new(move |args: &[FactValue]| {
-                let (FactValue::Int(decl_raw), FactValue::Type(recv_tid)) =
+                let (FactValue::Ast(decl), FactValue::Type(recv_tid)) =
                     (args.first()?, args.get(1)?)
                 else {
                     return None;
                 };
-                let (mty, tparams) = mem_map.get(&lignin_base::DeclId(*decl_raw as u32))?;
+                let (mty, tparams) = mem_map.get(decl)?;
                 let recv_ty = ti_mem.term(*recv_tid)?;
                 let mut budget = lignin_sem::FunctorBudget::default();
                 let res = lignin_sem::subst_member_type(mty, tparams, &recv_ty, &mut budget);
@@ -705,7 +710,11 @@ impl DatalogEngine {
                 };
                 let callee_ty = ti_call.term(*callee_tid)?;
                 let recv_ty = ti_call.term(*recv_tid)?;
-                let tparams = callable_params
+                let FactValue::Ast(call) = args.get(2)? else {
+                    return None;
+                };
+                let tparams = inputs
+                    .callable_params
                     .get(callee_tid)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
@@ -714,13 +723,23 @@ impl DatalogEngine {
                     &callee_ty,
                     tparams,
                     Some(&recv_ty),
-                    &[],
-                    &[],
+                    inputs.explicit.get(call).map_or(&[], Vec::as_slice),
+                    inputs.inferred.get(call).map_or(&[], Vec::as_slice),
                     &mut budget,
                 );
                 Some(FactValue::Type(ti_call.intern(res)))
             }),
         );
+    }
+
+    /// Drop all session-local handles while retaining rules and configured budgets.
+    pub fn reset_facts(&mut self) {
+        self.edb_counts.clear();
+        self.edb_indexes.clear();
+        self.idb_counts.clear();
+        self.sccs.clear();
+        self.pred_to_scc.clear();
+        self.diagnostics.clear();
     }
 
     pub fn insert_edb(&mut self, pred: &str, tuple: FactTuple) {

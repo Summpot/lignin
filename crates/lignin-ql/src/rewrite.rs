@@ -19,7 +19,7 @@ use crate::lang::{LigqRewrite, PipelineStep, RewriteActionSpec, TemplateSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotRewriteMeta {
-    pub min_bp: u8,
+    pub min_bp: u32,
     pub ctx_mask: u8,
 }
 
@@ -103,7 +103,7 @@ pub struct RewritePlan {
 /// Guard 1 checks whether the child's binding power or context hazards require parentheses.
 #[inline]
 pub const fn needs_parens(
-    child_bp: u8,
+    child_bp: u32,
     child_ctx_hazard_mask: u8,
     slot_meta: SlotRewriteMeta,
 ) -> bool {
@@ -635,20 +635,20 @@ pub enum RewriteError {
 pub type HygieneVerifier<'a> =
     &'a dyn Fn(&GreenSubtree, &LocalAstIdMap, &RewriteOriginMap) -> Result<(), Vec<HygieneError>>;
 
-pub struct RewriteContext<'a> {
+pub struct RewriteContext<'a, 's> {
     pub file_id: FileId,
     pub boundary_id: BoundaryId,
     pub file_path: &'a str,
     pub root: &'a GreenSubtree,
     pub ast_ids: &'a LocalAstIdMap,
-    pub static_text: fn(u16) -> Option<&'static str>,
+    pub static_text: &'a dyn Fn(u16) -> Option<&'s str>,
     pub encoding: SourceEncodingGuard,
     pub newline_filter: NewlineFilterKind,
     pub target_indent: Option<&'a dyn Fn(LocalNodeIndex) -> Option<LayoutIndentFrame>>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
     /// Binding power of each replacement expression, keyed by target node. Missing values are
     /// inferred from the text.
-    pub node_bps: BTreeMap<LocalNodeIndex, u8>,
+    pub node_bps: BTreeMap<LocalNodeIndex, u32>,
     pub expansion_map: Option<&'a ExpansionMap>,
     pub hygiene_verifier: Option<HygieneVerifier<'a>>,
     /// Optional stateless lexer probe. Given concatenated fragments, it returns the first token's
@@ -657,14 +657,14 @@ pub struct RewriteContext<'a> {
 }
 
 /// Infers missing `node_bps` entries from operators outside parentheses at the top level.
-fn infer_replacement_bp(text: &str) -> u8 {
+fn infer_replacement_bp(text: &str) -> u32 {
     let t = text.trim();
     if t.starts_with('(') && t.ends_with(')') {
-        return 255;
+        return u32::MAX;
     }
     let bytes = t.as_bytes();
     let mut depth = 0i32;
-    let mut min_bp = 255u8;
+    let mut min_bp = u32::MAX;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -929,9 +929,9 @@ fn build_synthetic_text_node(text: &str, kind: u16, tok_kind: u16) -> GreenSubtr
     }
 }
 
-fn wrap_subtree_in_parens(
+fn wrap_subtree_in_parens<'s>(
     sub: &GreenSubtree,
-    static_text: fn(u16) -> Option<&'static str>,
+    static_text: &dyn Fn(u16) -> Option<&'s str>,
 ) -> GreenSubtree {
     let inner = sub.text(static_text);
     let hdr = sub.arena.nodes[sub.node.0 as usize];
@@ -991,11 +991,11 @@ fn extract_outer_trivia(
     (lead, trail)
 }
 
-fn attach_outer_trivia(
+fn attach_outer_trivia<'s>(
     sub: &GreenSubtree,
     lead: &[(TriviaKind, String)],
     trail: &[(TriviaKind, String)],
-    static_text: fn(u16) -> Option<&'static str>,
+    static_text: &dyn Fn(u16) -> Option<&'s str>,
 ) -> GreenSubtree {
     if lead.is_empty() && trail.is_empty() {
         return sub.clone();
@@ -1060,13 +1060,13 @@ fn attach_outer_trivia(
     }
 }
 
-fn build_parent_with_slot_edits(
+fn build_parent_with_slot_edits<'s>(
     arena: &Arc<GreenArena>,
     parent_nid: NodeId,
     deleted: &BTreeSet<usize>,
     inserts_before: &BTreeMap<usize, Vec<GreenSubtree>>,
     inserts_after: &BTreeMap<usize, Vec<GreenSubtree>>,
-    static_text: fn(u16) -> Option<&'static str>,
+    static_text: &dyn Fn(u16) -> Option<&'s str>,
 ) -> GreenSubtree {
     let orig_slots = arena.node_slots(parent_nid);
     let mut new_parts: Vec<GreenSubtree> = Vec::new();
@@ -1138,28 +1138,60 @@ fn build_parent_with_slot_edits(
         }
     }
 
-    // Combine the children and tokens under a synthetic parent, preserving token boundaries.
-    let mut combined = String::new();
-    for part in &new_parts {
+    // Retain original child identities through compaction, including siblings
+    // of deleted entries and nested edits in an insertion's anchor.
+    let mut parts = Vec::new();
+    let mut previous = String::new();
+    let mut len = 0;
+    for part in new_parts {
         let piece = part.text(static_text);
-        if !combined.is_empty()
+        if !previous.is_empty()
             && !piece.is_empty()
-            && !combined.ends_with([' ', '\t', '\r', '\n'])
-            && !piece.starts_with([' ', '\t', '\r', '\n'])
-            && needs_token_separator(&combined, &piece)
+            && !previous.ends_with(char::is_whitespace)
+            && !piece.starts_with(char::is_whitespace)
+            && needs_token_separator(&previous, &piece)
         {
-            combined.push(' ');
+            parts.push(build_synthetic_text_node(" ", 0x0FE1, 0x0FE0));
+            len += 1;
         }
-        combined.push_str(&piece);
+        len += part.text_len().0;
+        parts.push(part);
+        if !piece.is_empty() {
+            previous = piece;
+        }
     }
-    let hdr = arena.nodes[parent_nid.0 as usize];
-    build_synthetic_text_node(&combined, hdr.kind, 0x0FE0)
+    let slots = (0..parts.len())
+        .map(|i| TaggedSlot::external(i as u32))
+        .collect::<Vec<_>>();
+    let parent = arena.nodes[parent_nid.0 as usize];
+    let nodes = [NodeHeader::new(
+        parent.kind,
+        parent.flags as u8,
+        parent.ctx_hazard_mask(),
+        len,
+        slots.len() as u32,
+    )];
+    let digest = compute_structural_digest(&nodes, &slots, &[], &[], "", "", &parts, &[]);
+    GreenSubtree {
+        arena: Arc::new(GreenArena {
+            structural_digest: digest,
+            nodes: Box::new(nodes),
+            slots: slots.into(),
+            tokens: Box::new([]),
+            trivia: Box::new([]),
+            token_text: "".into(),
+            trivia_text: "".into(),
+            externals: parts.into(),
+            boundary_stubs: Box::new([]),
+        }),
+        node: NodeId(0),
+    }
 }
 
 /// Applies a `RewritePlan` from the leaves up, checks all four guards, compacts the overlay once
 /// and returns a unified diff.
 pub fn execute_rewrite_plan(
-    ctx: &RewriteContext<'_>,
+    ctx: &RewriteContext<'_, '_>,
     plan: &RewritePlan,
 ) -> Result<RewriteResult, RewriteError> {
     if ctx.encoding == SourceEncodingGuard::LossyTranscoded {
@@ -1419,6 +1451,13 @@ pub fn execute_rewrite_plan(
         }
     }
 
+    if !parent_edits.is_empty() {
+        overlay.register_external_ast_ids(
+            ctx.root.arena.structural_digest,
+            ctx.boundary_id,
+            Arc::new(ctx.ast_ids.clone()),
+        );
+    }
     for (parent_nid, pe) in parent_edits {
         if let Some(parent_local) = ctx.ast_ids.local_of(parent_nid) {
             let rebuilt = build_parent_with_slot_edits(
@@ -1667,7 +1706,7 @@ mod tests {
             file_path: "x.py",
             root: &orig.subtree,
             ast_ids: &orig.ast_ids,
-            static_text: no_static,
+            static_text: &no_static,
             encoding: SourceEncodingGuard::LossyTranscoded,
             newline_filter: NewlineFilterKind::None,
             target_indent: None,
@@ -1771,7 +1810,7 @@ mod tests {
             file_path: "main.go",
             root: &orig.subtree,
             ast_ids: &orig.ast_ids,
-            static_text: no_static,
+            static_text: &no_static,
             encoding: SourceEncodingGuard::Utf8,
             newline_filter: NewlineFilterKind::LexicalAsi,
             target_indent: None,

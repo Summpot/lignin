@@ -56,7 +56,8 @@ fn py_cfg_kinds() -> CfgSyntaxKinds {
         break_kinds: vec![py_ast::SyntaxKind::BreakStmt as u16],
         continue_kinds: vec![py_ast::SyntaxKind::ContinueStmt as u16],
         stmt_kinds: vec![
-            py_ast::SyntaxKind::SimpleOrAssignStmt as u16,
+            py_ast::SyntaxKind::AssignStmt as u16,
+            py_ast::SyntaxKind::ExprStmt as u16,
             py_ast::SyntaxKind::CallExpr as u16,
         ],
         ..Default::default()
@@ -65,6 +66,7 @@ fn py_cfg_kinds() -> CfgSyntaxKinds {
 
 pub fn builtin_workspace() -> Workspace {
     let mut ws = Workspace::new();
+    ws.register_typeshed(lignin_lang_python::embedded_typeshed_stubs());
     ws.register_language(LanguageBundle {
         language_id: LanguageId(0),
         syntax: Arc::new(StaticSyntaxAdapter::<LigLanguage>::default()),

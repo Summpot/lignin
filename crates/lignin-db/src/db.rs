@@ -107,6 +107,7 @@ impl DbSharedState {
 
 #[salsa::db]
 pub trait LigninDb: salsa::Database {
+    fn hook_control(&self) -> &lignin_sem::HookControl;
     fn shared(&self) -> &Arc<DbSharedState>;
 
     /// Reparses the file once after eviction and uses `FileHandleRegistry` to refill every
@@ -126,12 +127,24 @@ struct SnapshotInputs {
 }
 
 #[salsa::db]
-#[derive(Clone)]
 pub struct LigninDatabase {
+    control: std::sync::OnceLock<lignin_sem::HookControl>,
     storage: salsa::Storage<Self>,
     readers: Arc<()>,
     pinned: Option<Arc<SnapshotInputs>>,
     shared: Arc<DbSharedState>,
+}
+
+impl Clone for LigninDatabase {
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+            readers: self.readers.clone(),
+            pinned: self.pinned.clone(),
+            shared: self.shared.clone(),
+            control: Default::default(),
+        }
+    }
 }
 
 impl LigninDatabase {
@@ -157,6 +170,7 @@ impl LigninDatabase {
     pub fn new(shared: Arc<DbSharedState>) -> Self {
         Self {
             storage: salsa::Storage::default(),
+            control: Default::default(),
             readers: Arc::new(()),
             pinned: None,
             shared,
@@ -169,6 +183,14 @@ impl salsa::Database for LigninDatabase {}
 
 #[salsa::db]
 impl LigninDb for LigninDatabase {
+    fn hook_control(&self) -> &lignin_sem::HookControl {
+        self.control.get_or_init(|| {
+            let token = salsa::Database::cancellation_token(self);
+            let signal = token.clone();
+            lignin_sem::HookControl::new(move || token.is_cancelled(), move || signal.cancel())
+        })
+    }
+
     fn shared(&self) -> &Arc<DbSharedState> {
         &self.shared
     }
@@ -220,7 +242,11 @@ impl LigninDb for LigninDatabase {
             })?;
 
         self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
-        let tree = bundle.syntax.parse_file(&text, None);
+        let tree = if vfs.entry(file_id).is_some_and(|entry| entry.interface_only) {
+            bundle.syntax.parse_interface(&text)
+        } else {
+            bundle.syntax.parse_file(&text, None)
+        };
 
         // Collect the root and all boundary blocks for a single pass over the file's handles.
         let mut rebuilt: Vec<(BoundaryId, GreenSubtree, LocalAstIdMap)> =
@@ -331,6 +357,8 @@ pub struct FileSkeletonInput {
     pub interface_digest: Digest32,
     #[returns(ref)]
     pub exported: Arc<[(lignin_base::SymbolId, u8, lignin_base::CanonicalAstId)]>,
+    #[returns(ref)]
+    pub signatures: Arc<[crate::signature::Signature]>,
 }
 
 #[salsa::input]
@@ -344,6 +372,8 @@ pub struct BoundaryBlockInput {
     pub ast_ids: EvictableAstIdMapHandle,
     #[returns(ref)]
     pub local_imports: Arc<[RawImportSpec]>,
+    #[returns(ref)]
+    pub contributions: Arc<[crate::portable::Contribution]>,
 }
 
 #[salsa::input]
@@ -362,6 +392,14 @@ pub fn boundary_interface_summary(
     db: &dyn LigninDb,
     block: BoundaryBlockInput,
 ) -> Option<BoundaryInterfaceSummary> {
+    if db.shared().macro_hooks.read().is_empty() {
+        return crate::portable::summary(
+            block.contributions(db),
+            *block.file_id(db),
+            *block.boundary_id(db),
+            &db.shared().interner,
+        );
+    }
     let lang = *block.language(db);
     let sem = db
         .shared()
@@ -448,62 +486,21 @@ pub fn materialize_body_scope_graph(
 }
 
 fn resolve_references(
-    db: &dyn LigninDb,
     body: &BodyScopeGraph,
     cfg: &lignin_sem::ScopeLanguageConfig,
 ) -> BTreeMap<lignin_base::CanonicalAstId, lignin_sem::Resolution> {
-    use lignin_sem::{HookResolution, Resolution, TypeTerm};
+    use lignin_sem::Resolution;
     let graph = &body.graph;
     let mut resolved: BTreeMap<_, _> = graph
         .refs
         .iter()
         .map(|r| (r.canonical_ast_id, graph.resolve_ref(r, cfg)))
         .collect();
-    let view = lignin_sem::LocalSemanticView { graph, cfg };
-    let hooks = db.shared().member_hooks.read().clone();
-    let reductions = db.shared().type_hooks.read().clone();
     for (&node, &(receiver, name)) in body.members.iter().rev() {
-        let mut ty = TypeTerm::Dynamic;
-        let mut resolution = Resolution::Unresolved;
-        if let Some(Resolution::Exact(id)) = resolved.get(&receiver) {
-            if let Some(decl) = graph.decls.get(id) {
-                ty = decl.meta.type_term.clone().unwrap_or(TypeTerm::Dynamic);
-            }
-            resolution = lignin_sem::resolve_member_access(graph, *id, name, cfg);
-        }
-        for hook in &reductions {
-            match hook.reduce_type(&ty) {
-                Ok(term) => ty = term,
-                Err(d) => {
-                    resolution = Resolution::PluginFault(d.message);
-                    break;
-                }
-            }
-        }
-        if matches!(
-            resolution,
-            Resolution::Unresolved | Resolution::DynamicUnknown
-        ) {
-            for hook in &hooks {
-                resolution =
-                    match hook.resolve_member(&view, &ty, &[], &db.shared().interner.resolve(name))
-                    {
-                        HookResolution::Fallback => continue,
-                        HookResolution::PluginFault(d) => Resolution::PluginFault(d.message),
-                        HookResolution::Resolved(ids) if ids.is_empty() => continue,
-                        HookResolution::Resolved(ids)
-                            if ids.iter().any(|id| !graph.decls.contains_key(id)) =>
-                        {
-                            Resolution::PluginFault("unknown plugin declaration".into())
-                        }
-                        HookResolution::Resolved(ids) if ids.len() == 1 => {
-                            Resolution::Exact(ids[0])
-                        }
-                        HookResolution::Resolved(ids) => Resolution::Ambiguous(ids),
-                    };
-                break;
-            }
-        }
+        let resolution = match resolved.get(&receiver) {
+            Some(Resolution::Exact(id)) => lignin_sem::resolve_member_access(graph, *id, name, cfg),
+            _ => Resolution::Unresolved,
+        };
         resolved.insert(node, resolution);
     }
     resolved
@@ -535,7 +532,7 @@ pub fn materialize_body_resolution(
     };
     let sg_h = body_scope_graph_query(db, block);
     let sg = materialize_body_scope_graph(db, block, &sg_h);
-    let resolutions = resolve_references(db, &sg, sem.scope_config());
+    let resolutions = resolve_references(&sg, sem.scope_config());
     let approx = resolutions.len() * 32 + 32;
     let resolved = ResolvedBody {
         boundary_id: bid,
@@ -575,22 +572,93 @@ pub fn file_import_edges_query(
         };
         out.push(wl.resolve_import(&req));
     }
+    if *skel.language(db) == LanguageId(1) {
+        for import in skel
+            .signatures(db)
+            .iter()
+            .filter_map(|row| row.import.as_ref())
+        {
+            let Some(name) = &import.item else { continue };
+            let module = if import.module.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", import.module)
+            };
+            let edge = wl.resolve_import(&ImportRequest {
+                origin_file: fid,
+                origin_unit,
+                specifier_sym: db.shared().interner.intern(&module),
+                specifier: module,
+                relative_level: import.relative_level,
+                kind: ImportKind::Module,
+            });
+            if matches!(
+                edge,
+                ImportResolution::Unit(_) | ImportResolution::StubShadowed { .. }
+            ) && !out.contains(&edge)
+            {
+                out.push(edge);
+            }
+        }
+    }
     out.into()
 }
 
-/// Layer 2b condenses the workspace graph into strongly connected components using Tarjan's
-/// algorithm, independent of traversal order.
+/// Partition the graph by source durability. Only the partition's internal
+/// edges participate in Tarjan. Cross-partition imports are upstream inputs.
+#[salsa::tracked]
+fn partition_sccs(
+    _db: &dyn LigninDb,
+    _layout: WorkspaceLayoutInput,
+    edges: Arc<BTreeMap<UnitId, BTreeSet<UnitId>>>,
+) -> Arc<[CanonicalSccKey]> {
+    condense_sccs(&edges.keys().copied().collect::<Vec<_>>(), &edges).into()
+}
+
 #[salsa::tracked]
 pub fn workspace_scc_graph_query(
     db: &dyn LigninDb,
     layout: WorkspaceLayoutInput,
     unit_edges: Arc<BTreeMap<UnitId, BTreeSet<UnitId>>>,
-) -> Arc<[CanonicalSccKey]> {
-    let units: Vec<UnitId> = layout.layout(db).units.keys().copied().collect();
-    condense_sccs(&units, &unit_edges).into()
+) -> Arc<crate::scc::SccIndex> {
+    let wl = layout.layout(db);
+    let mut groups = Vec::new();
+    for high in [true, false] {
+        let partition = wl
+            .units
+            .iter()
+            .filter(|(_, u)| u.root_kind.is_external() == high)
+            .map(|(&id, _)| {
+                (
+                    id,
+                    unit_edges
+                        .get(&id)
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|to| {
+                            wl.units
+                                .get(to)
+                                .is_some_and(|u| u.root_kind.is_external() == high)
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        groups.extend(
+            partition_sccs(db, layout, Arc::new(partition))
+                .iter()
+                .cloned(),
+        );
+    }
+    let by_unit = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(i, g)| g.0.iter().map(move |&u| (u, i)))
+        .collect();
+    Arc::new(crate::scc::SccIndex { groups, by_unit })
 }
 
-/// Layer 2b returns the sorted `CanonicalSccKey` of the component containing a compilation unit.
 #[salsa::tracked]
 pub fn unit_scc_key_query(
     db: &dyn LigninDb,
@@ -598,13 +666,8 @@ pub fn unit_scc_key_query(
     unit_edges: Arc<BTreeMap<UnitId, BTreeSet<UnitId>>>,
     unit_id: UnitId,
 ) -> CanonicalSccKey {
-    let sccs = workspace_scc_graph_query(db, layout, unit_edges);
-    for k in sccs.iter() {
-        if k.0.contains(&unit_id) {
-            return k.clone();
-        }
-    }
-    CanonicalSccKey::from_units(vec![unit_id])
+    let index = workspace_scc_graph_query(db, layout, unit_edges);
+    index.groups[index.by_unit[&unit_id]].clone()
 }
 
 /// Layer 2b resolves SCC interfaces in canonical order for up to `MAX_CYCLE_ITERS` rounds.
@@ -614,12 +677,23 @@ pub fn resolve_scc_interfaces_query(
     layout: WorkspaceLayoutInput,
     scc_key: CanonicalSccKey,
     inputs: Arc<BTreeMap<UnitId, (Digest32, BTreeSet<UnitId>)>>,
+    files: Arc<[(FileSkeletonInput, Vec<BoundaryBlockInput>)]>,
 ) -> Arc<SccInterfaceResult> {
     let wl = layout.layout(db);
+    let mut modules = BTreeMap::new();
+    for (sk, blocks) in files.iter() {
+        let mut m = module_interface_graph_query(db, *sk).clone();
+        for &block in blocks {
+            if let Some(summary) = boundary_interface_summary(db, block) {
+                apply_contributions(Arc::make_mut(&mut m), *block.boundary_id(db), &summary);
+            }
+        }
+        modules.insert(*sk.file_id(db), m);
+    }
     let mut visible: BTreeMap<_, _> = scc_key
         .0
         .iter()
-        .map(|&u| (u, BTreeSet::from([inputs[&u].0])))
+        .map(|&u| (u, BTreeSet::from([u])))
         .collect();
     let mut iterations = 0;
     let mut converged = false;
@@ -643,7 +717,12 @@ pub fn resolve_scc_interfaces_query(
         .iter()
         .map(|(id, deps)| {
             let unit = &wl.units[id];
-            (&unit.canonical_name, unit.language, inputs[id].0, deps)
+            (
+                &unit.canonical_name,
+                unit.language,
+                inputs[id].0,
+                deps.iter().map(|u| inputs[u].0).collect::<BTreeSet<_>>(),
+            )
         })
         .collect();
     rows.sort();
@@ -658,12 +737,91 @@ pub fn resolve_scc_interfaces_query(
             h.update(&dep.0);
         }
     }
+    for (&from, (_, edges)) in inputs.iter() {
+        for &file in wl.units[&from].files.iter() {
+            let Some(mut module) = modules.remove(&file) else {
+                continue;
+            };
+            for to in edges.iter().filter(|u| visible[&from].contains(u)) {
+                let Some(name) = wl.units[to].canonical_name.0.rsplit(['/', '.']).next() else {
+                    continue;
+                };
+                let sym = db.shared().interner.intern(name);
+                let scopes: Vec<_> = module
+                    .graph
+                    .decls
+                    .values()
+                    .filter(|d| {
+                        d.name == sym && d.meta.entity_kind == lignin_sem::EntityKind::Module
+                    })
+                    .filter_map(|d| d.meta.assoc_scope)
+                    .collect();
+                for &target in wl.units[to].files.iter() {
+                    let Some(dep) = modules.get(&target) else {
+                        continue;
+                    };
+                    for d in dep
+                        .graph
+                        .decls
+                        .values()
+                        .filter(|d| d.scope == dep.export_scope)
+                    {
+                        let mut meta = d.meta.clone();
+                        meta.assoc_scope = None;
+                        for &scope in &scopes {
+                            Arc::make_mut(&mut module).graph.add_decl(
+                                scope,
+                                d.namespace,
+                                d.name,
+                                d.canonical_ast_id,
+                                meta.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+            modules.insert(file, module);
+        }
+    }
+    let interface_digest = Digest32(*h.finalize().as_bytes());
+    for module in modules.values_mut() {
+        Arc::make_mut(module).interface_digest = interface_digest;
+    }
     Arc::new(SccInterfaceResult {
+        modules,
         key: scc_key,
         iterations,
         converged,
-        interface_digest: Digest32(*h.finalize().as_bytes()),
+        interface_digest,
     })
+}
+
+fn apply_contributions(
+    module: &mut ModuleInterfaceGraph,
+    boundary: BoundaryId,
+    summary: &BoundaryInterfaceSummary,
+) {
+    let Some(&scope) = module.stub_entry_scopes.get(&boundary) else {
+        return;
+    };
+    let Some(&owner) = module.function_owners.get(&scope) else {
+        return;
+    };
+    for c in &summary.contributions {
+        let meta = lignin_sem::DeclMeta {
+            visibility: lignin_sem::Visibility::Public,
+            entity_kind: lignin_sem::EntityKind::Value,
+            assoc_scope: None,
+            type_term: None,
+        };
+        module.graph.inject_open_member_decl(
+            owner,
+            lignin_sem::EdgeLabel::Field,
+            c.attr_name,
+            c.site,
+            meta,
+        );
+    }
 }
 
 /// Layer 2b builds the module interface graph with `stub_entry_scopes` and the language's
@@ -800,7 +958,7 @@ pub fn body_semantic_resolution_query(
             Arc::new(sem.build_body_scope_graph(&ctx, &sub))
         }
     };
-    let resolutions = resolve_references(db, &sg, sem.scope_config());
+    let resolutions = resolve_references(&sg, sem.scope_config());
     let approx = resolutions.len() * 32 + 32;
     let resolved = ResolvedBody {
         boundary_id: bid,

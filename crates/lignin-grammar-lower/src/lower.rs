@@ -16,6 +16,8 @@ use lignin_grammar_ir::{
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+mod fields;
+
 use crate::regex_dfa::{DfaBuilder, detect_simd_hint, lower_delimited};
 use crate::validate::{ValidationError, validate_surface_grammar};
 
@@ -23,6 +25,10 @@ use crate::validate::{ValidationError, validate_surface_grammar};
 pub enum LowerError {
     #[error("validation failed: {}", lignin_base::diag::format_errors(.0))]
     Validation(Vec<ValidationError>),
+    #[error("invalid cover grammar: {0}")]
+    Cover(String),
+    #[error("unresolved grammar import `{0}`")]
+    UnresolvedImport(String),
     #[error("regex error for token `{token}`: {message}")]
     Regex { token: String, message: String },
     #[error("unknown literal `{literal}` in rule `{rule}` (must match a declared static token)")]
@@ -40,6 +46,9 @@ pub fn lower_grammar(
     source_bytes: &[u8],
     ir: &SurfaceGrammarIr,
 ) -> Result<LowerOutput, LowerError> {
+    if let Some(i) = ir.imports.first() {
+        return Err(LowerError::UnresolvedImport(i.path.clone()));
+    }
     validate_surface_grammar(ir).map_err(LowerError::Validation)?;
 
     let mut hasher = Sha256::new();
@@ -331,10 +340,10 @@ pub fn lower_grammar(
         let sk = rule_kind_by_name[&n.name];
         let mut seq_items = Vec::new();
         let mut fields = Vec::new();
-        let mut slot_index = usize::from(n.layout_block.is_some());
+        let layout_slots = usize::from(n.layout_block.is_some());
         let mut is_ctx_reset = false;
 
-        for it in &n.items {
+        for (index, it) in n.items.iter().enumerate() {
             let compiled_item = lower_rule_item(
                 &n.name,
                 it,
@@ -351,8 +360,7 @@ pub fn lower_grammar(
             if item_resets_ctx(&compiled_item) {
                 is_ctx_reset = true;
             }
-            collect_schema_fields(&compiled_item, slot_index, &tokens, &mut fields);
-            slot_index += 1;
+            collect_schema_fields(&compiled_item, layout_slots + index, &tokens, &mut fields);
             seq_items.push(compiled_item);
         }
 
@@ -392,21 +400,37 @@ pub fn lower_grammar(
         });
 
         let ctx_params = lower_ctx_params(&n.ctx_params, &ctx_bit_by_name);
-        let validate_lhs = n.validate_lhs.as_ref().and_then(|v| {
-            let field_slot = fields
+        let validate_lhs = if let Some(v) = &n.validate_lhs {
+            let invalid =
+                |msg: String| LowerError::Cover(format!("{}: @validate-lhs {msg}", n.name));
+            let field = fields
                 .iter()
                 .find(|f| f.name == v.field || f.rust_name == v.field)
-                .map(|f| f.slot_index)?;
-            let allowed_kinds = v
-                .allowed
-                .iter()
-                .filter_map(|name| rule_kind_by_name.get(name).copied())
-                .collect();
+                .ok_or_else(|| invalid(format!("unknown field {}", v.field)))?;
+            if field.is_token || v.allowed.is_empty() {
+                return Err(invalid(
+                    "requires a node field and at least one allowed kind".into(),
+                ));
+            }
+            let kinds = |names: &[String]| {
+                names
+                    .iter()
+                    .map(|name| {
+                        rule_kind_by_name
+                            .get(name)
+                            .copied()
+                            .ok_or_else(|| invalid(format!("unknown rule {name}")))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
             Some(CompiledValidateLhs {
-                field_slot,
-                allowed_kinds,
+                field_slot: field.slot_index,
+                allowed_kinds: kinds(&v.allowed)?,
+                nested_kinds: kinds(&v.nested)?,
             })
-        });
+        } else {
+            None
+        };
 
         let ctx_hazard_mask = node_ctx_hazards.get(&n.name).copied().unwrap_or(0);
 
@@ -423,6 +447,8 @@ pub fn lower_grammar(
             contributes_interface: n.contributes_interface,
             ctx_params,
             validate_lhs,
+            cover_tables: Vec::new(),
+            soft_keyword: None,
             is_ctx_reset,
             ctx_hazard_mask,
             body: CompiledRuleBody::Sequence(seq_items),
@@ -499,6 +525,8 @@ pub fn lower_grammar(
             contributes_interface: false,
             ctx_params,
             validate_lhs: None,
+            cover_tables: Vec::new(),
+            soft_keyword: None,
             is_ctx_reset: false,
             ctx_hazard_mask: 0,
             body: CompiledRuleBody::Choice(branches),
@@ -724,6 +752,8 @@ pub fn lower_grammar(
             contributes_interface: false,
             ctx_params,
             validate_lhs: None,
+            cover_tables: Vec::new(),
+            soft_keyword: None,
             is_ctx_reset: false,
             ctx_hazard_mask: 0,
             body: CompiledRuleBody::Pratt {
@@ -741,6 +771,45 @@ pub fn lower_grammar(
         });
     }
 
+    fields::normalize(
+        &mut rules,
+        &mut node_schemas,
+        &mut next_aux_kind,
+        &mut rule_kind_by_name,
+        &tokens,
+    )?;
+    lower_covers(
+        ir,
+        &mut rules,
+        &mut node_schemas,
+        &mut next_aux_kind,
+        &mut rule_kind_by_name,
+        &tokens,
+    )?;
+    let mut nullable_rules = BTreeSet::new();
+    loop {
+        let before = nullable_rules.len();
+        for r in &rules {
+            let nullable = match &r.body {
+                CompiledRuleBody::Sequence(items) => items
+                    .iter()
+                    .all(|i| is_compiled_nullable(i, &nullable_rules)),
+                CompiledRuleBody::Choice(branches)
+                | CompiledRuleBody::Pratt {
+                    atoms: branches, ..
+                } => branches
+                    .iter()
+                    .any(|b| nullable_rules.contains(&b.target_rule)),
+            };
+            if nullable {
+                nullable_rules.insert(r.name.clone());
+            }
+        }
+        if before == nullable_rules.len() {
+            break;
+        }
+    }
+
     // Compute FIRST sets to a fixed point using ordered maps and sets for reproducibility.
     let mut first_sets: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
     for r in &rules {
@@ -754,8 +823,8 @@ pub fn lower_grammar(
             match &r.body {
                 CompiledRuleBody::Sequence(items) => {
                     for it in items {
-                        collect_compiled_first(it, &first_sets, &mut add);
-                        if !is_compiled_nullable(it) {
+                        collect_compiled_first(it, &first_sets, &nullable_rules, &mut add);
+                        if !is_compiled_nullable(it, &nullable_rules) {
                             break;
                         }
                     }
@@ -835,7 +904,13 @@ pub fn lower_grammar(
             let parent_follow = follow_sets.get(&r.name).cloned().unwrap_or_default();
             match &r.body {
                 CompiledRuleBody::Sequence(items) => {
-                    if propagate_follow_seq(items, &parent_follow, &first_sets, &mut follow_sets) {
+                    if propagate_follow_seq(
+                        items,
+                        &parent_follow,
+                        &first_sets,
+                        &nullable_rules,
+                        &mut follow_sets,
+                    ) {
                         fchanged = true;
                     }
                 }
@@ -876,6 +951,7 @@ pub fn lower_grammar(
         }
     }
 
+    validate_alternatives(&rules, &first_sets, &nullable_rules, &follow_sets)?;
     // Lower trait implementations, scope rules and typing rules into semantic fact tables.
     let schema_by_name: BTreeMap<&str, &CompiledNodeSchema> =
         node_schemas.iter().map(|s| (s.name.as_str(), s)).collect();
@@ -916,6 +992,7 @@ pub fn lower_grammar(
             scope_rules,
             typing_rules,
         },
+        nullable_rules,
         first_sets,
         follow_sets,
     };
@@ -1108,19 +1185,20 @@ fn propagate_follow_seq(
     items: &[CompiledSeqItem],
     tail_follow: &BTreeSet<u16>,
     first_sets: &BTreeMap<String, BTreeSet<u16>>,
+    nullable: &BTreeSet<String>,
     follow_sets: &mut BTreeMap<String, BTreeSet<u16>>,
 ) -> bool {
     let mut changed = false;
     let mut cur_follow = tail_follow.clone();
     for it in items.iter().rev() {
-        if propagate_follow_item(it, &cur_follow, first_sets, follow_sets) {
+        if propagate_follow_item(it, &cur_follow, first_sets, nullable, follow_sets) {
             changed = true;
         }
-        if is_compiled_nullable(it) {
-            collect_compiled_first(it, first_sets, &mut cur_follow);
+        if is_compiled_nullable(it, nullable) {
+            collect_compiled_first(it, first_sets, nullable, &mut cur_follow);
         } else {
             cur_follow.clear();
-            collect_compiled_first(it, first_sets, &mut cur_follow);
+            collect_compiled_first(it, first_sets, nullable, &mut cur_follow);
         }
     }
     changed
@@ -1130,6 +1208,7 @@ fn propagate_follow_item(
     item: &CompiledSeqItem,
     follow: &BTreeSet<u16>,
     first_sets: &BTreeMap<String, BTreeSet<u16>>,
+    nullable: &BTreeSet<String>,
     follow_sets: &mut BTreeMap<String, BTreeSet<u16>>,
 ) -> bool {
     match item {
@@ -1145,22 +1224,22 @@ fn propagate_follow_item(
         CompiledSeqItem::Field { item, .. }
         | CompiledSeqItem::Optional(item)
         | CompiledSeqItem::Guard { item, .. } => {
-            propagate_follow_item(item, follow, first_sets, follow_sets)
+            propagate_follow_item(item, follow, first_sets, nullable, follow_sets)
         }
         CompiledSeqItem::RepeatZero { item, .. } | CompiledSeqItem::RepeatOne { item, .. } => {
             let mut loop_follow = follow.clone();
-            collect_compiled_first(item, first_sets, &mut loop_follow);
-            propagate_follow_item(item, &loop_follow, first_sets, follow_sets)
+            collect_compiled_first(item, first_sets, nullable, &mut loop_follow);
+            propagate_follow_item(item, &loop_follow, first_sets, nullable, follow_sets)
         }
         CompiledSeqItem::Seq(items)
         | CompiledSeqItem::WithLexMode { items, .. }
         | CompiledSeqItem::OptionalGroup { items, .. } => {
-            propagate_follow_seq(items, follow, first_sets, follow_sets)
+            propagate_follow_seq(items, follow, first_sets, nullable, follow_sets)
         }
         CompiledSeqItem::Alt(items) => {
             let mut ch = false;
             for sub in items {
-                if propagate_follow_item(sub, follow, first_sets, follow_sets) {
+                if propagate_follow_item(sub, follow, first_sets, nullable, follow_sets) {
                     ch = true;
                 }
             }
@@ -1280,6 +1359,16 @@ fn lower_scope_rules(
                     CompiledScopeAction::MemberAccess {
                         recv_slot,
                         member_slot,
+                    }
+                }
+                "name-jump"
+                    if matches!(
+                        atoms.get(2).map(String::as_str),
+                        Some("global" | "nonlocal")
+                    ) =>
+                {
+                    CompiledScopeAction::NameJump {
+                        global: atoms[2] == "global",
                     }
                 }
                 "narrowing-guard" if atoms.len() >= 4 => {
@@ -1842,19 +1931,138 @@ fn parse_virtual_when(
     }
 }
 
-fn is_compiled_nullable(item: &CompiledSeqItem) -> bool {
+/// Check the prediction sets after template expansion and token normalization.
+/// A nullable alternative competes for the caller's lookahead as well as its own FIRST.
+fn validate_alternatives(
+    rules: &[CompiledRule],
+    first: &BTreeMap<String, BTreeSet<u16>>,
+    nullable: &BTreeSet<String>,
+    follow: &BTreeMap<String, BTreeSet<u16>>,
+) -> Result<(), LowerError> {
+    use CompiledSeqItem as Item;
+    struct Prediction<'a> {
+        first: &'a BTreeMap<String, BTreeSet<u16>>,
+        nullable: &'a BTreeSet<String>,
+    }
+    impl Prediction<'_> {
+        fn sequence(&self, items: &[Item], after: &BTreeSet<u16>) -> bool {
+            let mut suffix = after.clone();
+            for item in items.iter().rev() {
+                if self.conflict(item, &suffix) {
+                    return true;
+                }
+                if !is_compiled_nullable(item, self.nullable) {
+                    suffix.clear();
+                }
+                collect_compiled_first(item, self.first, self.nullable, &mut suffix);
+            }
+            false
+        }
+        fn conflict(&self, item: &Item, after: &BTreeSet<u16>) -> bool {
+            match item {
+                Item::Alt(items) => {
+                    let mut seen = BTreeSet::new();
+                    let mut empty = false;
+                    for sub in items {
+                        if self.conflict(sub, after) {
+                            return true;
+                        }
+                        if matches!(sub, Item::Guard { .. } | Item::Virtual { .. }) {
+                            continue;
+                        }
+                        let mut selection = BTreeSet::new();
+                        collect_compiled_first(sub, self.first, self.nullable, &mut selection);
+                        if is_compiled_nullable(sub, self.nullable) {
+                            if empty {
+                                return true;
+                            }
+                            empty = true;
+                            selection.extend(after);
+                        }
+                        if !seen.is_disjoint(&selection) {
+                            return true;
+                        }
+                        seen.extend(selection);
+                    }
+                    false
+                }
+                Item::OptionalGroup { items, .. }
+                | Item::Seq(items)
+                | Item::WithLexMode { items, .. } => self.sequence(items, after),
+                Item::Field { item, .. } | Item::Optional(item) | Item::Guard { item, .. } => {
+                    self.conflict(item, after)
+                }
+                Item::RepeatZero { item, .. } | Item::RepeatOne { item, .. } => {
+                    let mut suffix = after.clone();
+                    collect_compiled_first(item, self.first, self.nullable, &mut suffix);
+                    self.conflict(item, &suffix)
+                }
+                _ => false,
+            }
+        }
+    }
+    let prediction = Prediction { first, nullable };
+    let mut errors = Vec::new();
+    for rule in rules {
+        let after = &follow[&rule.name];
+        let conflict = match &rule.body {
+            CompiledRuleBody::Sequence(items) => prediction.sequence(items, after),
+            CompiledRuleBody::Choice(branches)
+            | CompiledRuleBody::Pratt {
+                atoms: branches, ..
+            } => {
+                let mut seen = BTreeSet::new();
+                let mut empty = false;
+                branches
+                    .iter()
+                    .filter(|b| !b.is_try && b.peek.is_empty() && b.ctx_cond.is_none())
+                    .any(|b| {
+                        let mut selection = b.first_tokens.clone();
+                        if nullable.contains(&b.target_rule) {
+                            if empty {
+                                return true;
+                            }
+                            empty = true;
+                            selection.extend(after);
+                        }
+                        if !seen.is_disjoint(&selection) {
+                            return true;
+                        }
+                        seen.extend(selection);
+                        false
+                    })
+            }
+        };
+        if conflict {
+            errors.push(ValidationError::Ll1Conflict {
+                rule: rule.name.clone(),
+            });
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(LowerError::Validation(errors))
+    }
+}
+
+fn is_compiled_nullable(item: &CompiledSeqItem, nullable: &BTreeSet<String>) -> bool {
     match item {
         CompiledSeqItem::Optional(_)
         | CompiledSeqItem::OptionalGroup { .. }
         | CompiledSeqItem::RepeatZero { .. }
         | CompiledSeqItem::Virtual { .. } => true,
         CompiledSeqItem::Field { item, .. } | CompiledSeqItem::Guard { item, .. } => {
-            is_compiled_nullable(item)
+            is_compiled_nullable(item, nullable)
         }
         CompiledSeqItem::Seq(items) | CompiledSeqItem::WithLexMode { items, .. } => {
-            items.iter().all(is_compiled_nullable)
+            items.iter().all(|i| is_compiled_nullable(i, nullable))
         }
-        CompiledSeqItem::Alt(items) => items.iter().any(is_compiled_nullable),
+        CompiledSeqItem::Alt(items) => items.iter().any(|i| is_compiled_nullable(i, nullable)),
+        CompiledSeqItem::RepeatOne { item, .. } => is_compiled_nullable(item, nullable),
+        CompiledSeqItem::Rule { name, .. } | CompiledSeqItem::CallWithCtx { name, .. } => {
+            nullable.contains(name)
+        }
         _ => false,
     }
 }
@@ -1862,6 +2070,7 @@ fn is_compiled_nullable(item: &CompiledSeqItem) -> bool {
 fn collect_compiled_first(
     item: &CompiledSeqItem,
     first_sets: &BTreeMap<String, BTreeSet<u16>>,
+    nullable: &BTreeSet<String>,
     out: &mut BTreeSet<u16>,
 ) {
     match item {
@@ -1879,21 +2088,21 @@ fn collect_compiled_first(
         | CompiledSeqItem::RepeatZero { item, .. }
         | CompiledSeqItem::RepeatOne { item, .. }
         | CompiledSeqItem::Guard { item, .. } => {
-            collect_compiled_first(item, first_sets, out);
+            collect_compiled_first(item, first_sets, nullable, out);
         }
         CompiledSeqItem::Seq(items)
         | CompiledSeqItem::WithLexMode { items, .. }
         | CompiledSeqItem::OptionalGroup { items, .. } => {
             for sub in items {
-                collect_compiled_first(sub, first_sets, out);
-                if !is_compiled_nullable(sub) {
+                collect_compiled_first(sub, first_sets, nullable, out);
+                if !is_compiled_nullable(sub, nullable) {
                     break;
                 }
             }
         }
         CompiledSeqItem::Alt(items) => {
             for sub in items {
-                collect_compiled_first(sub, first_sets, out);
+                collect_compiled_first(sub, first_sets, nullable, out);
             }
         }
     }
@@ -2186,39 +2395,208 @@ impl<'a> LirEmitCtx<'a> {
 }
 
 fn split_top_sexpr_args(s: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let start = i;
-        if bytes[i] == b'(' {
-            let mut depth = 0usize;
-            while i < bytes.len() {
-                if bytes[i] == b'(' {
-                    depth += 1;
-                } else if bytes[i] == b')' {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        i += 1;
-                        break;
-                    }
-                }
-                i += 1;
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let (mut quote, mut escape) = (false, false);
+    let mut start = None;
+    for (i, c) in s.char_indices() {
+        if !quote && depth == 0 && c.is_whitespace() {
+            if let Some(begin) = start.take() {
+                args.push(&s[begin..i]);
             }
-        } else {
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            continue;
         }
-        out.push(&s[start..i]);
+        start.get_or_insert(i);
+        match c {
+            _ if escape => escape = false,
+            '\\' if quote => escape = true,
+            '"' => quote = !quote,
+            '(' if !quote => depth += 1,
+            ')' if !quote => depth = depth.saturating_sub(1),
+            _ => {}
+        }
     }
-    out
+    if let Some(begin) = start {
+        args.push(&s[begin..]);
+    }
+    args
+}
+
+/// Assign syntax kinds to the concrete results of cover productions. The parser
+/// entry stays a sum type, so typed field access works after event reshaping.
+fn lower_covers(
+    ir: &SurfaceGrammarIr,
+    rules: &mut [CompiledRule],
+    schemas: &mut Vec<CompiledNodeSchema>,
+    next: &mut u16,
+    kinds: &mut BTreeMap<String, u16>,
+    tokens: &[CompiledToken],
+) -> Result<(), LowerError> {
+    use lignin_base::cover::*;
+    let source_kinds = kinds.clone();
+    for (node, r) in ir.nodes.iter().zip(rules) {
+        let invalid = |msg: &str| LowerError::Cover(format!("{}: {msg}", node.name));
+        let mut assign = false;
+        for args in &node.covers {
+            let names = args.iter().map(String::as_str).collect::<Vec<_>>();
+            let mut variant = |base: &str, name: &str, replace: bool| -> Result<u32, LowerError> {
+                if kinds.contains_key(name) {
+                    return Err(invalid(&format!("duplicate cover variant {name}")));
+                }
+                let original = schemas
+                    .iter()
+                    .position(|s| s.name == base)
+                    .ok_or_else(|| invalid(base))?;
+                let kind = *next;
+                *next += 1;
+                kinds.insert(name.to_owned(), kind);
+                let mut concrete = schemas[original].clone();
+                concrete.name = name.to_owned();
+                concrete.syntax_kind = kind;
+                concrete.is_choice = false;
+                concrete.variants.clear();
+                schemas.push(concrete);
+                if replace {
+                    schemas[original].is_choice = true;
+                    schemas[original].variants.push(name.to_owned());
+                }
+                for schema in schemas
+                    .iter_mut()
+                    .filter(|s| s.variants.iter().any(|v| v == base))
+                {
+                    schema.variants.push(name.to_owned());
+                }
+                Ok(kind as u32)
+            };
+            let token = |s: &str| {
+                tokens
+                    .iter()
+                    .find(|t| t.name == s || t.static_text.as_deref() == Some(s))
+                    .map(|t| t.kind as u32)
+                    .ok_or_else(|| invalid(&format!("unknown token {s}")))
+            };
+            let rule = |s: &str| {
+                source_kinds
+                    .get(s)
+                    .map(|&k| k as u32)
+                    .ok_or_else(|| invalid(&format!("unknown rule {s}")))
+            };
+            match names.as_slice() {
+                ["parameter-group", item, ident, ty, named, unnamed] => {
+                    r.cover_tables.push(vec![
+                        PARAMETER_GROUP,
+                        rule(item)?,
+                        rule(ident)?,
+                        rule(ty)?,
+                        variant(&node.name, named, true)?,
+                        variant(&node.name, unnamed, true)?,
+                    ]);
+                }
+                ["postfix-list", base, sep, list] => {
+                    let target = variant(base, list, false)?;
+                    r.cover_tables.push(vec![
+                        POSTFIX_LIST,
+                        kinds[*base] as u32,
+                        token(sep)?,
+                        target,
+                    ]);
+                }
+                ["header", init, sep, cond, mode, exceptions @ ..] => {
+                    let schema = schemas
+                        .iter_mut()
+                        .find(|s| s.name == node.name)
+                        .ok_or_else(|| invalid("missing header schema"))?;
+                    let field = |name: &str| {
+                        schema
+                            .fields
+                            .iter()
+                            .find(|f| {
+                                f.name == name
+                                    && !f.is_token
+                                    && f.cardinality == FieldCardinality::Optional
+                                    && f.sub_slot_index.is_none()
+                            })
+                            .map(|f| f.slot_index as u32)
+                            .ok_or_else(|| {
+                                invalid(&format!("expected optional header field {name}"))
+                            })
+                    };
+                    let start = field(init)?;
+                    let condition = field(cond)?;
+                    let post = !matches!(*mode, "optional" | "required");
+                    if condition != start + 2 || (post && field(mode)? != condition + 2) {
+                        return Err(invalid(
+                            "header fields must be separated by one delimiter slot",
+                        ));
+                    }
+                    if *mode == "required" {
+                        schema
+                            .fields
+                            .iter_mut()
+                            .find(|f| f.name == *cond)
+                            .unwrap()
+                            .cardinality = FieldCardinality::Required;
+                    }
+                    let mut table = vec![
+                        HEADER,
+                        start,
+                        token(sep)?,
+                        u32::from(*mode == "required"),
+                        u32::from(post),
+                    ];
+                    for kw in exceptions {
+                        table.push(token(kw)?);
+                    }
+                    r.cover_tables.push(table);
+                }
+                ["assignment", stmt, expr, list, ops @ ..] if !ops.is_empty() => {
+                    let lhs = r
+                        .validate_lhs
+                        .as_ref()
+                        .ok_or_else(|| invalid("assignment needs @validate-lhs"))?;
+                    let mut op = vec![
+                        ASSIGNMENT,
+                        variant(&node.name, stmt, true)?,
+                        variant(&node.name, expr, true)?,
+                        rule(list)?,
+                        lhs.allowed_kinds.len() as u32,
+                        lhs.nested_kinds.len() as u32,
+                    ];
+                    op.extend(
+                        lhs.allowed_kinds
+                            .iter()
+                            .chain(&lhs.nested_kinds)
+                            .map(|&k| k as u32),
+                    );
+                    for symbol in ops {
+                        op.push(token(symbol)?);
+                    }
+                    r.cover_tables.push(op);
+                    assign = true;
+                }
+                ["soft-keyword", kw, delimiter, target] => {
+                    rule(target)?;
+                    token(delimiter)?;
+                    r.soft_keyword =
+                        Some((kw.to_string(), delimiter.to_string(), target.to_string()));
+                }
+                _ => return Err(invalid(&format!("invalid cover operation {args:?}"))),
+            }
+        }
+        if let Some(v) = &r.validate_lhs
+            && !assign
+        {
+            let mut op = vec![LHS, v.field_slot as u32, v.allowed_kinds.len() as u32];
+            op.extend(
+                v.allowed_kinds
+                    .iter()
+                    .chain(&v.nested_kinds)
+                    .map(|&k| k as u32),
+            );
+            r.cover_tables.push(op);
+        }
+    }
+    Ok(())
 }
 
 fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8>) -> LirModule {
@@ -2255,6 +2633,56 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
 
         match &r.body {
             CompiledRuleBody::Sequence(items) => {
+                let mark = locals.len() as u16;
+                if !r.cover_tables.is_empty() {
+                    locals.push(LirType::U32);
+                    body.push(LirStmt::LocalSet(mark, LirExpr::EventMark));
+                }
+                let soft = r.soft_keyword.as_ref().map(|(kw, delimiter, target)| {
+                    let matched = locals.len() as u16;
+                    locals.extend([LirType::U32, LirType::U32]);
+                    let cp = matched + 1;
+                    body.push(LirStmt::LocalSet(
+                        matched,
+                        LirExpr::Peek(PeekQuery::TextEq {
+                            lookahead: 0,
+                            str_id: ctx.intern_str(kw),
+                        }),
+                    ));
+                    body.push(LirStmt::If {
+                        cond: LirExpr::LocalGet(matched),
+                        then_body: vec![LirStmt::LocalSet(cp, LirExpr::Checkpoint)],
+                        else_body: Vec::new(),
+                    });
+                    LirStmt::If {
+                        cond: LirExpr::Alu(
+                            AluOp::And,
+                            Box::new(LirExpr::LocalGet(matched)),
+                            Box::new(LirExpr::Alu(
+                                AluOp::And,
+                                Box::new(LirExpr::Peek(PeekQuery::TextEq {
+                                    lookahead: 0,
+                                    str_id: ctx.intern_str(delimiter),
+                                })),
+                                Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
+                                    lookahead: 1,
+                                    flag_mask: 1,
+                                })),
+                            )),
+                        ),
+                        then_body: vec![
+                            LirStmt::Rollback {
+                                checkpoint_local: cp,
+                            },
+                            LirStmt::Call {
+                                func_name: format!("parse_{}", to_snake_case(target)),
+                                args: vec![],
+                            },
+                            LirStmt::Return(None),
+                        ],
+                        else_body: vec![],
+                    }
+                });
                 body.push(LirStmt::StartNode {
                     kind: r.syntax_kind,
                     is_list: false,
@@ -2322,7 +2750,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         else_body: vec![LirStmt::EmitMissing],
                     });
                 } else {
-                    for it in items {
+                    for (idx, it) in items.iter().enumerate() {
                         let btarget_kind =
                             find_boundary_target_kind(it, btarget, compiled, r.syntax_kind);
                         if let Some(target_kind) = btarget_kind {
@@ -2332,6 +2760,11 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             });
                         }
                         emit_seq_item_lir(it, &mut body, &mut locals, &mut ctx);
+                        if idx == 0
+                            && let Some(dispatch) = &soft
+                        {
+                            body.push(dispatch.clone());
+                        }
                         if let Some(target_kind) = btarget_kind {
                             body.push(LirStmt::BoundaryHook {
                                 op: lignin_grammar_ir::BoundaryHookOp::Exit,
@@ -2341,9 +2774,17 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     }
                 }
                 body.push(LirStmt::FinishNode);
+                for op in &r.cover_tables {
+                    let op_id = lignin_base::cover::TABLE | ctx.tables.len() as u16;
+                    ctx.tables.push(op.clone());
+                    body.push(LirStmt::ReshapeEvents {
+                        start_local: mark,
+                        op_id,
+                    });
+                }
             }
             CompiledRuleBody::Choice(branches) => {
-                emit_choice_branches(branches, &mut body, &mut locals, &mut ctx);
+                emit_choice_branches(branches, r.syntax_kind, &mut body, &mut locals, &mut ctx);
             }
             CompiledRuleBody::Pratt { atoms, precs } => {
                 let bp_fn_name = format!("{fname}_bp");
@@ -2394,28 +2835,13 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 let plain_atoms: Vec<_> =
                     atoms.iter().filter(|b| b.peek.len() < 2).cloned().collect();
                 let mut atom_body = Vec::new();
-                // Wrap bare-token atoms in StartNode(r.syntax_kind) so `events[marker]` is always EventTag::Start for Precede
-                let emit_pratt_atoms =
-                    |branches: &[CompiledBranch],
-                     out: &mut Vec<LirStmt>,
-                     bp_locals: &mut Vec<LirType>,
-                     ctx: &mut LirEmitCtx<'_>| {
-                        let has_bare_tok = branches
-                            .iter()
-                            .any(|b| ctx.compiled.token_kind_by_name.contains_key(&b.target_rule));
-                        if has_bare_tok {
-                            out.push(LirStmt::StartNode {
-                                kind: r.syntax_kind,
-                                is_list: false,
-                                ctx_hazard: 0,
-                            });
-                            emit_choice_branches(branches, out, bp_locals, ctx);
-                            out.push(LirStmt::FinishNode);
-                        } else {
-                            emit_choice_branches(branches, out, bp_locals, ctx);
-                        }
-                    };
-                emit_pratt_atoms(&plain_atoms, &mut atom_body, &mut bp_locals, &mut ctx);
+                emit_choice_branches(
+                    &plain_atoms,
+                    r.syntax_kind,
+                    &mut atom_body,
+                    &mut bp_locals,
+                    &mut ctx,
+                );
                 let mut prefix_or_atom = Vec::new();
                 if prefix_arms.is_empty() {
                     prefix_or_atom.extend(atom_body);
@@ -2439,7 +2865,13 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             &mut ctx.strings,
                         );
                         let mut then_b = Vec::new();
-                        emit_pratt_atoms(&[gb.clone()], &mut then_b, &mut bp_locals, &mut ctx);
+                        emit_choice_branches(
+                            std::slice::from_ref(gb),
+                            r.syntax_kind,
+                            &mut then_b,
+                            &mut bp_locals,
+                            &mut ctx,
+                        );
                         fallback = vec![LirStmt::If {
                             cond,
                             then_body: then_b,
@@ -2477,37 +2909,6 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     });
                 }
 
-                let no_struct_lit_bit = r
-                    .ctx_params
-                    .iter()
-                    .find(|p| p.name == "no-struct-lit")
-                    .map(|p| p.bit);
-                let no_in_bit = r
-                    .ctx_params
-                    .iter()
-                    .find(|p| p.name == "no-in")
-                    .map(|p| p.bit);
-                let no_if_bit = r
-                    .ctx_params
-                    .iter()
-                    .find(|p| p.name == "no-if")
-                    .map(|p| p.bit);
-                let lbrace_kind = compiled
-                    .tokens
-                    .iter()
-                    .find(|t| t.static_text.as_deref() == Some("{"))
-                    .map(|t| t.kind);
-                let kw_in_kind = compiled
-                    .tokens
-                    .iter()
-                    .find(|t| t.static_text.as_deref() == Some("in"))
-                    .map(|t| t.kind);
-                let kw_if_kind = compiled
-                    .tokens
-                    .iter()
-                    .find(|t| t.static_text.as_deref() == Some("if"))
-                    .map(|t| t.kind);
-
                 let mut op_arms: Vec<(u32, Vec<LirStmt>)> = Vec::new();
                 for pr in precs.iter().filter(|p| p.fixity != PrattFixity::Prefix) {
                     let l_bp = pr.bp;
@@ -2518,15 +2919,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         PrattFixity::Postfix => pr.bp,
                         PrattFixity::Prefix => pr.bp,
                     };
-                    let trigger_tokens: Vec<u16> = if let Some(pf_rule) = &pr.postfix_rule {
-                        compiled
-                            .first_sets
-                            .get(pf_rule)
-                            .map(|s| s.iter().copied().collect())
-                            .unwrap_or_default()
-                    } else {
-                        pr.tokens.clone()
-                    };
+                    let trigger_tokens = compiled.pratt_triggers(pr);
                     let mut op_then = vec![LirStmt::Precede {
                         marker_local,
                         kind: pr.op_kind,
@@ -2546,13 +2939,19 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             expected_kind: None,
                             required: true,
                         });
-                        // Layer 4 recovery: if next token is EOF, emit MissingRequired instead of corrupting outer tree
+                        // Keep the missing operand in the tree and surface it to diagnostic consumers.
                         op_then.push(LirStmt::If {
                             cond: LirExpr::Peek(PeekQuery::LayoutFlag {
                                 lookahead: 0,
                                 flag_mask: 1 << 3,
                             }),
-                            then_body: vec![LirStmt::EmitMissing],
+                            then_body: vec![
+                                LirStmt::EmitDiag {
+                                    code: 1004,
+                                    msg_id: ctx.intern_str("expected operand after operator"),
+                                },
+                                LirStmt::EmitMissing,
+                            ],
                             else_body: vec![LirStmt::Call {
                                 func_name: bp_fn_name.clone(),
                                 args: vec![LirExpr::Const32(r_bp)],
@@ -2564,24 +2963,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         op_then.push(LirStmt::Br(loop_lbl));
                     }
 
-                    // Apply `:ctx (no-struct-lit)` / `:ctx (no-in)` / `:ctx (no-if)` guard
-                    let mut ctx_guard_bit: Option<u8> = None;
-                    if let Some(b) = no_struct_lit_bit
-                        && let Some(lb) = lbrace_kind
-                        && trigger_tokens.contains(&lb)
-                    {
-                        ctx_guard_bit = Some(b);
-                    } else if let Some(b) = no_in_bit
-                        && let Some(ik) = kw_in_kind
-                        && trigger_tokens.contains(&ik)
-                    {
-                        ctx_guard_bit = Some(b);
-                    } else if let Some(b) = no_if_bit
-                        && let Some(ifk) = kw_if_kind
-                        && trigger_tokens.contains(&ifk)
-                    {
-                        ctx_guard_bit = Some(b);
-                    }
+                    let ctx_guard_bit = compiled.pratt_guard(r, &trigger_tokens);
                     let op_body = if let Some(gbit) = ctx_guard_bit {
                         vec![LirStmt::If {
                             cond: LirExpr::Alu(
@@ -2697,6 +3079,7 @@ fn find_boundary_target_kind(
 
 fn emit_choice_branches(
     branches: &[CompiledBranch],
+    choice_kind: u16,
     body: &mut Vec<LirStmt>,
     locals: &mut Vec<LirType>,
     ctx: &mut LirEmitCtx<'_>,
@@ -2711,10 +3094,19 @@ fn emit_choice_branches(
         let target_fn = format!("parse_{}", to_snake_case(&b.target_rule));
         let is_tok = ctx.compiled.tokens.iter().any(|t| t.name == b.target_rule);
         let arm_body = if is_tok {
-            vec![LirStmt::Bump {
-                expected_kind: Some(b.target_kind),
-                required: true,
-            }]
+            // A bare token needs an owning node for typed lists and Pratt's Precede marker.
+            vec![
+                LirStmt::StartNode {
+                    kind: choice_kind,
+                    is_list: false,
+                    ctx_hazard: 0,
+                },
+                LirStmt::Bump {
+                    expected_kind: Some(b.target_kind),
+                    required: true,
+                },
+                LirStmt::FinishNode,
+            ]
         } else {
             vec![LirStmt::Call {
                 func_name: target_fn,
@@ -2728,7 +3120,7 @@ fn emit_choice_branches(
         } else if let Some(ctx_cond) = &b.ctx_cond {
             ctx_guarded.push((ctx_cond.clone(), b.first_tokens.clone(), arm_body));
         } else {
-            if default_arm.is_none() && b.first_tokens.is_empty() {
+            if default_arm.is_none() && ctx.compiled.nullable_rules.contains(&b.target_rule) {
                 default_arm = Some(arm_body.clone());
             }
             for &tk in &b.first_tokens {
@@ -3113,7 +3505,12 @@ fn emit_seq_item_lir(
         }
         CompiledSeqItem::Optional(inner) => {
             let mut f = BTreeSet::new();
-            collect_compiled_first(inner, &ctx.compiled.first_sets, &mut f);
+            collect_compiled_first(
+                inner,
+                &ctx.compiled.first_sets,
+                &ctx.compiled.nullable_rules,
+                &mut f,
+            );
             let mut then_body = Vec::new();
             emit_seq_item_lir(inner, &mut then_body, locals, ctx);
             let arms = f
@@ -3129,8 +3526,13 @@ fn emit_seq_item_lir(
         CompiledSeqItem::OptionalGroup { group_kind, items } => {
             let mut f = BTreeSet::new();
             for sub in items {
-                collect_compiled_first(sub, &ctx.compiled.first_sets, &mut f);
-                if !is_compiled_nullable(sub) {
+                collect_compiled_first(
+                    sub,
+                    &ctx.compiled.first_sets,
+                    &ctx.compiled.nullable_rules,
+                    &mut f,
+                );
+                if !is_compiled_nullable(sub, &ctx.compiled.nullable_rules) {
                     break;
                 }
             }
@@ -3155,7 +3557,12 @@ fn emit_seq_item_lir(
         }
         CompiledSeqItem::RepeatZero { item, list_kind } => {
             let mut f = BTreeSet::new();
-            collect_compiled_first(item, &ctx.compiled.first_sets, &mut f);
+            collect_compiled_first(
+                item,
+                &ctx.compiled.first_sets,
+                &ctx.compiled.nullable_rules,
+                &mut f,
+            );
             let lbl = ctx.alloc_label();
             body.push(LirStmt::StartNode {
                 kind: *list_kind,
@@ -3163,7 +3570,17 @@ fn emit_seq_item_lir(
                 ctx_hazard: 0,
             });
             let mut inner_body = Vec::new();
-            emit_seq_item_lir(item, &mut inner_body, locals, ctx);
+            if let CompiledSeqItem::Guard { pred, item } = item.as_ref() {
+                let mut then_body = Vec::new();
+                emit_seq_item_lir(item, &mut then_body, locals, ctx);
+                inner_body.push(LirStmt::If {
+                    cond: ctx.lower_ctx_cond(pred),
+                    then_body,
+                    else_body: vec![LirStmt::Br(lbl)],
+                });
+            } else {
+                emit_seq_item_lir(item, &mut inner_body, locals, ctx);
+            }
             let arms: Vec<(u32, Vec<LirStmt>)> = f
                 .into_iter()
                 .map(|tk| (tk as u32, inner_body.clone()))
@@ -3180,16 +3597,36 @@ fn emit_seq_item_lir(
         }
         CompiledSeqItem::RepeatOne { item, list_kind } => {
             let mut f = BTreeSet::new();
-            collect_compiled_first(item, &ctx.compiled.first_sets, &mut f);
+            collect_compiled_first(
+                item,
+                &ctx.compiled.first_sets,
+                &ctx.compiled.nullable_rules,
+                &mut f,
+            );
             let lbl = ctx.alloc_label();
             body.push(LirStmt::StartNode {
                 kind: *list_kind,
                 is_list: true,
                 ctx_hazard: 0,
             });
-            emit_seq_item_lir(item, body, locals, ctx);
+            let initial = if let CompiledSeqItem::Guard { item, .. } = item.as_ref() {
+                item.as_ref()
+            } else {
+                item.as_ref()
+            };
+            emit_seq_item_lir(initial, body, locals, ctx);
             let mut inner_body = Vec::new();
-            emit_seq_item_lir(item, &mut inner_body, locals, ctx);
+            if let CompiledSeqItem::Guard { pred, item } = item.as_ref() {
+                let mut then_body = Vec::new();
+                emit_seq_item_lir(item, &mut then_body, locals, ctx);
+                inner_body.push(LirStmt::If {
+                    cond: ctx.lower_ctx_cond(pred),
+                    then_body,
+                    else_body: vec![LirStmt::Br(lbl)],
+                });
+            } else {
+                emit_seq_item_lir(item, &mut inner_body, locals, ctx);
+            }
             let arms: Vec<(u32, Vec<LirStmt>)> = f
                 .into_iter()
                 .map(|tk| (tk as u32, inner_body.clone()))
@@ -3223,7 +3660,12 @@ fn emit_seq_item_lir(
                 }
                 if let CompiledSeqItem::Guard { pred, item } = sub {
                     let mut f = BTreeSet::new();
-                    collect_compiled_first(item, &ctx.compiled.first_sets, &mut f);
+                    collect_compiled_first(
+                        item,
+                        &ctx.compiled.first_sets,
+                        &ctx.compiled.nullable_rules,
+                        &mut f,
+                    );
                     let cond = ctx.lower_ctx_cond(pred);
                     let mut then_body = Vec::new();
                     emit_seq_item_lir(item, &mut then_body, locals, ctx);
@@ -3243,9 +3685,17 @@ fn emit_seq_item_lir(
                     continue;
                 }
                 let mut f = BTreeSet::new();
-                collect_compiled_first(sub, &ctx.compiled.first_sets, &mut f);
+                collect_compiled_first(
+                    sub,
+                    &ctx.compiled.first_sets,
+                    &ctx.compiled.nullable_rules,
+                    &mut f,
+                );
                 let mut arm_body = Vec::new();
                 emit_seq_item_lir(sub, &mut arm_body, locals, ctx);
+                if is_compiled_nullable(sub, &ctx.compiled.nullable_rules) {
+                    virtual_fallback = Some(arm_body.clone());
+                }
                 for tk in f {
                     arm_map.insert(tk as u32, arm_body.clone());
                 }

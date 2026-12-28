@@ -366,7 +366,8 @@ fn assert_matches_full(ws: &Workspace, file: lignin_base::FileId, src: &str, go:
         lignin_lang_python::ast::static_token_text
     };
     assert_eq!(tree.live_root.text(lookup), src);
-    assert_eq!(tree.diagnostics, full.diagnostics);
+    assert_eq!(tree.diagnostics, full.diagnostics, "{src:?}");
+    assert_eq!(tree.skeleton_ast_ids, full.skeleton_ast_ids, "{src:?}");
     assert_eq!(
         tree.live_root.arena.structural_digest,
         full.live_root.arena.structural_digest
@@ -386,7 +387,16 @@ fn assert_matches_full(ws: &Workspace, file: lignin_base::FileId, src: &str, go:
             (a.id, a.tight_range, a.lex_range),
             (b.id, b.tight_range, b.lex_range)
         );
-        assert_eq!(a.ast_ids, b.ast_ids);
+        assert_eq!(a.ast_ids, b.ast_ids, "{src:?}");
+        assert_eq!(a.entry_state, b.entry_state, "{src:?}");
+        assert_eq!(a.exit_state, b.exit_state, "{src:?}");
+        assert_eq!(a.termination, b.termination, "{src:?}");
+        assert_eq!(a.local_imports, b.local_imports, "{src:?}");
+        assert_eq!(a.has_self_attr_write, b.has_self_attr_write, "{src:?}");
+        assert_eq!(
+            a.subtree.arena.structural_digest, b.subtree.arena.structural_digest,
+            "{src:?}"
+        );
         let input = snap.boundary_block_input(file, a.id).unwrap();
         assert_eq!(
             input.subtree(&snap.db).digest,
@@ -399,6 +409,91 @@ fn assert_matches_full(ws: &Workspace, file: lignin_base::FileId, src: &str, go:
             .iter()
             .all(|id| *id == BoundaryId::ROOT || full.boundaries.find_by_id(*id).is_some())
     );
+}
+
+#[test]
+fn gate4_single_edits_match_complete_reparse() {
+    use lignin_base::{TextRange, TextSize};
+    for (go, src) in [
+        (
+            false,
+            "def f(x):\n    return x + 1\n\ndef g(y):\n    return y + 2\n",
+        ),
+        (
+            false,
+            "class C:\n    def f(self, x):\n        self.a = x\n        return self.a\n    def g(self):\n        return self.f(1)\n\ndef h():\n    return 3\n",
+        ),
+        (
+            false,
+            "def f(x):\n    def nested():\n        return x\n    return nested()\n\ndef g():\n    return 1\n",
+        ),
+        (
+            false,
+            "def f(x):\n    if x:\n        return 2\n        # comment\n    # outer\n    return 3\n# end\ndef g():\n    pass\n",
+        ),
+        (
+            true,
+            "package p\nfunc f(x int) int { return x + 1 }\nfunc g(y int) int { return y + 2 }\n",
+        ),
+        (
+            true,
+            "package p\ntype T struct { A int }\nfunc (t *T) F() int { return t.A }\nfunc (t *T) G() int { return t.F() }\n",
+        ),
+        (
+            false,
+            "def f(x):\n    import m\n    return m.f(x)\n\ndef b(y):\n    return y\n",
+        ),
+        (
+            false,
+            "def café(x):\r\n    # 注释\r\n    return 'α' + x\r\n\r\ndef f():\r\n    pass\r\n",
+        ),
+        (
+            true,
+            "package p\r\nfunc 甲() { println(\"🌱\") }\r\nfunc 乙() { 甲() }\r\n",
+        ),
+    ] {
+        let mut ws = make_ws();
+        let lang = LanguageId(if go { 2 } else { 1 });
+        let path = VfsPath::new(if go { "test.go" } else { "test.py" });
+        for pos in src
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(src.len()))
+        {
+            for (replace, text) in [
+                (false, "x"),
+                (false, " "),
+                (false, "("),
+                (false, "\n"),
+                (false, "#"),
+                (false, "α"),
+                (true, ""),
+                (true, "Y"),
+                (true, "12"),
+            ] {
+                let end = if replace {
+                    let Some(c) = src[pos..].chars().next() else {
+                        continue;
+                    };
+                    pos + c.len_utf8()
+                } else {
+                    pos
+                };
+                if &src[pos..end] == text {
+                    continue;
+                }
+                let id = ws.add_file(path.clone(), RootKind::Workspace, lang, src);
+                let mut expected = src.to_owned();
+                expected.replace_range(pos..end, text);
+                ws.edit_file(
+                    id,
+                    TextRange::new(TextSize(pos as u32), TextSize(end as u32)),
+                    text,
+                );
+                assert_matches_full(&ws, id, &expected, go);
+            }
+        }
+    }
 }
 
 #[test]
@@ -859,4 +954,310 @@ fn incremental_query_retracts_empty_slices_and_resets_after_history_expiry() {
         .sync_from_snapshot(&ws.snapshot(), &names, &active)
         .unwrap();
     assert!(session.engine.relation(name).is_empty());
+}
+
+#[test]
+fn incremental_edits_keep_outer_comments_and_boundaries_in_the_correct_scope() {
+    use lignin_base::{TextRange, TextSize};
+    for src in [
+        "def f():\n    x = 1\n    return 2\n",
+        "class C:\n    def f(self, x):\n        self.a = x\n        return self.a\n    def g(self):\n        return self.f(1)\n\ndef h():\n    return 3\n",
+        "def f(x):\n    if x:\n        return 2\n        # comment\n    # outer\n    return 3\n# end\ndef g():\n    pass\n",
+        "def f(x):\n    import m\n    return m.f(x)\n\ndef b(y):\n    return y\n",
+    ] {
+        let mut ws = lignin_ffi::builtin_workspace();
+        for pos in 0..src.len() {
+            for (len, replacement) in [(0, "#"), (1, ""), (0, "\n"), (0, " ")] {
+                let file = ws.add_file(
+                    VfsPath::new("main.py"),
+                    RootKind::Workspace,
+                    LanguageId(1),
+                    src,
+                );
+                let mut edited = src.to_owned();
+                edited.replace_range(pos..pos + len, replacement);
+                let range = TextRange::new(TextSize(pos as u32), TextSize((pos + len) as u32));
+                ws.edit_file(file, range, replacement);
+                assert_matches_full(&ws, file, &edited, false);
+            }
+        }
+    }
+}
+
+#[test]
+fn interface_cycles_publish_usable_graphs_and_warn_at_limit() {
+    for size in [2, 8, 9, 15] {
+        let mut ws = lignin_ffi::builtin_workspace();
+        let files = (0..size)
+            .map(|i| {
+                ws.add_file(
+                    VfsPath::new(&format!("part{i}.py")),
+                    RootKind::Workspace,
+                    LanguageId(1),
+                    &format!(
+                        "import part{}\ndef func{i}():\n    return {i}\n",
+                        (i + 1) % size
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        ws.set_workspace_layout(lignin_db::WorkspaceLayout::discover(
+            &ws.snapshot().vfs,
+            &Default::default(),
+        ));
+        let snapshot = ws.snapshot();
+        let groups = snapshot.scc_interfaces();
+        let group = groups.iter().find(|g| g.key.0.len() == size).unwrap();
+        assert_eq!(group.iterations, size.min(lignin_db::MAX_CYCLE_ITERS));
+        assert_eq!(group.converged, size <= lignin_db::MAX_CYCLE_ITERS);
+        for f in files {
+            let graph = snapshot.module_interface(f).unwrap();
+            assert!(Arc::ptr_eq(&group.modules[&f], &graph));
+            assert_eq!(graph.stub_entry_scopes.len(), 1);
+            let warnings = snapshot.diagnostics(f);
+            assert_eq!(
+                warnings
+                    .iter()
+                    .filter(|d| d.code == lignin_base::DiagnosticCode::INTERFACE_CYCLE
+                        && d.severity == lignin_base::Severity::Warning)
+                    .count(),
+                usize::from(!group.converged)
+            );
+        }
+    }
+}
+
+#[test]
+fn sparse_member_summary_survives_relocation_and_stops_unrelated_edits() {
+    let root = std::env::temp_dir().join(format!("lignin-sparse-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let source =
+        "class Example:\n    def __init__(self):\n        self.value = 42\n        local = 1\n";
+    let mut previous = None;
+    for warm in [false, true] {
+        let mut ws = lignin_ffi::builtin_workspace();
+        ws.attach_disk_cache(Arc::new(DiskCache::open(&root.join("cache.redb")).unwrap()));
+        if warm {
+            ws.add_file(
+                VfsPath::new("other.py"),
+                RootKind::Workspace,
+                LanguageId(1),
+                "class Other: pass\n",
+            );
+        }
+        let (f, hit) = ws.add_file_hydrated(
+            VfsPath::new("example.py"),
+            RootKind::Workspace,
+            LanguageId(1),
+            source,
+            Digest32([7; 32]),
+            16,
+        );
+        assert_eq!(hit, warm);
+        ws.set_workspace_layout(lignin_db::WorkspaceLayout::discover(
+            &ws.snapshot().vfs,
+            &Default::default(),
+        ));
+        let snap = ws.snapshot();
+        let graph = snap.module_interface(f).unwrap();
+        assert_eq!(graph.stub_entry_scopes.len(), 1);
+        assert!(graph.graph.decls.values().any(
+            |d| d.canonical_ast_id.file == f && d.canonical_ast_id.boundary != BoundaryId::ROOT
+        ));
+        if let Some(old) = previous {
+            assert_eq!(old, graph.interface_digest);
+            assert!(warm);
+            assert!(snap.tree(f).is_none());
+        } else {
+            previous = Some(graph.interface_digest);
+            let replace = |ws: &mut Workspace, old: &str, new: &str| {
+                let i = source.find(old).unwrap() as u32;
+                ws.edit_file(
+                    f,
+                    lignin_base::TextRange::new(
+                        lignin_base::TextSize(i),
+                        lignin_base::TextSize(i + old.len() as u32),
+                    ),
+                    new,
+                );
+                ws.snapshot().module_interface(f).unwrap().interface_digest
+            };
+            assert_eq!(replace(&mut ws, "1", "2"), graph.interface_digest);
+            assert_ne!(replace(&mut ws, "value", "other"), graph.interface_digest);
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn batch_edits_reuse_hot_boundaries_and_publish_once() {
+    let mut ws = make_ws();
+    let source = "def read():\n    value = '一'\n    return value\n\ndef other():\n    return 3\n";
+    let files = ws.transaction(|tx| {
+        for i in 0..6 {
+            tx.set_file(
+                VfsPath::new(&format!("{i}.py")),
+                RootKind::Workspace,
+                LanguageId(1),
+                source,
+            );
+        }
+    });
+    let old = ws.snapshot();
+    let rev = ws.revision();
+    let count = ws.skeleton_write_count;
+    ws.reset_parse_count();
+    let new = source.replace('一', "二七");
+    let applied = ws.transaction(|tx| {
+        for i in 0..5 {
+            let path = VfsPath::new(&format!("{i}.py"));
+            tx.set_file(
+                path.clone(),
+                RootKind::Workspace,
+                LanguageId(1),
+                "invalid []",
+            );
+            tx.set_file(path, RootKind::Workspace, LanguageId(1), &new);
+        }
+        tx.set_file(
+            VfsPath::new("5.py"),
+            RootKind::Workspace,
+            LanguageId(1),
+            source,
+        );
+    });
+    assert_eq!(applied.len(), 11);
+    assert_eq!(ws.revision().0, rev.0 + 1);
+    assert_eq!(ws.parse_count(), 5);
+    assert_eq!(ws.skeleton_write_count, count);
+    for (i, &file) in files.iter().enumerate() {
+        assert_eq!(&*old.vfs.text(file).unwrap(), source);
+        assert_matches_full(&ws, file, if i == 5 { source } else { &new }, false);
+    }
+    drop(old);
+    ws.transaction(|tx| {
+        tx.remove_file(files[5]);
+        tx.set_file(
+            VfsPath::new("0.py"),
+            RootKind::Workspace,
+            LanguageId(1),
+            source.replace("read", "load"),
+        );
+    });
+    assert!(ws.snapshot().tree(files[5]).is_none());
+    assert_matches_full(&ws, files[0], &source.replace("read", "load"), false);
+}
+
+#[test]
+fn idle_interner_rollover_pins_snapshots_and_refreshes_datalog() {
+    let mut ws = lignin_ffi::builtin_workspace();
+    let src = "def a():\n    return read()\n";
+    let file = ws.add_file(
+        VfsPath::new("m.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        src,
+    );
+    let prog = lignin_ql::parse_ligq(
+        r#"(query (match ?n (CallExpr)) (emit-diagnostic :kind "hit" :node ?n))"#,
+    )
+    .unwrap();
+    let names = lignin_ql::active_predicate_names(&prog);
+    let active = lignin_ql::CanonicalPredicateSet(names.keys().copied().collect());
+    let predicate = &prog.queries[0].rule.head.predicate;
+    let original = ws.snapshot();
+    let mut session = lignin_db::DatalogSession::run_program(&original, &prog).unwrap();
+    let old = ws.shared().clone();
+    let discarded = "unused".repeat(4096);
+    let token = old.interner.intern(&discarded);
+    ws.set_interner_soft_limit(4096);
+    let changed = edit(&mut ws, file, src, "read()", "value");
+    assert!(!Arc::ptr_eq(&old, ws.shared()));
+    assert_eq!(&*old.interner.resolve(token), discarded);
+    assert!(ws.interned_bytes() < 4096);
+    assert_eq!(&*original.vfs.text(file).unwrap(), src);
+    assert_matches_full(&ws, file, &changed, false);
+    session
+        .sync_from_snapshot(&ws.snapshot(), &names, &active)
+        .unwrap();
+    assert!(session.engine.relation(predicate).is_empty());
+    session
+        .sync_from_snapshot(&original, &names, &active)
+        .unwrap();
+    assert_eq!(session.engine.relation(predicate).len(), 1);
+}
+
+#[test]
+fn project_manifests_refresh_in_one_revision_and_virtual_roots_are_read_only() {
+    let mut ws = lignin_ffi::builtin_workspace();
+    let entries = ws.transaction(|tx| {
+        tx.set_manifest(VfsPath::new("go.mod"), "module old.test\n");
+        tx.set_file(
+            VfsPath::new("p/p.go"),
+            RootKind::Workspace,
+            LanguageId(2),
+            "package p\nfunc Main() {}\n",
+        );
+        tx.set_file(
+            VfsPath::new("app.py"),
+            RootKind::Workspace,
+            LanguageId(1),
+            "from os import getenv\n",
+        );
+    });
+    let before = ws.snapshot();
+    let key = |s: &str| lignin_db::CanonicalUnitKey(s.into());
+    let layout = before.layout().unwrap();
+    assert!(layout.by_name.contains_key(&key("old.test/p")));
+    for module in ["std/layout", "std/traits"] {
+        let unit = &layout.units[&layout.by_name[&key(module)]];
+        assert_eq!(unit.files.len(), 1);
+        assert!(before.vfs.text(unit.files[0]).unwrap().contains("(grammar"));
+        assert!(!before.vfs.allows_rewrite(unit.files[0]));
+    }
+    let os = layout.units[&layout.stdlib_stubs[&key("os")]].files[0];
+    assert!(before.file_skeleton_input(os).is_some());
+    let unused = layout.units[&layout.stdlib_stubs[&key("asyncio")]].files[0];
+    assert!(before.file_skeleton_input(unused).is_none());
+    let rev = ws.revision();
+    let writes = ws.skeleton_write_count;
+    ws.transaction(|tx| tx.set_manifest(VfsPath::new("go.mod"), "module new.test\n"));
+    let after = ws.snapshot();
+    assert_eq!(ws.revision().0, rev.0 + 1);
+    assert_eq!(ws.skeleton_write_count, writes);
+    let next = after.layout().unwrap();
+    assert!(!next.by_name.contains_key(&key("old.test/p")));
+    assert_eq!(
+        &*next.units[&next.by_name[&key("new.test/p")]].files,
+        &entries[1..2]
+    );
+    assert!(layout.by_name.contains_key(&key("old.test/p")));
+}
+
+#[test]
+fn interface_parsers_preserve_offsets_without_building_function_bodies() {
+    use lignin_std::StaticSyntaxLanguage;
+    let py = "class Class:\n    def foo(self):\n        unseen()\n    def bar(self):\n        return 2\n\ndef tail(): pass\n";
+    let go = "package api\nfunc F(){ if ok { g(\"}\") } }\nfunc G() { h() }\n";
+    for (tree, src, lookup, count) in [
+        (
+            PythonLanguage::parse_interface(py),
+            py,
+            lignin_lang_python::ast::static_token_text as fn(u16) -> Option<&'static str>,
+            3,
+        ),
+        (
+            GoLanguage::parse_interface(go),
+            go,
+            lignin_lang_go::ast::static_token_text as fn(u16) -> Option<&'static str>,
+            2,
+        ),
+    ] {
+        assert_eq!(tree.live_root.text(lookup), src);
+        assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+        assert_eq!(tree.boundaries.entries.len(), count);
+        for b in &tree.boundaries.entries {
+            assert_eq!(b.subtree.arena.nodes.len(), 1);
+        }
+    }
 }

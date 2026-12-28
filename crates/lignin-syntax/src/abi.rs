@@ -208,6 +208,9 @@ const _: () = assert!(core::mem::size_of::<FlatEvent>() == 16);
 
 impl FlatEvent {
     pub const KIND_MASK: u32 = 0x0FFF_FFFF;
+    pub const EXTRA_BAD_LHS: u32 = 1 << 18;
+    pub const EXTRA_BAD_GROUP: u32 = 1 << 19;
+    pub const EXTRA_BAD_HEADER: u32 = 1 << 20;
     pub const EXTRA_IS_LIST: u32 = 1 << 1;
     pub const EXTRA_HAS_DYNAMIC_TEXT: u32 = 1 << 2;
     pub const EXTRA_CTX_HAZARD_SHIFT: u32 = 8;

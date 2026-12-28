@@ -40,7 +40,8 @@ pub struct OverlayBuilder {
     /// Identifies nodes that reset `ctx_hazard_mask` during bottom-up compaction.
     pub is_ctx_reset_kind: fn(u16) -> bool,
     /// ID maps for external subtrees, so moved nodes retain their `Preserved` origins.
-    pub external_ast_ids: BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
+    pub external_ast_ids:
+        BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
     /// Current overlay depth. Reaching the threshold triggers compaction.
     pub overlay_depth: usize,
 }
@@ -58,8 +59,14 @@ impl OverlayBuilder {
         }
     }
 
-    pub fn replace(&mut self, target: LocalNodeIndex, replacement: GreenSubtree, allow_rebind: bool) {
-        self.replacements.insert(target, (replacement, allow_rebind));
+    pub fn replace(
+        &mut self,
+        target: LocalNodeIndex,
+        replacement: GreenSubtree,
+        allow_rebind: bool,
+    ) {
+        self.replacements
+            .insert(target, (replacement, allow_rebind));
     }
 
     pub fn record_boundary_rename(&mut self, old_id: BoundaryId, new_id: BoundaryId) {
@@ -157,7 +164,9 @@ impl OverlayBuilder {
             for s in arena.node_slots(sub.node) {
                 match s.decode() {
                     DecodedSlot::Empty => child_slots.push(TaggedSlot::empty()),
-                    DecodedSlot::MissingRequired => child_slots.push(TaggedSlot::missing_required()),
+                    DecodedSlot::MissingRequired => {
+                        child_slots.push(TaggedSlot::missing_required())
+                    }
                     DecodedSlot::LocalNode(c) => {
                         let csub = GreenSubtree {
                             arena: Arc::clone(arena),
@@ -304,16 +313,16 @@ impl OverlayBuilder {
 
 /// Compacts the overlay into one `GreenArena` in linear time and returns a `RewriteOriginMap`
 /// indexed by preorder `LocalNodeIndex`.
-pub fn compact_with_origin_map(
+pub fn compact_with_origin_map<'s>(
     root: &GreenSubtree,
     old_ast_ids: &LocalAstIdMap,
     overlay: &OverlayBuilder,
-    static_text: fn(u16) -> Option<&'static str>,
+    static_text: impl Fn(u16) -> Option<&'s str>,
 ) -> (GreenSubtree, LocalAstIdMap, RewriteOriginMap) {
     let mut c = Compactor {
         file_id: overlay.file_id,
         boundary_id: overlay.boundary_id,
-        static_text,
+        static_text: &static_text,
         is_ctx_reset_kind: overlay.is_ctx_reset_kind,
         external_ast_ids: &overlay.external_ast_ids,
         nodes: Vec::new(),
@@ -324,6 +333,7 @@ pub fn compact_with_origin_map(
         trivia_text: String::new(),
         boundary_stubs: Vec::new(),
         node_origins: Vec::new(),
+        active: Default::default(),
     };
 
     let root_id = c.copy_node(
@@ -371,12 +381,13 @@ pub fn compact_with_origin_map(
     (subtree, ast_ids, origin_map)
 }
 
-struct Compactor<'a> {
+struct Compactor<'a, 's> {
     file_id: FileId,
     boundary_id: BoundaryId,
-    static_text: fn(u16) -> Option<&'static str>,
+    static_text: &'a dyn Fn(u16) -> Option<&'s str>,
     is_ctx_reset_kind: fn(u16) -> bool,
-    external_ast_ids: &'a BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
+    external_ast_ids:
+        &'a BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
     nodes: Vec<NodeHeader>,
     slots: Vec<TaggedSlot>,
     tokens: Vec<TokenData>,
@@ -385,9 +396,10 @@ struct Compactor<'a> {
     trivia_text: String,
     boundary_stubs: Vec<BoundaryStubData>,
     node_origins: Vec<NodeOrigin>,
+    active: std::collections::BTreeSet<LocalNodeIndex>,
 }
 
-impl<'a> Compactor<'a> {
+impl Compactor<'_, '_> {
     fn copy_node(
         &mut self,
         subtree: &GreenSubtree,
@@ -399,6 +411,7 @@ impl<'a> Compactor<'a> {
         if let (Some(reps), Some((bid, local))) = (replacements, local_idx)
             && bid == self.boundary_id
             && let Some((rep_tree, allow_rebind)) = reps.get(&local)
+            && self.active.insert(local)
         {
             let old_id = CanonicalAstId::new(self.file_id, self.boundary_id, local);
             // For a replacement in the same arena, pass on the IDs and all replacements except
@@ -411,19 +424,23 @@ impl<'a> Compactor<'a> {
                     .get(&rep_tree.arena.structural_digest)
                     .map(|(ebid, map)| (*ebid, map.as_ref()))
             };
-            return self.copy_node(
+            let replaced = self.copy_node(
                 rep_tree,
                 nested_old,
-                if same_arena { replacements } else { None },
+                replacements,
                 Some(NodeOrigin::ReplacedFrom {
                     old_id,
                     allow_rebind: *allow_rebind,
                 }),
             );
+            self.active.remove(&local);
+            return replaced;
         }
 
         let origin = override_origin.unwrap_or_else(|| match local_idx {
-            Some((bid, local)) => NodeOrigin::Preserved(CanonicalAstId::new(self.file_id, bid, local)),
+            Some((bid, local)) => {
+                NodeOrigin::Preserved(CanonicalAstId::new(self.file_id, bid, local))
+            }
             None => NodeOrigin::Synthesized,
         });
 
@@ -463,7 +480,7 @@ impl<'a> Compactor<'a> {
                                 None
                             }
                         });
-                    let new_child = self.copy_node(ext, ext_old, None, None);
+                    let new_child = self.copy_node(ext, ext_old, replacements, None);
                     let chdr = self.nodes[new_child.0 as usize];
                     text_len += chdr.text_len;
                     child_ctx_hazard |= chdr.ctx_hazard_mask();
@@ -571,7 +588,11 @@ mod tests {
         // Strict pre-order alignment: index 0 is root (Preserved), index 1 is child (ReplacedFrom)
         assert_eq!(
             origins.origins[0],
-            NodeOrigin::Preserved(CanonicalAstId::new(FileId(1), BoundaryId::ROOT, LocalNodeIndex(0)))
+            NodeOrigin::Preserved(CanonicalAstId::new(
+                FileId(1),
+                BoundaryId::ROOT,
+                LocalNodeIndex(0)
+            ))
         );
         assert_eq!(
             origins.origins[1],

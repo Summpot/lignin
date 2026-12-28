@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+archive = ["dep:rkyv"]
+
 [dependencies]
+rkyv = { workspace = true, optional = true }
 lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true

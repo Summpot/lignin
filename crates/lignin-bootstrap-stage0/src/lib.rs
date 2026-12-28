@@ -284,8 +284,15 @@ pub fn decode_stage0(src: &str) -> Result<SurfaceGrammarIr, String> {
 }
 
 pub fn compile_stage0(src: &str) -> Result<(String, String, String), String> {
-    let ir = decode_stage0(src)?;
-    let out = lower_grammar(src.as_bytes(), &ir).map_err(|e| e.to_string())?;
+    compile_stage0_from(src, None)
+}
+
+fn compile_stage0_from(
+    src: &str,
+    origin: Option<&Path>,
+) -> Result<(String, String, String), String> {
+    let (bytes, ir) = lignin_grammar_lower::link_grammar(src, origin, decode_stage0)?;
+    let out = lower_grammar(&bytes, &ir).map_err(|e| e.to_string())?;
     let ast_rs = emit_ast(&out.compiled);
     let parser_rs = emit_parser_lir(&out.lir, &out.compiled);
     let sem_rs = emit_sem_tables(&out.compiled);
@@ -294,8 +301,8 @@ pub fn compile_stage0(src: &str) -> Result<(String, String, String), String> {
 
 pub fn compile_stage0_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), String> {
     let src = std::fs::read_to_string(input_path).map_err(|e| io_error(input_path.display(), e))?;
-    let (ast, parser, tables) =
-        compile_stage0(&src).map_err(|e| format!("{}: {e}", input_path.display()))?;
+    let (ast, parser, tables) = compile_stage0_from(&src, Some(input_path))
+        .map_err(|e| format!("{}: {e}", input_path.display()))?;
     std::fs::create_dir_all(out_dir).map_err(|e| io_error(out_dir.display(), e))?;
     for (name, source) in [
         ("ast.rs", ast),

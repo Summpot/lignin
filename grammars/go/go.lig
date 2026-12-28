@@ -150,14 +150,17 @@
     (? "~") (field first TypeExpr) (* (seq "|" (? "~") TypeExpr)))
 
   (node ParamList
+    (@cover parameter-group ParamItem ParamName QualifiedType NamedParamList UnnamedTypeParamList)
     (@recover :until (RPAREN) :consume false)
-    "(" (* (seq ParamItem (? ","))) ")")
+    "(" (field items (* (seq ParamItem (? ",")))) ")")
 
   (node ParamName (field name IDENT))
 
   (node ParamItem
     (alt
-      (guard (or (peek IDENT IDENT) (peek IDENT "*") (peek IDENT "...") (peek IDENT "map") (peek IDENT "chan") (peek IDENT "interface") (peek IDENT "func") (peek IDENT "struct") (peek IDENT "<-"))
+      (guard (or (peek IDENT IDENT) (peek IDENT "[" "]") (peek IDENT "[" INT) (peek IDENT "[" "...")
+                 (and (peek IDENT "[" IDENT "]") (not (or (peek _ _ _ _ ",") (peek _ _ _ _ ")"))))
+                 (peek IDENT "(") (peek IDENT "*") (peek IDENT "...") (peek IDENT "map") (peek IDENT "chan") (peek IDENT "interface") (peek IDENT "func") (peek IDENT "struct") (peek IDENT "<-"))
         (seq ParamName (? "...") TypeExpr))
       (seq "..." TypeExpr)
       (seq TypeExpr (? (alt (seq "..." TypeExpr) TypeExpr)))))
@@ -179,7 +182,7 @@
     (field name IDENT)
     (alt
       (seq "=" (field ty TypeExpr))
-      (seq "[" (alt
+      (guard (peek "[") (seq "[" (alt
         (seq "]" (field elem TypeExpr))
         (seq "..." "]" (field elem TypeExpr))
         (seq TypeOrExpr (alt
@@ -188,7 +191,7 @@
             (alt
               (seq "," (* (seq TypeParamItem (? ","))))
               (seq TypeConstraint (? ",") (* (seq TypeParamItem (? ",")))))
-            "]" (? "=") (field ty TypeExpr))))))
+            "]" (? "=") (field ty TypeExpr)))))))
       (field ty TypeExpr)))
 
   (node VarDecl
@@ -244,32 +247,36 @@
     (field label IDENT) ":" (? (field stmt Stmt)))
 
   (node IfStmt
+    (@cover header init ";" cond required)
     "if"
-    (field head HeaderSimpleOrExpr)
-    (? (seq ";" (field cond HeaderSimpleOrExpr)))
+    (? (field init HeaderSimpleOrExpr)) (? ";")
+    (? (field cond HeaderSimpleOrExpr))
     (field body Block)
     (? (seq "else" (field else-branch (alt IfStmt Block)))))
 
   (node ForStmt
+    (@cover header init ";" cond post "range")
     "for"
-    (? (alt
-      (seq "range" (Expr :no-struct-lit true))
-      (seq ";" (? HeaderSimpleOrExpr) (? (seq ";" (? HeaderSimpleOrExpr))))
-      (seq HeaderSimpleOrExpr (? (seq ";" (? HeaderSimpleOrExpr) (? (seq ";" (? HeaderSimpleOrExpr))))))))
+    (? (field init ForHeader)) (? ";")
+    (? (field cond ForHeader)) (? ";")
+    (? (field post HeaderSimpleOrExpr))
     (field body Block))
 
+  (choice ForHeader RangeClause HeaderSimpleOrExpr)
+  (node RangeClause "range" (field iter (Expr :no-struct-lit true)))
+
   (node SwitchStmt
+    (@cover header init ";" cond optional "type")
     "switch"
-    (? (alt
-      (seq ";" (? HeaderSimpleOrExpr))
-      (seq HeaderSimpleOrExpr (? (seq ";" (? HeaderSimpleOrExpr))))))
-    "{" (* CaseClause) "}" (? ";"))
+    (? (field init HeaderSimpleOrExpr)) (? ";")
+    (? (field cond HeaderSimpleOrExpr))
+    "{" (field cases (* CaseClause)) "}" (? ";"))
 
   (node CaseClause
-    (alt
-      (seq "case" TypeOrExprList)
-      "default")
-    ":" (* Stmt))
+    (field label CaseLabel)
+    ":" (field body (* Stmt)))
+
+  (node CaseLabel (alt (seq "case" TypeOrExprList) "default"))
 
   (node SelectStmt
     "select" "{" (* CommClause) "}" (? ";"))
@@ -298,6 +305,8 @@
     (field body SimpleOrExpr) (? ";"))
 
   (node SimpleOrExpr
+    (@cover assignment AssignStmt ExprStmt ExprList ":=" "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "&^=" "++" "--")
+    (@validate-lhs :field lhs :allowed (NameExpr SelectorOrTypeAssertExpr IndexOrTypeArgsExpr DerefExpr ParenExpr) :nested (ParenExpr))
     (field lhs ExprList)
     (? (field tail (alt
       (seq ":=" (alt (seq "range" Expr) ExprList))
@@ -318,6 +327,8 @@
       "--"))))
 
   (node HeaderSimpleOrExpr
+    (@cover assignment HeaderAssignStmt HeaderCondExpr HeaderExprList ":=" "=" "+=" "-=" "*=" "/=" "%=" "&=" "|=" "^=" "<<=" ">>=" "&^=" "++" "--")
+    (@validate-lhs :field lhs :allowed (NameExpr SelectorOrTypeAssertExpr IndexOrTypeArgsExpr DerefExpr ParenExpr) :nested (ParenExpr))
     (field lhs HeaderExprList)
     (? (alt
       (seq ":=" (alt (seq "range" (Expr :no-struct-lit true)) HeaderExprList))
@@ -368,7 +379,8 @@
       ChanType
       SliceOrArrayLitExpr)
     (prec
-      (prefix  80 UnaryExpr "+" "-" "!" "^" "*" "&" "<-")
+      (prefix  80 UnaryExpr "+" "-" "!" "^" "&" "<-")
+      (prefix  80 DerefExpr "*")
       (postfix 90 (CallExpr CallArgs))
       (postfix 90 (IndexOrTypeArgsExpr IndexOrTypeArgs))
       (postfix 90 (SelectorOrTypeAssertExpr SelectorOrTypeAssert))
@@ -395,6 +407,7 @@
     (field arg TypeOrExpr) (? "..."))
 
   (node IndexOrTypeArgs
+    (@cover postfix-list IndexOrTypeArgsExpr "," IndexListExpr)
     "[" (* (seq IndexOrSliceItem (? ","))) "]")
 
   (node IndexOrSliceItem
@@ -433,10 +446,10 @@
       (seq IDENT
         (? (alt
           (seq "," IDENT (* (seq "," IDENT)) TypeExpr)
-          (seq "[" (alt
+          (guard (peek "[") (seq "[" (alt
             (seq "]" TypeExpr)
             (seq "..." "]" TypeExpr)
-            (seq TypeOrExpr (* (seq "," TypeOrExpr)) (? ",") "]" (? TypeExpr))))
+            (seq TypeOrExpr (* (seq "," TypeOrExpr)) (? ",") "]" (? TypeExpr)))))
           TypeExpr))
         (? (alt STRING RAW_STRING)))))
 
@@ -494,10 +507,7 @@
   (node NormalExpr
     (field expr (Expr :no-struct-lit false)))
 
-  (choice TypeOrExpr
-    (guard (peek "<-" "chan") RecvChanType)
-    (guard (peek "chan") ChanType)
-    NormalExpr)
+  (choice TypeOrExpr NormalExpr)
 
   ;; Universal syntax trait mappings for layers L1, L2 and L3
   (impl ParamDecl :for ParamName
@@ -518,7 +528,7 @@
     (fn call () :ret Expr (. self call)))
 
   (impl Branch :for IfStmt
-    (fn condition () :ret Expr (. self head))
+    (fn condition () :ret HeaderSimpleOrExpr (. self cond))
     (fn consequence () :ret Block (. self body)))
 
   (impl Loop :for ForStmt
@@ -549,10 +559,12 @@
     (import ImportSpec path)
     (reference NameExpr name)
     (reference QualifiedType name)
+    (narrowing-guard SwitchStmt cond cases)
+    (narrowing-guard CaseClause label body)
     (member-access SelectorOrTypeAssertExpr lhs op))
 
   (typing go
-    (assign-flow SimpleOrExpr lhs tail)
+    (assign-flow AssignStmt lhs tail)
     (annotation FuncDecl result)
     (call-return CallExpr lhs)
     (member-type SelectorOrTypeAssertExpr lhs op)))

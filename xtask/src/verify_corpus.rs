@@ -124,6 +124,9 @@ fn verify_go_corpus(root: &Path) -> bool {
                     String::new(),
                 ));
             }
+            if tree.diagnostics.is_empty() && tree.is_incomplete(){
+                return Some((path.clone(),0,"incomplete syntax without a diagnostic".into(),0,String::new()));
+            }
             if !tree.diagnostics.is_empty() {
                 let d0 = &tree.diagnostics[0];
                 let s0 = d0.range.start().0 as usize;
@@ -202,6 +205,15 @@ fn verify_python_corpus(root: &Path) -> bool {
                     path.clone(),
                     0,
                     "LOSSLESS MISMATCH".into(),
+                    0,
+                    String::new(),
+                ));
+            }
+            if tree.diagnostics.is_empty() && tree.is_incomplete() {
+                return Some((
+                    path.clone(),
+                    0,
+                    "incomplete syntax without a diagnostic".into(),
                     0,
                     String::new(),
                 ));

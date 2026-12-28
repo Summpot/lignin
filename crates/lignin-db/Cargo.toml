@@ -6,13 +6,13 @@ license.workspace = true
 
 [features]
 default = []
-jit = ["dep:lignin-lir-cranelift", "dep:lignin-grammar-lower", "dep:lignin-grammar-ir", "dep:lignin-bootstrap-stage0"]
+jit = ["dep:lignin-lir-cranelift", "dep:lignin-grammar-lower", "dep:lignin-grammar-ir", "dep:lignin-bootstrap-stage0", "dep:serde_json","dep:sha2"]
 
 [dependencies]
 lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true
-lignin-sem.workspace = true
+lignin-sem = { workspace = true, features = ["archive"] }
 lignin-ql.workspace = true
 arc-swap.workspace = true
 blake3.workspace = true
@@ -31,5 +31,7 @@ lignin-base = { workspace = true, features = ["parallel"] }
 redb.workspace = true
 lignin-lir-cranelift = { workspace = true, optional = true }
 lignin-grammar-lower = { workspace = true, optional = true }
-lignin-grammar-ir = { workspace = true, optional = true }
+lignin-grammar-ir = { workspace = true, optional = true, features=["parser-cache"] }
+serde_json = {workspace=true,optional=true}
+sha2 = {workspace=true,optional=true}
 lignin-bootstrap-stage0 = { workspace = true, optional = true }

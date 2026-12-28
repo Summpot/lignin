@@ -118,3 +118,78 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
     let _ = std::io::stdin().read_line(&mut String::new());
     std::hint::black_box((&ws, &session));
 }
+
+/// Emit reference-to-declaration edges by source position or builtin identity. The codemod
+/// only inserts parentheses, so ignore those bytes when computing columns.
+pub fn bindings(path: &Path) {
+    use lignin_ql::FactValue;
+    let source = read_source(path);
+    let mut ws = lignin_ffi::builtin_workspace();
+    let file = ws.add_file(
+        lignin_db::VfsPath::new("base64.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        &source,
+    );
+    let snapshot = ws.snapshot();
+    let query = lignin_ql::parse_ligq(
+        r#"(query (resolves_to ?r ?d) (emit-diagnostic :kind "binding" :node ?r))"#,
+    )
+    .unwrap();
+    let session = DatalogSession::run_program(&snapshot, &query).expect("binding projection");
+    let mut ids = Vec::new();
+    for row in session.engine.relation("resolves_to") {
+        let [FactValue::Ast(src), FactValue::Ast(dst)] = row.0.as_slice() else {
+            panic!("invalid binding row")
+        };
+        let canonical = |id| session.bridge.interns.resolve_canonical(id).unwrap();
+        let reference = canonical(*src);
+        if reference.file == file {
+            ids.push((reference, canonical(*dst)));
+        }
+    }
+    assert!(
+        ids.iter().any(|(_, d)| d.file == file),
+        "base64 must have local bindings"
+    );
+    let builtin = |id: lignin_base::CanonicalAstId| {
+        matches!(
+            id.file,
+            lignin_sem::scope::PYTHON_BUILTINS_FILE | lignin_sem::scope::GO_UNIVERSE_FILE
+        )
+    };
+    let concrete = ids
+        .iter()
+        .flat_map(|&(r, d)| [r, d])
+        .filter(|&id| !builtin(id))
+        .collect::<Vec<_>>();
+    let spans = snapshot.resolve_spans(&concrete);
+    assert_eq!(spans.len(), concrete.len());
+    let lines = source.lines().collect::<Vec<_>>();
+    let mut spans = spans.into_iter();
+    let mut position = |id: lignin_base::CanonicalAstId| {
+        if builtin(id) {
+            return format!("builtin/{}/{}", id.file.0, id.local.0);
+        }
+        let span = spans.next().unwrap();
+        assert_eq!(id.file, span.file);
+        let pos = span.line_col;
+        let mut col = pos.col as usize;
+        if id.file == file {
+            let line = lines[pos.line as usize].as_bytes();
+            col = line[..col]
+                .iter()
+                .filter(|&&b| !matches!(b, b'(' | b')'))
+                .count();
+        }
+        format!("{} {} {col}", span.path.0, pos.line)
+    };
+    let mut rows = ids
+        .into_iter()
+        .map(|(r, d)| (position(r), position(d)))
+        .collect::<Vec<_>>();
+    rows.sort_unstable();
+    for (src, dst) in rows {
+        println!("{src} -> {dst}");
+    }
+}

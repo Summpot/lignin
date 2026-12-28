@@ -36,12 +36,7 @@
     INT
     SYMBOL)
 
-  ;; Semantic metadata and universal trait mappings for .lig
+  ;; A list is an S-expression container. Declaration names belong to
+  ;; individual grammar forms and are validated by the grammar frontend.
   (impl Block :for List
-    (fn items () :ret (List SExpr) (. self items)))
-
-  (scope lig
-    (export List items))
-
-  (typing lig
-    (annotation List items)))
+    (fn items () :ret (List SExpr) (. self items))))

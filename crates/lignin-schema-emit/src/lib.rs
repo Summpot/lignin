@@ -67,28 +67,16 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
         );
     }
     let _ = writeln!(out, "];");
-    let _ = writeln!(out, "pub static SLOT_GUARDS: &[(u16, usize, u8, u8)] = &[");
-    for schema in &compiled.node_schemas {
-        for field in &schema.fields {
-            if field.min_bp != 0 || field.ctx_mask != 0 {
-                let _ = writeln!(
-                    out,
-                    "    ({}, {}, {}, {}),",
-                    schema.syntax_kind, field.slot_index, field.min_bp, field.ctx_mask
-                );
-            }
-        }
-    }
-    let _ = writeln!(out, "];");
-    let _ = writeln!(out, "pub static OPERATOR_BPS: &[(u16, u8)] = &[");
-    for rule in &compiled.rules {
-        if let lignin_grammar_ir::compiled::CompiledRuleBody::Pratt { precs, .. } = &rule.body {
-            for op in precs {
-                let _ = writeln!(out, "    ({}, {}),", op.op_kind, op.bp);
-            }
-        }
-    }
-    let _ = writeln!(out, "];");
+    let rewrite = compiled.rewrite_syntax();
+    let _ = writeln!(
+        out,
+        "pub const REWRITE_SYNTAX: lignin_std::driver::RewriteSyntax<'static> = lignin_std::driver::RewriteSyntax {{"
+    );
+    let _ = writeln!(out, "    slots: &{:?},", rewrite.slots);
+    let _ = writeln!(out, "    operators: &{:?},", rewrite.operators);
+    let _ = writeln!(out, "    expressions: &{:?},", rewrite.expressions);
+    let _ = writeln!(out, "    layout: {}, asi: {},", rewrite.layout, rewrite.asi);
+    let _ = writeln!(out, "}};");
     // static_token_text helper
     let _ = writeln!(
         out,
@@ -159,7 +147,17 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             for v in &s.variants {
                 let _ = writeln!(out, "            | SyntaxKind::{}", to_pascal_case(v));
             }
-            let _ = writeln!(out, "        )");
+            let _ = write!(out, "        )");
+            for v in &s.variants {
+                if compiled
+                    .node_schemas
+                    .iter()
+                    .any(|n| n.is_choice && n.name == *v)
+                {
+                    let _ = write!(out, " || {v}::can_cast(kind)");
+                }
+            }
+            let _ = writeln!(out);
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "    fn cast(node: SyntaxNode) -> Option<Self> {{");
             let _ = writeln!(out, "        let kind = SyntaxKind::from_raw(node.kind());");
@@ -202,7 +200,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
                 if !is_tok {
                     let _ = writeln!(
                         out,
-                        "        if kind == SyntaxKind::{vname} {{ return {v}::cast(node).map(Self::{vname}); }}"
+                        "        if {v}::can_cast(kind) {{ return {v}::cast(node).map(Self::{vname}); }}"
                     );
                 }
             }
@@ -223,6 +221,13 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "}}");
             let _ = writeln!(out);
+            if !s.fields.is_empty() {
+                let _ = writeln!(out, "impl {sname} {{");
+                for field in &s.fields {
+                    emit_field_accessor(&mut out, field, "self.syntax()");
+                }
+                let _ = writeln!(out, "}}\n");
+            }
         } else {
             let _ = writeln!(out, "#[derive(Clone, Debug, PartialEq, Eq, Hash)]");
             let _ = writeln!(out, "pub struct {sname}(SyntaxNode);");
@@ -247,7 +252,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
             if !s.fields.is_empty() {
                 let _ = writeln!(out, "impl {sname} {{");
                 for f in &s.fields {
-                    emit_field_accessor(&mut out, f);
+                    emit_field_accessor(&mut out, f, "self.0");
                 }
                 let _ = writeln!(out, "}}");
                 let _ = writeln!(out);
@@ -272,10 +277,51 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
         emit_universal_trait_impl(&mut out, ti, schema, &mut emitted_symbol_decl, compiled);
     }
 
+    emit_binding_schema(&mut out, compiled);
     out
 }
 
-fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
+/// Describe each generated accessor to the binding crates. The original Rust
+/// accessors remain responsible for choice casts, optional groups and errors.
+fn emit_binding_schema(out: &mut String, compiled: &CompiledGrammarIr) {
+    let prefix = to_pascal_case(&compiled.language_name);
+    let lang = prefix.to_ascii_lowercase();
+    let _ = writeln!(
+        out,
+        "\n#[macro_export]\nmacro_rules! lignin_{lang}_schema {{"
+    );
+    let _ = writeln!(
+        out,
+        "    ($emit:ident $args:tt) => {{ $emit! {{ $args {lang} {{"
+    );
+    for schema in &compiled.node_schemas {
+        let name = &schema.name;
+        let _ = write!(out, "        {prefix}{name} {name} ");
+        let mut groups: [Vec<String>; 5] = Default::default();
+        for field in &schema.fields {
+            let optional =
+                field.sub_slot_index.is_some() || field.cardinality == FieldCardinality::Optional;
+            let method = &field.rust_name;
+            if field.is_token {
+                groups[usize::from(optional)].push(method.clone());
+            } else {
+                let group = if field.cardinality == FieldCardinality::List {
+                    4
+                } else {
+                    2 + usize::from(optional)
+                };
+                groups[group].push(format!("{method} {prefix}{}", field.type_name));
+            }
+        }
+        for group in groups {
+            let _ = write!(out, "[{}]", group.join(" "));
+        }
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(out, "    }} }} }};\n}}");
+}
+
+fn emit_field_accessor(out: &mut String, f: &CompiledNodeField, receiver: &str) {
     let fname = &f.rust_name;
     let idx = f.slot_index;
     if let Some(sub_idx) = f.sub_slot_index {
@@ -286,7 +332,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                 let _ = writeln!(out, "    pub fn {fname}(&self) -> AstList<{ty}> {{");
                 let _ = writeln!(
                     out,
-                    "        let grp = self.0.child_at_slot({idx}, static_token_text).and_then(|g| g.child_at_slot({sub_idx}, static_token_text));"
+                    "        let grp = {receiver}.child_at_slot({idx}, static_token_text).and_then(|g| g.child_at_slot({sub_idx}, static_token_text));"
                 );
                 let _ = writeln!(out, "        AstList::new(grp, static_token_text)");
                 let _ = writeln!(out, "    }}");
@@ -296,7 +342,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                     let _ = writeln!(out, "    pub fn {fname}(&self) -> Option<SyntaxToken> {{");
                     let _ = writeln!(
                         out,
-                        "        self.0.child_at_slot({idx}, static_token_text).and_then(|g| g.token_at_slot({sub_idx}, static_token_text))"
+                        "        {receiver}.child_at_slot({idx}, static_token_text).and_then(|g| g.token_at_slot({sub_idx}, static_token_text))"
                     );
                     let _ = writeln!(out, "    }}");
                 } else {
@@ -304,7 +350,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                     let _ = writeln!(out, "    pub fn {fname}(&self) -> Option<{ty}> {{");
                     let _ = writeln!(
                         out,
-                        "        self.0.child_at_slot({idx}, static_token_text).and_then(|g| g.child_at_slot({sub_idx}, static_token_text)).and_then({ty}::cast)"
+                        "        {receiver}.child_at_slot({idx}, static_token_text).and_then(|g| g.child_at_slot({sub_idx}, static_token_text)).and_then({ty}::cast)"
                     );
                     let _ = writeln!(out, "    }}");
                 }
@@ -321,7 +367,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                 );
                 let _ = writeln!(
                     out,
-                    "        self.0.token_at_slot({idx}, static_token_text).ok_or(SyntaxError::MissingToken {{ slot: {idx} }})"
+                    "        {receiver}.token_at_slot({idx}, static_token_text).ok_or(SyntaxError::MissingToken {{ slot: {idx} }})"
                 );
                 let _ = writeln!(out, "    }}");
             } else {
@@ -329,7 +375,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                 let _ = writeln!(out, "    pub fn {fname}(&self) -> SyntaxResult<{ty}> {{");
                 let _ = writeln!(
                     out,
-                    "        let child = self.0.child_at_slot({idx}, static_token_text).ok_or(SyntaxError::MissingRequiredChild {{ slot: {idx} }})?;"
+                    "        let child = {receiver}.child_at_slot({idx}, static_token_text).ok_or(SyntaxError::MissingRequiredChild {{ slot: {idx} }})?;"
                 );
                 let _ = writeln!(out, "        let found = child.kind();");
                 let _ = writeln!(
@@ -344,7 +390,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                 let _ = writeln!(out, "    pub fn {fname}(&self) -> Option<SyntaxToken> {{");
                 let _ = writeln!(
                     out,
-                    "        self.0.token_at_slot({idx}, static_token_text)"
+                    "        {receiver}.token_at_slot({idx}, static_token_text)"
                 );
                 let _ = writeln!(out, "    }}");
             } else {
@@ -352,7 +398,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
                 let _ = writeln!(out, "    pub fn {fname}(&self) -> Option<{ty}> {{");
                 let _ = writeln!(
                     out,
-                    "        self.0.child_at_slot({idx}, static_token_text).and_then({ty}::cast)"
+                    "        {receiver}.child_at_slot({idx}, static_token_text).and_then({ty}::cast)"
                 );
                 let _ = writeln!(out, "    }}");
             }
@@ -362,7 +408,7 @@ fn emit_field_accessor(out: &mut String, f: &CompiledNodeField) {
             let _ = writeln!(out, "    pub fn {fname}(&self) -> AstList<{ty}> {{");
             let _ = writeln!(
                 out,
-                "        AstList::new(self.0.child_at_slot({idx}, static_token_text), static_token_text)"
+                "        AstList::new({receiver}.child_at_slot({idx}, static_token_text), static_token_text)"
             );
             let _ = writeln!(out, "    }}");
         }
@@ -974,6 +1020,9 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
             } => format!(
                 "StaticScopeAction::NarrowingGuard {{ cond_slot: {cond_slot}, body_slot: {body_slot} }}"
             ),
+            CompiledScopeAction::NameJump { global } => {
+                format!("StaticScopeAction::NameJump {{ global: {global} }}")
+            }
             CompiledScopeAction::Raw { desc } => {
                 format!("StaticScopeAction::Raw {{ desc: {desc:?} }}")
             }

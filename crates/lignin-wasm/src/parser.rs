@@ -2,7 +2,7 @@
 use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, TextSize};
 use lignin_grammar_ir::{
     CompiledDelimited, CompiledDfa,
-    wasm::{HOST_SECTION, WasmParserTables, WasmTokMeta},
+    runtime::{HOST_SECTION, ParserTables, TokenMeta},
 };
 use lignin_std::{
     LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
@@ -15,12 +15,12 @@ use lignin_syntax::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub fn read_tables(wasm: &[u8]) -> Result<WasmParserTables, String> {
+pub fn read_tables(wasm: &[u8]) -> Result<ParserTables, String> {
     for section in wasmparser::Parser::new(0).parse_all(wasm) {
         if let wasmparser::Payload::CustomSection(custom) = section.map_err(|e| e.to_string())?
             && custom.name() == HOST_SECTION
         {
-            return WasmParserTables::decode(custom.data());
+            return ParserTables::decode(custom.data());
         }
     }
     Err("missing language pack host tables".into())
@@ -29,10 +29,11 @@ pub fn read_tables(wasm: &[u8]) -> Result<WasmParserTables, String> {
 pub struct WasmExecState {
     source: String,
     bytes: Vec<u8>,
+    contexts: Vec<(u16, u8, bool)>,
     dfa: CompiledDfa,
     mode_dfas: Vec<CompiledDfa>,
-    token_meta: Vec<Option<WasmTokMeta>>,
-    delimited_metas: Vec<WasmTokMeta>,
+    token_meta: Vec<Option<TokenMeta>>,
+    delimited_metas: Vec<TokenMeta>,
     has_lexical_asi: bool,
     asi_token: u16,
     asi_triggers: Vec<u16>,
@@ -55,10 +56,11 @@ pub struct WasmExecState {
 }
 
 impl WasmExecState {
-    pub fn new(tables: WasmParserTables) -> Self {
+    pub fn new(tables: ParserTables) -> Self {
         Self {
             source: String::new(),
             bytes: Vec::new(),
+            contexts: tables.contexts,
             dfa: tables.dfa,
             mode_dfas: tables.mode_dfas,
             token_meta: {
@@ -112,6 +114,9 @@ impl WasmExecState {
         self.anchor_counts.clear();
     }
     pub fn finish(&mut self) -> LigninFileTree {
+        self.finish_tree(true)
+    }
+    fn finish_tree(&mut self, whole_file: bool) -> LigninFileTree {
         let st = self;
         if let Some(trap) = st.rt.trap {
             let code = match trap {
@@ -126,7 +131,9 @@ impl WasmExecState {
                 TextRange::empty(TextSize(st.pos as u32)),
             ));
         }
-        st.finish_trailing();
+        if whole_file {
+            st.finish_trailing();
+        }
 
         if !st.rt.boundary_metas.is_empty() {
             let dv = TreeSink::build_dual_view(
@@ -134,7 +141,7 @@ impl WasmExecState {
                 &st.rt.events,
                 &st.rt.boundary_metas,
                 &st.rt.reused_boundaries,
-                TreeSinkConfig::simple(|_| None),
+                TreeSinkConfig::simple(|_| None).with_contexts(&st.contexts),
             );
             st.diags.extend(dv.diagnostics);
             LigninFileTree {
@@ -145,8 +152,11 @@ impl WasmExecState {
                 diagnostics: st.diags.clone().into(),
             }
         } else {
-            let built =
-                TreeSink::build(&st.source, &st.rt.events, TreeSinkConfig::simple(|_| None));
+            let built = TreeSink::build(
+                &st.source,
+                &st.rt.events,
+                TreeSinkConfig::simple(|_| None).with_contexts(&st.contexts),
+            );
             st.diags.extend(built.diagnostics);
             LigninFileTree {
                 live_root: built.subtree.clone(),
@@ -238,7 +248,8 @@ impl WasmExecState {
         }
     }
     fn reshape_events(&mut self, s: i32, op: i32) {
-        self.rt.reshape_events(s as usize, op as u16);
+        self.rt
+            .reshape_from_tables(s as usize, op as u16, &self.tables);
     }
     fn src_byte(&mut self, off: i32) -> i32 {
         self.bytes

@@ -225,9 +225,20 @@ impl<'a> CfgBuilder<'a> {
 
     /// Returns the kind of the first token in a direct child slot.
     fn first_token_kind(&self, nid: NodeId) -> Option<u16> {
-        for s in self.arena.node_slots(nid) {
-            if let DecodedSlot::LocalToken(tidx) = s.decode() {
-                return Some(self.arena.tokens[tidx as usize].kind());
+        let mut stack = vec![DecodedSlot::LocalNode(nid.0)];
+        while let Some(slot) = stack.pop() {
+            match slot {
+                DecodedSlot::LocalToken(tidx) => {
+                    return Some(self.arena.tokens[tidx as usize].kind());
+                }
+                DecodedSlot::LocalNode(child) => stack.extend(
+                    self.arena
+                        .node_slots(NodeId(child))
+                        .iter()
+                        .rev()
+                        .map(|s| s.decode()),
+                ),
+                _ => {}
             }
         }
         None

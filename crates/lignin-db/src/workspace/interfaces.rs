@@ -2,15 +2,23 @@ use super::*;
 use crate::{
     CanonicalUnitKey, ImportResolution, L2BodyFactsKey, L2SccInterfaceKey, SerializedSccInterface,
 };
-use lignin_base::UnitId;
+use lignin_base::{LocalNodeIndex, UnitId};
 
 #[derive(Default)]
 pub(super) struct Interfaces {
+    typing: OnceLock<typing::TypeIndex>,
+    exports: dashmap::DashMap<UnitId, Option<crate::project::ExportList>>,
+    /// A stub describes the signature. Queries navigate to the matching implementation.
+    pub anchors: BTreeMap<CanonicalAstId, CanonicalAstId>,
+    /// Nested erased bodies are external children of the surrounding function.
+    parents: BTreeMap<(FileId, BoundaryId), (BoundaryId, u32)>,
     pub files: BTreeMap<FileId, UnitId>,
     pub hashes: BTreeMap<UnitId, Digest32>,
     pub dependencies: BTreeMap<UnitId, BTreeSet<UnitId>>,
     contexts: BTreeMap<FileId, Digest32>,
     pub results: Vec<crate::SccInterfaceResult>,
+    pub modules: BTreeMap<FileId, Arc<lignin_sem::ModuleInterfaceGraph>>,
+    pub diagnostics: BTreeMap<FileId, Vec<Diagnostic>>,
 }
 
 fn digest_set(values: impl IntoIterator<Item = Digest32>) -> Digest32 {
@@ -23,7 +31,7 @@ fn digest_set(values: impl IntoIterator<Item = Digest32>) -> Digest32 {
     Digest32(*h.finalize().as_bytes())
 }
 
-fn imported_unit(edge: &ImportResolution) -> Option<UnitId> {
+pub(super) fn imported_unit(edge: &ImportResolution) -> Option<UnitId> {
     match edge {
         ImportResolution::Unit(id) => Some(*id),
         ImportResolution::StubShadowed { stub_unit, .. } => Some(*stub_unit),
@@ -42,6 +50,26 @@ impl WorkspaceSnapshot {
 
     fn compute_interfaces(&self) -> Interfaces {
         let mut index = Interfaces::default();
+        let mut ranges = self
+            .ranges
+            .iter()
+            .map(|(&(file, bid), r)| (file, r.start, std::cmp::Reverse(r.end), bid))
+            .collect::<Vec<_>>();
+        ranges.sort_unstable();
+        let mut parents: Vec<(FileId, TextSize, BoundaryId, u32)> = Vec::new();
+        for (file, start, std::cmp::Reverse(end), bid) in ranges {
+            while parents
+                .last()
+                .is_some_and(|p| p.0 != file || start >= p.1 || end > p.1)
+            {
+                parents.pop();
+            }
+            if let Some((_, _, parent, ordinal)) = parents.last_mut() {
+                index.parents.insert((file, bid), (*parent, *ordinal));
+                *ordinal += 1;
+            }
+            parents.push((file, end, bid, 0));
+        }
         let macros = !self.db.shared().macro_hooks.read().is_empty();
         for (&file, entry) in self.vfs.files() {
             if !macros && entry.preprocessed.is_none() {
@@ -73,6 +101,55 @@ impl WorkspaceSnapshot {
             return index;
         };
         let layout = input.layout(&self.db);
+        let mut anchor_hashes = BTreeMap::new();
+        for (name, &stub) in layout
+            .stub_by_name
+            .iter()
+            .chain(&layout.third_party_stubs)
+            .chain(&layout.stdlib_stubs)
+        {
+            let Some(&implementation) = layout.by_name.get(name) else {
+                continue;
+            };
+            let mut locations = BTreeMap::new();
+            for &file in layout.units[&implementation].files.iter() {
+                let Some(sk) = self.file_skeleton_input(file) else {
+                    continue;
+                };
+                anchor_hashes.insert(stub, sk.interface_digest(&self.db).0);
+                for sig in sk
+                    .signatures(&self.db)
+                    .iter()
+                    .filter(|s| s.import.is_none())
+                {
+                    let key = (&sig.owner, &sig.name, sig.is_type);
+                    let site =
+                        CanonicalAstId::new(file, BoundaryId::ROOT, LocalNodeIndex(sig.local));
+                    locations
+                        .entry(key)
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(site));
+                }
+            }
+            for &file in layout.units[&stub].files.iter() {
+                let Some(sk) = self.file_skeleton_input(file) else {
+                    continue;
+                };
+                for sig in sk
+                    .signatures(&self.db)
+                    .iter()
+                    .filter(|s| s.import.is_none())
+                {
+                    if let Some(&Some(site)) = locations.get(&(&sig.owner, &sig.name, sig.is_type))
+                    {
+                        index.anchors.insert(
+                            CanonicalAstId::new(file, BoundaryId::ROOT, LocalNodeIndex(sig.local)),
+                            site,
+                        );
+                    }
+                }
+            }
+        }
         let shared = self.db.shared();
         let cache = shared.disk_cache.read().clone();
         let plugin = *shared.tier_b_plugin_digest.read();
@@ -96,32 +173,82 @@ impl WorkspaceSnapshot {
                     .filter(|m| m.has_self_attr_write)
                 {
                     if let Some(block) = self.boundary_block_input(file, meta.boundary_id) {
-                        h.update(&block.subtree(&self.db).digest.0);
+                        let summary = crate::boundary_interface_summary(&self.db, block);
+                        let contributions =
+                            crate::portable::contributions(summary.clone(), &shared.interner);
+                        if !contributions.is_empty() {
+                            h.update(&meta.boundary_id.0.to_le_bytes());
+                            h.update(
+                                &rkyv::to_bytes::<rkyv::rancor::Error>(&contributions)
+                                    .expect("serializable contributions"),
+                            );
+                        }
                     }
                 }
                 members.push(Digest32(*h.finalize().as_bytes()));
-                edges.extend(
-                    crate::file_import_edges_query(&self.db, sk, input)
-                        .iter()
-                        .filter_map(imported_unit),
-                );
+                let imports = crate::file_import_edges_query(&self.db, sk, input);
+                edges.extend(imports.iter().filter_map(imported_unit).filter(|to| {
+                    !unit.root_kind.is_external() || layout.units[to].root_kind.is_external()
+                }));
+                if !unit.root_kind.is_external() {
+                    let mut missing = BTreeSet::new();
+                    let mut check = |edge: &ImportResolution| {
+                        if let ImportResolution::ExternalOpaque { canonical_name } = edge
+                            && !canonical_name.0.is_empty()
+                        {
+                            missing.insert(canonical_name.clone());
+                        }
+                    };
+                    imports.iter().for_each(&mut check);
+                    for meta in sk.boundary_metas(&self.db).iter() {
+                        if let Some(block) = self.boundary_block_input(file, meta.boundary_id) {
+                            for spec in block.local_imports(&self.db).iter() {
+                                check(&layout.resolve_import(&crate::ImportRequest {
+                                    origin_unit: id,
+                                    origin_file: file,
+                                    specifier: spec.specifier.to_string(),
+                                    specifier_sym: shared.interner.intern(&spec.specifier),
+                                    relative_level: spec.relative_level,
+                                    kind: crate::ImportKind::Module,
+                                }));
+                            }
+                        }
+                    }
+                    for name in missing {
+                        let ds = index.diagnostics.entry(file).or_insert_with(|| {
+                            self.diagnostics
+                                .get(&file)
+                                .map(|d| d.to_vec())
+                                .unwrap_or_default()
+                        });
+                        let mut d = Diagnostic::warning(
+                            DiagnosticCode::EXTERNAL_OPAQUE,
+                            format!(
+                                "dependency '{}' is unavailable. External declarations are opaque",
+                                name.0
+                            ),
+                            TextRange::empty(TextSize(0)),
+                        );
+                        d.severity = Severity::Info;
+                        ds.push(d);
+                    }
+                }
             }
             let mut h = blake3::Hasher::new();
             h.update(&unit.language.0.to_le_bytes());
+            if let Some(hash) = anchor_hashes.get(&id) {
+                h.update(hash);
+            }
             h.update(&unit.unit_layout_hash.to_le_bytes());
             h.update(&plugin.0);
             h.update(unit.canonical_name.0.as_bytes());
             h.update(&digest_set(members).0);
             own.insert(id, Digest32(*h.finalize().as_bytes()));
         }
-        let groups =
+        let sccs =
             crate::workspace_scc_graph_query(&self.db, input, Arc::new(index.dependencies.clone()));
-        let mut group_of = BTreeMap::new();
-        for (i, key) in groups.iter().enumerate() {
-            for &id in key.0.iter() {
-                group_of.insert(id, i);
-            }
-        }
+        let groups = &sccs.groups;
+        let group_of = &sccs.by_unit;
         let mut pending = vec![BTreeSet::new(); groups.len()];
         let mut dependents = vec![BTreeSet::new(); groups.len()];
         for (&id, edges) in &index.dependencies {
@@ -179,13 +306,37 @@ impl WorkspaceSnapshot {
                 },
                 external_upstream_interface_hash: digest_set(upstream),
             };
+            let files: Vec<_> = group
+                .0
+                .iter()
+                .flat_map(|u| {
+                    let unit = &layout.units[u];
+                    unit.files
+                        .iter()
+                        .chain(unit.test_overlay_files.iter())
+                        .copied()
+                })
+                .filter_map(|file| self.file_skeleton_input(file).map(|sk| (file, sk)))
+                .collect();
             let saved = cache
                 .as_ref()
                 .and_then(|c| c.get_l2_scc_interface(key).ok().flatten())
-                .filter(|v| v.key_units == names);
-            let result = if let Some(row) = saved {
+                .filter(|v| v.key_units == names && v.modules.len() == files.len())
+                .and_then(|row| {
+                    let modules = row
+                        .modules
+                        .iter()
+                        .map(|m| m.relocate(&self.vfs, &shared.interner))
+                        .collect::<Option<BTreeMap<_, _>>>()?;
+                    files
+                        .iter()
+                        .all(|(f, _)| modules.contains_key(f))
+                        .then_some((row, modules))
+                });
+            let result = if let Some((row, modules)) = saved {
                 crate::SccInterfaceResult {
                     key: group.clone(),
+                    modules,
                     iterations: row.iterations as usize,
                     converged: row.converged,
                     interface_digest: Digest32(row.interface_digest),
@@ -196,12 +347,34 @@ impl WorkspaceSnapshot {
                     input,
                     group.clone(),
                     Arc::new(signatures),
+                    files
+                        .iter()
+                        .map(|&(file, sk)| {
+                            (
+                                sk,
+                                sk.boundary_metas(&self.db)
+                                    .iter()
+                                    .filter(|meta| meta.has_self_attr_write)
+                                    .filter_map(|m| self.boundary_block_input(file, m.boundary_id))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
                 );
-                if let Some(cache) = &cache {
+                if let Some(cache) = &cache
+                    && let Some(modules) = result
+                        .modules
+                        .iter()
+                        .map(|(&f, m)| {
+                            crate::portable::Module::pack(f, m, &self.vfs, &shared.interner)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                {
                     let _ = cache.put_l2_scc_interface(
                         key,
                         &SerializedSccInterface {
                             key_units: names,
+                            modules,
                             iterations: result.iterations as u32,
                             converged: result.converged,
                             interface_digest: result.interface_digest.0,
@@ -213,6 +386,22 @@ impl WorkspaceSnapshot {
             for &id in group.0.iter() {
                 index.hashes.insert(id, result.interface_digest);
             }
+            if !result.converged {
+                for &(file, _) in &files {
+                    let ds = index.diagnostics.entry(file).or_insert_with(|| {
+                        self.diagnostics
+                            .get(&file)
+                            .map(|d| d.to_vec())
+                            .unwrap_or_default()
+                    });
+                    ds.push(Diagnostic::warning(DiagnosticCode::INTERFACE_CYCLE,
+                        format!("import cycle of {} modules reached the {}-round limit. Only converged declarations are available",group.0.len(),crate::MAX_CYCLE_ITERS),
+                        TextRange::empty(TextSize(0))));
+                }
+            }
+            index
+                .modules
+                .extend(result.modules.iter().map(|(&k, v)| (k, v.clone())));
             index.results.push(result);
             for &parent in &dependents[i] {
                 pending[parent].remove(&i);
@@ -226,6 +415,11 @@ impl WorkspaceSnapshot {
 }
 
 impl Interfaces {
+    pub fn types(&self, snap: &WorkspaceSnapshot) -> &typing::TypeIndex {
+        self.typing
+            .get_or_init(|| typing::TypeIndex::build(snap, self))
+    }
+
     pub fn dependents_of(&self, changed: &BTreeSet<FileId>) -> BTreeSet<UnitId> {
         if changed.is_empty() {
             return BTreeSet::new();
@@ -311,6 +505,7 @@ impl Interfaces {
         source: FileId,
         spec: &lignin_syntax::RawImportSpec,
         name: lignin_base::SymbolId,
+        star: bool,
     ) -> Option<CanonicalAstId> {
         let layout = snap.layout()?;
         let origin = *self.files.get(&source)?;
@@ -323,6 +518,25 @@ impl Interfaces {
             kind: crate::ImportKind::Module,
         }))?;
         let unit = layout.units.get(&target)?;
+        if star {
+            let name = snap.db.shared().interner.resolve(name);
+            let public = self.exports.entry(target).or_insert_with(|| {
+                let Some(text) = unit
+                    .files
+                    .iter()
+                    .find_map(|&f| snap.vfs.load_analysis_text(f).ok())
+                else {
+                    return unit.public_all.clone();
+                };
+                crate::project::extract_python_all(&text)
+            });
+            if !public.as_ref().map_or_else(
+                || !name.starts_with('_'),
+                |items| items.iter().any(|s| s.as_ref() == name.as_ref()),
+            ) {
+                return None;
+            }
+        }
         if unit.language == LanguageId(2)
             && !snap
                 .db
@@ -342,7 +556,7 @@ impl Interfaces {
             };
             for &(symbol, _, id) in sk.exported(&snap.db).iter() {
                 if symbol == name {
-                    matches.insert(id);
+                    matches.insert(self.anchors.get(&id).copied().unwrap_or(id));
                 }
             }
         }
@@ -358,6 +572,7 @@ impl Interfaces {
         snap: &WorkspaceSnapshot,
         block: BoundaryBlockInput,
         mut slice: Arc<SessionAgnosticFactSlice>,
+        typed: &typing::Evidence,
     ) -> Arc<SessionAgnosticFactSlice> {
         use lignin_ql::{SessionAgnosticRow, SessionAgnosticValue::CanonicalAst};
         let db = &snap.db;
@@ -399,8 +614,7 @@ impl Interfaces {
         let enclosing = if boundary == BoundaryId::ROOT {
             None
         } else {
-            snap.file_skeleton_input(file)
-                .map(|sk| crate::module_interface_graph_query(db, sk))
+            snap.module_interface(file)
         };
         let mut package = BTreeMap::<_, BTreeSet<_>>::new();
         if *block.language(db) == LanguageId(2)
@@ -417,7 +631,35 @@ impl Interfaces {
                 }
             }
         }
-        for r in &graph.graph.refs {
+        let mut ancestors = Vec::new();
+        let mut top = boundary;
+        while let Some(&(parent, ordinal)) = self.parents.get(&(file, top)) {
+            let Some(input) = snap.boundary_block_input(file, parent) else {
+                break;
+            };
+            let outer =
+                crate::materialize_body_scope_graph(db, input, &body_scope_graph_query(db, input));
+            let scope = outer
+                .external_scopes
+                .get(&ordinal)
+                .copied()
+                .unwrap_or(outer.entry_port);
+            ancestors.push((outer, scope));
+            top = parent;
+        }
+        let root = std::cell::OnceCell::new();
+        let root_graph = || {
+            root.get_or_init(|| {
+                let b = snap.boundary_block_input(file, BoundaryId::ROOT)?;
+                Some(crate::materialize_body_scope_graph(
+                    db,
+                    b,
+                    &body_scope_graph_query(db, b),
+                ))
+            })
+            .as_ref()
+        };
+        'refs: for r in &graph.graph.refs {
             if !matches!(
                 graph.graph.resolve_ref(r, sem.scope_config()),
                 lignin_sem::Resolution::Unresolved
@@ -425,19 +667,60 @@ impl Interfaces {
                 continue;
             }
             let mut target = None;
-            if let Some(module) = &enclosing {
+            let global = graph.name_jumps.get(&r.name) == Some(&lignin_sem::EdgeLabel::GlobalJmp);
+            let nonlocal =
+                graph.name_jumps.get(&r.name) == Some(&lignin_sem::EdgeLabel::NonlocalJmp);
+            if !global {
+                for (outer, scope) in &ancestors {
+                    let mut reference = r.clone();
+                    reference.scope = *scope;
+                    match outer.graph.resolve_ref(&reference, sem.scope_config()) {
+                        lignin_sem::Resolution::Exact(id) => {
+                            target = outer.graph.decls.get(&id).map(|d| d.canonical_ast_id);
+                            break;
+                        }
+                        lignin_sem::Resolution::Unresolved => {}
+                        _ => continue 'refs,
+                    }
+                }
+            }
+            if target.is_none()
+                && let Some(module) = &enclosing
+            {
                 let mut outer = r.clone();
-                outer.scope = module
-                    .stub_entry_scopes
-                    .get(&boundary)
-                    .copied()
-                    .unwrap_or(module.root_scope);
+                outer.scope = if global {
+                    module.root_scope
+                } else {
+                    module
+                        .stub_entry_scopes
+                        .get(&top)
+                        .copied()
+                        .unwrap_or(module.root_scope)
+                };
                 match module.graph.resolve_ref(&outer, sem.scope_config()) {
                     lignin_sem::Resolution::Exact(id) => {
-                        target = module.graph.decls.get(&id).map(|d| d.canonical_ast_id)
+                        if let Some(d) = module.graph.decls.get(&id)
+                            && (!nonlocal || d.scope != module.root_scope)
+                        {
+                            target = Some(d.canonical_ast_id);
+                        }
                     }
                     lignin_sem::Resolution::Unresolved => {}
                     _ => continue,
+                }
+            }
+            if target.is_none()
+                && !nonlocal
+                && sem.scope_config().language_name == "python"
+                && let Some(body) = root_graph()
+            {
+                let stars = body
+                    .star_imports
+                    .iter()
+                    .filter_map(|spec| self.imported_declaration(snap, file, spec, r.name, true))
+                    .collect::<BTreeSet<_>>();
+                if stars.len() == 1 {
+                    target = stars.first().copied();
                 }
             }
             if target.is_none()
@@ -450,7 +733,6 @@ impl Interfaces {
                 bindings.insert(r.canonical_ast_id, cid);
             }
         }
-        let root = std::cell::OnceCell::new();
         let imported = |id: CanonicalAstId| {
             if id.file != file {
                 return None;
@@ -459,19 +741,16 @@ impl Interfaces {
                 return graph.imported_names.get(&id).cloned();
             }
             if id.boundary != BoundaryId::ROOT {
-                return None;
+                return ancestors
+                    .iter()
+                    .find_map(|(outer, _)| outer.imported_names.get(&id).cloned());
             }
-            let body = root.get_or_init(|| {
-                let b = snap.boundary_block_input(file, BoundaryId::ROOT)?;
-                Some(crate::materialize_body_scope_graph(
-                    db,
-                    b,
-                    &body_scope_graph_query(db, b),
-                ))
-            });
-            body.as_ref()?.imported_names.get(&id).cloned()
+            root_graph()?.imported_names.get(&id).cloned()
         };
         for (&id, &(receiver, name)) in &graph.members {
+            if typed.handled.contains(&id) {
+                continue;
+            }
             if !matches!(
                 resolution.resolutions.get(&id),
                 None | Some(
@@ -480,12 +759,60 @@ impl Interfaces {
             ) {
                 continue;
             }
-            if let Some(&source) = bindings.get(&receiver)
-                && let Some((spec, None)) = imported(source)
-                && let Some(target) = self.imported_declaration(snap, file, &spec, name)
-            {
+            let mut base = receiver;
+            let mut path = Vec::new();
+            while let Some(&(parent, symbol)) = graph.members.get(&base) {
+                path.push(db.shared().interner.resolve(symbol));
+                base = parent;
+            }
+            let Some((mut spec, item)) = bindings.get(&base).copied().and_then(imported) else {
+                continue;
+            };
+            if let Some(symbol) = item {
+                let name = db.shared().interner.resolve(symbol);
+                spec.specifier = if spec.specifier.is_empty() {
+                    name.as_ref().into()
+                } else {
+                    format!("{}.{name}", spec.specifier).into()
+                };
+            }
+            if !path.is_empty() {
+                let suffix = path
+                    .iter()
+                    .rev()
+                    .map(|s| s.as_ref())
+                    .collect::<Vec<&str>>()
+                    .join(".");
+                if !spec.specifier.ends_with(&format!(".{suffix}")) {
+                    continue;
+                }
+            }
+            if let Some(target) = self.imported_declaration(snap, file, &spec, name, false) {
                 bindings.insert(id, target);
             }
+        }
+        bindings.extend(typed.bindings.iter().map(|(&site, &target)| (site, target)));
+        if slice.predicate == lignin_ql::pred_key("unresolved_member_access", 3) {
+            let rows=slice.rows.iter().filter(|row|!matches!(row.first(),Some(CanonicalAst(id)) if bindings.contains_key(id)))
+                .map(|r|SessionAgnosticRow(r.iter().cloned().collect())).collect::<Vec<_>>();
+            Arc::make_mut(&mut slice).rows = rows.into();
+            return slice;
+        }
+        if slice.predicate == lignin_ql::pred_key("resolved_member_access", 3) {
+            let rows = graph
+                .members
+                .iter()
+                .filter_map(|(&site, &(recv, _))| {
+                    let target = *bindings.get(&site)?;
+                    Some(SessionAgnosticRow(smallvec::smallvec![
+                        CanonicalAst(site),
+                        CanonicalAst(recv),
+                        CanonicalAst(target)
+                    ]))
+                })
+                .collect::<Vec<_>>();
+            Arc::make_mut(&mut slice).rows = rows.into();
+            return slice;
         }
         let row = |src, dst| {
             SessionAgnosticRow(smallvec::smallvec![CanonicalAst(src), CanonicalAst(dst)])
@@ -497,7 +824,7 @@ impl Interfaces {
                 .filter_map(|(&site, callee)| {
                     let mut target = *bindings.get(callee)?;
                     if let Some((spec, original)) = imported(target) {
-                        target = self.imported_declaration(snap, file, &spec, original?)?;
+                        target = self.imported_declaration(snap, file, &spec, original?, false)?;
                     }
                     Some(row(site, target))
                 })

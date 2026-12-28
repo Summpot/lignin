@@ -19,8 +19,8 @@ use lignin_sem::{
 };
 use lignin_std::StaticSyntaxAdapter;
 use lignin_wasm::{
-    BridgedMemberHook, FuelInstrumentConfig, JsHookBridge, SandboxConfig, WasmHostSession,
-    WasmtimeSandbox, compute_tier_b_plugin_digest, inspect_wasm_language_pack,
+    BridgedMemberHook, BridgedTypeHook, FuelInstrumentConfig, JsHookBridge, SandboxConfig,
+    WasmHostSession, WasmtimeSandbox, compute_tier_b_plugin_digest, inspect_wasm_language_pack,
     instrument_wasm_fuel, run_instrumented_without_engine_fuel, verify_plugin_sha256,
 };
 use sha2::{Digest, Sha256};
@@ -148,12 +148,13 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     let sg = ScopeGraph::new();
     let cfg = ScopeLanguageConfig::go();
     let view = LocalSemanticView {
+        control: &lignin_sem::HookControl::default(),
         graph: &sg,
         cfg: &cfg,
     };
 
     // Benign plugin succeeds
-    let h_ok = sandbox.load_member_hook("ok", &benign, None).unwrap();
+    let h_ok = sandbox.load_member_hook("ok", &benign).unwrap();
     assert_eq!(
         h_ok.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo"),
         HookResolution::Resolved(vec![DeclId(42)])
@@ -165,7 +166,7 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     );
 
     // Infinite loop traps via engine Fuel cleanly and rapidly
-    let h_inf = sandbox.load_member_hook("inf", &infinite, None).unwrap();
+    let h_inf = sandbox.load_member_hook("inf", &infinite).unwrap();
     let t0 = Instant::now();
     let res_inf = h_inf.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -179,13 +180,13 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     );
 
     // OOB memory access traps cleanly without crashing host
-    let h_oob = sandbox.load_member_hook("oob", &oob, None).unwrap();
+    let h_oob = sandbox.load_member_hook("oob", &oob).unwrap();
     let res_oob = h_oob.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
     assert!(matches!(res_oob, HookResolution::PluginFault(_)));
 
     // Memory bomb denied by Store::limiter (max_memory_bytes = 1 MiB) -> PluginFault
     let membomb = member_component("membomb");
-    let h_bomb = sandbox.load_member_hook("membomb", &membomb, None).unwrap();
+    let h_bomb = sandbox.load_member_hook("membomb", &membomb).unwrap();
     let res_bomb = h_bomb.resolve_member(&view, &TypeTerm::Dynamic, &[], "Foo");
     assert!(
         matches!(res_bomb, HookResolution::PluginFault(_)),
@@ -198,10 +199,10 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
         max_memory_bytes: 1024 * 1024,
     })
     .unwrap();
-    let cancel_handle = cancel_sandbox.cancel_handle();
+    let cancel_handle = view.control.clone();
     let h_live = Arc::new(
         cancel_sandbox
-            .load_member_hook("live_cancel", &infinite, Some(cancel_handle.flag()))
+            .load_member_hook("live_cancel", &infinite)
             .unwrap(),
     );
     let cancel_clone = cancel_handle.clone();
@@ -283,13 +284,15 @@ impl JsHookBridge for MockJsBridge {
     fn invoke_member_hook(
         &self,
         _plugin_name: &str,
-        _recv_digest: &[u8; 16],
-        member_name: &str,
+        request: &[u8],
     ) -> Result<Option<Vec<u32>>, String> {
         if self.should_trap {
             Err("unreachable (static fuel exhausted)".into())
-        } else if member_name == "Open" {
-            Ok(Some(vec![77]))
+        } else if request[..16] == TypeTerm::Dynamic.digest128().0
+            && request[16..20] == 4u32.to_le_bytes()
+            && &request[20..24] == b"Open"
+        {
+            Ok(Some(vec![77, 88]))
         } else {
             Ok(None)
         }
@@ -300,7 +303,8 @@ impl JsHookBridge for MockJsBridge {
         _plugin_name: &str,
         term_bytes: &[u8],
     ) -> Result<Option<Vec<u8>>, String> {
-        Ok(Some(term_bytes.to_vec()))
+        let count = u32::from_le_bytes(term_bytes[..4].try_into().unwrap()) as usize;
+        Ok(Some(term_bytes[..4 + count * 12].to_vec()))
     }
 }
 
@@ -338,6 +342,7 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     let sg = ScopeGraph::new();
     let cfg = ScopeLanguageConfig::python();
     let view = LocalSemanticView {
+        control: &lignin_sem::HookControl::default(),
         graph: &sg,
         cfg: &cfg,
     };
@@ -348,8 +353,33 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     };
     assert_eq!(
         ok_hook.resolve_member(&view, &TypeTerm::Dynamic, &[], "Open"),
-        HookResolution::Resolved(vec![DeclId(77)])
+        HookResolution::Resolved(vec![DeclId(77), DeclId(88)])
     );
+    assert_eq!(
+        ok_hook.resolve_member(&view, &TypeTerm::Dynamic, &[], "Other"),
+        HookResolution::Fallback
+    );
+    use lignin_sem::{TypeReductionHook, WrapperKind};
+    let nested = TypeTerm::Callable {
+        params: vec![TypeTerm::Nominal {
+            type_decl: DeclId(7),
+            args: vec![TypeTerm::TypeParam(DeclId(42))].into(),
+        }]
+        .into(),
+        ret: Box::new(TypeTerm::Wrapper {
+            kind: WrapperKind::Optional,
+            inner: Box::new(TypeTerm::Dynamic),
+        }),
+    };
+    let context = lignin_sem::TypeReductionContext {
+        control: &Default::default(),
+        interfaces: &[],
+    };
+    let echo = BridgedTypeHook {
+        plugin_name: "echo".into(),
+        bridge: MockJsBridge { should_trap: false },
+    };
+    assert_eq!(echo.reduce_type(&nested, &context).unwrap(), nested);
 
     let trap_hook = BridgedMemberHook {
         plugin_name: "js_trap".into(),
@@ -648,6 +678,7 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
             &self,
             _call: &GreenSubtree,
             _syntax: &dyn lignin_std::SyntaxDriver,
+            _control: &lignin_sem::HookControl,
         ) -> Result<lignin_sem::MacroExpansionOutput, lignin_base::Diagnostic> {
             Ok(lignin_sem::MacroExpansionOutput {
                 virtual_arena: self.0.clone(),
@@ -732,9 +763,7 @@ fn wit_source_and_macro_components_return_real_fragments() {
       (core instance $i (instantiate $m))
       (func (export "preprocess") (param "source" string) (result (tuple string (list (tuple u32 u32))))
         (canon lift (core func $i "strip") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))"#;
-    let pre = sandbox
-        .load_preprocess_hook("strip", preprocessor, None)
-        .unwrap();
+    let pre = sandbox.load_preprocess_hook("strip", preprocessor).unwrap();
     let source = pre.preprocess("!\nmacro()\n").unwrap();
     assert_eq!(&*source.text, "macro()\n");
     assert_eq!(&*source.line_map, &[(0, 1)]);
@@ -757,7 +786,7 @@ fn wit_source_and_macro_components_return_real_fragments() {
         lignin_lang_python::ast::SyntaxKind::Expr as u16
     );
     let hook = sandbox
-        .load_macro_hook("expand", expander.as_bytes(), None)
+        .load_macro_hook("expand", expander.as_bytes())
         .unwrap();
     let mut ws = lignin_ffi::builtin_workspace();
     ws.register_preprocess_hook(Arc::new(pre));
@@ -796,18 +825,18 @@ fn wit_type_reduction_checks_the_complete_nested_term() {
       (core module $m
         (memory (export "memory") 1 1)
         (func (export "alloc") (param i32 i32 i32 i32) (result i32) i32.const 128)
-        (func (export "reduce") (param i32 i32) (result i32)
+        (func (export "reduce") (param i32 i32 i32 i32) (result i32)
           (i32.store (i32.const 0) (i32.const 1))
           (i32.store (i32.const 4) (local.get 0))
           (i32.store (i32.const 8) (local.get 1))
           (i32.store offset=4 (local.get 0) (i32.const 42))
           i32.const 0))
       (core instance $i (instantiate $m))
-      (func (export "reduce-type") (param "term" (list (tuple u8 u32 u32)))
+      (func (export "reduce-type") (param "term" (list (tuple u8 u32 u32))) (param "interfaces" (list (list (tuple u32 u32 u32))))
         (result (option (list (tuple u8 u32 u32))))
         (canon lift (core func $i "reduce") (memory (core memory $i "memory")) (realloc (core func $i "alloc")))))"#;
     let hook = sandbox
-        .load_type_hook("type", component.as_bytes(), None)
+        .load_type_hook("type", component.as_bytes())
         .unwrap();
     let make = |id| TypeTerm::Callable {
         params: vec![TypeTerm::Nominal {
@@ -820,6 +849,341 @@ fn wit_type_reduction_checks_the_complete_nested_term() {
             inner: Box::new(TypeTerm::Dynamic),
         }),
     };
-    assert_eq!(hook.reduce_type(&make(4)).unwrap(), make(42));
-    assert!(hook.reduce_type(&TypeTerm::Dynamic).is_err());
+    let context = lignin_sem::TypeReductionContext {
+        control: &Default::default(),
+        interfaces: &[],
+    };
+    assert_eq!(hook.reduce_type(&make(4), &context).unwrap(), make(42));
+    assert!(hook.reduce_type(&TypeTerm::Dynamic, &context).is_err());
+}
+
+#[test]
+fn gate8_workspace_hooks_receive_receiver_arguments_and_module_interfaces() {
+    use lignin_ql::{CanonicalPredicateSet, IncrementalFactSource, RevisionToken, pred_key};
+    #[derive(Default)]
+    struct Capture(std::sync::Mutex<Vec<(String, TypeTerm, Vec<TypeTerm>)>>);
+    impl MemberResolutionHook for Capture {
+        fn resolve_member(
+            &self,
+            _: &LocalSemanticView<'_>,
+            recv: &TypeTerm,
+            args: &[TypeTerm],
+            name: &str,
+        ) -> HookResolution {
+            self.0
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), recv.clone(), args.to_vec()));
+            HookResolution::Fallback
+        }
+    }
+    impl lignin_sem::TypeReductionHook for Capture {
+        fn reduce_type(
+            &self,
+            ty: &TypeTerm,
+            ctx: &lignin_sem::TypeReductionContext<'_>,
+        ) -> Result<TypeTerm, lignin_base::Diagnostic> {
+            assert!(!ctx.interfaces.is_empty());
+            assert!(!ctx.control.is_cancelled());
+            Ok(ty.clone())
+        }
+    }
+    let mut ws = lignin_ffi::builtin_workspace();
+    let capture = Arc::new(Capture::default());
+    ws.register_member_hook(capture.clone());
+    ws.register_type_hook(capture.clone());
+    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,LanguageId(1),
+        "class User:\n    pass\nclass Other:\n    pass\ndef f(x: User, y: Other):\n    x.foo(y, x)\n    x.bar(x, y)\n");
+    ws.discover_virtual_project();
+    let active = CanonicalPredicateSet(
+        [
+            pred_key("plugin_fault", 2),
+            pred_key("resolves_to", 2),
+            pred_key("local_type_of", 2),
+        ]
+        .into(),
+    );
+    let _ = ws.snapshot().pull_dirty_slices(RevisionToken(0), &active);
+    let mut seen = capture.0.lock().unwrap();
+    seen.sort_by_key(|r| r.0.clone());
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].0, "bar");
+    assert_eq!(seen[1].0, "foo");
+    assert!(matches!(seen[0].1, TypeTerm::Nominal { .. }), "{seen:?}");
+    assert_eq!(seen[0].2.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].1, seen[0].2[0]);
+    assert!(matches!(seen[0].2[1], TypeTerm::Nominal { .. }), "{seen:?}");
+    assert_ne!(seen[0].1, seen[0].2[1]);
+    assert_eq!(seen[1].2, vec![seen[0].2[1].clone(), seen[0].1.clone()]);
+}
+
+#[test]
+fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
+    use lignin_ql::{CanonicalPredicateSet, IncrementalFactSource, RevisionToken, pred_key};
+    struct Started(std::sync::mpsc::Sender<()>);
+    impl MemberResolutionHook for Started {
+        fn resolve_member(
+            &self,
+            _: &LocalSemanticView<'_>,
+            _: &TypeTerm,
+            _: &[TypeTerm],
+            _: &str,
+        ) -> HookResolution {
+            self.0.send(()).unwrap();
+            HookResolution::Fallback
+        }
+    }
+    let sandbox = WasmtimeSandbox::new(SandboxConfig {
+        fuel_budget: 5_000_000_000,
+        max_memory_bytes: 1024 * 1024,
+    })
+    .unwrap();
+    let mut ws = lignin_ffi::builtin_workspace();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ws.register_member_hook(Arc::new(Started(tx)));
+    ws.register_member_hook(Arc::new(
+        sandbox
+            .load_member_hook("loop", &member_component("infinite"))
+            .unwrap(),
+    ));
+    let path = lignin_db::VfsPath::new("loop.py");
+    ws.add_file(
+        path.clone(),
+        RootKind::Workspace,
+        LanguageId(1),
+        "def f(x):\n    x.spin()\n",
+    );
+    ws.add_file(
+        lignin_db::VfsPath::new("other.py"),
+        RootKind::Workspace,
+        LanguageId(1),
+        "ok = 1\n",
+    );
+    let active = CanonicalPredicateSet([pred_key("plugin_fault", 2)].into());
+    let snap = ws.snapshot();
+    let signal = snap.cancel_handle();
+    let independent = snap.clone();
+    let killer = std::thread::spawn(move || {
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        signal.cancel();
+    });
+    let result = lignin_db::Cancelled::catch(std::panic::AssertUnwindSafe(|| {
+        snap.pull_dirty_slices(RevisionToken(0), &active)
+    }));
+    killer.join().unwrap();
+    assert!(
+        result.is_err(),
+        "a cancelled query must not persist a plugin fault"
+    );
+    assert!(!independent.cancel_handle().is_cancelled());
+    ws.add_file(
+        path,
+        RootKind::Workspace,
+        LanguageId(1),
+        "def f(x):\n    pass\n",
+    );
+    let retry = ws.snapshot().pull_dirty_slices(RevisionToken(0), &active);
+    assert!(retry.slices.iter().all(|(_, _, s)| s.rows.is_empty()));
+}
+
+#[test]
+fn gate9_concurrent_module_queries_share_a_bounded_workspace_cycle() {
+    use lignin_ql::{
+        CanonicalPredicateSet, IncrementalFactSource, RevisionToken, SessionAgnosticValue as V,
+        pred_key,
+    };
+    let mut ws = lignin_ffi::builtin_workspace();
+    let files = (0..15)
+        .map(|i| {
+            let next = (i + 1) % 15;
+            ws.add_file(
+                lignin_db::VfsPath::new(format!("part{i}.py")),
+                RootKind::Workspace,
+                LanguageId(1),
+                &format!(
+                    "from part{next} import func{next}\ndef func{i}():\n    return func{next}()\n"
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    ws.discover_virtual_project();
+    let snap = ws.snapshot();
+    let ready = Arc::new(std::sync::Barrier::new(8));
+    let runs = std::thread::scope(|scope| {
+        let workers = (0..8)
+            .map(|start| {
+                let snap = snap.clone();
+                let files = &files;
+                let ready = ready.clone();
+                scope.spawn(move || {
+                    ready.wait();
+                    let mut modules = std::collections::BTreeMap::new();
+                    for i in 0..15 {
+                        let file = files[(i * 7 + start * 11) % 15];
+                        let interface = snap.module_interface(file).unwrap();
+                        assert!(!interface.graph.decls.is_empty());
+                        assert!(
+                            snap.diagnostics(file)
+                                .iter()
+                                .any(|d| d.code == lignin_base::DiagnosticCode::INTERFACE_CYCLE)
+                        );
+                        modules.insert(file, interface.interface_digest);
+                    }
+                    let scc = snap
+                        .scc_interfaces()
+                        .into_iter()
+                        .find(|r| r.key.0.len() == 15)
+                        .unwrap();
+                    assert!(!scc.converged);
+                    assert_eq!(scc.iterations, lignin_db::MAX_CYCLE_ITERS);
+                    let active = CanonicalPredicateSet([pred_key("call_target", 2)].into());
+                    let batch = snap.pull_dirty_slices(RevisionToken(0), &active);
+                    let mut calls = std::collections::BTreeSet::new();
+                    for (_, _, slice) in batch.slices {
+                        for row in slice.rows.iter() {
+                            if let [V::CanonicalAst(call), V::CanonicalAst(target)] = row {
+                                calls.insert((call.file, target.file));
+                            }
+                        }
+                    }
+                    for (i, &file) in files.iter().enumerate() {
+                        assert!(
+                            calls.contains(&(file, files[(i + 1) % files.len()])),
+                            "{calls:?}"
+                        );
+                    }
+                    (modules, scc.interface_digest, calls)
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for pair in runs.windows(2) {
+        assert_eq!(pair[0], pair[1]);
+    }
+}
+
+#[test]
+fn gate9_real_type_terms_have_canonical_order_and_recover_on_both_deltas() {
+    use lignin_base::{CanonicalUnitKey, LocalNodeIndex, SessionAstId};
+    use lignin_sem::TypeInterner;
+    fn evaluate(order: usize) -> Vec<[u8; 16]> {
+        let types = Arc::new(TypeInterner::new());
+        let decl = |i| {
+            types.declaration((
+                CanonicalUnitKey::new("pkg.Box"),
+                BoundaryId::ROOT,
+                LocalNodeIndex(i),
+            ))
+        };
+        let leaf = |i| TypeTerm::Nominal {
+            type_decl: decl(i),
+            args: Box::new([]),
+        };
+        for i in 0..6 {
+            let _ = leaf(((i + order) % 6) as u32);
+        }
+        let wrap = |inner| TypeTerm::Nominal {
+            type_decl: decl(0),
+            args: vec![inner].into(),
+        };
+        let seed = |i| FactTuple(smallvec![FactValue::Type(types.intern(wrap(leaf(i))))]);
+        let mut engine = DatalogEngine::new();
+        let member = SessionAstId(7);
+        let mut inputs = lignin_ql::SemanticTypeInputs::default();
+        inputs.member_types.insert(
+            member,
+            (
+                wrap(TypeTerm::Wrapper {
+                    kind: lignin_sem::WrapperKind::Optional,
+                    inner: Box::new(TypeTerm::TypeParam(decl(1))),
+                }),
+                vec![decl(1)],
+            ),
+        );
+        engine.register_sem_type_functors(types.clone(), inputs);
+        engine.max_functor_new_terms_per_scc_eval = 5;
+        let atom = |name: &str, var: &str| Atom {
+            predicate: name.into(),
+            terms: vec![Term::Var(var.into())],
+        };
+        engine.add_rule(CoreRule::new(
+            atom("flow", "?t"),
+            vec![atom("seed", "?t")],
+            vec![],
+        ));
+        let mut recursive = CoreRule::new(
+            atom("flow", "?new"),
+            vec![
+                atom("flow", "?old"),
+                Atom {
+                    predicate: "enabled".into(),
+                    terms: vec![Term::Const(FactValue::Int(1))],
+                },
+            ],
+            vec![],
+        );
+        recursive.functors.push(FunctorCall {
+            name: "subst_member_type".into(),
+            args: vec![
+                Term::Const(FactValue::Ast(member)),
+                Term::Var("?old".into()),
+            ],
+            out_var: "?new".into(),
+        });
+        engine.add_rule(recursive);
+        for i in 0..3 {
+            engine.insert_edb("seed", seed(2 + ((i + order) % 3) as u32));
+        }
+        let enabled = FactTuple(smallvec![FactValue::Int(1)]);
+        engine.insert_edb("enabled", enabled.clone());
+        engine.evaluate_all().unwrap();
+        let canonical = |engine: &DatalogEngine| {
+            let mut rows = engine
+                .relation("flow")
+                .into_iter()
+                .map(|row| {
+                    let FactValue::Type(t) = row.0[0] else {
+                        panic!("not a type")
+                    };
+                    types.digest(t).unwrap().0
+                })
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        assert!(engine.scc_state("flow").unwrap().was_budget_exceeded);
+        let mut digests = canonical(&engine);
+        assert!(digests.len() > 3);
+        engine
+            .apply_delta(&[("seed".into(), seed(5))], &[])
+            .unwrap();
+        assert!(engine.scc_state("flow").unwrap().last_fallback_used);
+        assert!(engine.scc_state("flow").unwrap().was_budget_exceeded);
+        digests.extend(canonical(&engine));
+        engine
+            .apply_delta(&[], &[("enabled".into(), enabled)])
+            .unwrap();
+        let state = engine.scc_state("flow").unwrap();
+        assert!(state.last_fallback_used && !state.was_budget_exceeded);
+        assert!(engine.diagnostics.is_empty());
+        assert_eq!(engine.relation("flow"), engine.relation("seed"));
+        digests
+    }
+    let runs = std::thread::scope(|scope| {
+        let workers = (0..6)
+            .map(|order| scope.spawn(move || evaluate(order)))
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for pair in runs.windows(2) {
+        assert_eq!(pair[0], pair[1]);
+    }
 }

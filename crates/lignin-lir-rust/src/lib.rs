@@ -181,51 +181,11 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // Generate context reset and `@validate-lhs` predicates for `TreeSinkConfig`.
-    let _ = writeln!(out, "fn is_ctx_reset_kind(kind: u16) -> bool {{");
-    let reset_kinds: Vec<String> = compiled
-        .rules
-        .iter()
-        .filter(|r| r.is_ctx_reset)
-        .map(|r| r.syntax_kind.to_string())
-        .collect();
-    if reset_kinds.is_empty() {
-        let _ = writeln!(out, "    let _ = kind; false");
-    } else {
-        let _ = writeln!(out, "    matches!(kind, {})", reset_kinds.join(" | "));
-    }
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
-
-    let has_validate_lhs = compiled.rules.iter().any(|r| r.validate_lhs.is_some());
-    if has_validate_lhs {
-        let _ = writeln!(
-            out,
-            "fn validate_lhs_slot(node_kind: u16, field_slot: usize, child_kind: u16) -> bool {{"
-        );
-        let _ = writeln!(out, "    match (node_kind, field_slot) {{");
-        for r in &compiled.rules {
-            if let Some(vl) = &r.validate_lhs
-                && !vl.allowed_kinds.is_empty()
-            {
-                let pat = vl
-                    .allowed_kinds
-                    .iter()
-                    .map(u16::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                let _ = writeln!(
-                    out,
-                    "        ({}, {}) => matches!(child_kind, {pat}),",
-                    r.syntax_kind, vl.field_slot
-                );
-            }
-        }
-        let _ = writeln!(out, "        _ => true,");
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out);
-    }
+    let _ = writeln!(
+        out,
+        "static CONTEXTS:&[(u16,u8,bool)]=&{:?};",
+        compiled.context_rules()
+    );
 
     let _ = writeln!(
         out,
@@ -409,6 +369,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
 
     // ParseState
     let _ = writeln!(out, "struct ParseState<'a> {{");
+    let _ = writeln!(out, "    interface: Option<BoundaryTermination>,");
     let _ = writeln!(out, "    source: &'a str,");
     let _ = writeln!(out, "    bytes: &'a [u8],");
     let _ = writeln!(out, "    pos: usize,");
@@ -469,6 +430,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            diags: Vec::new(),");
     let _ = writeln!(out, "            boundary_stack: Vec::new(),");
     let _ = writeln!(out, "            reuse_table: None,");
+    let _ = writeln!(out, "            interface: None,");
     let _ = writeln!(out, "            reuse_cursor: 0,");
     let _ = writeln!(out, "            anchor_counts: BTreeMap::new(),");
     let _ = writeln!(out, "            is_boundary_slice,");
@@ -924,10 +886,59 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
+    // External dependency bodies retain their byte range and lexical exit
+    // state, but no statements, inner calls or local imports are materialized.
+    out.push_str(r#"
+    fn skip_implementation(&mut self, rule_id:u16, mode:BoundaryTermination)->bool {
+        let (owner,_)=lignin_syntax::abi::boundary_anchor(&self.rt.events,self.bytes,anchor_slots);
+        if !boundary_is_erased(owner){return false;}
+        let first=self.peek_entry(0);
+        let braced=mode==BoundaryTermination::ExplicitDelimiter;
+        if first.is_eof() || (braced && static_token_text(first.token_kind)!=Some("{")){return false;}
+        let column=|s:&str|s.bytes().fold(0u32,|col,b|match b{b'\t'=>(col/8+1)*8,b'\x0c'=>0,_=>col+1});
+        let min=column(&self.source[first.indent_start as usize..(first.indent_start+first.indent_len as u32) as usize]);
+        let single=!first.has_preceding_newline();
+        let start=self.pos;
+        self.enter_boundary(rule_id);
+        let mut depth=0usize;
+        loop {
+            let e=self.peek_entry(0);
+            if e.is_eof() && !e.is_virtual_asi(){break;}
+            if e.is_virtual_asi(){
+                if self.rt.prev_kind==e.next_prev_kind {break;}
+                self.rt.prev_kind=e.next_prev_kind;
+                continue;
+            }
+            if !braced && self.pos>start && e.has_preceding_newline() && depth==0 {
+                let i=e.indent_start as usize;
+                if single || column(&self.source[i..i+e.indent_len as usize])<min{break;}
+            }
+            match static_token_text(e.token_kind) {
+                Some("{"|"("|"[")=>depth+=1,
+                Some("}"|")"|"]")=>depth=depth.saturating_sub(1),
+                _=>{}
+            }
+            if e.token_end as usize<=self.pos{break;}
+            self.pos=e.token_end as usize;
+            self.prev_tok_end=self.pos;
+            self.rt.prev_kind=e.next_prev_kind;
+            if braced && depth==0 {break;}
+        }
+        self.rt.start_node(rule_id,false,0);
+        self.rt.push_token(0x0ffc,start as u32,(self.pos-start) as u32,true);
+        self.rt.finish_node();
+        self.exit_boundary();
+        true
+    }
+"#);
     // Skip reusable boundaries in a Tier 2 parse.
     let _ = writeln!(
         out,
         "    fn try_reuse_boundary(&mut self, rule_id: u16) -> bool {{"
+    );
+    let _ = writeln!(
+        out,
+        "        if let Some(mode)=self.interface {{ return self.skip_implementation(rule_id,mode); }}"
     );
     let _ = writeln!(
         out,
@@ -1234,17 +1245,14 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     // Configure the tree sink with context reset and left-hand side validation callbacks.
     let _ = writeln!(
         out,
-        "fn make_sink_config(boundary_id: BoundaryId) -> TreeSinkConfig {{"
+        "fn make_sink_config(boundary_id: BoundaryId) -> TreeSinkConfig<'static> {{"
     );
     let _ = writeln!(
         out,
         "    let mut cfg = TreeSinkConfig::simple(static_token_text);"
     );
     let _ = writeln!(out, "    cfg.boundary_id = boundary_id;");
-    let _ = writeln!(out, "    cfg.is_ctx_reset_kind = is_ctx_reset_kind;");
-    if has_validate_lhs {
-        let _ = writeln!(out, "    cfg.validate_lhs = Some(validate_lhs_slot);");
-    }
+    let _ = writeln!(out, "    cfg.contexts=CONTEXTS;");
     let _ = writeln!(out, "    cfg");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
@@ -1258,7 +1266,27 @@ pub fn raw_first_len(source: &str) -> usize {
 
 "#,
     );
+    let _ = writeln!(
+        out,
+        "pub fn parse_events(source: &str) -> Vec<lignin_syntax::FlatEvent> {{"
+    );
+    let _ = writeln!(out, "    let mut st=ParseState::new(source,None);");
+    let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
+    emit_finish_events(&mut out, "st");
+    let _ = writeln!(out, "    st.rt.events\n}}\n");
+
     // Emit `parse_file` and the Tier 2 entry point `parse_file_with_reuse`.
+    let _ = writeln!(
+        out,
+        "pub fn parse_interface(source: &str, mode:BoundaryTermination) -> LigninFileTree {{"
+    );
+    let _ = writeln!(
+        out,
+        "    let mut st=ParseState::new(source,None); st.interface=Some(mode);"
+    );
+    let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
+    emit_finalize(&mut out, "st", "source");
+    let _ = writeln!(out, "}}\n");
     let _ = writeln!(out, "pub fn parse_file(source: &str) -> LigninFileTree {{");
     let _ = writeln!(out, "    let mut st = ParseState::new(source, None);");
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
@@ -1301,14 +1329,7 @@ pub fn raw_first_len(source: &str) -> usize {
     }
     let _ = writeln!(out, "        _ => {}(&mut st),", lir.root_func);
     let _ = writeln!(out, "    }}");
-    // Flush trailing trivia only. Unconsumed tokens must remain visible to the span check.
-    let _ = writeln!(
-        out,
-        "    let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);"
-    );
-    let _ = writeln!(out, "    if had_root_finish {{ st.rt.events.pop(); }}");
-    let _ = writeln!(out, "    st.flush_trivia_until(st.bytes.len());");
-    let _ = writeln!(out, "    if had_root_finish {{ st.rt.finish_node(); }}");
+    // A block stops at the same cursor as exit_boundary. Only a file owns trailing EOF trivia.
     let _ = writeln!(
         out,
         "    let consumed_end = if st.rt.boundary_metas.is_empty() {{ TextSize(st.pos as u32) }} else {{ TextSize(0) }};"
@@ -1700,7 +1721,7 @@ fn emit_finalize(out: &mut String, st: &str, source: &str) {
     let _ = writeln!(out, "    finalize_tree({st}, {source})");
 }
 
-fn emit_finalize_inner(out: &mut String, st: &str, source: &str) {
+fn emit_finish_events(out: &mut String, st: &str) {
     let _ = writeln!(out, "    if let Some(trap) = {st}.rt.trap {{");
     let _ = writeln!(out, "        let code = match trap {{");
     let _ = writeln!(
@@ -1762,6 +1783,10 @@ fn emit_finalize_inner(out: &mut String, st: &str, source: &str) {
     let _ = writeln!(out, "        {st}.rt.finish_node();");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    if had_root_finish {{ {st}.rt.finish_node(); }}");
+}
+
+fn emit_finalize_inner(out: &mut String, st: &str, source: &str) {
+    emit_finish_events(out, st);
     let _ = writeln!(out, "    let cfg = make_sink_config(BoundaryId::ROOT);");
     let _ = writeln!(out, "    if !{st}.rt.boundary_metas.is_empty() {{");
     let _ = writeln!(
@@ -2192,10 +2217,18 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             );
         }
         LirStmt::ReshapeEvents { start_local, op_id } => {
-            let _ = writeln!(
-                out,
-                "{pad}st.rt.reshape_events(_local_{start_local} as usize, {op_id});"
-            );
+            if op_id & lignin_base::cover::TABLE != 0 {
+                let table = op_id & !lignin_base::cover::TABLE;
+                let _ = writeln!(
+                    out,
+                    "{pad}st.rt.apply_cover(_local_{start_local} as usize, LIR_TABLE_{table});"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{pad}st.rt.reshape_events(_local_{start_local} as usize, {op_id});"
+                );
+            }
         }
     }
 }
@@ -2451,4 +2484,24 @@ fn stmt_list_used_locals(stmts: &[LirStmt]) -> std::collections::BTreeSet<u16> {
     }
     visit_stmts(stmts, &mut set);
     set
+}
+
+/// Emit the same flat Rust parser with a bounded entry point exposing all
+/// observable runtime state for differential testing of synthetic LIR modules.
+pub fn emit_verification_module(lir: &LirModule, compiled: &CompiledGrammarIr) -> String {
+    let mut out = emit_parser_lir(lir, compiled);
+    out.push_str("\npub fn probe(source:&str, fuel:u64)->(HostRuntime,Vec<Diagnostic>){\n    let mut st=ParseState::new(source,None);\n    st.rt.fuel_rem=fuel;\n");
+    let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
+    emit_finish_events(&mut out, "st");
+    out.push_str(r#"
+    let cfg=make_sink_config(BoundaryId::ROOT);
+    if st.rt.boundary_metas.is_empty() && st.rt.reused_boundaries.is_empty() {
+        st.diags.extend(TreeSink::build(source,&st.rt.events,cfg).diagnostics);
+    }else{
+        st.diags.extend(TreeSink::build_dual_view(source,&st.rt.events,&st.rt.boundary_metas,&st.rt.reused_boundaries,cfg).diagnostics);
+    }
+    (st.rt,st.diags)
+}
+"#);
+    out
 }

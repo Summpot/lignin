@@ -1,5 +1,6 @@
 pub mod abi;
 pub mod ast_id;
+mod cover;
 pub mod green;
 pub mod incremental;
 pub mod overlay;
@@ -20,7 +21,11 @@ pub use green::{
     BoundaryStubData, DecodedSlot, GreenArena, GreenSubtree, NodeFlags, NodeHeader, TaggedSlot,
     TokenData, TokenFlags, TriviaData, TriviaKind, compute_structural_digest,
 };
-pub use incremental::{BoundaryReparseResult, TextEdit, Tier1Outcome, Tier2ReuseIndex, reparse_tier1};
+pub use incremental::{
+    BoundaryReparseResult, TextEdit, Tier1Outcome, Tier2ReuseIndex, reparse_tier1,
+};
 pub use overlay::{NodeOrigin, OverlayBuilder, RewriteOriginMap, compact_with_origin_map};
 pub use red::{SyntaxElement, SyntaxNode, SyntaxToken};
-pub use sink::{DualViewOutput, StaticTokenTextFn, TreeSink, TreeSinkConfig, TreeSinkOutput, ValidateLhsFn};
+pub use sink::{
+    DualViewOutput, StaticTokenTextFn, TreeSink, TreeSinkConfig, TreeSinkOutput, ValidateLhsFn,
+};

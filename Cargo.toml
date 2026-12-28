@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+default-members = ["crates/lignin-cli"]
 members = [
     "crates/lignin-base",
     "crates/lignin-syntax",
@@ -34,7 +35,7 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 mimalloc = { version = "0.1", default-features = false }
-blake3 = "1.8"
+blake3 = { version = "1.8", features = ["pure"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 smallvec = "1.15"
 memchr = "2.8"

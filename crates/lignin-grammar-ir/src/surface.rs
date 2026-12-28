@@ -141,6 +141,7 @@ pub struct RecoverAnnotation {
 pub struct ValidateLhsAnnotation {
     pub field: String,
     pub allowed: Vec<String>,
+    pub nested: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,6 +153,7 @@ pub struct NodeForm {
     pub contributes_interface: bool,
     pub recover: Option<RecoverAnnotation>,
     pub validate_lhs: Option<ValidateLhsAnnotation>,
+    pub covers: Vec<Vec<String>>,
     pub items: Vec<RuleItem>,
 }
 

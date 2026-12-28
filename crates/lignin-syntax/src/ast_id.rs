@@ -190,3 +190,12 @@ pub struct LigninFileTree {
     pub boundaries: Arc<BoundaryTable>,
     pub diagnostics: Arc<[Diagnostic]>,
 }
+
+impl LigninFileTree {
+    /// Include reused boundaries whose nodes live in a different arena.
+    pub fn is_incomplete(&self) -> bool {
+        std::iter::once(&self.live_root)
+            .chain(self.boundaries.entries.iter().map(|b| &b.subtree))
+            .any(|t| t.arena.nodes.iter().any(|node| node.is_incomplete()))
+    }
+}

@@ -8,14 +8,21 @@ license.workspace = true
 name = "lignin"
 path = "src/main.rs"
 
+[features]
+default = []
+jit = ["lignin-db/jit"]
+plugins = ["dep:lignin-wasm"]
+mimalloc = ["dep:mimalloc"]
+
 [dependencies]
-mimalloc.workspace = true
+mimalloc = { workspace = true, optional = true }
+sha2.workspace = true
 lignin-ffi.workspace = true
 lignin-base.workspace = true
 lignin-codegen.workspace = true
-lignin-db = {workspace=true, features=["jit"]}
+lignin-db.workspace = true
 lignin-ql.workspace = true
-lignin-wasm.workspace = true
+lignin-wasm = { workspace = true, optional = true }
 clap.workspace = true
 
 [dev-dependencies]
@@ -26,9 +33,12 @@ lignin-sem.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true
 criterion.workspace = true
-sha2.workspace = true
 smallvec.workspace = true
 wasm-encoder.workspace = true
+
+[[test]]
+name = "gate8_gate9"
+required-features = ["plugins"]
 
 [[bench]]
 name = "quant_bench"

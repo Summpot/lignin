@@ -56,8 +56,48 @@ pub enum RootKind {
     Stdlib,
 }
 
+impl RootKind {
+    pub fn is_external(self) -> bool {
+        matches!(self, Self::Library | Self::Stdlib)
+    }
+
+    /// Classify the canonical disk path even when a caller targets a single file.
+    pub fn classify(self, path: &VfsPath, bytes: &[u8]) -> Self {
+        if self != Self::Workspace {
+            return self;
+        }
+        let directories = path.as_str().rsplit_once('/').map_or("", |(dir, _)| dir);
+        if directories.split('/').any(|dir| {
+            ["vendor", "site-packages", "dist-packages"]
+                .iter()
+                .any(|name| {
+                    if cfg!(windows) {
+                        dir.eq_ignore_ascii_case(name)
+                    } else {
+                        dir == *name
+                    }
+                })
+        }) {
+            return Self::Library;
+        }
+        if path.as_str().ends_with(".go")
+            && bytes
+                .split(|&b| b == b'\n')
+                .map(|line| line.trim_ascii())
+                .take_while(|line| !line.starts_with(b"package "))
+                .any(|line| {
+                    line.starts_with(b"// Code generated ") && line.ends_with(b" DO NOT EDIT.")
+                })
+        {
+            return Self::Generated;
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct VfsFileEntry {
+    pub interface_only: bool,
     pub file_id: FileId,
     pub path: VfsPath,
     pub os_path: Option<PathBuf>,
@@ -192,11 +232,17 @@ pub struct VfsSnapshot {
 impl VfsSnapshot {
     /// Project-relative names retain the original FileIds and disk handles.
     pub fn relative_to(&self, root: &Path) -> Self {
+        self.module_paths(root, &BTreeMap::new())
+    }
+
+    pub(crate) fn module_paths(&self, root: &Path, names: &BTreeMap<FileId, VfsPath>) -> Self {
         let root = VfsPath::from_os_path(root);
         let prefix = format!("{}/", root.as_str().trim_end_matches('/'));
         let mut entries = (*self.entries).clone();
         for entry in entries.values_mut() {
-            if let Some(path) = entry.path.as_str().strip_prefix(&prefix) {
+            if let Some(name) = names.get(&entry.file_id) {
+                entry.path = name.clone();
+            } else if let Some(path) = entry.path.as_str().strip_prefix(&prefix) {
                 entry.path = VfsPath::new(path);
             }
         }
@@ -322,6 +368,11 @@ fn default_ignore_rules(root: &Path, extra_ignores: &[String]) -> Vec<IgnoreRule
         "target",
         ".lignin-cache",
         "node_modules",
+        "vendor",
+        "site-packages",
+        "dist-packages",
+        ".venv",
+        "venv",
         "__pycache__",
     ] {
         rules.push(IgnoreRule {
@@ -405,6 +456,15 @@ pub struct Vfs {
 }
 
 impl Vfs {
+    pub(crate) fn from_snapshot(source: &VfsSnapshot) -> Self {
+        Self {
+            next_file_id: source.entries.keys().next_back().map_or(0, |id| id.0 + 1),
+            entries: (*source.entries).clone(),
+            by_path: (*source.by_path).clone(),
+            revision: source.revision,
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -496,6 +556,7 @@ impl Vfs {
     ) -> FileId {
         let hash = Digest32(*blake3::hash(bytes).as_bytes());
         let (text, encoding) = decode_bytes(&path, bytes);
+        let root_kind = root_kind.classify(&path, bytes);
 
         let file_id = if let Some(&existing) = self.by_path.get(&path) {
             existing
@@ -509,6 +570,7 @@ impl Vfs {
         self.entries.insert(
             file_id,
             VfsFileEntry {
+                interface_only: false,
                 file_id,
                 path,
                 os_path,
@@ -526,6 +588,12 @@ impl Vfs {
 
     pub fn set_file_str(&mut self, path: VfsPath, root_kind: RootKind, text: &str) -> FileId {
         self.set_file_bytes(path, root_kind, text.as_bytes())
+    }
+
+    pub(crate) fn mark_interface(&mut self, file: FileId) {
+        if let Some(entry) = self.entries.get_mut(&file) {
+            entry.interface_only = true;
+        }
     }
 
     pub fn set_disk_file(
@@ -551,6 +619,7 @@ impl Vfs {
         let hash = Digest32(*blake3::hash(&bytes).as_bytes());
         let vpath = VfsPath::from_os_path(&canon);
         let (_, encoding) = decode_bytes(&vpath, &bytes);
+        let root_kind = root_kind.classify(&vpath, &bytes);
 
         let file_id = if let Some(&existing) = self.by_path.get(&vpath) {
             existing
@@ -564,6 +633,7 @@ impl Vfs {
         self.entries.insert(
             file_id,
             VfsFileEntry {
+                interface_only: false,
                 file_id,
                 path: vpath,
                 os_path: Some(canon),

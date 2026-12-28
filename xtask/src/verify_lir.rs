@@ -442,10 +442,36 @@ fn build_misaligned_rollback_module() -> LirModule {
     }
 }
 
+fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
+    a.skeleton_ast_ids.local_to_node == b.skeleton_ast_ids.local_to_node
+        && a.skeleton_ast_ids.node_to_local == b.skeleton_ast_ids.node_to_local
+        && a.boundaries.entries.len() == b.boundaries.entries.len()
+        && a.boundaries
+            .entries
+            .iter()
+            .zip(b.boundaries.entries.iter())
+            .all(|(x, y)| {
+                x.id == y.id
+                    && x.rule_id == y.rule_id
+                    && x.tight_range == y.tight_range
+                    && x.lex_range == y.lex_range
+                    && x.ast_ids.boundary == y.ast_ids.boundary
+                    && x.ast_ids.node_to_local == y.ast_ids.node_to_local
+                    && x.ast_ids.local_to_node == y.ast_ids.local_to_node
+                    && x.termination == y.termination
+                    && x.entry_state == y.entry_state
+                    && x.exit_state == y.exit_state
+                    && x.has_self_attr_write == y.has_self_attr_write
+                    && x.local_imports == y.local_imports
+                    && x.subtree.arena.structural_digest == y.subtree.arena.structural_digest
+            })
+}
+
 fn verify_grammar_3targets(
     lang_label: &str,
     grammar_path: &Path,
     aot_parse: fn(&str) -> LigninFileTree,
+    aot_events: fn(&str) -> Vec<lignin_syntax::FlatEvent>,
     aot_static_text: fn(u16) -> Option<&'static str>,
     samples: &[(&str, &str)],
 ) -> bool {
@@ -586,13 +612,21 @@ fn verify_grammar_3targets(
             eprintln!("verify-lir FAIL lossless round-trip on `{lang_label}/{name}`");
             ok = false;
         }
-        if j.events != w_st.rt.events {
-            eprintln!(
-                "verify-lir FAIL FlatEvent mismatch JIT vs Wasm on `{lang_label}/{name}`: {} vs {}",
-                j.events.len(),
-                w_st.rt.events.len()
-            );
-            ok = false;
+        let generated = aot_events(sample);
+        for (engine, events) in [("JIT", &j.events), ("Wasm", &w_st.rt.events)] {
+            if generated != *events {
+                let at = generated
+                    .iter()
+                    .zip(events)
+                    .position(|(a, b)| a != b)
+                    .unwrap_or(generated.len().min(events.len()));
+                eprintln!(
+                    "verify-lir FAIL FlatEvent mismatch AOT vs {engine} on `{lang_label}/{name}` at {at}: {:?} vs {:?}",
+                    generated.get(at),
+                    events.get(at)
+                );
+                ok = false;
+            }
         }
         if aot.live_root.arena.structural_digest != j.tree.live_root.arena.structural_digest
             || aot.live_root.arena.structural_digest != w_tree.live_root.arena.structural_digest
@@ -613,11 +647,7 @@ fn verify_grammar_3targets(
             eprintln!("verify-lir FAIL erased_skeleton digest mismatch on `{lang_label}/{name}`");
             ok = false;
         }
-        if aot.skeleton_ast_ids.local_to_node != j.tree.skeleton_ast_ids.local_to_node
-            || aot.skeleton_ast_ids.local_to_node != w_tree.skeleton_ast_ids.local_to_node
-            || aot.boundaries.entries.len() != j.tree.boundaries.entries.len()
-            || aot.boundaries.entries.len() != w_tree.boundaries.entries.len()
-        {
+        if !same_identities(&aot, &j.tree) || !same_identities(&aot, &w_tree) {
             eprintln!(
                 "verify-lir FAIL AstId/Boundary mismatch on `{lang_label}/{name}`: ids=({},{},{}), boundaries=({},{},{})",
                 aot.skeleton_ast_ids.local_to_node.len(),
@@ -662,6 +692,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         "lig",
         grammar_path,
         lignin_lang_lig::parse_lig,
+        lignin_lang_lig::generated::parser_lir::parse_events,
         lignin_lang_lig::ast::static_token_text,
         &[
             ("lig.lig", lig_src.as_str()),
@@ -679,8 +710,14 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         "python",
         &root.join("grammars/python/python.lig"),
         lignin_lang_python::parse_python,
+        lignin_lang_python::generated::parser_lir::parse_events,
         lignin_lang_python::ast::static_token_text,
         &[
+            (
+                "cover_match",
+                "match (x):\n    case _:\n        pass\nmatch(x)\n",
+            ),
+            ("cover_lhs", "def f(): ...\n\ntype Alias = int\n1 + 2 = 3\n"),
             ("leading_paren", "def f(x):\n    (x)\n    return x\n"),
             (
                 "multilevel_dedent_comments",
@@ -701,8 +738,13 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         "go",
         &root.join("grammars/go/go.lig"),
         lignin_lang_go::parse_go,
+        lignin_lang_go::generated::parser_lir::parse_events,
         lignin_lang_go::ast::static_token_text,
         &[
+            (
+                "go_cover",
+                "package p\nfunc f(a, b int, c [N]byte) { g[A, B](); a[b] = b; 1 + 2 = 3 }\n",
+            ),
             (
                 "lexical_asi_block_comment_eof",
                 "package p\nfunc f() int {\n\tx := 1 /* multi\nline */\n\treturn x\n}",
@@ -719,13 +761,31 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     );
 
     // 2. All 27 instructions + ALL 7 SIMD primitives + br_table + Precede/ReshapeEvents + try rollback
+    let mut synthetic = crate::aot_cases::Cases::default();
+    let raw = r#"(grammar raw (lexer (mode default (token BYTE #rx"."))) (node File (* BYTE)))"#;
+    let byte_grammar = lower_grammar(
+        raw.as_bytes(),
+        &lignin_codegen::decode_codegen(raw).unwrap(),
+    )
+    .unwrap()
+    .compiled;
     let m27 = build_all_27_ops_module();
     assert_lir_well_formed(&m27).expect("m27 well-formed");
-    let jit27 = compile_lir_jit(&m27, None).expect("jit m27");
-    let wasm27 = emit_wasm_module(&m27, None).expect("wasm m27");
+    let jit27 = compile_lir_jit(&m27, Some(&byte_grammar)).expect("jit m27");
+    let wasm27 = emit_wasm_module(&m27, Some(&byte_grammar)).expect("wasm m27");
     let j27 = jit27.run("    ab 123 xyz", 10_000);
     let (w27, _) =
         run_wasm_module(&wasm27, "    ab 123 xyz", 10_000).expect("execute emitted language pack");
+    synthetic.push(
+        "all_27_ops",
+        &m27,
+        &byte_grammar,
+        "    ab 123 xyz",
+        10_000,
+        &j27,
+        &w27.rt,
+        &w27.diags,
+    );
     if j27.events != w27.rt.events
         || j27.lex_mode != w27.rt.lex_mode
         || j27.lex_mode != 2
@@ -774,6 +834,16 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     let w_mr_bytes = emit_wasm_module(&mr_mod, Some(&mr_compiled)).unwrap();
     let (w_mr, _) =
         run_wasm_module(&w_mr_bytes, mr_src, 10_000).expect("execute emitted language pack");
+    synthetic.push(
+        "rollback",
+        &mr_mod,
+        &mr_compiled,
+        mr_src,
+        10_000,
+        &j_mr,
+        &w_mr.rt,
+        &w_mr.diags,
+    );
     if j_mr.layout_stack != w_mr.rt.layout_stack
         || j_mr.layout_stack.last().map(|f| f.col_primary) != Some(4)
     {
@@ -855,6 +925,16 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         let w_rs_bytes = emit_wasm_module(&rescan_mod, Some(&mlow.compiled)).unwrap();
         let (w_rs, _) =
             run_wasm_module(&w_rs_bytes, "/ab/", 10_000).expect("execute emitted language pack");
+        synthetic.push(
+            "rescan",
+            &rescan_mod,
+            &mlow.compiled,
+            "/ab/",
+            10_000,
+            &j_rs,
+            &w_rs.rt,
+            &w_rs.diags,
+        );
         if j_rs.trap.is_some() || w_rs.rt.trap.is_some() || j_rs.events != w_rs.rt.events {
             eprintln!("verify-lir FAIL with-lex-mode rescan");
             ok = false;
@@ -902,6 +982,16 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     let w_lo_bytes = emit_wasm_module(&lo_mod, Some(&lo_compiled)).unwrap();
     let (w_lo, _) =
         run_wasm_module(&w_lo_bytes, &lo_src, 1_000_000).expect("execute emitted language pack");
+    synthetic.push(
+        "layout_overflow",
+        &lo_mod,
+        &lo_compiled,
+        &lo_src,
+        1_000_000,
+        &j_lo,
+        &w_lo.rt,
+        &w_lo.diags,
+    );
     if j_lo.trap != Some(TrapCode::LayoutOverflow)
         || w_lo.rt.trap != Some(TrapCode::LayoutOverflow)
         || j_lo.layout_stack.len() != 512
@@ -939,11 +1029,24 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         }],
     };
     let fuel_src = "a".repeat(128);
-    let jf = compile_lir_jit(&fuel_loop, None)
+    let jf = compile_lir_jit(&fuel_loop, Some(&byte_grammar))
         .unwrap()
         .run(&fuel_src, 32);
-    let wf_bytes = emit_wasm_module(&fuel_loop, None).unwrap();
+    let wf_bytes = emit_wasm_module(&fuel_loop, Some(&byte_grammar)).unwrap();
     let (wf, _) = run_wasm_module(&wf_bytes, &fuel_src, 32).expect("execute emitted language pack");
+    synthetic.push(
+        "fuel_exhausted",
+        &fuel_loop,
+        &byte_grammar,
+        &fuel_src,
+        32,
+        &jf,
+        &wf.rt,
+        &wf.diags,
+    );
+    synthetic
+        .verify(root)
+        .expect("compile and run synthetic AOT modules");
     if jf.trap != Some(TrapCode::FuelExhausted) || wf.rt.trap != Some(TrapCode::FuelExhausted) {
         eprintln!(
             "verify-lir FAIL fuel trap: jit={:?} wasm={:?}",

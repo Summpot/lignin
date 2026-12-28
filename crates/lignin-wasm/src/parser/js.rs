@@ -47,7 +47,7 @@ struct ParserInstance {
 }
 
 impl ParserInstance {
-    fn new(bytes: &[u8], mut tables: super::WasmParserTables) -> Result<Self, JsValue> {
+    fn new(bytes: &[u8], mut tables: super::ParserTables) -> Result<Self, JsValue> {
         let rules = std::mem::take(&mut tables.rule_exports);
         for section in wasmparser::Parser::new(0).parse_all(bytes) {
             match section.map_err(|e| JsValue::from(e.to_string()))? {
@@ -154,6 +154,7 @@ pub struct JsParser {
     language: LanguageId,
     digest: Digest32,
     pub schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
+    rewrite: lignin_grammar_ir::compiled::CompiledRewrite,
     static_kinds: BTreeMap<u16, String>,
 }
 
@@ -166,6 +167,7 @@ impl Drop for JsParser {
 impl JsParser {
     pub fn new(bytes: &[u8]) -> Result<Self, JsValue> {
         let mut tables = read_tables(bytes).map_err(JsValue::from)?;
+        let rewrite = std::mem::take(&mut tables.rewrite);
         let schema = std::mem::take(&mut tables.schema);
         let static_kinds = std::mem::take(&mut tables.static_kinds);
         let instance = Rc::new(ParserInstance::new(bytes, tables)?);
@@ -181,6 +183,7 @@ impl JsParser {
             language,
             digest: Digest32(Sha256::digest(bytes).into()),
             schema,
+            rewrite,
             static_kinds,
         })
     }
@@ -225,6 +228,30 @@ fn failed_parse(source: &str) -> LigninFileTree {
 }
 
 impl SyntaxDriver for JsParser {
+    fn rewrite_syntax(&self) -> lignin_std::driver::RewriteSyntax<'_> {
+        let meta = &self.rewrite;
+        lignin_std::driver::RewriteSyntax {
+            slots: &meta.slots,
+            operators: &meta.operators,
+            expressions: &meta.expressions,
+            asi: meta.asi,
+            layout: meta.layout,
+        }
+    }
+    fn raw_first_len(&self, source: &str) -> usize {
+        if source.is_empty() {
+            return 0;
+        }
+        let Ok(instance) = self.instance() else {
+            return 0;
+        };
+        let mut state = instance.state.borrow_mut();
+        let Some(st) = state.as_mut() else {
+            return 0;
+        };
+        st.reset(source, u64::MAX);
+        st.raw_scan_at(0, 0).1
+    }
     fn language_id(&self) -> LanguageId {
         self.language
     }
@@ -252,7 +279,7 @@ impl SyntaxDriver for JsParser {
                 let exit = st.rt.snapshot_boundary_state().encode();
                 let popped = st.last_popped_col;
                 (
-                    st.finish(),
+                    st.finish_tree(false),
                     exit,
                     popped,
                     has_self_attr_write,

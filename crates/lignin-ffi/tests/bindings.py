@@ -1,10 +1,21 @@
+import ast
 import json
+from pathlib import Path
 import sys
 
 if '--uniffi' in sys.argv:
     import lignin_ffi_uniffi as lignin
 else:
     import lignin
+
+stub = Path(__file__).resolve().parents[2] / "lignin-ffi-python/lignin.pyi"
+schema = ast.parse(stub.read_text(encoding="utf-8-sig"))
+for cls in schema.body:
+    if isinstance(cls, ast.ClassDef):
+        view = getattr(lignin, cls.name)
+        for method in cls.body:
+            if isinstance(method, ast.FunctionDef):
+                assert callable(getattr(view, method.name)), (cls.name, method.name)
 
 ws = lignin.Workspace()
 source = "def f(x):\n    return old(x)\n"
@@ -27,6 +38,28 @@ while nodes:
         if child is not None:
             nodes.append(child)
 assert names == ["f"]
+typed = lignin.PythonModule.cast(snap.root(file))
+statements = typed.body()
+assert len(statements) == 1
+function = lignin.PythonFuncDef.cast(statements[0].node())
+assert function.name() == "f"
+assert function.type_params() is None
+assert function.ret() is None
+assert function.params().node().text().strip() == "x"
+suite = function.body().node()
+assert "old(x)" in suite.text()
+assert source.encode()[suite.start():suite.end()].decode() == suite.text()
+try:
+    lignin.GoSourceFile.cast(snap.root(file))
+except Exception as error:
+    assert "grammar" in str(error)
+else:
+    raise AssertionError("a Python node was accepted as Go")
+
+lig_id = ws.add_file("g.lig", "(alpha (beta))\n")
+forms = lignin.LigSourceFile.cast(ws.snapshot().root(lig_id)).forms()
+items = lignin.LigList.cast(forms[0].node()).items()
+assert [item.node().text().strip() for item in items] == ["alpha", "(beta)"]
 
 result = snap.query('(query (match ?n (CallExpr)) (emit-diagnostic :kind "hit" :node ?n))')
 ids = [r["bindings"][0]["ast"] for r in json.loads(result.rows())]
@@ -36,3 +69,26 @@ assert json.loads(snap.resolve_spans(json.dumps(ids))) == [
 assert "done()" in snap.query(
     '(rewrite change (when (match ?n (CallExpr))) (replace ?n "done()"))'
 ).diff()
+
+
+def find(node, kind):
+    if node.kind() == kind:
+        return node
+    for i in range(node.slot_count()):
+        child = node.child(i)
+        if child is not None:
+            result = find(child, kind)
+            if result is not None:
+                return result
+    return None
+
+compound = ws.add_file("decorated.py", "@tag\nclass C:\n    pass\nvalue = 1\n")
+root = ws.snapshot().root(compound)
+target = lignin.PythonDecoratedDef.cast(find(root, "DecoratedDef")).target()
+assert lignin.PythonClassDef.cast(target.node()).name() == "C"
+assignment = lignin.PythonAssignStmt.cast(find(root, "AssignStmt"))
+assert assignment.tail().node().text().strip() == "= 1"
+for declaration, kind in [("type T int", "TypeSpec"), ("type (T int)", "TypeGroup")]:
+    f = ws.add_file("types.go", "package p\n" + declaration + "\n")
+    node = find(ws.snapshot().root(f), "TypeDecl")
+    assert lignin.GoTypeDecl.cast(node).spec().node().kind() == kind

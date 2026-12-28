@@ -12,6 +12,10 @@ pub const GO_UNIVERSE_FILE: FileId = FileId(u32::MAX - 1);
 pub const PYTHON_BUILTINS_FILE: FileId = FileId(u32::MAX - 2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum EdgeLabel {
     Lex,
     ClassLex,
@@ -32,6 +36,10 @@ pub enum EdgeLabel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum Namespace {
     Value,
     Type,
@@ -40,6 +48,10 @@ pub enum Namespace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum EntityKind {
     Module,
     Type,
@@ -47,6 +59,10 @@ pub enum EntityKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum Visibility {
     Public,
     Internal,
@@ -184,6 +200,10 @@ impl ScopeLanguageConfig {
 /// Scope tags identify Python class bodies to skip and comprehension targets to resolve through
 /// `TARGET_HOST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum ScopeTag {
     Module,
     Package,
@@ -195,6 +215,10 @@ pub enum ScopeTag {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum BuiltinTypeKind {
     Int,
     Float,
@@ -832,6 +856,7 @@ impl ScopeGraph {
 pub struct ModuleInterfaceGraph {
     pub root_scope: ScopeId,
     pub export_scope: ScopeId,
+    pub function_owners: BTreeMap<ScopeId, DeclId>,
     pub graph: ScopeGraph,
     pub stub_entry_scopes: BTreeMap<BoundaryId, ScopeId>,
     pub interface_digest: Digest32,
@@ -847,6 +872,7 @@ impl ModuleInterfaceGraph {
         Self {
             root_scope,
             export_scope,
+            function_owners: BTreeMap::new(),
             graph: g,
             stub_entry_scopes: BTreeMap::new(),
             interface_digest,
@@ -884,12 +910,27 @@ pub struct RawModuleInterface {
     pub stub_boundaries: Vec<BoundaryId>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalWrite {
+    pub scope: ScopeId,
+    pub name: SymbolId,
+    pub annotation: Option<String>,
+    pub rhs: String,
+    pub context_manager: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BodyScopeGraph {
     pub boundary_id: BoundaryId,
     pub entry_port: ScopeId,
     pub graph: ScopeGraph,
     pub members: BTreeMap<CanonicalAstId, (CanonicalAstId, SymbolId)>,
+    /// A named jump affects only the specified symbol in this function.
+    pub name_jumps: BTreeMap<SymbolId, EdgeLabel>,
+    pub star_imports: Vec<lignin_syntax::RawImportSpec>,
+    pub external_scopes: BTreeMap<u32, ScopeId>,
+    pub narrowings: BTreeMap<ScopeId, (SymbolId, String)>,
+    pub writes: BTreeMap<LocalNodeIndex, LocalWrite>,
     pub calls: BTreeMap<CanonicalAstId, CanonicalAstId>,
     /// Import declaration, source module, and original name for a named import.
     pub imported_names: BTreeMap<CanonicalAstId, (lignin_syntax::RawImportSpec, Option<SymbolId>)>,

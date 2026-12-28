@@ -392,9 +392,9 @@ pub fn emit_wasm_module(
     module.section(&exports);
     module.section(&codes);
     module.section(&data);
-    let tables = lignin_grammar_ir::wasm::WasmParserTables::from_lir(lir, compiled);
+    let tables = lignin_grammar_ir::runtime::ParserTables::from_lir(lir, compiled);
     module.section(&wasm_encoder::CustomSection {
-        name: lignin_grammar_ir::wasm::HOST_SECTION.into(),
+        name: lignin_grammar_ir::runtime::HOST_SECTION.into(),
         data: tables.encode().map_err(WasmEmitError::HostTables)?.into(),
     });
 
@@ -845,6 +845,9 @@ fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>)
                             cond_slot: *cond_slot,
                             body_slot: *body_slot,
                         },
+                        CompiledScopeAction::NameJump { global } => {
+                            OwnedScopeAction::NameJump { global: *global }
+                        }
                         CompiledScopeAction::Raw { desc } => {
                             OwnedScopeAction::Raw { desc: desc.clone() }
                         }

@@ -29,6 +29,7 @@ pub struct LigninConfig {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct GoConfig {
+    pub vendor: Option<bool>,
     pub goos: Option<String>,
     pub goarch: Option<String>,
     pub cgo: Option<bool>,
@@ -157,7 +158,7 @@ pub struct CompilationUnit {
     pub test_overlay_files: Arc<[FileId]>,
     pub visibility_boundary: Option<VfsPath>,
     pub unit_layout_hash: u64,
-    /// Statically extracted `__all__` from a regular Python package's `__init__.py`.
+    /// Public names declared by a Python module or package initializer.
     pub public_all: Option<Arc<[Box<str>]>>,
     /// Whether the unit is a PEP 420 namespace package.
     pub is_namespace_pkg: bool,
@@ -202,7 +203,7 @@ pub enum ImportResolution {
     Unresolved(UnresolvedReason),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkspaceLayout {
     pub units: BTreeMap<UnitId, CompilationUnit>,
     pub by_name: BTreeMap<CanonicalUnitKey, UnitId>,
@@ -803,6 +804,15 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
         let mut mod_replace_hash = 0u64;
         let mut modules = BTreeMap::new();
         for (_, entry) in vfs.files() {
+            if entry.path.as_str().ends_with("go.work")
+                && let Some(src) = &entry.text
+            {
+                mod_replace_hash ^= u64::from_le_bytes(
+                    blake3::hash(src.as_bytes()).as_bytes()[..8]
+                        .try_into()
+                        .unwrap(),
+                );
+            }
             if entry.path.as_str().ends_with("go.mod")
                 && let Some(text) = &entry.text
             {
@@ -816,6 +826,10 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                     modules.insert(dir, module);
                 }
                 let mut h = blake3::Hasher::new();
+                for (module, version) in info.requires {
+                    h.update(module.as_bytes());
+                    h.update(version.as_bytes());
+                }
                 for (k, v) in &info.replaces {
                     h.update(k.as_bytes());
                     h.update(b"=>");
@@ -852,19 +866,23 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             let is_test_file = p.ends_with("_test.go");
             let pkg_name = go_package_name(src).unwrap_or("");
             let mut prefix = dir.as_str();
-            let canonical = loop {
-                if let Some(module) = modules.get(prefix) {
-                    let suffix = dir[prefix.len()..].trim_start_matches('/');
-                    break if suffix.is_empty() {
-                        module.clone()
-                    } else {
-                        format!("{module}/{suffix}")
-                    };
+            let canonical = if let Some(name) = dir.strip_prefix("vendor/") {
+                name.to_owned()
+            } else {
+                loop {
+                    if let Some(module) = modules.get(prefix) {
+                        let suffix = dir[prefix.len()..].trim_start_matches('/');
+                        break if suffix.is_empty() {
+                            module.clone()
+                        } else {
+                            format!("{module}/{suffix}")
+                        };
+                    }
+                    if prefix.is_empty() {
+                        break dir;
+                    }
+                    prefix = prefix.rsplit_once('/').map_or("", |(p, _)| p);
                 }
-                if prefix.is_empty() {
-                    break dir;
-                }
-                prefix = prefix.rsplit_once('/').map_or("", |(p, _)| p);
             };
             let bucket = by_pkg_dir.entry(canonical).or_default();
             if is_test_file && pkg_name.ends_with("_test") {
@@ -891,7 +909,12 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                     CompilationUnit {
                         id: uid,
                         language: LanguageId(2),
-                        root_kind: RootKind::Workspace,
+                        root_kind: bucket
+                            .regular
+                            .first()
+                            .or_else(|| bucket.test_overlay.first())
+                            .and_then(|&id| vfs.entry(id))
+                            .map_or(RootKind::Workspace, |e| e.root_kind),
                         canonical_name: key,
                         files: bucket.regular.into(),
                         test_overlay_files: bucket.test_overlay.into(),
@@ -946,30 +969,8 @@ pub fn parse_pth_file(src: &str) -> Vec<String> {
     paths
 }
 
-fn extract_python_all(src: &str) -> Option<Arc<[Box<str>]>> {
-    let idx = src.find("__all__")?;
-    let rest = &src[idx + 7..];
-    let eq = rest.find('=')?;
-    let after = rest[eq + 1..].trim_start();
-    let (open, close) = if after.starts_with('[') {
-        ('[', ']')
-    } else if after.starts_with('(') {
-        ('(', ')')
-    } else {
-        return None;
-    };
-    let start = after.find(open)? + 1;
-    let end = after[start..].find(close)? + start;
-    let body = &after[start..end];
-    let mut items = Vec::new();
-    for part in body.split(',') {
-        let t = part.trim().trim_matches(['"', '\'']);
-        if !t.is_empty() {
-            items.push(t.into());
-        }
-    }
-    Some(items.into())
-}
+mod exports;
+pub(crate) use exports::{ExportList, extract_python_all};
 
 pub struct PythonProjectDiscoverer;
 impl ProjectDiscoverer for PythonProjectDiscoverer {
@@ -981,7 +982,9 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
 
         // Detect `src/` layouts from `pyproject.toml` and `setup.cfg` and locate package
         // initializers.
-        let mut has_src_layout = false;
+        let mut has_src_layout = vfs
+            .files()
+            .any(|(_, e)| e.path.as_str().starts_with("src/"));
         let mut init_dirs: BTreeSet<String> = BTreeSet::new();
         for (_, entry) in vfs.files() {
             let p = entry.path.as_str();
@@ -989,6 +992,13 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                 && let Some(text) = &entry.text
             {
                 if let Ok(doc) = toml::from_str::<toml::Value>(text) {
+                    if let Some(tool) = doc.get("tool")
+                        && ["poetry", "uv", "hatch"]
+                            .iter()
+                            .any(|t| tool.get(t).is_some_and(|v| v.to_string().contains("src")))
+                    {
+                        has_src_layout = true;
+                    }
                     let find_where = doc
                         .get("tool")
                         .and_then(|t| t.get("setuptools"))
@@ -1024,6 +1034,7 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             }
         }
 
+        let mut namespace_candidates = BTreeMap::new();
         let mut next_uid = 0u32;
         for (&fid, entry) in vfs.files() {
             let p = entry.path.as_str();
@@ -1032,7 +1043,7 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             if !is_py && !is_pyi {
                 continue;
             }
-            let stripped = if has_src_layout {
+            let stripped = if has_src_layout && !entry.root_kind.is_external() {
                 p.strip_prefix("src/").unwrap_or(p)
             } else {
                 p
@@ -1044,14 +1055,17 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                 .trim_end_matches(".py")
                 .replace('/', ".");
             let mod_name = stem.trim_end_matches(".__init__");
+            for (end, _) in mod_name.match_indices('.') {
+                namespace_candidates
+                    .entry(CanonicalUnitKey(mod_name[..end].into()))
+                    .or_insert(entry.root_kind);
+            }
             let key = CanonicalUnitKey(mod_name.into());
             let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
             let is_ns = !dir.is_empty() && !init_dirs.contains(dir);
-            let public_all = if p.ends_with("__init__.py") || p.ends_with("__init__.pyi") {
-                entry.text.as_deref().and_then(extract_python_all)
-            } else {
-                None
-            };
+            let public_all = entry
+                .analysis_text()
+                .and_then(|src| extract_python_all(src));
 
             let uid = UnitId(next_uid);
             next_uid += 1;
@@ -1083,6 +1097,34 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                 },
             );
         }
+        for (name, root_kind) in namespace_candidates {
+            if layout.by_name.contains_key(&name)
+                || layout.stub_by_name.contains_key(&name)
+                || layout.third_party_stubs.contains_key(&name)
+                || layout.stdlib_stubs.contains_key(&name)
+            {
+                continue;
+            }
+            let id = UnitId(next_uid);
+            next_uid += 1;
+            layout.by_name.insert(name.clone(), id);
+            layout.units.insert(
+                id,
+                CompilationUnit {
+                    id,
+                    language: LanguageId(1),
+                    root_kind,
+                    canonical_name: name,
+                    files: Arc::from([]),
+                    test_overlay_files: Arc::from([]),
+                    visibility_boundary: None,
+                    unit_layout_hash: profile.layout_hash(),
+                    public_all: None,
+                    is_namespace_pkg: true,
+                    is_package_init: false,
+                },
+            );
+        }
         layout
     }
 }
@@ -1093,8 +1135,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
         let mut layout = WorkspaceLayout::default();
         let mut next_uid = 0u32;
 
-        // Mount `std/traits` and `std/filters` as read-only virtual standard library units.
-        for std_mod in ["std/traits", "std/filters"] {
+        for &(std_mod, _) in lignin_base::LIG_STD_MODULES {
             let uid = UnitId(next_uid);
             next_uid += 1;
             let key = CanonicalUnitKey(std_mod.into());
@@ -1106,7 +1147,10 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                     language: LanguageId(0),
                     root_kind: RootKind::Stdlib,
                     canonical_name: key,
-                    files: Arc::from([]),
+                    files: vfs
+                        .file_id(&VfsPath::new(format!("@lignin/{std_mod}.lig")))
+                        .into_iter()
+                        .collect(),
                     test_overlay_files: Arc::from([]),
                     visibility_boundary: None,
                     unit_layout_hash: 0,
@@ -1118,12 +1162,18 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
         }
 
         for (&fid, entry) in vfs.files() {
-            if !entry.path.as_str().ends_with(".lig") {
+            if !entry.path.as_str().ends_with(".lig") || entry.root_kind == RootKind::Stdlib {
                 continue;
             }
             let uid = UnitId(next_uid);
             next_uid += 1;
-            let key = CanonicalUnitKey(entry.path.0.clone());
+            let path = entry.path.as_str();
+            let key = CanonicalUnitKey(
+                path.strip_prefix("grammars/")
+                    .unwrap_or(path)
+                    .trim_end_matches(".lig")
+                    .into(),
+            );
             layout.by_name.insert(key.clone(), uid);
             layout.units.insert(
                 uid,

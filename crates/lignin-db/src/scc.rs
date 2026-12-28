@@ -20,11 +20,18 @@ impl CanonicalSccKey {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SccIndex {
+    pub groups: Vec<CanonicalSccKey>,
+    pub by_unit: std::collections::HashMap<UnitId, usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SccInterfaceResult {
     pub key: CanonicalSccKey,
     pub iterations: usize,
     pub converged: bool,
     pub interface_digest: Digest32,
+    pub modules: BTreeMap<lignin_base::FileId, Arc<lignin_sem::ModuleInterfaceGraph>>,
 }
 
 /// Computes strongly connected components with a stable order for both components and members,
@@ -112,11 +119,8 @@ pub fn resolve_scc_interfaces<F>(key: &CanonicalSccKey, mut step_fn: F) -> SccIn
 where
     F: FnMut(UnitId, &BTreeMap<UnitId, Digest32>) -> Digest32,
 {
-    let mut state: BTreeMap<UnitId, Digest32> = key
-        .0
-        .iter()
-        .map(|&u| (u, Digest32([0u8; 32])))
-        .collect();
+    let mut state: BTreeMap<UnitId, Digest32> =
+        key.0.iter().map(|&u| (u, Digest32([0u8; 32]))).collect();
     let mut converged = false;
     let mut iters = 0usize;
 
@@ -142,6 +146,7 @@ where
 
     SccInterfaceResult {
         key: key.clone(),
+        modules: BTreeMap::new(),
         iterations: iters,
         converged,
         interface_digest: Digest32(*h.finalize().as_bytes()),

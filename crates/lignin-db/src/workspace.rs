@@ -1,6 +1,8 @@
 //! Workspace updates, syntax ingestion, immutable snapshots and incremental Datalog sessions.
 
+mod dependencies;
 mod interfaces;
+mod typing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::Ordering;
@@ -24,7 +26,7 @@ use crate::cache::{
 use crate::db::{
     BoundaryBlockInput, DbSharedState, FileSkeletonInput, LanguageBundle, LigninDatabase, LigninDb,
     RawImportSpec, SkeletonBoundaryMeta, body_scope_graph_query, boundary_edb_facts_query,
-    materialize_green, module_interface_query,
+    materialize_green,
 };
 use crate::handle::{EvictableAstIdMapHandle, EvictableGreenHandle};
 use crate::vfs::{RootKind, Vfs, VfsPath, VfsSnapshot};
@@ -130,6 +132,7 @@ impl DatalogBridge {
 
 /// An independent Datalog session. Multiple sessions can share one Salsa database.
 pub struct DatalogSession {
+    generation: Option<std::sync::Weak<DbSharedState>>,
     pub bridge: DatalogBridge,
     pub engine: DatalogEngine,
     pub last_revision: RevisionToken,
@@ -147,6 +150,7 @@ impl DatalogSession {
     pub fn new() -> Self {
         Self {
             bridge: DatalogBridge::new(),
+            generation: None,
             engine: DatalogEngine::new(),
             last_revision: RevisionToken(0),
             names: BTreeMap::new(),
@@ -167,12 +171,12 @@ impl DatalogSession {
         {
             session.engine.add_rule(r.clone());
         }
-        session.engine.register_sem_type_functors(
-            snap.db.shared().types.clone(),
-            Arc::default(),
-            Arc::default(),
-        );
-        let names = lignin_ql::active_predicate_names(program);
+        let mut names = lignin_ql::active_predicate_names(program);
+        if names.contains_key(&lignin_ql::pred_key("type_nominal", 2)) {
+            for name in ["call_explicit_type", "call_inferred_type"] {
+                names.insert(lignin_ql::pred_key(name, 3), name.into());
+            }
+        }
         let active = CanonicalPredicateSet(names.keys().copied().collect());
         session.sync_from_snapshot(snap, &names, &active)?;
         Ok(session)
@@ -184,6 +188,18 @@ impl DatalogSession {
         pred_names: &BTreeMap<CanonicalPredicateKey, String>,
         active_preds: &CanonicalPredicateSet,
     ) -> Result<(), lignin_ql::DatalogError> {
+        let current = Arc::downgrade(snap.db.shared());
+        if self
+            .generation
+            .as_ref()
+            .is_some_and(|g| !g.ptr_eq(&current))
+        {
+            self.engine.reset_facts();
+            self.bridge = DatalogBridge::new();
+            self.names.clear();
+            self.last_revision = RevisionToken(0);
+        }
+        self.generation = Some(current);
         if self.names.is_empty() {
             self.engine.stratify()?;
         }
@@ -227,6 +243,13 @@ impl DatalogSession {
                 }
             }
         }
+        let inputs = if active_preds.contains(lignin_ql::pred_key("type_nominal", 2)) {
+            self.bridge.type_inputs(snap)
+        } else {
+            Default::default()
+        };
+        self.engine
+            .register_sem_type_functors(snap.db.shared().types.clone(), inputs);
         if self.names.is_empty() {
             for (name, tuple) in added_all {
                 self.engine.insert_edb(&name, tuple);
@@ -251,7 +274,7 @@ pub struct ResolvedSpan {
 
 /// Use each node's first nonvirtual token. Advance past erased stubs by the actual block length
 /// to preserve subsequent offsets.
-pub(crate) fn node_offsets(
+pub fn node_offsets(
     tree: &GreenSubtree,
     base: u32,
     syntax: &dyn lignin_std::SyntaxDriver,
@@ -335,6 +358,66 @@ pub struct WorkspaceSnapshot {
 }
 
 impl WorkspaceSnapshot {
+    /// Cancels work on this database handle. Cloning the snapshot creates an independent handle.
+    pub fn cancel_handle(&self) -> lignin_sem::HookControl {
+        self.db.hook_control().clone()
+    }
+
+    /// Isolate speculative semantic edits from the live database, memo tables and disk cache.
+    /// File identities, original encodings and immutable tree storage survive the fork.
+    pub fn shadow_workspace(&self) -> Result<Workspace, String> {
+        self.fork_workspace(true)
+    }
+
+    fn fork_workspace(&self, for_rewrite: bool) -> Result<Workspace, String> {
+        let mut ws = Workspace::with_lru_budget(self.db.shared().lru.budget_bytes());
+        ws.maintenance_threshold = usize::MAX;
+        ws.vfs = Vfs::from_snapshot(&self.vfs);
+        let shared = self.db.shared();
+        for language in shared.languages.read().values() {
+            ws.register_language(language.clone());
+        }
+        ws.set_tier_b_plugin_digest(*shared.tier_b_plugin_digest.read());
+        *ws.shared.member_hooks.write() = shared.member_hooks.read().clone();
+        *ws.shared.type_hooks.write() = shared.type_hooks.read().clone();
+        *ws.shared.macro_hooks.write() = shared.macro_hooks.read().clone();
+        *ws.shared.preprocess_hooks.write() = shared.preprocess_hooks.read().clone();
+        for (&file, sk) in self.file_skeleton_inputs.iter() {
+            let lang = *sk.language(&self.db);
+            if self.tree(file).is_none()
+                && (!for_rewrite || self.vfs.entry(file).is_some_and(|e| e.interface_only))
+                && let Some(&key) = self.core_keys.get(&file)
+                && let Some(cache) = shared.disk_cache.read().as_ref()
+                && let Ok(Some(header)) = cache.get_l1_header(key)
+            {
+                ws.commit_tree(file, lang, None, &header);
+                Arc::make_mut(&mut ws.core_keys).insert(file, key);
+                continue;
+            }
+            let tree = if let Some(tree) = self.tree(file) {
+                tree.clone()
+            } else {
+                let source = self
+                    .vfs
+                    .load_analysis_text(file)
+                    .map_err(|e| e.to_string())?;
+                if self.vfs.entry(file).is_some_and(|e| e.interface_only) {
+                    ws.languages[&lang].syntax.parse_interface(&source)
+                } else {
+                    ws.languages[&lang].syntax.parse_file(&source, None)
+                }
+            };
+            let header = ws.header(file, &ws.languages[&lang], &tree);
+            ws.commit_tree(file, lang, Some(tree), &header);
+        }
+        if let Some(layout) = self.layout() {
+            ws.set_workspace_layout(layout.clone());
+        } else {
+            ws.publish();
+        }
+        Ok(ws)
+    }
+
     pub fn tree(&self, file_id: FileId) -> Option<&LigninFileTree> {
         self.trees.get(&file_id)
     }
@@ -364,9 +447,15 @@ impl WorkspaceSnapshot {
             .collect()
     }
 
-    pub fn module_interface(&self, file_id: FileId) -> Option<Arc<lignin_sem::RawModuleInterface>> {
+    pub fn module_interface(
+        &self,
+        file_id: FileId,
+    ) -> Option<Arc<lignin_sem::ModuleInterfaceGraph>> {
+        if let Some(m) = self.interfaces().modules.get(&file_id) {
+            return Some(m.clone());
+        }
         let input = self.file_skeleton_input(file_id)?;
-        Some(module_interface_query(&self.db, input).clone())
+        Some(crate::module_interface_graph_query(&self.db, input).clone())
     }
 
     pub fn body_scope_graph(
@@ -379,6 +468,11 @@ impl WorkspaceSnapshot {
     }
 
     pub fn diagnostics(&self, file: FileId) -> &[Diagnostic] {
+        if self.layout.is_some()
+            && let Some(ds) = self.interfaces().diagnostics.get(&file)
+        {
+            return ds;
+        }
         self.diagnostics.get(&file).map_or(&[], Arc::as_ref)
     }
 
@@ -463,6 +557,25 @@ impl IncrementalFactSource for WorkspaceSnapshot {
         since_rev: RevisionToken,
         active_preds: &CanonicalPredicateSet,
     ) -> DirtySliceBatch {
+        self.collect_slices(since_rev, active_preds)
+    }
+
+    fn materialize_boundary(
+        &self,
+        file: FileId,
+        boundary: BoundaryId,
+    ) -> Result<GreenSubtree, RematerializeError> {
+        self.materialize_pinned_boundary(file, boundary)
+    }
+}
+
+impl WorkspaceSnapshot {
+    fn collect_slices(
+        &self,
+        since_rev: RevisionToken,
+        active_preds: &CanonicalPredicateSet,
+    ) -> DirtySliceBatch {
+        salsa::Database::unwind_if_revision_cancelled(&self.db);
         let n = self.revision.0.checked_sub(since_rev.0).unwrap_or(u64::MAX);
         let full = since_rev.0 == 0 || n > self.history.len() as u64;
         let mut delta = RevisionDelta::default();
@@ -528,11 +641,16 @@ impl IncrementalFactSource for WorkspaceSnapshot {
         } else {
             edited.iter().copied().collect()
         };
+        let control = self.cancel_handle();
         let collect_file = |snap: &WorkspaceSnapshot, &fid: &FileId| {
             let mut slices = Vec::new();
             let mut writes = Vec::new();
             let mut semantic_writes = Vec::new();
-            let blocks = snap.boundary_ids_for_file(fid);
+            let blocks = if snap.vfs.entry(fid).is_some_and(|e| e.interface_only) {
+                vec![BoundaryId::ROOT]
+            } else {
+                snap.boundary_ids_for_file(fid)
+            };
             if blocks.is_empty() {
                 return (slices, writes, semantic_writes);
             }
@@ -555,6 +673,7 @@ impl IncrementalFactSource for WorkspaceSnapshot {
                 .into_iter()
                 .collect();
             let mut projected_blocks = BTreeMap::new();
+            let mut typed = BTreeMap::new();
             for &pk in &active_preds.0 {
                 let semantic = has_macros
                     || lignin_ql::is_sem_predicate(pk)
@@ -657,10 +776,20 @@ impl IncrementalFactSource for WorkspaceSnapshot {
                             } else {
                                 boundary_edb_facts_query(&snap.db, block, pk).clone()
                             };
-                            if pk == lignin_ql::pred_key("resolves_to", 2)
-                                || pk == lignin_ql::pred_key("call_target", 2)
-                            {
-                                interfaces.resolve_enclosing(snap, block, slice)
+                            if typing::requires_types(pk) {
+                                let evidence = typed.entry(bid).or_insert_with(|| {
+                                    interfaces.types(snap).evidence(snap, block)
+                                });
+                                let slice = evidence.augment(slice);
+                                if pk == lignin_ql::pred_key("resolves_to", 2)
+                                    || pk == lignin_ql::pred_key("call_target", 2)
+                                    || pk == lignin_ql::pred_key("resolved_member_access", 3)
+                                    || pk == lignin_ql::pred_key("unresolved_member_access", 3)
+                                {
+                                    interfaces.resolve_enclosing(snap, block, slice, evidence)
+                                } else {
+                                    slice
+                                }
                             } else {
                                 slice
                             }
@@ -723,10 +852,20 @@ impl IncrementalFactSource for WorkspaceSnapshot {
         // Keep pack buffers bounded and write them in file order, outside worker reads.
         for batch in files.chunks(64) {
             let results = if batch.len() == 1 {
-                vec![collect_file(self, &batch[0])]
+                vec![salsa::Database::attach(&self.db, |_| {
+                    collect_file(self, &batch[0])
+                })]
             } else {
-                lignin_base::par_map_with(self.clone(), batch, &collect_file)
+                lignin_base::par_map_with(self.clone(), batch, |worker, file| {
+                    let child = worker.cancel_handle();
+                    let _registration = control.on_interrupt(move || child.cancel());
+                    salsa::Database::attach(&worker.db, |_| {
+                        salsa::Database::unwind_if_revision_cancelled(&worker.db);
+                        collect_file(worker, file)
+                    })
+                })
             };
+            salsa::Database::unwind_if_revision_cancelled(&self.db);
             for (file_slices, l1, l2) in results {
                 slices.extend(file_slices);
                 writes.extend(l1);
@@ -754,7 +893,7 @@ impl IncrementalFactSource for WorkspaceSnapshot {
         }
     }
 
-    fn materialize_boundary(
+    fn materialize_pinned_boundary(
         &self,
         file: FileId,
         boundary: BoundaryId,
@@ -778,7 +917,7 @@ impl IncrementalFactSource for WorkspaceSnapshot {
 /// Groups workspace edits into an atomic transaction.
 pub struct WorkspaceTransaction<'a> {
     ws: &'a mut Workspace,
-    pending: Vec<(VfsPath, RootKind, LanguageId, String)>,
+    pending: Vec<(VfsPath, RootKind, Option<LanguageId>, String)>,
     removed: BTreeSet<FileId>,
 }
 
@@ -790,8 +929,13 @@ impl<'a> WorkspaceTransaction<'a> {
         language_id: LanguageId,
         content: impl Into<String>,
     ) {
+        let lang = (!dependencies::is_manifest(&path)).then_some(language_id);
+        self.pending.push((path, root_kind, lang, content.into()));
+    }
+
+    pub fn set_manifest(&mut self, path: VfsPath, content: impl Into<String>) {
         self.pending
-            .push((path, root_kind, language_id, content.into()));
+            .push((path, RootKind::Workspace, None, content.into()));
     }
 
     pub fn remove_file(&mut self, file: FileId) {
@@ -799,23 +943,165 @@ impl<'a> WorkspaceTransaction<'a> {
     }
 
     pub fn commit(self) -> Vec<FileId> {
+        let previous = self.ws.shared.vfs.load_full();
+        let mut manifests = false;
         for file in self.removed {
+            manifests |= previous
+                .entry(file)
+                .is_some_and(|e| dependencies::is_manifest(&e.path));
             self.ws.forget(file);
         }
         let mut ids = Vec::with_capacity(self.pending.len());
+        let mut final_inputs = BTreeMap::new();
         for (path, rk, lang, content) in self.pending {
-            let fid = self.ws.vfs.set_file_str(path, rk, &content);
-            self.ws.ingest(fid, lang, None, &mut Vec::new());
+            let os_path = previous
+                .file_id(&path)
+                .and_then(|f| previous.entry(f)?.os_path.clone());
+            let fid =
+                self.ws
+                    .vfs
+                    .set_file_bytes_with_os_path(path, os_path, rk, content.as_bytes());
+            if let Some(lang) = lang {
+                final_inputs.insert(fid, lang);
+            } else {
+                manifests = true;
+            }
             ids.push(fid);
+        }
+        let mut work = Vec::new();
+        for (file, lang) in final_inputs {
+            let Some(bundle) = self.ws.languages.get(&lang).cloned() else {
+                continue;
+            };
+            self.ws
+                .vfs
+                .preprocess(file, &self.ws.shared.preprocess_hooks.read());
+            let new = self.ws.vfs.entry(file).unwrap();
+            let old = previous.entry(file).filter(|old| {
+                self.ws.file_langs.get(&file) == Some(&lang)
+                    && old.preprocessed.is_none()
+                    && new.preprocessed.is_none()
+                    && old.root_kind == new.root_kind
+            });
+            if old.is_some_and(|o| o.content_hash == new.content_hash) {
+                continue;
+            }
+            let hot = old.and_then(|o| {
+                o.text.clone().zip(
+                    self.ws
+                        .trees
+                        .get(&file)
+                        .filter(|t| t.diagnostics.is_empty())
+                        .cloned(),
+                )
+            });
+            work.push((
+                file,
+                bundle,
+                new.analysis_text().unwrap().clone(),
+                new.content_hash,
+                new.preprocessed.is_some(),
+                hot,
+            ));
+        }
+        let shared = &self.ws.shared;
+        let cache = self.ws.disk_cache.as_deref();
+        let ready = lignin_base::par_map(&work, |(_, bundle, source, hash, processed, hot)| {
+            let cache = cache.filter(|_| !*processed);
+            let version = cache.map(|_| (bundle.syntax.digest(), CACHE_VERSION));
+            let Some((old, tree)) = hot else {
+                return prepare_source(bundle, source, *hash, cache, version);
+            };
+            let edit = difference(old, source);
+            if let Some(updated) = Workspace::reparse_block(shared, bundle, tree, source, &edit)
+                && let Some(previous) = tree.boundaries.find_by_id(updated.id)
+            {
+                let mut next = tree.clone();
+                if lignin_syntax::incremental::patch_live_root_external(
+                    &mut next.live_root,
+                    &previous.subtree,
+                    updated.subtree.clone(),
+                    &mut Default::default(),
+                )
+                .is_some()
+                {
+                    Arc::make_mut(&mut next.boundaries).replace_leaf(updated);
+                    return PreparedSource::Patched(next);
+                }
+            }
+            let reuse = lignin_std::DynBoundaryReuseCtx {
+                prev_tree: Arc::new(tree.clone()),
+                edit_old_end: edit.range.end.0,
+                delta: edit.delta_bytes(),
+            };
+            PreparedSource::Parsed(None, bundle.syntax.parse_file(source, Some(&reuse)))
+        });
+        let mut headers = Vec::new();
+        // Keep the previous Salsa inputs immutable for the entire publication.
+        let pin = self.ws.db.clone();
+        for ((fid, bundle, ..), source) in work.into_iter().zip(ready) {
+            self.ws
+                .commit_source(fid, bundle.language_id, source, &mut headers);
+        }
+        if manifests
+            || self.ws.workspace_layout_input.is_some()
+                && (!self.ws.pending.interfaces.is_empty() || !self.ws.pending.blocks.is_empty())
+        {
+            self.ws.refresh_transaction_layout(manifests);
+        }
+        drop(pin);
+        if !self.ws.db.has_readers() {
+            salsa::Database::synthetic_write(&mut self.ws.db, Durability::LOW);
+        }
+        if !headers.is_empty()
+            && let Some(cache) = &self.ws.disk_cache
+        {
+            let _ = cache.put_l1_headers_batch(&headers);
         }
         self.ws.publish();
         ids
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0007;
+fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut common = old[start..]
+        .bytes()
+        .rev()
+        .zip(new[start..].bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - common) || !new.is_char_boundary(new.len() - common) {
+        common -= 1;
+    }
+    lignin_syntax::TextEdit {
+        range: TextRange {
+            start: TextSize(start as u32),
+            end: TextSize((old.len() - common) as u32),
+        },
+        replacement: new[start..new.len() - common].into(),
+    }
+}
+
+const CACHE_VERSION: u32 = 0x0001_000f;
+
+#[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
+    let mut key = env!("CARGO_PKG_VERSION").as_bytes().to_vec();
+    key.extend_from_slice(&CACHE_VERSION.to_le_bytes());
+    key.extend_from_slice(hash);
+    key
+}
 
 enum PreparedSource {
+    Patched(LigninFileTree),
     Cached(L1CoreKey, L1FileHeader),
     Parsed(Option<L1CoreKey>, LigninFileTree),
 }
@@ -896,6 +1182,9 @@ fn raw_imports(items: &[(String, u8)]) -> Arc<[RawImportSpec]> {
 }
 
 pub struct Workspace {
+    project: dependencies::ProjectState,
+    interner_soft_limit: usize,
+    maintenance_threshold: usize,
     project_hooks: Vec<Arc<dyn crate::ProjectDiscovererHook>>,
     history: Arc<RevisionHistory>,
     interfaces: Arc<OnceLock<interfaces::Interfaces>>,
@@ -938,6 +1227,9 @@ impl Workspace {
         let shared = Arc::new(DbSharedState::new(vfs.snapshot(), budget_bytes));
         let db = LigninDatabase::new(shared.clone());
         Self {
+            interner_soft_limit: 256 * 1024 * 1024,
+            project: Default::default(),
+            maintenance_threshold: 256 * 1024 * 1024,
             project_hooks: Vec::new(),
             history: Default::default(),
             interfaces: Default::default(),
@@ -963,10 +1255,53 @@ impl Workspace {
         }
     }
 
+    pub fn set_interner_soft_limit(&mut self, bytes: usize) {
+        self.interner_soft_limit = bytes;
+        self.maintenance_threshold = bytes;
+    }
+
+    pub fn interned_bytes(&self) -> usize {
+        self.shared.interner.resident_bytes() + self.shared.types.resident_bytes()
+    }
+
+    /// Atomically replace the store at an idle boundary. Snapshots pin their
+    /// old type and symbol domains until their readers finish.
+    pub fn maintain_interners(&mut self) -> Result<bool, String> {
+        if self.interned_bytes() < self.maintenance_threshold {
+            return Ok(false);
+        }
+        let mut next = self.snapshot().fork_workspace(false)?;
+        next.vfs = std::mem::take(&mut self.vfs);
+        next.shared.vfs.store(Arc::new(next.vfs.snapshot()));
+        if let Some(cache) = self.disk_cache.clone() {
+            next.attach_disk_cache(cache);
+        }
+        next.project_hooks = self.project_hooks.clone();
+        next.project = std::mem::take(&mut self.project);
+        next.core_keys = self.core_keys.clone();
+        next.interner_soft_limit = self.interner_soft_limit;
+        next.maintenance_threshold = self
+            .interner_soft_limit
+            .max(next.interned_bytes().saturating_add(1));
+        next.revision = self.revision;
+        next.history = Default::default();
+        next.shared
+            .parse_counter
+            .store(self.parse_count(), Ordering::Relaxed);
+        next.skeleton_write_count = self.skeleton_write_count;
+        next.block_write_counts = std::mem::take(&mut self.block_write_counts);
+        *self = next;
+        Ok(true)
+    }
+
     pub fn attach_disk_cache(&mut self, cache: Arc<DiskCache>) {
         self.interfaces = Default::default();
         *self.shared.disk_cache.write() = Some(Arc::clone(&cache));
         self.disk_cache = Some(cache);
+    }
+
+    pub fn has_disk_cache(&self) -> bool {
+        self.disk_cache.is_some()
     }
 
     /// Sets the `WorkspaceLayoutInput` at `Durability::MEDIUM` to isolate layout changes from
@@ -975,6 +1310,17 @@ impl Workspace {
         &mut self,
         layout: crate::project::WorkspaceLayout,
     ) -> crate::db::WorkspaceLayoutInput {
+        let input = self.install_layout(layout);
+        self.publish();
+        self.workspace_layout_input.unwrap_or(input)
+    }
+
+    fn install_layout(&mut self, layout: crate::WorkspaceLayout) -> crate::WorkspaceLayoutInput {
+        if let Some(current) = self.workspace_layout_input
+            && **current.layout(&self.db) == layout
+        {
+            return current;
+        }
         let arc = Arc::new(layout);
         let input = if let Some(existing) = self.workspace_layout_input
             && !self.db.has_readers()
@@ -992,7 +1338,6 @@ impl Workspace {
             input
         };
         self.pending.layout = true;
-        self.publish();
         input
     }
 
@@ -1009,8 +1354,17 @@ impl Workspace {
         for path in metadata {
             self.vfs.set_disk_file(path, RootKind::Workspace)?;
         }
-        let vfs = self.vfs.snapshot().relative_to(root);
-        let mut layout = crate::WorkspaceLayout::discover(&vfs, profile);
+        let layout = self.discover_layout(root, profile)?;
+        self.set_workspace_layout(layout);
+        Ok(())
+    }
+
+    fn discover_layout(
+        &mut self,
+        root: &std::path::Path,
+        profile: &crate::TargetProfile,
+    ) -> std::io::Result<crate::WorkspaceLayout> {
+        let (vfs, mut layout) = self.project_layout(root, profile, true)?;
         let config = vfs
             .file_id(&VfsPath::new("lignin.toml"))
             .and_then(|id| vfs.text(id));
@@ -1031,8 +1385,7 @@ impl Workspace {
                 .apply_project_mapping(&vfs, &self.file_langs, combined)
                 .map_err(std::io::Error::other)?;
         }
-        self.set_workspace_layout(layout);
-        Ok(())
+        Ok(layout)
     }
 
     pub fn workspace_layout_input(&self) -> Option<crate::db::WorkspaceLayoutInput> {
@@ -1051,6 +1404,13 @@ impl Workspace {
     pub fn set_tier_b_plugin_digest(&mut self, digest: Digest32) {
         self.interfaces = Default::default();
         *self.shared.tier_b_plugin_digest.write() = digest;
+    }
+
+    pub fn extend_tier_b_plugin_digest(&mut self, plugin: Digest32) {
+        let mut h = blake3::Hasher::new();
+        h.update(&self.shared.tier_b_plugin_digest.read().0);
+        h.update(&plugin.0);
+        self.set_tier_b_plugin_digest(Digest32(*h.finalize().as_bytes()));
     }
 
     pub fn register_member_hook(&mut self, hook: Arc<dyn lignin_sem::MemberResolutionHook>) {
@@ -1077,32 +1437,71 @@ impl Workspace {
         language_id: LanguageId,
         lig_source: &str,
     ) -> Result<(), String> {
-        let surface = lignin_bootstrap_stage0::decode_stage0(lig_source)?;
-        let lowered = lignin_grammar_lower::lower_grammar(lig_source.as_bytes(), &surface)
-            .map_err(|e| format!("grammar lowering failed: {e}"))?;
-        let jit = lignin_lir_cranelift::compile_lir_jit(&lowered.lir, Some(&lowered.compiled))
+        self.register_dynamic_lig_source(language_id, lig_source, None)
+    }
+
+    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+    pub fn register_dynamic_lig_source(
+        &mut self,
+        language_id: LanguageId,
+        lig_source: &str,
+        origin: Option<&std::path::Path>,
+    ) -> Result<(), String> {
+        let (bytes, surface) = lignin_grammar_lower::link_grammar(
+            lig_source,
+            origin,
+            lignin_bootstrap_stage0::decode_stage0,
+        )?;
+        use lignin_grammar_ir::{LirModule, runtime::ParserTables};
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::digest(&bytes);
+        let key = grammar_cache_key(&hash);
+        let cached = self.disk_cache.as_ref().and_then(|cache| {
+            let record = cache.get_grammar(&key)?;
+            let lir = serde_json::from_slice::<LirModule>(&record.lir).ok()?;
+            let runtime = ParserTables::decode(&record.runtime).ok()?;
+            let semantics = lignin_std::OwnedSemFactTables::decode_lgsm(&record.semantics).ok()?;
+            if semantics.grammar_hash_hex != format!("{hash:x}")
+                || semantics.language_name != lir.language_name
+                || runtime.tables != lir.tables
+                || runtime.strings != lir.strings
+                || lignin_grammar_ir::assert_lir_well_formed(&lir).is_err()
+            {
+                return None;
+            }
+            Some((lir, runtime, semantics))
+        });
+        let (lir, mut runtime, semantics) = if let Some(entry) = cached {
+            entry
+        } else {
+            let lowered = lignin_grammar_lower::lower_grammar(&bytes, &surface)
+                .map_err(|e| format!("grammar lowering failed: {e}"))?;
+            let runtime = ParserTables::from_lir(&lowered.lir, Some(&lowered.compiled));
+            let semantics = lignin_lir_cranelift::compiled_to_owned_sem_tables(&lowered.compiled);
+            if let Some(cache) = &self.disk_cache
+                && let Ok(lir) = serde_json::to_vec(&lowered.lir)
+                && let Ok(encoded) = runtime.encode()
+            {
+                let _ = cache.put_grammar(
+                    &key,
+                    &crate::cache::CachedGrammar {
+                        lir,
+                        runtime: encoded,
+                        semantics: semantics.encode_lgsm(),
+                    },
+                );
+            }
+            (lowered.lir, runtime, semantics)
+        };
+        let schema = std::mem::take(&mut runtime.schema);
+        let jit = lignin_lir_cranelift::compile_with_tables(&lir, runtime, semantics)
             .map_err(|e| format!("Cranelift JIT error: {e}"))?;
-        let dyn_lang =
-            lignin_lir_cranelift::DynamicLigLanguage::new(language_id, lig_source.as_bytes(), jit);
-        let syntax = Arc::new(dyn_lang);
+        let syntax = Arc::new(lignin_lir_cranelift::DynamicLigLanguage::new(
+            language_id,
+            &bytes,
+            jit,
+        ));
         let tables = syntax.sem_fact_tables().clone();
-        let schema = lowered
-            .compiled
-            .node_schemas
-            .iter()
-            .map(|s| {
-                (
-                    s.syntax_kind,
-                    (
-                        s.name.clone(),
-                        s.fields
-                            .iter()
-                            .map(|f| (f.name.clone(), f.slot_index))
-                            .collect(),
-                    ),
-                )
-            })
-            .collect();
         self.register_table_language(syntax, tables, schema);
         Ok(())
     }
@@ -1186,6 +1585,9 @@ impl Workspace {
         }
         history.push_back(Arc::new(std::mem::take(&mut self.pending)));
         self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
+        if self.maintenance_threshold != usize::MAX {
+            let _ = self.maintain_interners();
+        }
     }
 
     pub fn add_disk_file(
@@ -1322,6 +1724,11 @@ impl Workspace {
         headers: &mut Vec<(L1CoreKey, L1FileHeader)>,
     ) -> bool {
         match prepared {
+            PreparedSource::Patched(tree) => {
+                let header = self.header(fid, &self.languages[&lang], &tree);
+                self.commit_tree(fid, lang, Some(tree), &header);
+                false
+            }
             PreparedSource::Cached(key, header) => {
                 self.commit_tree(fid, lang, None, &header);
                 Arc::make_mut(&mut self.core_keys).insert(fid, key);
@@ -1343,6 +1750,35 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    fn contributions(
+        &self,
+        fid: FileId,
+        bundle: &LanguageBundle,
+        be: &lignin_syntax::BoundaryEntry,
+    ) -> Vec<crate::portable::Contribution> {
+        if !be.has_self_attr_write {
+            return Vec::new();
+        }
+        if let Some(b) = self.boundary_block_inputs.get(&(fid, be.id))
+            && b.subtree(&self.db).digest == be.subtree.arena.structural_digest
+        {
+            return b.contributions(&self.db).to_vec();
+        }
+        let Some(sem) = bundle.semantic.as_ref() else {
+            return Vec::new();
+        };
+        let ctx = lignin_sem::SemanticBuildCtx {
+            file_id: fid,
+            boundary_id: be.id,
+            ast_ids: &be.ast_ids,
+            interner: &self.shared.interner,
+        };
+        crate::portable::contributions(
+            sem.extract_boundary_summary(&ctx, &be.subtree),
+            &self.shared.interner,
+        )
     }
 
     fn header(&self, fid: FileId, bundle: &LanguageBundle, tree: &LigninFileTree) -> L1FileHeader {
@@ -1383,6 +1819,7 @@ impl Workspace {
                     be.subtree.arena.structural_digest,
                     be.has_self_attr_write,
                 );
+                meta.contributions = self.contributions(fid, bundle, be);
                 meta.lex_range = (be.lex_range.start.0, be.lex_range.end.0);
                 meta.local_imports = be
                     .local_imports
@@ -1406,6 +1843,12 @@ impl Workspace {
             })
             .collect();
         L1FileHeader {
+            signatures: crate::signature::Tree {
+                arena: &tree.erased_skeleton.arena,
+                ids: &tree.skeleton_ast_ids,
+                lang: bundle,
+            }
+            .signatures(tree.erased_skeleton.node),
             skeleton_digest: tree.erased_skeleton.arena.structural_digest.0,
             interface_digest: interface_digest(&tree.erased_skeleton),
             exports,
@@ -1470,6 +1913,7 @@ impl Workspace {
             tree.as_ref()
                 .map(|t| (&t.erased_skeleton, &*t.skeleton_ast_ids)),
             imports.clone(),
+            Arc::default(),
         );
         let existing = self.file_skeleton_inputs.get(&fid).copied();
         if !existing.is_some_and(|s| {
@@ -1491,6 +1935,9 @@ impl Workspace {
                 s.set_skeleton_ast_ids(&mut self.db)
                     .with_durability(dur)
                     .to(ids);
+                s.set_signatures(&mut self.db)
+                    .with_durability(dur)
+                    .to(header.signatures.clone().into());
                 s.set_exported(&mut self.db)
                     .with_durability(dur)
                     .to(exported);
@@ -1510,6 +1957,7 @@ impl Workspace {
                     imports,
                     interface,
                     exported,
+                    header.signatures.clone().into(),
                 )
                 .durability(dur)
                 .new(&self.db);
@@ -1533,10 +1981,8 @@ impl Workspace {
                 bm.structural_digest(),
                 be.map(|e| (&e.subtree, &*e.ast_ids)),
                 raw_imports(&bm.local_imports),
+                bm.contributions.clone().into(),
             );
-            if bm.has_self_attr_write && self.pending.blocks.contains(&(fid, bm.id())) {
-                self.pending.interfaces.insert(fid);
-            }
         }
         if let Some(tree) = tree {
             Arc::make_mut(&mut self.diagnostics).insert(
@@ -1580,6 +2026,7 @@ impl Workspace {
         digest: lignin_base::StructuralDigest128,
         resident: Option<(&GreenSubtree, &LocalAstIdMap)>,
         imports: Arc<[RawImportSpec]>,
+        contributions: Arc<[crate::portable::Contribution]>,
     ) -> (EvictableGreenHandle, EvictableAstIdMapHandle) {
         let existing = self
             .boundary_block_inputs
@@ -1591,6 +2038,12 @@ impl Workspace {
             && b.local_imports(&self.db) == &imports
         {
             return (b.subtree(&self.db).clone(), b.ast_ids(&self.db).clone());
+        }
+        let previous = existing
+            .map(|b| b.contributions(&self.db).as_ref())
+            .unwrap_or_default();
+        if previous != contributions.as_ref() {
+            self.pending.interfaces.insert(fid);
         }
         let (green, ids) = if let Some((tree, map)) = resident {
             let g = EvictableGreenHandle::new_resident(fid, bid, tree.clone());
@@ -1617,6 +2070,11 @@ impl Workspace {
         if let Some(b) = existing
             && !self.db.has_readers()
         {
+            if b.contributions(&self.db) != &contributions {
+                b.set_contributions(&mut self.db)
+                    .with_durability(dur)
+                    .to(contributions);
+            }
             b.set_subtree(&mut self.db)
                 .with_durability(dur)
                 .to(green.clone());
@@ -1627,10 +2085,17 @@ impl Workspace {
                 .with_durability(dur)
                 .to(imports);
         } else {
-            let b =
-                BoundaryBlockInput::builder(fid, bid, lang, green.clone(), ids.clone(), imports)
-                    .durability(dur)
-                    .new(&self.db);
+            let b = BoundaryBlockInput::builder(
+                fid,
+                bid,
+                lang,
+                green.clone(),
+                ids.clone(),
+                imports,
+                contributions,
+            )
+            .durability(dur)
+            .new(&self.db);
             Arc::make_mut(&mut self.boundary_block_inputs).insert((fid, bid), b);
         }
         self.pending.blocks.insert((fid, bid));
@@ -1650,6 +2115,7 @@ impl Workspace {
         if !self.vfs.remove(fid) {
             return false;
         }
+        self.project.aliases.remove(&fid);
         self.file_langs.remove(&fid);
         self.shared.file_languages.write().remove(&fid);
         self.shared.lru.evict_file(fid);
@@ -1710,7 +2176,7 @@ impl Workspace {
             .get(&file_id)
             .filter(|t| t.diagnostics.is_empty());
         if let Some(tree) = old_tree
-            && let Some(updated) = self.reparse_block(&bundle, tree, &source, &edit)
+            && let Some(updated) = Self::reparse_block(&self.shared, &bundle, tree, &source, &edit)
             && let Some(old) = tree
                 .boundaries
                 .find_by_id(updated.id)
@@ -1743,10 +2209,8 @@ impl Workspace {
                 updated.subtree.arena.structural_digest,
                 Some((&updated.subtree, &updated.ast_ids)),
                 local_imports,
+                self.contributions(file_id, &bundle, &updated).into(),
             );
-            if updated.has_self_attr_write {
-                self.pending.interfaces.insert(file_id);
-            }
             Arc::make_mut(&mut self.core_keys).remove(&file_id);
             let hot = Arc::make_mut(&mut self.trees).get_mut(&file_id).unwrap();
             Arc::make_mut(&mut hot.boundaries).replace_leaf(updated);
@@ -1775,7 +2239,7 @@ impl Workspace {
     }
 
     fn reparse_block(
-        &self,
+        shared: &DbSharedState,
         bundle: &LanguageBundle,
         tree: &LigninFileTree,
         source: &str,
@@ -1787,7 +2251,7 @@ impl Workspace {
             &tree.boundaries,
             edit,
             |rule, slice, entry, term| {
-                self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
+                shared.parse_counter.fetch_add(1, Ordering::Relaxed);
                 let out = bundle
                     .syntax
                     .parse_boundary(rule, slice, &entry.encode(), term);
@@ -1885,4 +2349,57 @@ impl Workspace {
     pub fn revision(&self) -> RevisionToken {
         RevisionToken(self.revision)
     }
+}
+
+#[cfg(all(test, feature = "jit", not(target_arch = "wasm32")))]
+#[test]
+fn tier_a_cache_survives_reopen_and_rebuilds_invalid_components() {
+    use sha2::{Digest, Sha256};
+    let path = std::env::temp_dir().join(format!("lignin-grammar-{}.redb", std::process::id()));
+    let source = include_str!("../../../grammars/lig/lig.lig");
+    let key = grammar_cache_key(&Sha256::digest(source));
+    let load = |source: &str| {
+        let mut ws = Workspace::new();
+        let cache = Arc::new(DiskCache::open(&path).unwrap());
+        ws.attach_disk_cache(cache.clone());
+        ws.register_dynamic_lig_grammar(LanguageId(20), source)
+            .unwrap();
+        let tree = ws.languages[&LanguageId(20)]
+            .syntax
+            .parse_file("(list value)", None);
+        assert!(tree.diagnostics.is_empty() && !tree.is_incomplete());
+        cache
+    };
+    let cache = load(source);
+    let mut entry = cache.get_grammar(&key).unwrap();
+    // Trailing JSON whitespace is valid and would disappear on re-encoding.
+    entry.lir.push(b' ');
+    cache.put_grammar(&key, &entry).unwrap();
+    drop(cache);
+    assert_eq!(load(source).get_grammar(&key).unwrap().lir, entry.lir);
+    for broken in 0..3 {
+        let cache = DiskCache::open(&path).unwrap();
+        let mut bad = cache.get_grammar(&key).unwrap();
+        match broken {
+            0 => bad.runtime.clear(),
+            1 => bad.lir.clear(),
+            _ => bad.semantics.clear(),
+        }
+        cache.put_grammar(&key, &bad).unwrap();
+        drop(cache);
+        let rebuilt = load(source).get_grammar(&key).unwrap();
+        assert_eq!(rebuilt.runtime, entry.runtime);
+        assert_eq!(rebuilt.semantics, entry.semantics);
+        assert_eq!(rebuilt.lir, entry.lir[..entry.lir.len() - 1]);
+    }
+    let edited = format!("{source}\n;; revision");
+    let key2 = grammar_cache_key(&Sha256::digest(&edited));
+    assert_ne!(key, key2);
+    let cache = load(&edited);
+    assert_ne!(
+        cache.get_grammar(&key).unwrap().semantics,
+        cache.get_grammar(&key2).unwrap().semantics
+    );
+    drop(cache);
+    std::fs::remove_file(path).unwrap();
 }

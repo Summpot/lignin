@@ -45,6 +45,8 @@ impl DiagnosticCode {
     pub const UNEXPECTED_EOF: Self = Self(1003);
     pub const MISSING_REQUIRED: Self = Self(1004);
     pub const INVALID_LHS: Self = Self(1005);
+    pub const INTERFACE_CYCLE: Self = Self(2001);
+    pub const EXTERNAL_OPAQUE: Self = Self(2002);
     pub const TRAP_DEPTH_EXCEEDED: Self = Self(1901);
     pub const TRAP_STACK_OVERFLOW: Self = Self(1902);
     pub const TRAP_FUEL_EXHAUSTED: Self = Self(1903);

@@ -22,11 +22,11 @@ pub type StaticTokenTextFn = fn(u16) -> Option<&'static str>;
 pub type ValidateLhsFn = fn(node_kind: u16, field_slot: usize, child_kind: u16) -> bool;
 
 #[derive(Clone, Copy, Debug)]
-pub struct TreeSinkConfig {
+pub struct TreeSinkConfig<'a> {
     pub boundary_id: BoundaryId,
     pub static_token_text: StaticTokenTextFn,
-    /// Clear `ctx_hazard_mask` for node kinds selected by this predicate.
-    pub is_ctx_reset_kind: fn(u16) -> bool,
+    /// Sorted node kinds with an intrinsic context mask or delimiter reset.
+    pub contexts: &'a [(u16, u8, bool)],
     /// A false result from the `@validate-lhs` check emits a diagnostic when the node closes.
     pub validate_lhs: Option<ValidateLhsFn>,
     /// Split at a list item boundary once token text reaches this limit (default 8 MiB).
@@ -35,12 +35,17 @@ pub struct TreeSinkConfig {
     pub max_trivia_count: usize,
 }
 
-impl TreeSinkConfig {
+impl<'a> TreeSinkConfig<'a> {
+    pub fn with_contexts(mut self, contexts: &'a [(u16, u8, bool)]) -> Self {
+        self.contexts = contexts;
+        self
+    }
+
     pub fn simple(static_token_text: StaticTokenTextFn) -> Self {
         Self {
             boundary_id: BoundaryId::ROOT,
             static_token_text,
-            is_ctx_reset_kind: |_| false,
+            contexts: &[],
             validate_lhs: None,
             max_token_text_bytes: 8 * 1024 * 1024,
             max_trivia_count: 8 * 1024 * 1024,
@@ -86,7 +91,7 @@ struct OpenFrame {
 
 pub struct TreeSink<'a> {
     source: &'a str,
-    cfg: TreeSinkConfig,
+    cfg: TreeSinkConfig<'a>,
     nodes: Vec<NodeHeader>,
     slots: Vec<TaggedSlot>,
     tokens: Vec<TokenData>,
@@ -113,7 +118,7 @@ pub struct TreeSink<'a> {
 }
 
 impl<'a> TreeSink<'a> {
-    pub fn build(source: &'a str, events: &[FlatEvent], cfg: TreeSinkConfig) -> TreeSinkOutput {
+    pub fn build(source: &'a str, events: &[FlatEvent], cfg: TreeSinkConfig<'a>) -> TreeSinkOutput {
         let (subtree, diagnostics) =
             Self::build_subtree_with_diags(source, events, &[], cfg, Vec::new());
         let ast_ids = LocalAstIdMap::build(cfg.boundary_id, &subtree);
@@ -128,7 +133,7 @@ impl<'a> TreeSink<'a> {
         source: &'a str,
         events: &[FlatEvent],
         prebuilt_externals: &[GreenSubtree],
-        cfg: TreeSinkConfig,
+        cfg: TreeSinkConfig<'a>,
     ) -> GreenSubtree {
         Self::build_subtree_with_diags(source, events, prebuilt_externals, cfg, Vec::new()).0
     }
@@ -137,7 +142,7 @@ impl<'a> TreeSink<'a> {
         source: &'a str,
         events: &[FlatEvent],
         prebuilt_externals: &[GreenSubtree],
-        cfg: TreeSinkConfig,
+        cfg: TreeSinkConfig<'a>,
         initial_trivia: Vec<PendingTrivia>,
     ) -> (GreenSubtree, Vec<lignin_base::Diagnostic>) {
         let est_text = (events.len().saturating_mul(2) + 16).min(source.len().saturating_add(16));
@@ -270,11 +275,36 @@ impl<'a> TreeSink<'a> {
                             });
                         }
                     } else {
-                        let low_flags = if ev.is_list() {
+                        let mut low_flags = if ev.is_list() {
                             NodeFlags::IS_LIST as u8
                         } else {
                             0
                         };
+                        if ev.extra
+                            & (FlatEvent::EXTRA_BAD_LHS
+                                | FlatEvent::EXTRA_BAD_GROUP
+                                | FlatEvent::EXTRA_BAD_HEADER)
+                            != 0
+                        {
+                            low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
+                            let msg = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
+                                "invalid assignment left-hand side"
+                            } else if ev.extra & FlatEvent::EXTRA_BAD_HEADER != 0 {
+                                "invalid control-flow header"
+                            } else {
+                                "mixed named and unnamed parameters"
+                            };
+                            let code = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
+                                lignin_base::DiagnosticCode::INVALID_LHS
+                            } else {
+                                lignin_base::DiagnosticCode::PARSE_ERROR
+                            };
+                            sink.sink_diagnostics.push(lignin_base::Diagnostic::error(
+                                code,
+                                msg,
+                                lignin_base::TextRange::empty(lignin_base::TextSize(ev.payload_b)),
+                            ));
+                        }
                         let slots_start = sink.frame_slots.len();
                         sink.frames.push(OpenFrame {
                             kind: ev.kind() as u16,
@@ -481,7 +511,7 @@ impl<'a> TreeSink<'a> {
         events: &[FlatEvent],
         boundary_metas: &[BoundaryEventMeta],
         reused_boundaries: &[BoundaryEntry],
-        cfg: TreeSinkConfig,
+        cfg: TreeSinkConfig<'a>,
         live_events: &mut Vec<FlatEvent>,
         erased_events: &mut Vec<FlatEvent>,
         entries: &mut Vec<BoundaryEntry>,
@@ -857,7 +887,7 @@ impl<'a> TreeSink<'a> {
         events: &[FlatEvent],
         boundary_metas: &[BoundaryEventMeta],
         reused_boundaries: &[BoundaryEntry],
-        cfg: TreeSinkConfig,
+        cfg: TreeSinkConfig<'a>,
     ) -> DualViewOutput {
         let mut live_events = Vec::with_capacity(events.len());
         let mut erased_events = Vec::with_capacity(events.len());
@@ -952,10 +982,16 @@ impl<'a> TreeSink<'a> {
             }
         }
         let node_id = NodeId(self.nodes.len() as u32);
-        let ctx_mask = if (self.cfg.is_ctx_reset_kind)(frame.kind) {
-            0
-        } else {
-            frame.ctx_hazard
+        let ctx_mask = match self
+            .cfg
+            .contexts
+            .binary_search_by_key(&frame.kind, |entry| entry.0)
+        {
+            Ok(pos) => {
+                let (_, mask, reset) = self.cfg.contexts[pos];
+                if reset { 0 } else { frame.ctx_hazard | mask }
+            }
+            Err(_) => frame.ctx_hazard,
         };
         self.slots.extend_from_slice(slot_slice);
         self.frame_slots.truncate(frame.slots_start);

@@ -1,0 +1,4 @@
+(grammar traits
+  (template identifier (Token) :pub true (field name Token))
+  (template function-fields (Name Params Body) :pub true
+    (field name Name) (field params Params) (field body Body)))

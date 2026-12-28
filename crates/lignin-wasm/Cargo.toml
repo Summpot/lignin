@@ -8,7 +8,7 @@ license.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-lignin-grammar-ir = {workspace=true,features=["wasm-tables"]}
+lignin-grammar-ir = {workspace=true,features=["runtime-tables"]}
 lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true

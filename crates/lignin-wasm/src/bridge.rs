@@ -126,14 +126,146 @@ pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackI
     })
 }
 
+pub(crate) fn declarations(graph: &lignin_sem::ScopeGraph) -> Vec<(u32, u32, u32)> {
+    graph
+        .decls
+        .values()
+        .map(|d| (d.id.0, d.scope.0, d.name.0))
+        .collect()
+}
+
+pub(crate) type TypeNode = (u8, u32, u32);
+
+pub(crate) fn encode_term(term: &TypeTerm) -> Vec<TypeNode> {
+    fn emit(term: &TypeTerm, nodes: &mut Vec<TypeNode>) {
+        use lignin_sem::WrapperKind;
+        let node = match term {
+            TypeTerm::Dynamic => (0, 0, 0),
+            TypeTerm::Nominal { type_decl, args } => {
+                for arg in args {
+                    emit(arg, nodes);
+                }
+                (1, type_decl.0, args.len() as u32)
+            }
+            TypeTerm::Wrapper { kind, inner } => {
+                emit(inner, nodes);
+                (
+                    2,
+                    match kind {
+                        WrapperKind::Ptr => 0,
+                        WrapperKind::Ref => 1,
+                        WrapperKind::Optional => 2,
+                    },
+                    1,
+                )
+            }
+            TypeTerm::Callable { params, ret } => {
+                for arg in params {
+                    emit(arg, nodes);
+                }
+                emit(ret, nodes);
+                (3, 0, params.len() as u32 + 1)
+            }
+            TypeTerm::TypeParam(id) => (4, id.0, 0),
+            TypeTerm::Union(items) => {
+                for item in items {
+                    emit(item, nodes);
+                }
+                (5, 0, items.len() as u32)
+            }
+        };
+        nodes.push(node);
+    }
+    let mut nodes = Vec::new();
+    emit(term, &mut nodes);
+    nodes
+}
+
+pub(crate) fn decode_term(nodes: &[TypeNode]) -> Option<TypeTerm> {
+    use lignin_sem::{MAX_TYPE_TERM_DEPTH, MAX_TYPE_TERM_NODES, MAX_UNION_ARITY, WrapperKind};
+    if nodes.len() > MAX_TYPE_TERM_NODES {
+        return None;
+    }
+    let mut stack: Vec<TypeTerm> = Vec::new();
+    for &(tag, payload, arity) in nodes {
+        let mut children = stack.split_off(stack.len().checked_sub(arity as usize)?);
+        let term = match (tag, payload, arity) {
+            (0, 0, 0) => TypeTerm::Dynamic,
+            (1, id, _) => TypeTerm::Nominal {
+                type_decl: DeclId(id),
+                args: children.into(),
+            },
+            (2, kind, 1) => TypeTerm::Wrapper {
+                kind: match kind {
+                    0 => WrapperKind::Ptr,
+                    1 => WrapperKind::Ref,
+                    2 => WrapperKind::Optional,
+                    _ => return None,
+                },
+                inner: Box::new(children.pop()?),
+            },
+            (3, 0, _) => TypeTerm::Callable {
+                ret: Box::new(children.pop()?),
+                params: children.into(),
+            },
+            (4, id, 0) => TypeTerm::TypeParam(DeclId(id)),
+            (5, 0, 1..) if children.len() <= MAX_UNION_ARITY => TypeTerm::Union(children.into()),
+            _ => return None,
+        };
+        stack.push(term);
+    }
+    (stack.len() == 1).then(|| stack[0].normalize_bounded(MAX_TYPE_TERM_DEPTH))
+}
+
+// The browser ABI uses little-endian u32 counts and postorder type triples.
+// An input contains no pointers into the host's address space.
+fn put_word(out: &mut Vec<u8>, n: u32) {
+    out.extend(n.to_le_bytes());
+}
+
+fn put_declarations(out: &mut Vec<u8>, graph: &lignin_sem::ScopeGraph) {
+    put_word(out, graph.decls.len() as u32);
+    for (id, scope, name) in declarations(graph) {
+        put_word(out, id);
+        put_word(out, scope);
+        put_word(out, name);
+    }
+}
+
+fn put_term(out: &mut Vec<u8>, term: &TypeTerm) {
+    let nodes = encode_term(term);
+    put_word(out, nodes.len() as u32);
+    for (tag, payload, arity) in nodes {
+        put_word(out, tag.into());
+        put_word(out, payload);
+        put_word(out, arity);
+    }
+}
+
+fn read_term(bytes: &[u8]) -> Option<TypeTerm> {
+    let mut words = bytes.chunks_exact(4);
+    if !words.remainder().is_empty() {
+        return None;
+    }
+    let mut word = || Some(u32::from_le_bytes(words.next()?.try_into().ok()?));
+    let count = word()? as usize;
+    if count > lignin_sem::MAX_TYPE_TERM_NODES || bytes.len() != 4 + 12 * count {
+        return None;
+    }
+    let mut nodes = Vec::with_capacity(count);
+    for _ in 0..count {
+        nodes.push((u8::try_from(word()?).ok()?, word()?, word()?));
+    }
+    decode_term(&nodes)
+}
+
 /// Synchronous bridge to hooks instantiated in advance by the browser or Node.js host. Hooks must
 /// return their results directly and cannot return promises.
 pub trait JsHookBridge: Send + Sync + 'static {
     fn invoke_member_hook(
         &self,
         plugin_name: &str,
-        recv_digest: &[u8; 16],
-        member_name: &str,
+        request: &[u8],
     ) -> Result<Option<Vec<u32>>, String>;
 
     fn invoke_type_hook(
@@ -153,16 +285,21 @@ pub struct BridgedMemberHook<B: JsHookBridge> {
 impl<B: JsHookBridge> MemberResolutionHook for BridgedMemberHook<B> {
     fn resolve_member(
         &self,
-        _view: &LocalSemanticView<'_>,
+        view: &LocalSemanticView<'_>,
         recv_type: &TypeTerm,
-        _arg_types: &[TypeTerm],
+        arg_types: &[TypeTerm],
         member_name: &str,
     ) -> HookResolution {
-        let dig = recv_type.digest128();
-        match self
-            .bridge
-            .invoke_member_hook(&self.plugin_name, &dig.0, member_name)
-        {
+        let mut input = recv_type.digest128().0.to_vec();
+        put_word(&mut input, member_name.len() as u32);
+        input.extend(member_name.as_bytes());
+        put_declarations(&mut input, view.graph);
+        put_term(&mut input, recv_type);
+        put_word(&mut input, arg_types.len() as u32);
+        for term in arg_types {
+            put_term(&mut input, term);
+        }
+        match self.bridge.invoke_member_hook(&self.plugin_name, &input) {
             Ok(Some(ids)) => HookResolution::Resolved(ids.into_iter().map(DeclId).collect()),
             Ok(None) => HookResolution::Fallback,
             Err(err) => HookResolution::PluginFault(Diagnostic::warning(
@@ -181,17 +318,26 @@ pub struct BridgedTypeHook<B: JsHookBridge> {
 }
 
 impl<B: JsHookBridge> TypeReductionHook for BridgedTypeHook<B> {
-    fn reduce_type(&self, term: &TypeTerm) -> Result<TypeTerm, Diagnostic> {
-        let dig = term.digest128();
-        match self.bridge.invoke_type_hook(&self.plugin_name, &dig.0) {
-            Ok(Some(bytes)) if bytes.len() >= 4 => {
-                let raw = u32::from_le_bytes(bytes[..4].try_into().unwrap());
-                Ok(TypeTerm::Nominal {
-                    type_decl: DeclId(raw),
-                    args: Box::new([]),
-                })
-            }
-            Ok(_) => Ok(term.clone()),
+    fn reduce_type(
+        &self,
+        term: &TypeTerm,
+        context: &lignin_sem::TypeReductionContext<'_>,
+    ) -> Result<TypeTerm, Diagnostic> {
+        let mut input = Vec::new();
+        put_term(&mut input, term);
+        put_word(&mut input, context.interfaces.len() as u32);
+        for module in context.interfaces {
+            put_declarations(&mut input, &module.graph);
+        }
+        match self
+            .bridge
+            .invoke_type_hook(&self.plugin_name, &input)
+            .and_then(|output| {
+                output
+                    .map(|bytes| read_term(&bytes).ok_or_else(|| "invalid type term".to_owned()))
+                    .transpose()
+            }) {
+            Ok(reduced) => Ok(reduced.unwrap_or_else(|| term.clone())),
             Err(err) => Err(Diagnostic::warning(
                 DiagnosticCode(9001),
                 format!("PLUGIN_FAULT[{}]: {err}", self.plugin_name),

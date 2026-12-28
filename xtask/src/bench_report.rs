@@ -674,10 +674,11 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
         max_memory_bytes: 1024 * 1024,
     })
     .unwrap();
-    let hook = sandbox.load_member_hook("inf", component, None).unwrap();
+    let hook = sandbox.load_member_hook("inf", component).unwrap();
     let sg = lignin_sem::ScopeGraph::new();
     let cfg = lignin_sem::ScopeLanguageConfig::go();
     let view = lignin_sem::LocalSemanticView {
+        control: &lignin_sem::HookControl::default(),
         graph: &sg,
         cfg: &cfg,
     };
@@ -713,11 +714,8 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
             max_memory_bytes: 1024 * 1024,
         })
         .unwrap();
-        let ch = csb.cancel_handle();
-        let h_live = Arc::new(
-            csb.load_member_hook("cancel", component, Some(ch.flag()))
-                .unwrap(),
-        );
+        let ch = view.control.clone();
+        let h_live = Arc::new(csb.load_member_hook("cancel", component).unwrap());
         let ch2 = ch.clone();
         let t_cancel = Arc::new(std::sync::Mutex::new(None::<Instant>));
         let t_cancel_w = Arc::clone(&t_cancel);

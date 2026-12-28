@@ -16,7 +16,76 @@ pub enum HookResolution {
     PluginFault(Diagnostic),
 }
 
+/// The active database handle owns this signal. The host can interrupt a running
+/// synchronous hook without waiting for the next cooperative cancellation check.
+#[derive(Clone)]
+pub struct HookControl {
+    cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+    cancel: Arc<dyn Fn() + Send + Sync>,
+    active: Arc<std::sync::Mutex<Vec<std::sync::Weak<Interrupt>>>>,
+}
+
+type Interrupt = dyn Fn() + Send + Sync;
+
+impl HookControl {
+    pub fn new(
+        cancelled: impl Fn() -> bool + Send + Sync + 'static,
+        cancel: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            cancelled: Arc::new(cancelled),
+            cancel: Arc::new(cancel),
+            active: Default::default(),
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        (self.cancelled)()
+    }
+
+    pub fn cancel(&self) {
+        (self.cancel)();
+        let targets = self
+            .active
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect::<Vec<_>>();
+        for wake in targets {
+            wake();
+        }
+    }
+
+    /// Retain the returned registration for the lifetime of the synchronous invocation.
+    pub fn on_interrupt(&self, wake: impl Fn() + Send + Sync + 'static) -> Arc<Interrupt> {
+        let wake: Arc<Interrupt> = Arc::new(wake);
+        {
+            let mut active = self.active.lock().unwrap();
+            active.retain(|entry| entry.strong_count() != 0);
+            active.push(Arc::downgrade(&wake));
+        }
+        if self.is_cancelled() {
+            wake();
+        }
+        wake
+    }
+}
+
+impl Default for HookControl {
+    fn default() -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let signal = Arc::new(AtomicBool::new(false));
+        let flag = signal.clone();
+        Self::new(
+            move || flag.load(Ordering::Acquire),
+            move || signal.store(true, Ordering::Release),
+        )
+    }
+}
+
 pub struct LocalSemanticView<'a> {
+    pub control: &'a HookControl,
     pub graph: &'a ScopeGraph,
     pub cfg: &'a ScopeLanguageConfig,
 }
@@ -32,9 +101,18 @@ pub trait MemberResolutionHook: Send + Sync + 'static {
     ) -> HookResolution;
 }
 
+pub struct TypeReductionContext<'a> {
+    pub control: &'a HookControl,
+    pub interfaces: &'a [&'a crate::ModuleInterfaceGraph],
+}
+
 /// Hook 2 reduces conditional, mapped and associated types.
 pub trait TypeReductionHook: Send + Sync + 'static {
-    fn reduce_type(&self, term: &TypeTerm) -> Result<TypeTerm, Diagnostic>;
+    fn reduce_type(
+        &self,
+        term: &TypeTerm,
+        context: &TypeReductionContext<'_>,
+    ) -> Result<TypeTerm, Diagnostic>;
 }
 
 /// Links an expanded node to its call and definition sites so diagnostics can trace its origin
@@ -92,6 +170,7 @@ pub trait MacroExpansionHook: Send + Sync + 'static {
         &self,
         call_node: &GreenSubtree,
         syntax: &dyn lignin_std::SyntaxDriver,
+        control: &HookControl,
     ) -> Result<MacroExpansionOutput, Diagnostic>;
 }
 

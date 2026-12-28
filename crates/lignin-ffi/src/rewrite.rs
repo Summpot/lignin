@@ -1,38 +1,36 @@
 mod guards;
-use super::{TargetFile, go_ast, lig_ast, py_ast};
+use super::TargetFile;
 use lignin_base::{BoundaryId, CanonicalAstId, FileId, LanguageId, TextRange, TextSize};
-use lignin_db::{DatalogSession, Workspace, WorkspaceSnapshot};
+use lignin_db::{DatalogSession, LigninDb, Workspace, WorkspaceSnapshot};
 use lignin_ql::{
     LigqProgram, NewlineFilterKind, PipelineStep, RewriteContext, RewritePlan, SourceEncodingGuard,
     build_rewrite_plan_from_engine, execute_rewrite_plan, generate_unified_diff,
 };
-use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap, StaticTokenTextFn};
+use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-fn language(lang: LanguageId) -> Option<(StaticTokenTextFn, NewlineFilterKind)> {
-    match lang.0 {
-        0 => Some((lig_ast::static_token_text, NewlineFilterKind::None)),
-        1 => Some((py_ast::static_token_text, NewlineFilterKind::LayoutBlock)),
-        2 => Some((go_ast::static_token_text, NewlineFilterKind::LexicalAsi)),
-        _ => None,
-    }
-}
-
-fn binding(
-    snap: &WorkspaceSnapshot,
-    langs: &BTreeMap<FileId, LanguageId>,
-    id: CanonicalAstId,
-) -> Option<String> {
-    let tree = snap.tree(id.file)?;
-    let (text, _) = language(langs[&id.file])?;
+fn binding(snap: &WorkspaceSnapshot, id: CanonicalAstId) -> Option<String> {
+    let lang = snap.file_skeleton_input(id.file)?.language(&snap.db);
+    let syntax = snap.db.shared().languages.read().get(lang)?.syntax.clone();
+    let text = |kind| syntax.static_token_text(kind);
     let expansion = snap.expansion(id.file, id.boundary);
+    let stored;
     let (root, ids) = if let Some((tree, ids)) = expansion.as_ref().and_then(|e| e.view.as_ref()) {
         (tree, ids)
-    } else if id.boundary == BoundaryId::ROOT {
-        (&tree.live_root, tree.skeleton_ast_ids.as_ref())
+    } else if let Some(tree) = snap.tree(id.file) {
+        if id.boundary == BoundaryId::ROOT {
+            (&tree.live_root, tree.skeleton_ast_ids.as_ref())
+        } else {
+            let entry = tree.boundaries.find_by_id(id.boundary)?;
+            (&entry.subtree, entry.ast_ids.as_ref())
+        }
     } else {
-        let entry = tree.boundaries.find_by_id(id.boundary)?;
-        (&entry.subtree, entry.ast_ids.as_ref())
+        let block = snap.boundary_block_input(id.file, id.boundary)?;
+        stored = (
+            lignin_db::materialize_green(&snap.db, block.subtree(&snap.db)),
+            lignin_db::materialize_ast_ids(&snap.db, block.ast_ids(&snap.db)),
+        );
+        (&stored.0, &stored.1)
     };
     if id.local.0 & 0x4000_0000 != 0 {
         let idx = id.local.0 & !0x4000_0000;
@@ -53,9 +51,17 @@ fn rewrite_file(
     path: &Path,
     lang: LanguageId,
     mut plans: BTreeMap<BoundaryId, RewritePlan>,
+    origins: &mut guards::Origins,
 ) -> Result<String, String> {
-    let (static_text, newline_filter) =
-        language(lang).ok_or("rewrite requires a typed syntax adapter")?;
+    let syntax = snap.db.shared().languages.read()[&lang].syntax.clone();
+    let rules = syntax.rewrite_syntax();
+    let newline_filter = if rules.layout {
+        NewlineFilterKind::LayoutBlock
+    } else if rules.asi {
+        NewlineFilterKind::LexicalAsi
+    } else {
+        NewlineFilterKind::None
+    };
     let mut blocks: Vec<_> = tree.boundaries.entries.iter().collect();
     blocks.sort_by_key(|e| e.lex_range.len().0);
     let mut changes = BTreeMap::new();
@@ -77,38 +83,38 @@ fn rewrite_file(
                 changed = true;
             }
         }
-        if let Some(plan) = plans.remove(&bid) {
+        if let Some(mut plan) = plans.remove(&bid) {
             let ast_ids = LocalAstIdMap::build(bid, &root);
             let expansion = snap.expansion(file, bid);
-            let frames = guards::indent_frames(snap, lang, &plan);
+            let frames = guards::indent_frames(snap, &*syntax, &plan);
             let indentation = |local| frames.get(&local).copied();
-            let probe = guards::raw_probe(lang);
+            let probe = |s: &str| syntax.raw_first_len(s);
             let ctx = RewriteContext {
                 file_id: file,
                 boundary_id: bid,
                 file_path: &path.to_string_lossy(),
                 root: &root,
                 ast_ids: &ast_ids,
-                static_text,
+                static_text: &|kind| syntax.static_token_text(kind),
                 encoding: SourceEncodingGuard::Utf8,
                 newline_filter,
                 target_indent: Some(&indentation),
-                slot_metas: guards::slot_guards(lang, &root, &ast_ids),
-                node_bps: guards::replacement_bps(lang, &plan),
+                slot_metas: guards::slot_guards(&*syntax, &root, &ast_ids),
+                node_bps: guards::parse_replacements(&*syntax, &mut plan),
                 expansion_map: expansion.as_ref().map(|e| &e.protected_calls),
                 hygiene_verifier: None,
                 raw_lex_probe: Some(&probe),
             };
-            root = execute_rewrite_plan(&ctx, &plan)
-                .map_err(|e| e.to_string())?
-                .compacted;
+            let result = execute_rewrite_plan(&ctx, &plan).map_err(|e| e.to_string())?;
+            origins.record(file, &result, &root, &ast_ids, syntax.as_ref());
+            root = result.compacted;
             changed = true;
         }
         if bid == BoundaryId::ROOT {
             if !plans.is_empty() || !changes.is_empty() {
                 return Err("unreachable rewrite target".to_owned());
             }
-            return Ok(root.text(static_text));
+            return Ok(root.text(|kind| syntax.static_token_text(kind)));
         }
         if changed {
             changes.insert(key(original), root);
@@ -133,18 +139,17 @@ fn stage(
     prog.queries.clear();
     let snap = ws.snapshot();
     let session = DatalogSession::run_program(&snap, &prog).map_err(|e| e.to_string())?;
-    let langs = files.iter().map(|(f, _, l)| (*f, *l)).collect();
     let plan = build_rewrite_plan_from_engine(
         &prog.rewrites,
         &session.engine,
         &session.bridge.interns,
-        &|cid| binding(&snap, &langs, cid),
+        &|cid| binding(&snap, cid),
     )
     .map_err(|e| e.to_string())?;
     if plan.actions.is_empty() {
         return Ok(false);
     }
-    let exemptions = guards::collect_exemptions(&snap, &plan);
+    let mut origins = guards::Origins::default();
     let mut plans = BTreeMap::<_, BTreeMap<_, RewritePlan>>::new();
     for mut action in plan.actions {
         let target = match &mut action {
@@ -188,7 +193,7 @@ fn stage(
         if !tree.diagnostics.is_empty() {
             return Err(format!("{} has syntax errors", path.display()));
         }
-        let src = rewrite_file(&snap, tree, *fid, path, *lang, plan)?;
+        let src = rewrite_file(&snap, tree, *fid, path, *lang, plan, &mut origins)?;
         let old = snap.vfs.text(*fid).ok_or("missing source")?;
         if old.as_ref() != src {
             edits.push((
@@ -198,28 +203,45 @@ fn stage(
             ));
         }
     }
+    if !plans.is_empty() {
+        return Err("rewrite target is outside the writable source set".into());
+    }
     if edits.is_empty() {
         return Ok(false);
     }
     let before = guards::SemanticState::capture(&snap, files)?;
-    drop(snap);
+    let old_snapshot = snap;
     for (file, range, source) in &edits {
         ws.edit_file(*file, *range, source);
     }
     let snap = ws.snapshot();
     for (file, _, _) in &edits {
-        if let Some(d) = snap.diagnostics(*file).first() {
+        if let Some(d) = snap
+            .diagnostics(*file)
+            .iter()
+            .find(|d| d.severity == lignin_base::Severity::Error)
+        {
             return Err(format!(
                 "invalid rewrite in {}: {}",
                 snap.vfs.entry(*file).unwrap().path.as_str(),
                 d.message
             ));
         }
+        let tree = snap.tree(*file).ok_or("missing rewritten syntax tree")?;
+        if tree.is_incomplete() {
+            return Err(format!(
+                "invalid rewrite in {}: incomplete syntax",
+                snap.vfs.entry(*file).unwrap().path.as_str()
+            ));
+        }
+        origins.reconcile(*file, &old_snapshot, &snap)?;
     }
     before.verify(
         &guards::SemanticState::capture(&snap, files)?,
         ws,
-        &exemptions,
+        &origins,
+        &old_snapshot,
+        &snap,
     )?;
     Ok(true)
 }
@@ -259,6 +281,15 @@ pub fn plan(
     files: &[TargetFile],
     prog: &LigqProgram,
 ) -> Result<Vec<FileChange>, String> {
+    plan_snapshot(&ws.snapshot(), files, prog)
+}
+
+pub fn plan_snapshot(
+    snapshot: &WorkspaceSnapshot,
+    files: &[TargetFile],
+    prog: &LigqProgram,
+) -> Result<Vec<FileChange>, String> {
+    let ws = &mut snapshot.shadow_workspace()?;
     let before = ws.snapshot().vfs;
     if prog.pipelines.is_empty() {
         stage(ws, files, prog, None)?;
@@ -269,8 +300,10 @@ pub fn plan(
     let after = ws.snapshot().vfs;
     let mut changes = Vec::new();
     for (fid, path, _) in files {
-        let old = before.text(*fid).ok_or("missing original source")?;
-        let src = after.text(*fid).ok_or("missing updated source")?;
+        let old = before
+            .load_or_verify_text(*fid)
+            .map_err(|e| e.to_string())?;
+        let src = after.load_or_verify_text(*fid).map_err(|e| e.to_string())?;
         if src == old {
             continue;
         }
