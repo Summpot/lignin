@@ -1,4 +1,4 @@
-;; Lignin 第 0 号自举语言文法：纯 S 表达式静态声明式 DSL（规格 02 §1.1 & 07 §3）
+;; Lignin's bootstrap grammar (language 0) defines the .lig DSL using S-expressions.
 (grammar lig
   (lexer
     (mode default
@@ -36,7 +36,7 @@
     INT
     SYMBOL)
 
-  ;; `.lig` 语义元数据与通用 Trait 映射（规格 01 §3.1 & 07 §4）
+  ;; Semantic metadata and universal trait mappings for .lig
   (impl Block :for List
     (fn items () :ret (List SExpr) (. self items)))
 

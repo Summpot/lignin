@@ -2,6 +2,18 @@ use lignin_ffi::{AstNodeHandle, QuerySession, SnapshotHandle, WorkspaceHandle};
 use serde_json::{Value, json};
 
 #[test]
+fn bindings_return_english_io_errors_with_the_requested_path() {
+    let ws = WorkspaceHandle::default();
+    let path = std::env::temp_dir().join(format!("lignin-missing-{}.py", std::process::id()));
+    let path = path.to_str().unwrap();
+    let message = ws.add_disk_file(path).unwrap_err();
+    assert!(
+        message.starts_with(&format!("{path}: file or directory not found (os error ")),
+        "{message}"
+    );
+}
+
+#[test]
 fn handles_are_shareable_and_snapshot_reads_are_isolated() {
     fn shareable<T: 'static + Send + Sync>() {}
     shareable::<WorkspaceHandle>();

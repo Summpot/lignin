@@ -1,4 +1,5 @@
-//! Workspace 项目发现、lignin.toml 配置与外部依赖解析协议（纯 Rust，零默认子进程，规格 08 §1.3–3）
+//! Workspace discovery, `lignin.toml` configuration and external dependency resolution in Rust.
+//! Discovery runs without subprocesses by default.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -11,7 +12,7 @@ use crate::vfs::{RootKind, VfsPath, VfsSnapshot};
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanonicalUnitKey(pub Box<str>);
 
-/// `lignin.toml` 显式覆盖配置（规格 08 §1.3）
+/// Explicit workspace settings from `lignin.toml`.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct LigninConfig {
     #[serde(default)]
@@ -151,13 +152,14 @@ pub struct CompilationUnit {
     pub root_kind: RootKind,
     pub canonical_name: CanonicalUnitKey,
     pub files: Arc<[FileId]>,
-    /// Go 白盒测试叠加文件（`*_test.go` 且同包名）：可见包私有符号，但不污染公开导出表
+    /// Go `*_test.go` files in the same package can access private symbols without contributing
+    /// to the package's public exports.
     pub test_overlay_files: Arc<[FileId]>,
     pub visibility_boundary: Option<VfsPath>,
     pub unit_layout_hash: u64,
-    /// Python 常规包从 `__init__.py` 静态提取的 `__all__`
+    /// Statically extracted `__all__` from a regular Python package's `__init__.py`.
     pub public_all: Option<Arc<[Box<str>]>>,
-    /// 是否为 PEP 420 命名空间包
+    /// Whether the unit is a PEP 420 namespace package.
     pub is_namespace_pkg: bool,
     pub is_package_init: bool,
 }
@@ -204,7 +206,7 @@ pub enum ImportResolution {
 pub struct WorkspaceLayout {
     pub units: BTreeMap<UnitId, CompilationUnit>,
     pub by_name: BTreeMap<CanonicalUnitKey, UnitId>,
-    /// 4-tier PEP 561 stub 映射: 同级 `.pyi` / `*-stubs` / `Stdlib` Typeshed
+    /// Python prefers adjacent `.pyi` files to third-party stubs and typeshed.
     pub stub_by_name: BTreeMap<CanonicalUnitKey, UnitId>,
     pub third_party_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
     pub stdlib_stubs: BTreeMap<CanonicalUnitKey, UnitId>,
@@ -361,7 +363,7 @@ impl WorkspaceLayout {
     }
 
     pub fn resolve_import(&self, req: &ImportRequest) -> ImportResolution {
-        // Go `internal/` 最内层精确路径段可见性守卫（Go 规范要求匹配最后一个 `internal` 段，规格 08 §3.1）
+        // Go limits visibility to the parent of the last path segment named `internal`.
         let mapped = (req.relative_level == 0 && !self.project_imports.is_empty())
             .then(|| {
                 self.project_imports
@@ -383,7 +385,7 @@ impl WorkspaceLayout {
             }
         }
 
-        // Python 相对导入层级越界守卫（规格 08 §3.2）
+        // Reject Python relative imports that climb above the package root.
         let target_name = if req.relative_level > 0 {
             let Some(origin_unit) = self.units.get(&req.origin_unit) else {
                 return ImportResolution::Unresolved(UnresolvedReason::NotFound);
@@ -408,7 +410,7 @@ impl WorkspaceLayout {
             CanonicalUnitKey(specifier.into())
         };
 
-        // 4 级 PEP 561 `.pyi` 类型桩覆盖优先级：同级 .pyi -> *-stubs -> Stdlib Typeshed -> .py
+        // Search adjacent `.pyi`, `*-stubs`, stdlib typeshed and `.py`, in that order.
         let origin = self.units.get(&req.origin_unit).map(|u| u.language);
         let impl_unit = self.by_name.get(&target_name).copied().and_then(|id| {
             if origin.is_none() || self.units.get(&id).map(|u| u.language) == origin {
@@ -477,7 +479,7 @@ pub trait ProjectDiscoverer {
 }
 
 // ---------------------------------------------------------------------------
-// Go 清单解析、构建约束与项目发现
+// Go manifest parsing, build constraints and project discovery
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -607,7 +609,7 @@ fn match_go_tag(tag: &str, profile: &TargetProfile) -> bool {
         || profile.tags.iter().any(|t| t.as_ref() == tag)
 }
 
-/// 递归下降纯 Rust `//go:build` 布尔表达式求值器（完整支持 `||`、`&&`、`!` 与任意括号嵌套）
+/// Evaluates `//go:build` expressions by recursive descent with `||`, `&&`, `!` and parentheses.
 pub fn eval_go_build_constraint(expr: &str, profile: &TargetProfile) -> bool {
     struct Parser<'a> {
         bytes: &'a [u8],
@@ -697,7 +699,7 @@ pub fn eval_go_build_constraint(expr: &str, profile: &TargetProfile) -> bool {
     p.parse_or()
 }
 
-/// 解析文件头部的 `//go:build`（优先）或遗留 `// +build` 指令
+/// Evaluates Go file headers, giving `//go:build` precedence over `// +build` directives.
 pub fn parse_go_build_directives(source: &str, profile: &TargetProfile) -> bool {
     let mut plus_build_lines = Vec::new();
     for raw in source.lines() {
@@ -715,7 +717,8 @@ pub fn parse_go_build_directives(source: &str, profile: &TargetProfile) -> bool 
             plus_build_lines.push(expr);
         }
     }
-    // 遗留 // +build 语法：行间 AND、空格 OR、逗号 AND
+    // In `// +build`, combine lines with AND, space-separated terms with OR and comma-separated
+    // tags with AND.
     for expr in plus_build_lines {
         let line_ok = expr.split_whitespace().any(|term| {
             term.split(',').all(|atom| {
@@ -733,7 +736,7 @@ pub fn parse_go_build_directives(source: &str, profile: &TargetProfile) -> bool 
     true
 }
 
-/// 检查 Go 平台文件名后缀约束（如 `_linux.go`, `_amd64.go`, `_linux_amd64_test.go`）
+/// Checks Go platform suffixes such as `_linux.go`, `_amd64.go` and `_linux_amd64_test.go`.
 pub fn matches_go_filename_constraints(path: &str, profile: &TargetProfile) -> bool {
     const KNOWN_OS: &[&str] = &[
         "aix",
@@ -796,7 +799,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             ..Default::default()
         };
 
-        // 收集 go.mod replace 哈希混入 unit_layout_hash
+        // Include `go.mod` replacement directives in `unit_layout_hash`.
         let mut mod_replace_hash = 0u64;
         let mut modules = BTreeMap::new();
         for (_, entry) in vfs.files() {
@@ -928,7 +931,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
 }
 
 // ---------------------------------------------------------------------------
-// Python 清单解析（pyproject.toml / setup.cfg / .pth / PEP 420 / 4-tier PEP 561）
+// Python project metadata, `.pth` files, namespace packages (PEP 420) and stub lookup (PEP 561)
 // ---------------------------------------------------------------------------
 
 pub fn parse_pth_file(src: &str) -> Vec<String> {
@@ -976,7 +979,8 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
             ..Default::default()
         };
 
-        // 检测 pyproject.toml（真实 TOML 解析）与 setup.cfg 的 src/ 布局及 __init__.py 集合
+        // Detect `src/` layouts from `pyproject.toml` and `setup.cfg` and locate package
+        // initializers.
         let mut has_src_layout = false;
         let mut init_dirs: BTreeSet<String> = BTreeSet::new();
         for (_, entry) in vfs.files() {
@@ -1089,7 +1093,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
         let mut layout = WorkspaceLayout::default();
         let mut next_uid = 0u32;
 
-        // 挂载内置虚拟只读 std/traits 与 std/filters 标准库单元（Durability::HIGH）
+        // Mount `std/traits` and `std/filters` as read-only virtual standard library units.
         for std_mod in ["std/traits", "std/filters"] {
             let uid = UnitId(next_uid);
             next_uid += 1;

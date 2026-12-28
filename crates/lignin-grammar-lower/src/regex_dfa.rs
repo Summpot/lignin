@@ -1,4 +1,5 @@
-//! 正则 -> NFA -> 子集构造确定性 DFA（ASCII 128 跳转表 + 非 ASCII 等价类）+ SIMD 自环识别
+//! Regex compilation via NFA construction and DFA determinization. The DFA uses a 128-entry ASCII
+//! table, Unicode character classes and SIMD scans for eligible self-loops.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -15,7 +16,8 @@ enum RegexAst {
     Opt(Box<RegexAst>),
 }
 
-/// 131 位字符等价类集合：0..=127 为 ASCII，外加 3 个非 ASCII Unicode 等价类（XID_Start / XID_Continue / OtherNonAscii）
+/// A 131-bit character set. Bits 0 through 127 represent ASCII. The last three represent
+/// `XID_Start`, `XID_Continue` and other non-ASCII characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ByteSet {
     ascii_lo: u64,
@@ -454,7 +456,8 @@ impl DfaBuilder {
         set
     }
 
-    /// 确定性子集构造 DFA（使用 BTreeMap/BTreeSet 保证跨运行完全一致）
+    /// Builds a DFA by subset construction. Ordered maps and sets make state numbering
+    /// reproducible.
     pub fn build(self) -> CompiledDfa {
         let start_set = self.epsilon_closure(&self.start_eps);
         let mut state_map: BTreeMap<BTreeSet<usize>, u16> = BTreeMap::new();
@@ -518,7 +521,7 @@ impl DfaBuilder {
                 }
             }
 
-            // 3 个非 ASCII Unicode 等价类：OtherNonAscii / XID_Start / XID_Continue
+            // Non-ASCII classes cover other characters, `XID_Start` and `XID_Continue`.
             for class_idx in 0..3u8 {
                 next_seeds.clear();
                 for &ns in &cur_set {
@@ -577,13 +580,13 @@ fn ast_is_nullable(ast: &RegexAst) -> bool {
     }
 }
 
-/// 静态判定正则是否可匹配零字节空串（供 8 项静态校验 #3 检测空匹配死循环）
+/// Checks whether a regex can match the empty string and stall the lexer.
 pub fn is_regex_nullable(pattern: &str) -> Result<bool, String> {
     let ast = RegexParser::new(pattern).parse_alt()?;
     Ok(ast_is_nullable(&ast))
 }
 
-/// 自动识别词法正则的 SIMD 批量扫描提示（覆盖 03 §5.2 全部 7 条原语）
+/// Selects one of the seven SIMD scans for a recognized lexer pattern.
 pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
     match pattern {
         r"[ \t]+" | r"[ \t]*" => SimdScanHint::AsciiWs,
@@ -604,7 +607,7 @@ pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
     }
 }
 
-/// 解析计数/嵌套定界描述符（支持 `(#+)`、`(#*)`、`(=*)` 以及嵌套块注释 `/* ... */`）
+/// Compiles counted delimiters like `(#+)`, `(#*)` and `(=*)` and nested ones like `/* ... */`.
 pub fn lower_delimited(open: &str, close: &str, nested: bool) -> Result<CompiledDelimited, String> {
     if let Some(lparen) = open.find('(')
         && let Some(rparen_rel) = open[lparen..].find(')')

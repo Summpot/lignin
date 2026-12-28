@@ -43,6 +43,102 @@ impl Drop for Project {
 }
 
 #[test]
+fn io_errors_preserve_paths_and_use_english_on_every_host() {
+    let p = Project::new();
+    for args in [
+        &["check", "café.py"][..],
+        &["query", "missing.ligq", "."],
+        &["rewrite", "missing.ligq", "."],
+        &["compile", "missing.lig", "--out", "generated"],
+        &[
+            "compile",
+            "missing.lig",
+            "--target",
+            "wasm",
+            "--out",
+            "out.wasm",
+        ],
+    ] {
+        let out = p.run(args);
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8(out.stderr).unwrap();
+        let expected = format!("{}: file or directory not found (os error ", args[1]);
+        assert!(err.contains(&expected), "{err}");
+    }
+
+    p.put("cache", "");
+    let out = p.run(&["check", ".", "--cache-dir", "cache"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("cache.redb: file or directory already exists (os error "),
+        "{err}"
+    );
+
+    p.put(
+        "lignin.toml",
+        "[[plugins]]\nname='sample'\nkind='tier_a'\npath='missing.lig'\n",
+    );
+    let out = p.run(&["check", "."]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("missing.lig: file or directory not found"),
+        "{err}"
+    );
+}
+
+#[test]
+fn check_summary_uses_the_file_count() {
+    let p = Project::new();
+    assert_eq!(
+        p.ok(&["check", "."]).trim(),
+        "OK: 0 files checked (0 errors)"
+    );
+    p.put("one.py", "x = 1\n");
+    assert_eq!(
+        p.ok(&["check", "."]).trim(),
+        "OK: 1 file checked (0 errors)"
+    );
+    p.put("two.py", "y = 2\n");
+    assert_eq!(
+        p.ok(&["check", "."]).trim(),
+        "OK: 2 files checked (0 errors)"
+    );
+}
+
+#[test]
+fn compile_reports_each_grammar_error_with_its_source_range() {
+    let p = Project::new();
+    p.put("bad.lig", "(unknown)\n(also-unknown)\n");
+    let out = p.run(&["compile", "bad.lig", "--out", "generated"]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("bad.lig: decode error at "), "{err}");
+    assert!(err.contains("unknown top-level form `unknown`"), "{err}");
+    assert!(
+        err.contains("unknown top-level form `also-unknown`"),
+        "{err}"
+    );
+    assert_eq!(err.matches("decode error at ").count(), 2, "{err}");
+}
+
+#[test]
+fn compile_reports_validation_errors_for_both_targets() {
+    let p = Project::new();
+    p.put("bad.lig", r#"(grammar sample (lexer (token EMPTY "")))"#);
+    for target in ["rust", "wasm"] {
+        let out = p.run(&["compile", "bad.lig", "--target", target, "--out", "out"]);
+        assert_eq!(out.status.code(), Some(1));
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            err.contains("bad.lig: validation failed: [check 3: lexer-mode] token `EMPTY` matches an empty string"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn cached_query_and_pipeline_across_files_and_nested_blocks() {
     let p = Project::new();
     let py =
@@ -197,7 +293,8 @@ fn project_profile_and_cross_file_resolution() {
     let args = ["query", "lookup.ligq", ".", "--cache-dir", ".lignin-cache"];
     let result = p.ok(&args);
     assert!(
-        result.contains("call_linux.go:2:14: [resolved]") && result.contains("1 hits"),
+        result.contains("call_linux.go:2:14: [resolved]")
+            && result.contains("(1 query evaluated, 1 hit)"),
         "{result}"
     );
     assert_eq!(p.ok(&args), result);

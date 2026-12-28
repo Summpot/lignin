@@ -1,6 +1,8 @@
-//! 确定性扁平 Rust 机械发射器（规格 07 §1.1 & 09 §1.1–1.4）
-//! 消费 `ParserLir` 与 `CompiledGrammarIr`，输出基于无状态按需词法 + 4 槽键控 `ScanCacheEntry`
-//! + 作用域绑定 `layout_stack` + 24 B `ParseCheckpoint` + 锚定 `BoundaryId` + `TemplateMode` 的零泛型平直标量函数。
+//! Deterministic Rust code generation from parser LIR and `CompiledGrammarIr`.
+//!
+//! The generated parser uses non-generic scalar functions, on-demand lexing with a four-entry
+//! scan cache, scoped layout and 24-byte checkpoints. Declaration anchors determine boundary IDs.
+//! Template mode recognizes metavariables.
 
 use std::fmt::Write;
 
@@ -53,7 +55,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "pub const GRAMMAR_DIGEST: lignin_base::Digest32 = lignin_base::Digest32({bytes:?});"
     );
-    // 静态 Unicode XID 等价类分类辅助（PEP 3131 / Go Unicode 标识符）
+    // Classify Unicode identifier characters for Python (PEP 3131) and Go.
     let _ = writeln!(out, "#[inline]");
     let _ = writeln!(
         out,
@@ -74,7 +76,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // 静态主 DFA 状态表 + 各 Mode 独立 DFA（含 Unicode XID 等价类与 SIMD 自环加速）
+    // Emit the main and per-mode DFAs with Unicode XID classes and SIMD scans for self-loops.
     emit_dfa_tables(&mut out, "", &compiled.dfa);
     let has_multi_mode = compiled.modes.len() > 1;
     if has_multi_mode {
@@ -169,7 +171,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // 定界符配对识别（供 `RecoveryAction::SkipBalanced` 平衡跳过使用）
+    // Match delimiter pairs for `RecoveryAction::SkipBalanced`.
     let _ = writeln!(out, "fn delimiter_delta(kind: u16) -> i32 {{");
     let _ = writeln!(out, "    match static_token_text(kind) {{");
     let _ = writeln!(out, "        Some(\"(\" | \"[\" | \"{{\") => 1,");
@@ -179,7 +181,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // `:ctx` 重置节点与 `@validate-lhs` 白名单辅助（接入 TreeSinkConfig）
+    // Generate context reset and `@validate-lhs` predicates for `TreeSinkConfig`.
     let _ = writeln!(out, "fn is_ctx_reset_kind(kind: u16) -> bool {{");
     let reset_kinds: Vec<String> = compiled
         .rules
@@ -234,7 +236,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     }
     let _ = writeln!(out, "    _=>None, }} }}");
 
-    // 边界模式查询表（区分 `erased` vs `interface-container`）
+    // Distinguish erased boundaries from interface containers.
     let _ = writeln!(out, "fn boundary_is_erased(rule_id: u16) -> bool {{");
     let non_erased: Vec<String> = compiled
         .rules
@@ -256,7 +258,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // 计数/嵌套定界原始词法匹配辅助
+    // Match raw tokens with counted or nested delimiters.
     let has_delimited = compiled.tokens.iter().any(|t| t.delimited.is_some());
     if has_delimited {
         let _ = writeln!(
@@ -349,7 +351,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out);
     }
 
-    // 词法触发型 ASI 触发集
+    // Token kinds that trigger lexical semicolon insertion.
     let has_lex_asi = lir.has_lexical_asi;
     let asi_token = lir.asi_token;
     if has_lex_asi {
@@ -370,7 +372,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out);
     }
 
-    // 静态 LIR 表（`TableLoad` & `LayoutCheck close_on`）
+    // Static LIR tables for `TableLoad` and the `close_on` set in `LayoutCheck`.
     if !lir.tables.is_empty() {
         for (tid, vals) in lir.tables.iter().enumerate() {
             let _ = writeln!(out, "static LIR_TABLE_{tid}: &[u32] = &{vals:?};");
@@ -922,7 +924,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    // Tier 2 跳块复用
+    // Skip reusable boundaries in a Tier 2 parse.
     let _ = writeln!(
         out,
         "    fn try_reuse_boundary(&mut self, rule_id: u16) -> bool {{"
@@ -1031,7 +1033,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    // 锚定键 BoundaryId 计算（域分离 BLAKE3-64，头部插新函数时后续块 ID 100% 稳定，规格 03 §2.1）
+    // Hash the parent, declaration anchor and occurrence with domain-separated BLAKE3-64.
+    // Inserting a function with a different anchor leaves later boundary IDs unchanged.
     let _ = writeln!(out, "    fn enter_boundary(&mut self, rule_id: u16) {{");
     let _ = writeln!(
         out,
@@ -1167,7 +1170,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         .map(|f| (f.name.as_str(), (f.params.as_slice(), f.ret)))
         .collect();
 
-    // 机械发射 ParserLir 各函数（完整支持 params / ret / 动态 checkpoint 槽 / Fuel 守卫）
+    // Emit each LIR function with its parameters, return type, checkpoint slots and fuel checks.
     for f in &lir.functions {
         let uses_cp = stmt_list_uses_cp(&f.body);
         let used_locals = stmt_list_used_locals(&f.body);
@@ -1228,7 +1231,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out);
     }
 
-    // 构造 TreeSinkConfig 辅助（含 is_ctx_reset_kind 与 @validate-lhs）
+    // Configure the tree sink with context reset and left-hand side validation callbacks.
     let _ = writeln!(
         out,
         "fn make_sink_config(boundary_id: BoundaryId) -> TreeSinkConfig {{"
@@ -1255,7 +1258,7 @@ pub fn raw_first_len(source: &str) -> usize {
 
 "#,
     );
-    // 入口函数 parse_file & Tier 2 跳块复用入口 parse_file_with_reuse
+    // Emit `parse_file` and the Tier 2 entry point `parse_file_with_reuse`.
     let _ = writeln!(out, "pub fn parse_file(source: &str) -> LigninFileTree {{");
     let _ = writeln!(out, "    let mut st = ParseState::new(source, None);");
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
@@ -1279,7 +1282,8 @@ pub fn raw_first_len(source: &str) -> usize {
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // Tier 1 块边界入口 `parse_boundary`（真实返回 new_end / termination / popped_col / has_self_attr_write / local_imports，不将未消费尾部强包进 Bogus）
+    // Tier 1 needs the consumed span, termination, popped column, writes to self attributes and
+    // local imports from `parse_boundary`.
     let _ = writeln!(
         out,
         "pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryState, _termination: BoundaryTermination) -> (LigninFileTree, TextSize, ParseBoundaryState, BoundaryTermination, Option<u32>, bool, Box<[RawImportSpec]>) {{"
@@ -1297,7 +1301,7 @@ pub fn raw_first_len(source: &str) -> usize {
     }
     let _ = writeln!(out, "        _ => {}(&mut st),", lir.root_func);
     let _ = writeln!(out, "    }}");
-    // Flush trailing trivia within slice (e.g. inner trailing comments), but do NOT swallow unconsumed non-trivia tokens so span invariant catches break-out edits!
+    // Flush trailing trivia only. Unconsumed tokens must remain visible to the span check.
     let _ = writeln!(
         out,
         "    let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);"
@@ -1367,7 +1371,7 @@ pub fn raw_first_len(source: &str) -> usize {
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // TemplateMode 元变量词法注入解析入口（规格 02 §2.1 & 05 §4.2）
+    // Template mode injects metavariables during tokenization.
     let _ = writeln!(
         out,
         "pub fn parse_template_fragment(rule_id: RuleId, snippet: &str, sigil: TemplateSigil) -> Result<TemplateGreenArena, TemplateError> {{"
@@ -1580,7 +1584,7 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
         let _ = writeln!(out);
     }
 
-    // 静态识别可由 SIMD/SWAR 批量快路径加速的自环状态（标识符 / 数字 / 行注释）
+    // Identify DFA self-loops for SIMD or SWAR scans of identifiers, numbers and line comments.
     let mut ident_loop_states: Vec<(usize, u16)> = Vec::new();
     let mut line_comment_loop_states: Vec<(usize, u16)> = Vec::new();
     for st in 0..num_states {
@@ -2104,7 +2108,8 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             }
             RecoveryAction::Contains => {}
             RecoveryAction::SkipBalanced => {
-                // 规格 03 §5.3：平衡跳过开闭定界符，不吞外层闭合定界符，并包裹 ERROR/Bogus 节点
+                // Balance nested delimiters and wrap skipped input in an error node. Leave the
+                // enclosing delimiter for its owner.
                 let _ = writeln!(out, "{pad}{{");
                 let _ = writeln!(out, "{pad}    let mut _bal = 0i32;");
                 let _ = writeln!(out, "{pad}    let mut _started_bogus = false;");

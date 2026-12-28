@@ -1,6 +1,7 @@
-//! SurfaceGrammarIr：完整 `.lig` 表面语法 AST（规格 02 & 04）
-//! 已移除旧式 `filter` / `pipeline` / `:push` / `:pop` / `:switch`，
-//! 对齐无状态按需词法 + 解析器驱动上下文（`virtual-token`、`asi`、`@layout-block`、`with-lex-mode`、`virtual`）。
+//! Abstract syntax of `.lig` grammars.
+//!
+//! The lexer scans on demand. The parser controls lexical modes, layout blocks and virtual tokens
+//! through `with-lex-mode`, `@layout-block`, `virtual-token`, `asi` and `virtual`.
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SurfaceGrammarIr {
@@ -27,7 +28,7 @@ pub struct ImportForm {
 pub struct LexerForm {
     pub modes: Vec<ModeForm>,
     pub trivia: Vec<TokenForm>,
-    /// 一等零宽虚拟 Token 声明（不进入任何 Stage 1 DFA 转移表，规格 02 §2.1）
+    /// Zero-width virtual tokens have no transitions in the Stage 1 DFA.
     pub virtual_tokens: Vec<String>,
 }
 
@@ -44,11 +45,12 @@ pub struct TokenForm {
     pub name: String,
     pub pattern: TokenPattern,
     pub is_trivia: bool,
-    /// Trivia 是否总是触发 `has_preceding_newline`（如 `(trivia NEWLINE #rx"\r?\n" :newline true)`）
+    /// Whether this trivia always sets `has_preceding_newline`, as in `:newline true`.
     pub newline: bool,
-    /// Trivia 若包含指定子串则触发 `has_preceding_newline`（如块注释 `:newline-if-contains "\n"`）
+    /// Set `has_preceding_newline` only when the trivia contains this substring, as in
+    /// `:newline-if-contains "\n"` for block comments.
     pub newline_if_contains: Option<String>,
-    /// 记录是否检测到被禁止的旧式状态栈动作（`:push`/`:pop`/`:switch`），供静态校验 #3 报告
+    /// Flags `:push`, `:pop` and `:switch` for rejection as implicit lexer stack changes.
     pub forbidden_stack_action: bool,
 }
 
@@ -68,7 +70,7 @@ pub enum AsiMode {
     Lexical,
 }
 
-/// 顶层词法触发型自动分号插入声明（如 Go ASI，规格 02 §2.3D）
+/// Top-level rule for lexical automatic semicolon insertion (ASI), as used by Go.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AsiForm {
     pub mode: AsiMode,
@@ -98,7 +100,7 @@ pub enum MisalignKind {
     ErrorOnly,
 }
 
-/// 作用域绑定布局块元数据 `(@layout-block ...)`（规格 02 §2.3C）
+/// Layout rules scoped to a block by `(@layout-block ...)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutBlockAnnotation {
     pub metric: LayoutMetricKind,
@@ -236,18 +238,18 @@ pub enum RuleItem {
     RepeatOne(Box<RuleItem>),
     Seq(Vec<RuleItem>),
     Alt(Vec<RuleItem>),
-    /// 解析器驱动词法模式切换 `(with-lex-mode <mode> <body...>)`
+    /// Parser-controlled lexer mode switch `(with-lex-mode <mode> <body...>)`.
     WithLexMode {
         mode: String,
         items: Vec<RuleItem>,
     },
-    /// 语法驱动型零宽虚拟 Token `(virtual KIND :anchor before-trivia|at-token :when <pred>)`
+    /// Zero-width token emitted by `(virtual KIND :anchor before-trivia|at-token :when <pred>)`.
     Virtual {
         kind: String,
         anchor_before_trivia: bool,
         when: Option<String>,
     },
-    /// 序列内局部守卫 `(guard <pred> <item...>)`
+    /// Local guard within a sequence, written as `(guard <pred> <item...>)`.
     Guard {
         pred: String,
         item: Box<RuleItem>,

@@ -1,5 +1,5 @@
-//! 内置 Python 核心标准库 Typeshed `.pyi` 桩（规格 08 §3.2）
-//! 覆盖 16 个核心标准库模块，确保无本地 Python 环境的 CI 容器与 WASM 沙箱均具备标准库类型与成员解析。
+//! Embedded `.pyi` stubs for 16 core Python standard library modules. They let CI builds and
+//! WebAssembly sandboxes resolve types and members without a local Python installation.
 
 pub const EMBEDDED_TYPESHED_STUBS: &[(&str, &str)] = &[
     (

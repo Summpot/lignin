@@ -1,4 +1,5 @@
-//! 两级块级增量解析引擎（Tier 1 原位块重解析 + Tier 2 结构化跳块复用，规格 03 §4）
+//! Two tiers of incremental parsing. Tier 1 reparses a single block. Tier 2 skips reusable blocks
+//! during a broader parse.
 
 use std::sync::Arc;
 
@@ -32,7 +33,7 @@ impl TextEdit {
     }
 }
 
-/// 单块重解析返回结果
+/// Result of reparsing one block.
 #[derive(Clone, Debug)]
 pub struct BoundaryReparseResult {
     pub subtree: GreenSubtree,
@@ -45,20 +46,22 @@ pub struct BoundaryReparseResult {
     pub local_imports: Box<[RawImportSpec]>,
 }
 
-/// Tier 1 原位块重解析结果
+/// Outcome of a Tier 1 reparse.
 #[derive(Clone, Debug)]
 pub enum Tier1Outcome {
-    /// 三不变量全部通过，仅需更新单个 `BoundaryBlockInput`（`skeleton_dirty == true` 时同步刷新骨架）
+    /// All three invariants hold. Update this `BoundaryBlockInput` and refresh the skeleton if
+    /// `skeleton_dirty` is set.
     Applied {
         boundary_id: BoundaryId,
         skeleton_dirty: bool,
         updated_entry: BoundaryEntry,
     },
-    /// 任一不变量失败，升级至外层边界或 Tier 2 结构化跳块重解析
+    /// Try an enclosing boundary or switch to Tier 2 if an invariant fails.
     Escalate { reason: &'static str },
 }
 
-/// Tier 1：原位块级重解析与三不变量校验（支持从最内层向外层边界逐级升级，规格 03 §4.1）
+/// Tries Tier 1 reparsing from the innermost boundary outwards. A replacement must preserve the
+/// adjusted span, parser exit state and termination conditions.
 pub fn reparse_tier1<F>(
     new_source: &str,
     table: &BoundaryTable,
@@ -105,18 +108,18 @@ where
             target.termination,
         );
 
-        // 不变量 1：跨度不变量
+        // The parse must consume exactly the edited span.
         let actual_abs_end = TextSize(slice_start as u32 + res.new_end.0);
         if actual_abs_end != TextSize(slice_end as u32) {
             last_reason = "span invariant violated";
             continue;
         }
-        // 不变量 2：最小边界退出状态不变量
+        // The surrounding parser must resume in the same state.
         if res.exit_state != target.exit_state {
             last_reason = "exit_state invariant violated";
             continue;
         }
-        // 不变量 3：终结形态与缩进列不变量
+        // The block must end the same way, including the indentation level of a dedent.
         if res.termination != target.termination {
             last_reason = "termination invariant violated";
             continue;
@@ -193,7 +196,8 @@ impl BoundaryTable {
 #[derive(Default)]
 pub struct LiveDigestCache(Option<(lignin_base::StructuralDigest128, Box<blake3::Hasher>)>);
 
-/// 按子树身份替换 `live_root.arena.externals` 中对应旧子块的槽位并更新受影响祖先的 `text_len`
+/// Replaces the old subtree by identity in `live_root.arena.externals` and updates `text_len` on
+/// the affected ancestors.
 pub fn patch_live_root_external(
     live_root: &mut GreenSubtree,
     old_subtree: &GreenSubtree,
@@ -261,7 +265,7 @@ pub fn patch_live_root_external(
     Some(())
 }
 
-/// Tier 2：结构化跳块复用索引（规格 03 §4.2）
+/// Tier 2 index of boundaries that a new parse can skip.
 pub struct Tier2ReuseIndex<'a> {
     old_table: &'a BoundaryTable,
     edit_old_end: u32,
@@ -277,7 +281,8 @@ impl<'a> Tier2ReuseIndex<'a> {
         }
     }
 
-    /// 在新源码偏移 `new_pos` 处尝试 O(1)/O(log B) 复用未改动后缀中的既有 `@boundary`
+    /// Maps `new_pos` back to the unchanged suffix and looks for a boundary with the same rule
+    /// and entry state.
     pub fn try_reuse(
         &self,
         new_pos: TextSize,

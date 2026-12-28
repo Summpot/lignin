@@ -1,4 +1,5 @@
-//! CompiledGrammarIr：模板展开、Token 反查、多 Mode 无状态 DFA、FIRST/FOLLOW、AST Schema 与 SemFactTables
+//! Compiled grammar with expanded templates, token lookup tables, a stateless DFA per lexer mode,
+//! FIRST and FOLLOW sets, the AST schema and semantic fact tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,15 +85,15 @@ pub struct CompiledMode {
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
 )]
 pub struct CompiledDfa {
-    /// 每个状态 128 项 ASCII 转移（u16::MAX 表示无转移）
+    /// Each state has 128 ASCII transitions. `u16::MAX` means no transition.
     pub states: Vec<[u16; 128]>,
-    /// 每个状态的通用非 ASCII 转移（>= 0x80）
+    /// Default transition for non-ASCII input at each state.
     pub non_ascii_next: Vec<u16>,
-    /// 非 ASCII Unicode XID_Start 等价类转移（PEP 3131 / Go Unicode 标识符）
+    /// Transitions for non-ASCII `XID_Start` characters in Python and Go identifiers.
     pub xid_start_next: Vec<u16>,
-    /// 非 ASCII Unicode XID_Continue 等价类转移
+    /// Transitions for non-ASCII `XID_Continue` characters.
     pub xid_continue_next: Vec<u16>,
-    /// 每个状态的接受 TokenKind（u16::MAX 表示非接受态）
+    /// Token kind accepted by each state, or `u16::MAX` for a nonaccepting state.
     pub accept: Vec<u16>,
 }
 
@@ -196,7 +197,8 @@ pub enum CompiledSeqItem {
         required: bool,
     },
     Optional(Box<CompiledSeqItem>),
-    /// 规范化内联可选多元素组 `(? (seq ...))` 为独立可选子槽位，防父节点槽位漂移（规格 03 §1.3）
+    /// An inline `(? (seq ...))` occupies one optional child slot so later fields keep their slot
+    /// indices whether the group is present or absent.
     OptionalGroup {
         group_kind: u16,
         items: Vec<CompiledSeqItem>,
@@ -231,7 +233,7 @@ pub enum CompiledSeqItem {
     },
 }
 
-/// `CompiledSeqItem::Virtual::when_flags` 位常量
+/// Bit flags for the `when_flags` field of `CompiledSeqItem::Virtual`.
 pub struct VirtualWhenFlags;
 impl VirtualWhenFlags {
     pub const HAS_PRECEDING_NEWLINE: u8 = 1 << 0;
@@ -262,13 +264,14 @@ pub struct CompiledNodeField {
     pub name: String,
     pub rust_name: String,
     pub slot_index: usize,
-    /// 若该字段位于规范化 `OptionalGroup` 内，记录组内子槽位下标
+    /// Slot within the enclosing `OptionalGroup`, if any.
     pub sub_slot_index: Option<usize>,
     pub type_name: String,
     pub is_token: bool,
     pub cardinality: FieldCardinality,
-    /// 供重写守卫一使用的表达式最小绑定优先级与上下文禁令掩码
+    /// Minimum binding power required to insert an expression here without parentheses.
     pub min_bp: u16,
+    /// Context flags that require parentheses if the inserted subtree has a matching hazard.
     pub ctx_mask: u8,
 }
 
@@ -357,7 +360,8 @@ pub struct CompiledTraitImpl {
 }
 
 impl CompiledGrammarIr {
-    /// 声明节点种类到复合锚点槽位的映射。相同块规则可以由多个声明共享。
+    /// Maps each declaration kind to its composite anchor slots. Multiple declarations can share
+    /// the same block rule.
     pub fn boundary_anchor_slots(&self) -> BTreeMap<u16, Vec<usize>> {
         self.rules
             .iter()

@@ -1,4 +1,5 @@
-//! L3 Go 1.18+ 纯 Rust 生成前端（签入 src/generated/，零 build.rs，无循环依赖）
+//! Layer 3 Go frontend. The generated Rust sources in `src/generated/` let this crate build
+//! without a build script or a dependency on the grammar compiler.
 
 pub mod generated;
 

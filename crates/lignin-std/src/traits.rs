@@ -1,10 +1,10 @@
-//! 零拷贝 Universal AST Traits（L1 / L2 / L3，规格 04 §1.1）
+//! Zero-copy universal AST traits for declarations, expressions and control flow.
 
 use lignin_syntax::SyntaxNode;
 
 use crate::error::SyntaxResult;
 
-// === L1: 声明与绑定 ===
+// L1. Declarations and bindings
 
 pub trait SymbolDecl {
     fn name_text(&self) -> SyntaxResult<&str>;
@@ -34,7 +34,7 @@ pub trait ExportDecl {
     fn exported_name(&self) -> SyntaxResult<&str>;
 }
 
-// === L2: 表达式与引用 ===
+// L2. Expressions and references
 
 pub trait CallExpr {
     fn callee_node(&self) -> SyntaxResult<SyntaxNode>;
@@ -59,7 +59,7 @@ pub trait Literal {
     fn literal_text(&self) -> &str;
 }
 
-// === L3: 控制流与资源清理 ===
+// L3. Control flow and resource cleanup
 
 pub trait Block {
     fn statements(&self) -> Vec<SyntaxNode>;
@@ -69,7 +69,7 @@ pub trait Branch {
     fn condition_node(&self) -> Option<SyntaxNode>;
     fn then_branch(&self) -> SyntaxResult<SyntaxNode>;
     fn else_branch(&self) -> Option<SyntaxNode>;
-    /// Go switch 默认隐式 break，显式 fallthrough 返回 true
+    /// Go switch cases break implicitly. Only an explicit `fallthrough` returns true.
     fn falls_through(&self) -> bool {
         false
     }
@@ -96,7 +96,7 @@ pub enum CleanupKind {
 
 pub trait CleanupScope {
     fn cleanup_kind(&self) -> CleanupKind;
-    /// 区分顶层必经 defer 与分支/循环内条件 defer
+    /// Distinguishes an unconditional top-level `defer` from one inside a branch or loop.
     fn is_unconditional_in_scope(&self) -> bool;
     fn cleanup_node(&self) -> SyntaxResult<SyntaxNode>;
 }

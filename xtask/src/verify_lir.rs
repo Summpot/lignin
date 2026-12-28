@@ -1,14 +1,16 @@
-//! `cargo xtask verify-lir`：三目标指令一致性与运行期安全守卫门禁（规格 09 §1.4 & 10 #3）
-//! 验证 `lignin-lir-rust` (AOT)、`lignin-lir-cranelift` (JIT) 与 `lignin-lir-wasm` (Wasmtime)：
-//!   1. `.lig`、`python.lig` 与 `go.lig` 真实与对抗样本三目标无损、`StructuralDigest128`、
-//!      `erased_skeleton` 摘要、`CanonicalAstId` 与 `Diagnostic` 逐字节完全一致
-//!   2. 覆盖全部 6 组 27 条 `ParserLir` 指令与 7 条 SIMD 扫描原语（含 Wasm SIMD128 导出与 `LGSM` v2 反序列化）
-//!   3. Spec 10 #3 专项对抗用例：
-//!      - `with-lex-mode` 切换重扫
-//!      - `try` 内错位退缩进回滚（验证 `saved_layout_top` 精确恢复）
-//!      - 未闭合括号遇外层 `def` 的 `layout_guard` 防穿透恢复
-//!      - 行首括号缩进 & 错位退缩进 `converge-top`
-//!      - 超深嵌套 (`> 512`)、布局栈溢出 (`> 512`) 与 Fuel 耗尽 (`FuelExhausted`) 确定性 Trap 降级
+//! Gate 3 (`cargo xtask verify-lir`) checks the Rust AOT, Cranelift JIT and Wasmtime backends.
+//!
+//! For `.lig`, Python and Go inputs, all three must preserve the source and agree on structural
+//! digests, erased skeletons, canonical AST IDs and diagnostics. The suite covers all 27
+//! `ParserLir` instructions in six groups, seven SIMD scans, Wasm SIMD128 and `LGSM` v2 decoding.
+//!
+//! Adversarial cases exercise parser recovery and runtime limits.
+//!
+//! - Rescan after a `with-lex-mode` switch.
+//! - Restore `saved_layout_top` when `try` rolls back a misaligned dedent.
+//! - Keep `layout_guard` from crossing an outer `def` after an unclosed parenthesis.
+//! - Check indentation at line-leading parentheses and `converge-top` on misaligned dedents.
+//! - Check deterministic traps when nesting or layout depth exceeds 512 or fuel runs out.
 
 use lignin_base::DiagnosticCode;
 use lignin_grammar_ir::{
@@ -448,7 +450,7 @@ fn verify_grammar_3targets(
     samples: &[(&str, &str)],
 ) -> bool {
     let mut ok = true;
-    let gsrc = std::fs::read_to_string(grammar_path).expect("read grammar");
+    let gsrc = crate::read_source(grammar_path);
     let ir = lignin_codegen::decode_codegen(&gsrc).expect("decode grammar");
     let lowered = lower_grammar(gsrc.as_bytes(), &ir).expect("lower grammar");
     assert_lir_well_formed(&lowered.lir).expect("LIR well-formed");
@@ -617,7 +619,7 @@ fn verify_grammar_3targets(
             || aot.boundaries.entries.len() != w_tree.boundaries.entries.len()
         {
             eprintln!(
-                "verify-lir FAIL AstId/Boundary mismatch on `{lang_label}/{name}`: ids=({},{},{}), bounds=({},{},{})",
+                "verify-lir FAIL AstId/Boundary mismatch on `{lang_label}/{name}`: ids=({},{},{}), boundaries=({},{},{})",
                 aot.skeleton_ast_ids.local_to_node.len(),
                 j.tree.skeleton_ast_ids.local_to_node.len(),
                 w_tree.skeleton_ast_ids.local_to_node.len(),
@@ -637,7 +639,7 @@ fn verify_grammar_3targets(
             ok = false;
         }
         println!(
-            "  [3-target:{lang_label}] {name}: OK ({} nodes, {} bounds, {} diags, identical StructuralDigest128)",
+            "  [{lang_label}] {name}: nodes={}, boundaries={}, diagnostics={}",
             aot.live_root.arena.nodes.len(),
             aot.boundaries.entries.len(),
             aot.diagnostics.len()
@@ -655,7 +657,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         .expect("workspace root");
 
     // 1. Validate `.lig`, Python, AND Go grammars across ALL 3 targets (AOT == Cranelift JIT == Wasmtime)
-    let lig_src = std::fs::read_to_string(grammar_path).expect("read lig.lig");
+    let lig_src = crate::read_source(grammar_path);
     ok &= verify_grammar_3targets(
         "lig",
         grammar_path,
@@ -731,7 +733,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         || j27.diags.len() != w27.diags.len()
     {
         eprintln!(
-            "verify-lir FAIL 27-op parity: jit_mode={} wasm_mode={} events={} vs {} diags={} vs {}",
+            "verify-lir FAIL 27-op parity: jit_mode={} wasm_mode={} events={} vs {} diagnostics={} vs {}",
             j27.lex_mode,
             w27.rt.lex_mode,
             j27.events.len(),

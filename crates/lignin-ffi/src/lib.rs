@@ -1,4 +1,5 @@
 //! Owned, thread-safe entry points shared by native and WebAssembly language bindings.
+use lignin_base::diag::io_error;
 use lignin_base::{CanonicalAstId, FileId, LanguageId, LineIndex, TextRange, TextSize};
 use lignin_db::{
     DatalogSession, DiskCache, LanguageBundle, LigninDb, RootKind, VfsPath, Workspace,
@@ -122,8 +123,8 @@ impl WorkspaceHandle {
     }
 
     pub fn attach_cache(&self, path: &str) -> Result<(), String> {
-        let cache = DiskCache::open(Path::new(path)).map_err(|e| e.to_string())?;
-        self.0.lock().attach_disk_cache(Arc::new(cache));
+        let cache = DiskCache::open_shared(Path::new(path)).map_err(|e| io_error(path, e))?;
+        self.0.lock().attach_disk_cache(cache);
         Ok(())
     }
     pub fn add_file(&self, path: &str, text: &str) -> Result<u32, String> {
@@ -142,7 +143,7 @@ impl WorkspaceHandle {
             .lock()
             .add_disk_file(Path::new(path), RootKind::Workspace, language(path)?)
             .map(|id| id.0)
-            .map_err(|e| e.to_string())
+            .map_err(|e| io_error(path, e))
     }
     pub fn transaction(&self, files: &str) -> Result<Vec<u32>, String> {
         let batch: BTreeMap<String, String> =
@@ -201,7 +202,7 @@ impl SnapshotHandle {
             let text = snap
                 .vfs
                 .load_analysis_text(fid)
-                .map_err(|e| format!("{e:?}"))?;
+                .map_err(|e| e.to_string())?;
             snap.db.shared().languages.read()[&lang]
                 .syntax
                 .parse_file(&text, None)
@@ -300,7 +301,7 @@ impl SnapshotHandle {
                 let text = snap
                     .vfs
                     .load_or_verify_text(id)
-                    .map_err(|e| format!("{e:?}"))?;
+                    .map_err(|e| e.to_string())?;
                 let fid = workspace.add_file(
                     entry.path.clone(),
                     if snap.vfs.allows_rewrite(id) {

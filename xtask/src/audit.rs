@@ -1,7 +1,8 @@
 //! Process-isolated scans of the versioned mixed-language benchmark workspace.
+use crate::{ExpectIo, read_source};
 use lignin_base::{LanguageId, TextRange, TextSize};
 use lignin_db::{DatalogSession, DiskCache, RootKind, TargetProfile, Vfs};
-use std::{io::Write, path::Path, sync::Arc, time::Instant};
+use std::{io::Write, path::Path, time::Instant};
 
 pub fn scan(dir: &Path, mode: &str, edits: usize) {
     let source = match mode {
@@ -12,7 +13,7 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
     let start = Instant::now();
     let mut ws = lignin_ffi::builtin_workspace();
     let paths = Vfs::discover_paths(dir, &[])
-        .unwrap()
+        .expect_io(dir.display())
         .into_iter()
         .filter_map(|path| {
             let lang = match path.extension()?.to_str()? {
@@ -24,10 +25,12 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         })
         .collect::<Vec<_>>();
     let cache = dir.parent().unwrap().join(format!("{mode}.redb"));
-    ws.attach_disk_cache(Arc::new(DiskCache::open(&cache).unwrap()));
-    let ids = ws.add_disk_files(&paths, RootKind::Workspace).unwrap();
+    ws.attach_disk_cache(DiskCache::open_shared(&cache).expect_io(cache.display()));
+    let ids = ws
+        .add_disk_files(&paths, RootKind::Workspace)
+        .expect_io(dir.display());
     ws.discover_project(dir, &[], &TargetProfile::default())
-        .unwrap();
+        .expect_io(dir.display());
     let parsed = ws.parse_count();
     eprintln!(
         "Loaded {} files, {} parsed in {:.3}s",
@@ -62,7 +65,7 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
             .enumerate()
             .find(|(_, (p, _))| p.ends_with("github.com/gin-gonic/gin/auth.go"))
             .expect("edit benchmark requires Gin auth.go");
-        let text = std::fs::read_to_string(path).unwrap();
+        let text = read_source(path);
         let names = lignin_ql::active_predicate_names(&prog);
         let active = lignin_ql::CanonicalPredicateSet(names.keys().copied().collect());
         let target = "BasicAuthForRealm";
@@ -109,7 +112,9 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         return;
     }
     println!("{} {parsed} {after} {elapsed:.3} {hits:?}", ids.len());
-    std::io::stdout().flush().unwrap();
+    std::io::stdout()
+        .flush()
+        .expect_io("could not write audit results");
     let _ = std::io::stdin().read_line(&mut String::new());
     std::hint::black_box((&ws, &session));
 }

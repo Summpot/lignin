@@ -1,4 +1,5 @@
-//! 无损重写执行器、模板插值、Unified Diff 与四重提交安全守卫（规格 05 §4）
+//! Lossless rewriting with template interpolation, unified diffs and four safety checks before
+//! committing edits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -99,7 +100,7 @@ pub struct RewritePlan {
     pub actions: Vec<RewriteAction>,
 }
 
-/// 守卫一：运算符优先级 + 子树级 ctx 禁令双重自动加括号判定（规格 05 §4.3）
+/// Guard 1 checks whether the child's binding power or context hazards require parentheses.
 #[inline]
 pub const fn needs_parens(
     child_bp: u8,
@@ -109,7 +110,7 @@ pub const fn needs_parens(
     child_bp < slot_meta.min_bp || (child_ctx_hazard_mask & slot_meta.ctx_mask) != 0
 }
 
-/// 守卫二：Token 粘连边界探针（检测 `return`+`x`、`-`+`-a`、`>`+`>` 等融合风险）
+/// Guard 2 checks for tokens that would merge, such as `return` and `x` or two `>` tokens.
 pub fn needs_token_separator(left: &str, right: &str) -> bool {
     let (Some(lc), Some(rc)) = (left.chars().last(), right.chars().next()) else {
         return false;
@@ -140,7 +141,8 @@ pub fn needs_token_separator(left: &str, right: &str) -> bool {
     )
 }
 
-/// 守卫二（换行语义子守卫）：检测词法触发型 ASI（Go）/ 作用域布局块（Python）物理换行断裂风险
+/// Guard 2 also checks whether an inserted newline could change Go semicolon insertion or Python
+/// block layout.
 pub fn check_newline_hazard(
     filter: NewlineFilterKind,
     left_ctx: &str,
@@ -187,7 +189,8 @@ pub fn check_newline_hazard(
     }
 }
 
-/// 守卫三：缩进语言相对缩进重排（跳过 Python 三引号与 Go 反引号原始字符串内部物理换行，正确忽略转义引号与注释，负向平移 saturating_sub）
+/// Guard 3 shifts relative indentation while preserving lines inside Python triple-quoted strings
+/// and Go raw strings. Left shifts stop at column zero.
 pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize) -> String {
     let mut out = String::with_capacity(snippet.len() + 32);
     let mut in_triple_double = false;
@@ -202,7 +205,7 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
         if in_raw {
             out.push_str(line);
         } else if line.trim().is_empty() {
-            // 空行不加多余尾空白
+            // Leave blank lines free of trailing whitespace.
         } else if idx == 0 {
             out.push_str(target_indent);
             out.push_str(line.trim_start_matches([' ', '\t']));
@@ -216,7 +219,7 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
             out.push_str(&line[remove..]);
         }
 
-        // 词法感知扫描当前行，精确跟踪多行字符串定界符状态（跳过转义序列、单行字符串与行注释）
+        // Track multiline delimiters, skipping escapes, short strings and line comments.
         let bytes = line.as_bytes();
         let mut i = 0usize;
         let mut in_single = false;
@@ -295,7 +298,7 @@ pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize)
     out
 }
 
-/// 守卫三（目标宿主 LayoutIndentFrame 对齐版本）
+/// Applies guard 3 using the target scope's indentation depth and style.
 pub fn reindent_to_frame(
     snippet: &str,
     target: LayoutIndentFrame,
@@ -309,7 +312,7 @@ pub fn reindent_to_frame(
     let delta = target_cols as isize - source_leading_cols as isize;
     let mut out = reindent_snippet(snippet, &target_indent, delta);
     if target.style == IndentStyle::Tabs {
-        // 将行首连续 4 空格归一化为 Tab（仅在非原始多行字符串内）
+        // Convert groups of four leading spaces to tabs outside multiline strings.
         let mut converted = String::with_capacity(out.len());
         let mut in_raw = false;
         for (i, line) in out.split('\n').enumerate() {
@@ -342,7 +345,8 @@ pub fn reindent_to_frame(
     out
 }
 
-/// 原生代码片段模板元变量插值（支持默认 `$?var` 与自定义 `:sigil ("@{" "}")`）
+/// Interpolates metavariables in native code templates using `$?var` or custom delimiters such as
+/// `:sigil ("@{" "}")`.
 pub fn render_native_template(
     body: &str,
     sigil: Option<(&str, &str)>,
@@ -416,7 +420,7 @@ pub fn render_native_template(
     }
 }
 
-/// 生成标准 Unified Diff 文本
+/// Produces a unified diff.
 pub fn generate_unified_diff(path: &str, old_src: &str, new_src: &str) -> String {
     if old_src == new_src {
         return String::new();
@@ -493,7 +497,8 @@ pub enum HygieneError {
     DuplicateDefinition { namespace: Namespace, name: String },
 }
 
-/// 守卫四：基于 RewriteOriginMap 与只读 ShadowSemanticOverlay 的事务后态语义卫生校验
+/// Read-only binding information for guard 4. The rewrite origin map connects preserved
+/// references to their bindings after the edit.
 #[derive(Clone, Debug, Default)]
 pub struct ShadowSemanticOverlay {
     pub pre_bindings: BTreeMap<CanonicalAstId, DeclId>,
@@ -503,7 +508,7 @@ pub struct ShadowSemanticOverlay {
 }
 
 impl ShadowSemanticOverlay {
-    /// 通过 `renamed_boundaries` 映射迁移后的 `BoundaryId`
+    /// Returns the boundary ID after applying `renamed_boundaries`.
     pub fn resolve_post_boundary(
         &self,
         origin_map: &RewriteOriginMap,
@@ -559,7 +564,7 @@ impl ShadowSemanticOverlay {
         }
     }
 
-    /// 严格按压实后新 `LocalNodeIndex` 位置查询后态绑定表并校验语义卫生
+    /// Checks rewritten bindings using the `LocalNodeIndex` values assigned during compaction.
     pub fn verify_hygiene_post_compaction(
         &self,
         file_id: FileId,
@@ -641,15 +646,17 @@ pub struct RewriteContext<'a> {
     pub newline_filter: NewlineFilterKind,
     pub target_indent: Option<&'a dyn Fn(LocalNodeIndex) -> Option<LayoutIndentFrame>>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
-    /// 替换新子树的运算符绑定优先级表（按目标节点键控；未提供时自动静态推断）
+    /// Binding power of each replacement expression, keyed by target node. Missing values are
+    /// inferred from the text.
     pub node_bps: BTreeMap<LocalNodeIndex, u8>,
     pub expansion_map: Option<&'a ExpansionMap>,
     pub hygiene_verifier: Option<HygieneVerifier<'a>>,
-    /// 可选无状态 Raw Lexer 轻量边界探针：给定 `concat(left, right)` 返回首 Token 字节长度（规格 05 §4.3）
+    /// Optional stateless lexer probe. Given concatenated fragments, it returns the first token's
+    /// length in bytes.
     pub raw_lex_probe: Option<&'a dyn Fn(&str) -> usize>,
 }
 
-/// 当未显式传入 `node_bps` 时，对替换表达式文本推断顶层运算符绑定优先级（括号内忽略）
+/// Infers missing `node_bps` entries from operators outside parentheses at the top level.
 fn infer_replacement_bp(text: &str) -> u8 {
     let t = text.trim();
     if t.starts_with('(') && t.ends_with(')') {
@@ -736,7 +743,8 @@ fn subtree_has_macro_descendant(
     None
 }
 
-/// 将 Datalog `(rewrite ...)` 匹配结果经 `BoundaryInternTable` 与模板插值桥接为可执行 `RewritePlan`（规格 05 §4.2, §4.4）
+/// Converts Datalog `(rewrite ...)` matches into a `RewritePlan` by resolving boundary IDs and
+/// interpolating templates.
 #[allow(clippy::too_many_arguments)]
 pub fn build_rewrite_plan_from_engine(
     rewrites: &[LigqRewrite],
@@ -1081,7 +1089,7 @@ fn build_parent_with_slot_edits(
             }
         }
         if deleted.contains(&idx) {
-            // 若前一项不是尾逗号且后一项是分隔符 `,` / `;`，自动跳过相邻分隔符
+            // When deleting a list item, skip the comma or semicolon that follows it.
             if has_comma_sep {
                 skip_next_sep = true;
             }
@@ -1130,7 +1138,7 @@ fn build_parent_with_slot_edits(
         }
     }
 
-    // 拼接所有子节点/token 为一个合成父节点，同时保持 Token 粘连边界保护
+    // Combine the children and tokens under a synthetic parent, preserving token boundaries.
     let mut combined = String::new();
     for part in &new_parts {
         let piece = part.text(static_text);
@@ -1148,7 +1156,8 @@ fn build_parent_with_slot_edits(
     build_synthetic_text_node(&combined, hdr.kind, 0x0FE0)
 }
 
-/// 执行单个 `RewritePlan`：自底向上组装 Overlay、四重安全守卫校验、单次线性压实与 Unified Diff 输出
+/// Applies a `RewritePlan` from the leaves up, checks all four guards, compacts the overlay once
+/// and returns a unified diff.
 pub fn execute_rewrite_plan(
     ctx: &RewriteContext<'_>,
     plan: &RewritePlan,
@@ -1194,7 +1203,7 @@ pub fn execute_rewrite_plan(
 
     let mut overlay = OverlayBuilder::new(ctx.file_id, ctx.boundary_id);
 
-    // 收集对同一父节点的 Delete / InsertBefore / InsertAfter 编辑，统一按父节点重构
+    // Group deletions and insertions by parent so each affected parent is rebuilt once.
     #[derive(Default)]
     struct ParentEdits {
         deleted: BTreeSet<usize>,
@@ -1203,7 +1212,7 @@ pub fn execute_rewrite_plan(
     }
     let mut parent_edits: BTreeMap<NodeId, ParentEdits> = BTreeMap::new();
 
-    // 按 LocalNodeIndex 降序（自底向上）处理
+    // Descending `LocalNodeIndex` order visits children before parents.
     let mut sorted_actions: Vec<&RewriteAction> = plan.actions.iter().collect();
     sorted_actions.sort_by_key(|a| {
         let local = match a {
@@ -1235,7 +1244,7 @@ pub fn execute_rewrite_plan(
                 let (lead, trail) = extract_outer_trivia(&target_sub);
 
                 let mut rep = replacement.clone();
-                // 守卫一：运算符优先级（新替换子树优先级）+ 子树级 ctx 禁令自动加括号
+                // Guard 1. Add parentheses if precedence or context requires them.
                 if let Some((parent_nid, slot_idx)) =
                     find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
                     && let Some(parent_local) = ctx.ast_ids.local_of(parent_nid)
@@ -1253,7 +1262,7 @@ pub fn execute_rewrite_plan(
                     }
                 }
 
-                // 守卫三：缩进重排
+                // Guard 3. Align indentation with the target.
                 let mut rep_text = rep.text(ctx.static_text);
                 if let Some(frame) = ctx.target_indent.and_then(|get| get(target.local))
                     && rep_text.contains('\n')
@@ -1271,7 +1280,7 @@ pub fn execute_rewrite_plan(
                     rep = build_synthetic_text_node(&rep_text, hdr.kind, 0x0FE0);
                 }
 
-                // 守卫二：Token 粘连与换行语义检查
+                // Guard 2. Preserve token boundaries and newline semantics.
                 if let Some((parent_nid, slot_idx)) =
                     find_parent_and_slot(&ctx.root.arena, ctx.root.node, target_nid)
                 {
@@ -1351,7 +1360,7 @@ pub fn execute_rewrite_plan(
                     }
                 }
 
-                // 自动继承目标外层 Trivia
+                // Inherit the target's surrounding trivia.
                 rep = attach_outer_trivia(&rep, &lead, &trail, ctx.static_text);
                 overlay.replace(target.local, rep, *allow_rebind);
             }
@@ -1424,11 +1433,11 @@ pub fn execute_rewrite_plan(
         }
     }
 
-    // 单次线性压实（零冗余压实）
+    // Compact the complete overlay in one linear pass.
     let (compacted, ast_ids, origin_map) =
         compact_with_origin_map(ctx.root, ctx.ast_ids, &overlay, ctx.static_text);
 
-    // 守卫四：基于 RewriteOriginMap 的事务后态语义卫生校验
+    // Guard 4. Check bindings after the rewrite using the origin map.
     if let Some(verifier) = ctx.hygiene_verifier
         && let Err(errs) = verifier(&compacted, &ast_ids, &origin_map)
     {
@@ -1446,7 +1455,7 @@ pub fn execute_rewrite_plan(
     })
 }
 
-/// 显式执行 `(pipeline ... (fixpoint :max N ...))` 编排
+/// Runs a rewrite pipeline with bounded fixed-point steps such as `(fixpoint :max N ...)`.
 pub fn run_rewrite_pipeline<F>(
     steps: &[PipelineStep],
     initial_tree: GreenSubtree,

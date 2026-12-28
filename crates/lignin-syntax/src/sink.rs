@@ -1,9 +1,9 @@
-//! 单遍 TreeSink：将扁平 FlatEvent 流组装为紧凑 GreenArena、LocalAstIdMap 与 StructuralDigest128
-//! 支持：
-//!   - Pratt Precede forward_parent 链解析
-//!   - 双锚点 Trivia 归属（AtToken vs BeforeTrivia）
-//!   - 多级 DEDENT 阈值分层尾注释切分（规格 03 §1.3）
-//!   - 自底向上 HAS_ERROR / IS_INCOMPLETE / ctx_hazard_mask 汇总
+//! Builds a compact `GreenArena`, `LocalAstIdMap` and `StructuralDigest128` in one pass over
+//! `FlatEvent` values.
+//!
+//! The sink follows Pratt `forward_parent` links, attaches trivia at either virtual token anchor
+//! and splits trailing comments across nested dedents. It propagates `HAS_ERROR`, `IS_INCOMPLETE`
+//! and `ctx_hazard_mask` from children to parents.
 
 use std::sync::Arc;
 
@@ -25,12 +25,13 @@ pub type ValidateLhsFn = fn(node_kind: u16, field_slot: usize, child_kind: u16) 
 pub struct TreeSinkConfig {
     pub boundary_id: BoundaryId,
     pub static_token_text: StaticTokenTextFn,
-    /// 若某节点 kind 的位在 ctx_reset_kinds 中为 true，则清零其 ctx_hazard_mask
+    /// Clear `ctx_hazard_mask` for node kinds selected by this predicate.
     pub is_ctx_reset_kind: fn(u16) -> bool,
-    /// `@validate-lhs` 静态白名单回调（返回 false 时在收口阶段发射诊断）
+    /// A false result from the `@validate-lhs` check emits a diagnostic when the node closes.
     pub validate_lhs: Option<ValidateLhsFn>,
-    /// 单块溢出切分阈值（规格 03 §1.1：默认 8 MiB / 8M 条 Trivia）
+    /// Split at a list item boundary once token text reaches this limit (default 8 MiB).
     pub max_token_text_bytes: usize,
+    /// Also split when the number of trivia entries reaches this limit (8,388,608 by default).
     pub max_trivia_count: usize,
 }
 
@@ -102,11 +103,12 @@ pub struct TreeSink<'a> {
     tmp_trivia: Vec<PendingTrivia>,
     tmp_virtuals: Vec<PendingVirtual>,
     tmp_line_groups: Vec<TriviaLineGroup>,
-    /// 已关闭但以最后一个真实 Token 结尾的节点链（用于 trailing trivia 同步更新 text_len，防偏移漂移）
+    /// Closed nodes ending at the last real token. Trailing trivia still contributes to each
+    /// node's `text_len`.
     last_closed_tail_nodes: Vec<NodeId>,
-    /// 紧邻前一发射槽位是否为 External/BoundaryStub（防止 External 后的 Trivia 错误挂回其前的旧 Token）
+    /// External subtrees and boundary stubs block trivia from attaching to earlier tokens.
     last_emitted_was_external: bool,
-    /// `@validate-lhs` 等收口阶段产生的诊断
+    /// Diagnostics emitted while closing nodes, including `@validate-lhs` errors.
     sink_diagnostics: Vec<lignin_base::Diagnostic>,
 }
 
@@ -163,7 +165,7 @@ impl<'a> TreeSink<'a> {
             sink_diagnostics: Vec::new(),
         };
 
-        // 预处理 forward_parent 链（Precede）：仅在存在 forward_parent 时分配 consumed_forward 位图
+        // Allocate the consumed-event bitmap only for forward links from Pratt `Precede`.
         let has_forward = events
             .iter()
             .any(|e| e.tag() == EventTag::Start && e.payload_a != 0);
@@ -183,7 +185,7 @@ impl<'a> TreeSink<'a> {
             let ev = events[i];
             match ev.tag() {
                 EventTag::Start => {
-                    // 单块溢出切分守卫（规格 03 §1.1）：列表元素边界超过 8 MiB / 8M 条 Trivia 时切入合成子 GreenArena
+                    // At either arena limit, put the next list item in a child arena.
                     if ev.payload_a == 0
                         && (sink.token_text.len() >= sink.cfg.max_token_text_bytes
                             || sink.trivia.len() >= sink.cfg.max_trivia_count)
@@ -251,7 +253,7 @@ impl<'a> TreeSink<'a> {
                                 break;
                             }
                         }
-                        // 从最外层祖先向内开节点
+                        // Open the outermost ancestor first.
                         for ancestor in forward_parents.iter().rev() {
                             let low_flags = if ancestor.is_list() {
                                 NodeFlags::IS_LIST as u8
@@ -299,7 +301,7 @@ impl<'a> TreeSink<'a> {
                     });
                 }
                 EventTag::VirtualAtToken | EventTag::VirtualBeforeTrivia => {
-                    // 槽位属于当前帧，只有 Trivia 分配需要等下一个实 Token。
+                    // This frame owns the slot. Only trivia waits for the next real token.
                     if !sink.frames.is_empty() {
                         let idx = (sink.tokens.len() + sink.pending_virtuals.len()) as u32;
                         sink.frame_slots.push(TaggedSlot::local_token(idx));
@@ -338,7 +340,7 @@ impl<'a> TreeSink<'a> {
                     let len = ev.payload_b;
                     let slots_start = sink.frame_slots.len();
                     sink.frames.push(OpenFrame {
-                        kind: 0x0FFE, // 通用 Bogus/Error 节点保留 kind
+                        kind: 0x0FFE, // Reserved for bogus or error nodes.
                         low_flags: (NodeFlags::HAS_ERROR
                             | NodeFlags::IS_INCOMPLETE
                             | NodeFlags::IS_BOGUS) as u8,
@@ -394,18 +396,18 @@ impl<'a> TreeSink<'a> {
             i += 1;
         }
 
-        // 若末尾残留 Trivia（如文件末尾空白/注释），挂载为上一个 Token 的 Trailing Trivia
+        // Attach remaining whitespace and comments to the previous token as trailing trivia.
         if !sink.pending_virtuals.is_empty() || !sink.pending_trivia.is_empty() {
             sink.flush_trailing_at_eof();
         }
 
-        // 关闭任何未闭合帧（容错保护）
+        // Close any frames left open by error recovery.
         while sink.frames.len() > 1 {
             sink.finish_node();
         }
         let root_node = if sink.frames.is_empty() {
             if sink.nodes.is_empty() {
-                // 空文件兜底根节点
+                // Even an empty file needs a root.
                 sink.nodes.push(NodeHeader::new(0, 0, 0, 0, 0));
             }
             NodeId((sink.nodes.len() - 1) as u32)
@@ -414,7 +416,8 @@ impl<'a> TreeSink<'a> {
         };
 
         if !sink.virtual_lengths.is_empty() {
-            // 带注释的 DEDENT 可能在所属帧关闭后落盘。按 Green 后序一次性补回各层字节数。
+            // A DEDENT with comments can arrive after its frame closes. Recompute lengths in
+            // green tree postorder to include the comments at every level.
             let mut deltas = vec![0u32; sink.nodes.len()];
             let mut token_bytes = vec![0u32; sink.tokens.len()];
             for (token, len) in sink.virtual_lengths {
@@ -465,10 +468,13 @@ impl<'a> TreeSink<'a> {
         )
     }
 
-    /// 递归拆分扁平事件流：
-    /// - `erased` 边界：热树中以 `TaggedSlot::External` 零拷贝挂载真实子块 `GreenSubtree`（避免二次构建），
-    ///   擦除骨架中投影为 `BoundaryStub`；若内部含嵌套 `erased` 边界则递归提取。
-    /// - `interface-container` 边界：保留容器骨架于双方视图，同时递归擦除其内部 `erased` 方法体。
+    /// Recursively splits the event stream into a live tree and an erased skeleton.
+    ///
+    /// - For `erased` boundaries, the live tree shares the parsed child through
+    ///   `TaggedSlot::External`. The skeleton stores a `BoundaryStub`. Nested erased boundaries
+    ///   get their own entries.
+    /// - Both views keep the skeleton of an `interface-container` while the erased view replaces
+    ///   method bodies inside it with stubs.
     #[allow(clippy::too_many_arguments)]
     fn split_dual_view_events(
         source: &'a str,
@@ -685,7 +691,7 @@ impl<'a> TreeSink<'a> {
                         has_self_attr_write: meta.has_self_attr_write,
                         local_imports: meta.local_imports.clone(),
                     });
-                    // Mount real child subtree via TaggedSlot::External in live_root (Spec 03 §1.1)
+                    // Share the child subtree in the live root through an external slot.
                     // and emit erased BoundaryStub in skeleton
                     live_events.push(FlatEvent::new(
                         EventTag::BoundaryEnter,
@@ -845,7 +851,7 @@ impl<'a> TreeSink<'a> {
         })
     }
 
-    /// 双视图构建（热树 External + Salsa 擦除骨架 BoundaryStub + BoundaryTable，规格 03 §1.1）
+    /// Builds the live tree, the erased skeleton used by Salsa and the boundary table.
     pub fn build_dual_view(
         source: &'a str,
         events: &[FlatEvent],
@@ -905,7 +911,7 @@ impl<'a> TreeSink<'a> {
     fn finish_node(&mut self) -> NodeId {
         let mut frame = self.frames.pop().expect("balanced Finish event");
         let slot_slice = &self.frame_slots[frame.slots_start..];
-        // 空列表节点折叠为 TaggedSlot::empty()，保留父节点固定槽位索引同时节省 12B NodeHeader
+        // An empty slot preserves the parent's field indices without a 12-byte list header.
         if !self.frames.is_empty()
             && (frame.low_flags & (NodeFlags::IS_LIST as u8)) != 0
             && (frame.low_flags & (NodeFlags::HAS_ERROR as u8)) == 0
@@ -915,7 +921,7 @@ impl<'a> TreeSink<'a> {
             self.frame_slots.push(TaggedSlot::empty());
             return NodeId(u32::MAX);
         }
-        // `@validate-lhs` 收口阶段静态左值白名单校验（规格 02 §4.5）
+        // Check `@validate-lhs` against the allowed node kinds when closing the node.
         if let Some(validate_fn) = self.cfg.validate_lhs {
             for (sidx, &s) in slot_slice.iter().enumerate() {
                 let child_kind = match s.decode() {
@@ -979,7 +985,7 @@ impl<'a> TreeSink<'a> {
         core::mem::swap(&mut self.pending_virtuals, &mut self.tmp_virtuals);
         let mut triv_cursor = 0usize;
         if !self.tmp_virtuals.is_empty() {
-            // 规格 03 §1.3：按阈值序列分层切分多级 DEDENT 前导尾注释
+            // Use each DEDENT's indentation threshold to place trailing comments.
             let has_any_before = self.tmp_virtuals.iter().any(|v| v.before_trivia);
             if has_any_before {
                 let mut g_idx = 0usize;
@@ -1045,7 +1051,8 @@ impl<'a> TreeSink<'a> {
             }
         }
 
-        // 若未拦截 DEDENT 分层且存在上一真实 Token（且其后无 External 槽位），则按首个换行拆分 Trailing / Leading Trivia
+        // Split trivia at the first newline when no DEDENT has claimed it and no external slot
+        // separates it from the previous token.
         if self.tmp_virtuals.is_empty()
             && !self.tmp_trivia.is_empty()
             && !self.tokens.is_empty()
@@ -1065,7 +1072,7 @@ impl<'a> TreeSink<'a> {
                     self.trivia.len() as u32,
                 );
             }
-            // 同步更新以 last_tok 结尾的已关闭节点与当前帧的 text_len，消除 NodeHeader::text_len 漂移
+            // Count trailing trivia in this frame and all closed nodes ending at `last_tok`.
             for &nid in &self.last_closed_tail_nodes {
                 self.nodes[nid.0 as usize].text_len += tail_bytes;
             }
@@ -1301,7 +1308,8 @@ fn split_trivia_lines_into(
     }
 }
 
-/// 查找缩进列宽 >= threshold_col_8 的连续注释段结束组下标（允许段内空行）
+/// Returns the exclusive end of the run of comments indented to at least `threshold_col_8`. Blank
+/// lines may separate the comments.
 fn find_dedent_comment_end(
     groups: &[TriviaLineGroup],
     threshold_col_8: u32,
@@ -1520,7 +1528,7 @@ mod tests {
         assert_eq!(dv.boundaries.entries.len(), 1);
         assert_eq!(dv.boundaries.entries[0].id, BoundaryId(77));
         assert!(dv.boundaries.entries[0].has_self_attr_write);
-        // Live root must mount the erased boundary via External (Spec 03 §1.1)
+        // The live root keeps the erased boundary as an external subtree.
         assert_eq!(dv.live_root.arena.externals.len(), 1);
     }
 

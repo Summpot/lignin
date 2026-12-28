@@ -1,4 +1,5 @@
-//! Real Salsa 0.29 增量管线数据库（Layer 1 Inputs + Layer 2a/2b/3/4 Tracked Queries + 协同取消，规格 06 §1, §3）
+//! Incremental Salsa database with Layer 1 inputs, tracked queries in Layers 2a through 4 and
+//! cooperative cancellation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,11 +30,11 @@ use crate::project::{ImportKind, ImportRequest, ImportResolution, WorkspaceLayou
 use crate::scc::{CanonicalSccKey, SccInterfaceResult, condense_sccs};
 use crate::vfs::VfsSnapshot;
 
-/// 顶层骨架中的轻量块元信息（不含块体长度与哈希）
+/// Block metadata in the top-level skeleton. Body lengths and hashes stay local to each block.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SkeletonBoundaryMeta {
     pub boundary_id: BoundaryId,
-    /// 仅当 `@contributes_interface` 块内实际含 `self.*` 赋值形态时为 true
+    /// True when an interface-contributing block contains an assignment to `self.*`.
     pub has_self_attr_write: bool,
 }
 
@@ -64,9 +65,9 @@ pub struct DbSharedState {
     pub disk_cache: parking_lot::RwLock<Option<Arc<DiskCache>>>,
     pub hydrated_cache: Arc<HydratedPackCache>,
     pub parse_counter: Arc<AtomicUsize>,
-    /// Tier B 插件聚合 SHA-256 摘要（穿透 L2 缓存键，规格 09 §4）
+    /// Combined SHA-256 digest of Tier B plugins used in Layer 2 cache keys.
     pub tier_b_plugin_digest: parking_lot::RwLock<Digest32>,
-    /// Tier B 四类受控纯函数扩展槽（规格 09 §2）
+    /// Tier B member resolution hooks.
     pub member_hooks: parking_lot::RwLock<Vec<Arc<dyn MemberResolutionHook>>>,
     pub type_hooks: parking_lot::RwLock<Vec<Arc<dyn TypeReductionHook>>>,
     pub macro_hooks: parking_lot::RwLock<Vec<Arc<dyn MacroExpansionHook>>>,
@@ -108,7 +109,8 @@ impl DbSharedState {
 pub trait LigninDb: salsa::Database {
     fn shared(&self) -> &Arc<DbSharedState>;
 
-    /// 单块驱逐重物化：执行 1 次整文件重解析并经 FileHandleRegistry 批量回填同文件全部匹配句柄（O(N)）
+    /// Reparses the file once after eviction and uses `FileHandleRegistry` to refill every
+    /// matching handle in that file.
     fn rematerialize_file_coalesced(
         &self,
         file_id: FileId,
@@ -220,7 +222,7 @@ impl LigninDb for LigninDatabase {
         self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
         let tree = bundle.syntax.parse_file(&text, None);
 
-        // 收集根节点 + 全部边界块（一次性 O(N) 回填）
+        // Collect the root and all boundary blocks for a single pass over the file's handles.
         let mut rebuilt: Vec<(BoundaryId, GreenSubtree, LocalAstIdMap)> =
             Vec::with_capacity(1 + tree.boundaries.entries.len());
         let root_ids = (*tree.skeleton_ast_ids).clone();
@@ -246,7 +248,8 @@ impl LigninDb for LigninDatabase {
     }
 }
 
-/// 透明物化 `EvictableGreenHandle`；冷盘外漂移/IO 错误经 Salsa 原生协同取消 unwind 逃逸（零脏 Memo）
+/// Materializes an evictable green tree. External changes or I/O errors during a cold load cancel
+/// the Salsa query before it can cache a stale result.
 pub fn materialize_green(db: &dyn LigninDb, handle: &EvictableGreenHandle) -> GreenSubtree {
     if let Some(tree) = handle.load() {
         db.shared()
@@ -280,7 +283,7 @@ pub fn materialize_green(db: &dyn LigninDb, handle: &EvictableGreenHandle) -> Gr
     }
 }
 
-/// 透明物化 `EvictableAstIdMapHandle`
+/// Materializes the local AST ID map held by an `EvictableAstIdMapHandle`.
 pub fn materialize_ast_ids(db: &dyn LigninDb, handle: &EvictableAstIdMapHandle) -> LocalAstIdMap {
     if let Some(ids) = handle.load() {
         db.shared()
@@ -353,7 +356,7 @@ pub struct WorkspaceLayoutInput {
 // Layer 2a / 2b / 3 / 4: Salsa Tracked Queries
 // ---------------------------------------------------------------------------
 
-/// Layer 2a: 稀疏过滤的局部未决议块级接口贡献摘要
+/// Layer 2a collects unresolved local interface contributions from eligible blocks only.
 #[salsa::tracked]
 pub fn boundary_interface_summary(
     db: &dyn LigninDb,
@@ -376,7 +379,8 @@ pub fn boundary_interface_summary(
     sem.extract_boundary_summary(&ctx, &sub)
 }
 
-/// Layer 2b: 模块顶层接口图（仅读取 FileSkeletonInput，隔离函数体修改）
+/// Layer 2b builds the module interface from `FileSkeletonInput` so edits confined to function
+/// bodies leave it unchanged.
 #[salsa::tracked]
 pub fn module_interface_query(
     db: &dyn LigninDb,
@@ -403,7 +407,7 @@ pub fn module_interface_query(
     Arc::new(sem.extract_module_interface(&ctx, &erased))
 }
 
-/// 透明物化 Layer 3 `EvictableBodySemHandle<BodyScopeGraph>`（若被 LRU 驱逐则原地重算回填，零 Revision 推进）
+/// Restores an evicted Layer 3 body scope graph in place without advancing the Salsa revision.
 pub fn materialize_body_scope_graph(
     db: &dyn LigninDb,
     block: BoundaryBlockInput,
@@ -505,7 +509,7 @@ fn resolve_references(
     resolved
 }
 
-/// 透明物化 Layer 3 `EvictableBodySemHandle<ResolvedBody>`
+/// Materializes the resolved Layer 3 body from its evictable handle.
 pub fn materialize_body_resolution(
     db: &dyn LigninDb,
     block: BoundaryBlockInput,
@@ -544,7 +548,7 @@ pub fn materialize_body_resolution(
     handle.load().unwrap_or_else(|| Arc::new(resolved))
 }
 
-/// Layer 2b: 单文件纯语法导入解析边查询（规格 06 §1）
+/// Layer 2b resolves the syntactic import edges of one file.
 #[salsa::tracked]
 pub fn file_import_edges_query(
     db: &dyn LigninDb,
@@ -574,7 +578,8 @@ pub fn file_import_edges_query(
     out.into()
 }
 
-/// Layer 2b: 工作区 Tarjan SCC 分区凝聚查询（入口顺序无关，规格 06 §1.1）
+/// Layer 2b condenses the workspace graph into strongly connected components using Tarjan's
+/// algorithm, independent of traversal order.
 #[salsa::tracked]
 pub fn workspace_scc_graph_query(
     db: &dyn LigninDb,
@@ -585,7 +590,7 @@ pub fn workspace_scc_graph_query(
     condense_sccs(&units, &unit_edges).into()
 }
 
-/// Layer 2b: 查询单个编译单元所属的规范升序 `CanonicalSccKey`
+/// Layer 2b returns the sorted `CanonicalSccKey` of the component containing a compilation unit.
 #[salsa::tracked]
 pub fn unit_scc_key_query(
     db: &dyn LigninDb,
@@ -602,7 +607,7 @@ pub fn unit_scc_key_query(
     CanonicalSccKey::from_units(vec![unit_id])
 }
 
-/// Layer 2b: 规范序 SCC 不动点接口求解查询（`MAX_CYCLE_ITERS = 8`，规格 06 §1.1）
+/// Layer 2b resolves SCC interfaces in canonical order for up to `MAX_CYCLE_ITERS` rounds.
 #[salsa::tracked]
 pub fn resolve_scc_interfaces_query(
     db: &dyn LigninDb,
@@ -661,7 +666,8 @@ pub fn resolve_scc_interfaces_query(
     })
 }
 
-/// Layer 2b: 完整模块接口作用域图（含 `stub_entry_scopes` 与内置 UNIVERSE/BUILTIN，规格 04 §5）
+/// Layer 2b builds the module interface graph with `stub_entry_scopes` and the language's
+/// `UNIVERSE` or `BUILTIN` scope.
 #[salsa::tracked]
 pub fn module_interface_graph_query(
     db: &dyn LigninDb,
@@ -688,7 +694,7 @@ pub fn module_interface_graph_query(
     Arc::new(sem.build_module_interface_graph(&ctx, &erased))
 }
 
-/// Layer 2b: Go 同包多文件共享 `PKG` 作用域图合并查询（规格 04 §2.3 & 06 §1）
+/// Layer 2b merges the file scopes of a Go package into a shared `PKG` scope.
 #[salsa::tracked]
 pub fn package_scope_graph_query(
     db: &dyn LigninDb,
@@ -726,7 +732,7 @@ pub fn package_scope_graph_query(
     Arc::new(merged)
 }
 
-/// Layer 3: 块级局部 Scope Graph（纳入 ArenaBudgetLru 统一预算驱逐）
+/// Layer 3 builds a local scope graph for one block under the shared `ArenaBudgetLru` budget.
 #[salsa::tracked]
 pub fn body_scope_graph_query(
     db: &dyn LigninDb,
@@ -761,7 +767,7 @@ pub fn body_scope_graph_query(
     handle
 }
 
-/// Layer 3: 块级局部引用决议（纳入 ArenaBudgetLru 统一预算驱逐）
+/// Layer 3 resolves references within one block under the shared `ArenaBudgetLru` budget.
 #[salsa::tracked]
 pub fn body_semantic_resolution_query(
     db: &dyn LigninDb,
@@ -807,7 +813,8 @@ pub fn body_semantic_resolution_query(
     handle
 }
 
-/// Layer 4: 按需块级轻量 CFG（O(N) Cooper-Harvey-Kennedy 支配树与 Euler 区间）
+/// Layer 4 builds a block's control-flow graph on demand, including dominator trees and Euler
+/// tour intervals.
 #[salsa::tracked]
 pub fn boundary_cfg_query(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<BodyCfg> {
     let lang = *block.language(db);
@@ -827,7 +834,7 @@ pub fn boundary_cfg_query(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<B
     ))
 }
 
-/// Layer 4: 会话无关按需 EDB 事实切片投影
+/// Layer 4 projects the requested EDB facts into a session-independent slice.
 #[salsa::tracked]
 pub fn boundary_edb_facts_query(
     db: &dyn LigninDb,

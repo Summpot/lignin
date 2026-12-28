@@ -1,4 +1,4 @@
-//! redb 分片 KV + rkyv 双层可重定位持久化缓存 `.lignin-cache/`（规格 06 §3.4）
+//! Two-level disk cache in `.lignin-cache/` with redb tables and relocatable rkyv archives.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -124,7 +124,7 @@ impl L2BodyFactsKey {
 }
 
 // ---------------------------------------------------------------------------
-// rkyv 可归档 wire 格式与全维可重定位信封（规格 06 §3.4.3）
+// The rkyv wire format uses local IDs so another process can load the same archive.
 // ---------------------------------------------------------------------------
 
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -207,7 +207,8 @@ pub struct SerializedFactSlice {
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct BlockFactSliceEntry {
     pub boundary_id: u64,
-    /// 本块实际依赖的 `transitive_sccs` 下标（防止 A -> B -> C 传递投毒且保持同文件无关块零失效）
+    /// Indices of this block's dependencies in `transitive_sccs`. A transitive change invalidates
+    /// only blocks that depend on the changed component.
     pub dep_scc_indices: Vec<u16>,
     pub slice: SerializedFactSlice,
 }
@@ -317,7 +318,7 @@ impl SerializedTypeTerm {
     }
 }
 
-/// 全维可重定位落盘信封（规格 06 §3.4.3）
+/// A cached artifact with the file, unit, string and type tables needed to relocate its payload.
 #[derive(Archive, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct CachedArtifactEnvelope<T> {
     pub local_files: Vec<String>,
@@ -327,7 +328,7 @@ pub struct CachedArtifactEnvelope<T> {
     pub payload: T,
 }
 
-/// 水合后的文件级事实切片包（块按 `BoundaryId` 升序排列，支持 O(log B) 查找）
+/// In-memory fact slices for one file, sorted by `BoundaryId` for logarithmic lookup.
 #[derive(Clone, Debug)]
 pub struct HydratedFileFactPack {
     pub transitive_sccs: Box<[(CanonicalUnitKey, Digest32)]>,
@@ -335,7 +336,7 @@ pub struct HydratedFileFactPack {
 }
 
 impl HydratedFileFactPack {
-    /// 逐块传递依赖校验：仅校验本块 `dep_scc_indices` 指向的 SCC 摘要并定位切片
+    /// Looks up a block and verifies only the SCC digests listed in its `dep_scc_indices`.
     pub fn get_validated_block<F>(
         &self,
         boundary_id: BoundaryId,
@@ -367,7 +368,8 @@ impl HydratedFileFactPack {
     }
 }
 
-/// 将内存会话无关切片打包为可跨进程重定位的 `CachedArtifactEnvelope<FileFactSlicePack>`
+/// Packs session-independent fact slices into a `CachedArtifactEnvelope<FileFactSlicePack>` that
+/// can be loaded in another process.
 pub fn pack_fact_slice_envelope(
     vfs: &VfsSnapshot,
     interner: &ConcurrentInterner,
@@ -478,27 +480,27 @@ pub fn pack_fact_slice_envelope(
     }
 }
 
-/// Single-Pass Relocate（规格 06 §3.4.3）：将落盘信封单遍重定位到当前进程的 `Vfs`、`Interner`、`TypeInterner`
+/// Relocates archived facts in one pass using the current VFS, string interner and type interner.
 pub fn relocate_fact_slice_envelope(
     env: &CachedArtifactEnvelope<FileFactSlicePack>,
     vfs: &VfsSnapshot,
     interner: &ConcurrentInterner,
     type_interner: &TypeInterner,
 ) -> Option<HydratedFileFactPack> {
-    // 1. 映射 local_files -> 当前 Vfs FileId（任一路径缺失立即判定未命中）
+    // 1. Map paths to current file IDs. A missing path is a cache miss.
     let mut file_remap = Vec::with_capacity(env.local_files.len());
     for p in &env.local_files {
         let fid = vfs.file_id(&VfsPath::new(p))?;
         file_remap.push(fid);
     }
-    // 2. 批量驻留 local_strings -> 当前 SymbolId / Box<str>
+    // 2. Intern the local strings and build the symbol and fact string mappings.
     let mut sym_remap = Vec::with_capacity(env.local_strings.len());
     let mut str_remap: Vec<lignin_ql::FactString> = Vec::with_capacity(env.local_strings.len());
     for s in &env.local_strings {
         sym_remap.push(interner.intern(s));
         str_remap.push(s.clone().into());
     }
-    // 3. 批量驻留 local_type_terms -> 当前 TypeTermId
+    // 3. Intern local type terms to obtain current `TypeTermId` values.
     let mut type_remap = Vec::with_capacity(env.local_type_terms.len());
     for i in 0..env.local_type_terms.len() as u32 {
         type_remap.push(type_interner.intern(SerializedTypeTerm::decode_from_arena(
@@ -507,7 +509,7 @@ pub fn relocate_fact_slice_envelope(
         )));
     }
 
-    // 4. 单遍线性扫描重定位全部块级事实切片
+    // 4. Relocate all block slices in a single pass.
     let transitive_sccs: Box<[(CanonicalUnitKey, Digest32)]> = env
         .payload
         .transitive_sccs
@@ -569,7 +571,8 @@ pub fn relocate_fact_slice_envelope(
     })
 }
 
-/// LRU 控容的已重定位文件事实包缓存（同文件首块仅重定位一次，其余块 O(log B) 读取）
+/// An LRU cache of relocated files. The first request relocates the file and subsequent requests
+/// find blocks by binary search.
 pub struct HydratedPackCache {
     max_entries: usize,
     inner: Mutex<HydratedPackState>,
@@ -770,11 +773,29 @@ where
     rkyv::from_bytes::<T, rkyv::rancor::Error>(&aligned).ok()
 }
 
+impl DiskCache {
+    /// Opens a shared workspace cache, preserving OS error codes for tools and bindings.
+    pub fn open_shared(path: &Path) -> std::io::Result<Arc<Self>> {
+        let cache = Self::open(path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache = cache.map_err(cache_io_error);
+        cache.map(Arc::new)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cache_io_error(error: redb::Error) -> std::io::Error {
+    match error {
+        redb::Error::Io(error) => error,
+        other => std::io::Error::other(other),
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl DiskCache {
     pub fn open(path: &Path) -> Result<Self, redb::Error> {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
         // The workspace already retains decoded facts and live relation indexes.
         let db = Database::builder()
@@ -782,10 +803,10 @@ impl DiskCache {
             .create(path)?;
         let write_txn = db.begin_write()?;
         {
-            let _ = write_txn.open_table(L1_CORE_TABLE)?;
-            let _ = write_txn.open_table(L1_SLICE_TABLE)?;
-            let _ = write_txn.open_table(L2_SCC_TABLE)?;
-            let _ = write_txn.open_table(L2_BODY_TABLE)?;
+            write_txn.open_table(L1_CORE_TABLE)?;
+            write_txn.open_table(L1_SLICE_TABLE)?;
+            write_txn.open_table(L2_SCC_TABLE)?;
+            write_txn.open_table(L2_BODY_TABLE)?;
         }
         write_txn.commit()?;
         Ok(Self { db })
@@ -803,7 +824,7 @@ impl DiskCache {
         Ok(())
     }
 
-    /// 批量单事务写入 L1FileHeader（避免大仓库逐文件 fsync）
+    /// Writes a batch of `L1FileHeader` records in one transaction to avoid an `fsync` per file.
     pub fn put_l1_headers_batch(
         &self,
         items: &[(L1CoreKey, L1FileHeader)],

@@ -1,4 +1,5 @@
-//! 可驱逐绿树/AstIdMap/语义句柄、64 分片 FileHandleRegistry 与真 LRU `ArenaBudgetLru`（规格 06 §1, §3.1）
+//! Evictable handles for green trees, AST ID maps and semantic data. A 64-shard file registry
+//! supports bulk restoration under a shared LRU budget.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -9,13 +10,14 @@ use lignin_base::{BoundaryId, FileId, StructuralDigest128};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap};
 use parking_lot::Mutex;
 
-/// 可被 `ArenaBudgetLru` 统一驱逐的句柄抽象
+/// A handle whose contents `ArenaBudgetLru` can evict.
 pub trait Evictable: Send + Sync {
     fn evict_now(&self);
     fn is_live(&self) -> bool;
 }
 
-/// 内存可驱逐绿树句柄（PartialEq/Eq/Hash 严格锚定 128 位块级 StructuralDigest128，零 Revision 推进）
+/// A green tree handle whose equality and hash depend only on the block's `StructuralDigest128`.
+/// Eviction leaves the Salsa revision unchanged.
 #[derive(Clone)]
 pub struct EvictableGreenHandle {
     pub file_id: FileId,
@@ -72,7 +74,7 @@ impl EvictableGreenHandle {
         }
     }
 
-    /// 预驱逐构造器：供 CI 热启动命中 L1FileHeader 时零解析初始化
+    /// Creates an evicted handle from a cached `L1FileHeader` so a warm start can skip parsing.
     pub fn new_evicted(
         file_id: FileId,
         boundary_id: BoundaryId,
@@ -112,7 +114,7 @@ impl EvictableGreenHandle {
     }
 }
 
-/// 内存可驱逐 `LocalAstIdMap` 句柄（与 `EvictableGreenHandle` 对齐）
+/// An evictable `LocalAstIdMap` handle paired with an `EvictableGreenHandle`.
 #[derive(Clone)]
 pub struct EvictableAstIdMapHandle {
     pub file_id: FileId,
@@ -207,7 +209,7 @@ impl EvictableAstIdMapHandle {
     }
 }
 
-/// Layer 3 块级语义可驱逐句柄
+/// Evictable handle for one block's Layer 3 semantic data.
 #[derive(Clone)]
 pub struct EvictableBodySemHandle<T: Send + Sync + 'static> {
     pub file_id: FileId,
@@ -315,7 +317,8 @@ struct FileRegistryShard {
     ast_ids: BTreeMap<FileId, Vec<WeakAstIdEntry>>,
 }
 
-/// 64 分片弱引用注册表：单块触发重物化时一次性批量回填同文件全部匹配句柄（O(N)）
+/// A 64-shard registry of weak references. Restoring one block can refill all matching handles
+/// for the same file.
 pub struct FileHandleRegistry {
     shards: Vec<Mutex<FileRegistryShard>>,
 }
@@ -358,7 +361,7 @@ impl FileHandleRegistry {
         vec.push((handle.boundary_id, handle.digest, handle.downgrade()));
     }
 
-    /// 批量回填同文件所有摘要匹配的存活绿树弱引用句柄（O(K log K)）
+    /// Refills live green tree handles for a file when their digests match, in `O(K log K)` time.
     pub fn backfill_file(&self, file_id: FileId, rebuilt: &[(BoundaryId, GreenSubtree)]) -> usize {
         let mut by_bid: BTreeMap<BoundaryId, usize> = BTreeMap::new();
         for (idx, (bid, _)) in rebuilt.iter().enumerate() {
@@ -384,7 +387,7 @@ impl FileHandleRegistry {
         filled
     }
 
-    /// 单次 O(K log K) 重物化同时回填同文件的 `EvictableGreenHandle` 与 `EvictableAstIdMapHandle`
+    /// Refills both green tree and AST ID map handles for a file in one `O(K log K)` operation.
     pub fn backfill_file_full(
         &self,
         file_id: FileId,
@@ -464,11 +467,13 @@ struct LruState {
     used_bytes: usize,
     clock: u64,
     entries: BTreeMap<LruSlotKey, LruEntry>,
-    /// 按单调访问时间戳索引的有序淘汰队列（O(log N) record / touch / evict）
+    /// Eviction queue ordered by monotonic access time. Recording, touching and evicting each
+    /// take `O(log N)` time.
     by_access: BTreeMap<u64, LruSlotKey>,
 }
 
-/// 真 LRU 全栈预算驱逐器（O(log N)，统一管理 GreenArena、LocalAstIdMap 与 Layer 3 语义句柄）
+/// A single least-recently-used eviction budget for green arenas, local AST ID maps and Layer 3
+/// semantic handles.
 pub struct ArenaBudgetLru {
     budget_bytes: usize,
     state: Mutex<LruState>,
@@ -547,7 +552,8 @@ impl ArenaBudgetLru {
         }
     }
 
-    /// 精确驱逐单个文件的全部已登记句柄（不误伤其余文件，O(K log N)）
+    /// Evicts all K registered handles for the selected file in `O(K log N)` time, leaving other
+    /// files untouched.
     pub fn evict_file(&self, file_id: FileId) {
         let mut st = self.state.lock();
         let keys: Vec<LruSlotKey> = st

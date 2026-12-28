@@ -1,4 +1,4 @@
-//! 唯一共享降低器：SurfaceGrammarIr -> CompiledGrammarIr + ParserLir + SemFactTables
+//! Lowers `SurfaceGrammarIr` to a compiled grammar, parser LIR and semantic fact tables.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,13 +21,13 @@ use crate::validate::{ValidationError, validate_surface_grammar};
 
 #[derive(Clone, Debug, Error)]
 pub enum LowerError {
-    #[error("validation failed: {0:?}")]
+    #[error("validation failed: {}", lignin_base::diag::format_errors(.0))]
     Validation(Vec<ValidationError>),
     #[error("regex error for token `{token}`: {message}")]
     Regex { token: String, message: String },
     #[error("unknown literal `{literal}` in rule `{rule}` (must match a declared static token)")]
     UnknownLiteral { rule: String, literal: String },
-    #[error("LIR verification failed: {0:?}")]
+    #[error("LIR verification failed: {}", lignin_base::diag::format_errors(.0))]
     LirVerify(Vec<lignin_grammar_ir::LirVerifyError>),
 }
 
@@ -48,7 +48,7 @@ pub fn lower_grammar(
 
     let language_name = ir.name.clone().unwrap_or_else(|| "unknown".to_string());
 
-    // 0. 分配全局 `:ctx` 上下文标志位掩码位置（确定性 BTreeSet 排序，最多 8 位）
+    // Assign up to eight global `:ctx` bits in sorted order for reproducible masks.
     let mut ctx_names: BTreeSet<String> = BTreeSet::new();
     for n in &ir.nodes {
         for cp in &n.ctx_params {
@@ -71,7 +71,7 @@ pub fn lower_grammar(
         .map(|(i, n)| (n, (i & 7) as u8))
         .collect();
 
-    // 1. 收集并分配 Token SyntaxKind（从 1 开始；0 保留给 EOF/Empty）
+    // Token kinds start at 1. Kind 0 represents EOF or an empty slot.
     let mut tokens = Vec::new();
     let mut token_kind_by_name: BTreeMap<String, u16> = BTreeMap::new();
     let mut literal_to_kind: BTreeMap<String, u16> = BTreeMap::new();
@@ -161,7 +161,7 @@ pub fn lower_grammar(
         });
     }
 
-    // 1b. 分配一等虚拟 Token（不进入任何 Stage 1 DFA 转移表，规格 02 §2.1）
+    // Assign virtual token kinds without adding them to the Stage 1 DFA.
     let mut virtual_tokens = Vec::new();
     for lex in &ir.lexers {
         for vname in &lex.virtual_tokens {
@@ -189,7 +189,8 @@ pub fn lower_grammar(
     }
 
     let dfa = dfa_builder.build();
-    // 1b2. 构建多 Mode 无状态 DFA（支持传递 `:extends` 且子模式优先级覆盖父模式）
+    // Build a stateless DFA per mode. Follow `:extends` transitively and give child rules
+    // priority over inherited rules.
     let mut mode_id_by_name: BTreeMap<String, u16> = BTreeMap::new();
     let mut next_mode_id = 0u16;
     for lex in &ir.lexers {
@@ -258,7 +259,7 @@ pub fn lower_grammar(
         }
     }
 
-    // 1c. 编译顶层词法触发型 ASI 声明（如 Go ASI，规格 02 §2.3D）
+    // Compile the top-level automatic semicolon insertion rule, as used by Go.
     let asi = ir.asi.as_ref().map(|a| CompiledAsi {
         token_kind: token_kind_by_name.get(&a.token).copied().unwrap_or(0),
         triggers: a
@@ -268,11 +269,11 @@ pub fn lower_grammar(
             .collect(),
     });
 
-    // 1d. 模板索引（支持参数化模板与 when-ct 条件展开）
+    // Index parameterized templates for conditional expansion with `when-ct`.
     let template_map: BTreeMap<&str, &TemplateForm> =
         ir.templates.iter().map(|t| (t.name.as_str(), t)).collect();
 
-    // 2. 分配 Rule SyntaxKind（node / choice / pratt 与 pratt 运算符节点，从 512 开始隔离 Token 区间）
+    // Start node, choice, Pratt and operator kinds at 512 to keep them distinct from tokens.
     let mut rule_kind_by_name: BTreeMap<String, u16> = BTreeMap::new();
     let mut next_rule_kind = 512u16;
     for n in &ir.nodes {
@@ -295,7 +296,7 @@ pub fn lower_grammar(
     }
     let mut next_aux_kind = next_rule_kind;
 
-    // 识别受 `(not <ctx_flag>)` 守卫约束的危险节点（用于填充 NodeHeader::ctx_hazard_mask）
+    // Nodes guarded by `(not <ctx_flag>)` contribute that bit to `NodeHeader::ctx_hazard_mask`.
     let mut node_ctx_hazards: BTreeMap<String, u8> = BTreeMap::new();
     for c in &ir.choices {
         for b in &c.branches {
@@ -322,7 +323,7 @@ pub fn lower_grammar(
         }
     }
 
-    // 3. 降低规则体并构建 AST Schema
+    // Lower rule bodies and build the AST schema.
     let mut rules = Vec::new();
     let mut node_schemas = Vec::new();
 
@@ -512,7 +513,7 @@ pub fn lower_grammar(
         });
     }
 
-    // 3c. 降低 Pratt 表达式规则（生成表达式 enum + 运算符节点 struct + Pratt 优先级循环）
+    // Each Pratt rule produces an expression enum, operator node structs and a precedence loop.
     let existing_node_names: BTreeSet<&str> = ir.nodes.iter().map(|n| n.name.as_str()).collect();
     for p in &ir.pratts {
         let sk = rule_kind_by_name[&p.name];
@@ -740,7 +741,7 @@ pub fn lower_grammar(
         });
     }
 
-    // 4. 计算 FIRST 集合（不动点迭代，确定性 BTreeMap/BTreeSet）
+    // Compute FIRST sets to a fixed point using ordered maps and sets for reproducibility.
     let mut first_sets: BTreeMap<String, BTreeSet<u16>> = BTreeMap::new();
     for r in &rules {
         first_sets.insert(r.name.clone(), BTreeSet::new());
@@ -792,7 +793,7 @@ pub fn lower_grammar(
         }
     }
 
-    // 回填 choice 与 pratt atom 分支的 first_tokens
+    // Populate `first_tokens` for choice branches and Pratt atoms.
     for r in &mut rules {
         match &mut r.body {
             CompiledRuleBody::Choice(branches) => {
@@ -817,7 +818,7 @@ pub fn lower_grammar(
         }
     }
 
-    // 计算完整 FOLLOW 集合（不动点迭代，穿透所有尾部可空项与嵌套组合子）
+    // Propagate FOLLOW sets through nullable suffixes and nested combinators to a fixed point.
     let mut follow_sets: BTreeMap<String, BTreeSet<u16>> = rules
         .iter()
         .map(|r| (r.name.clone(), BTreeSet::new()))
@@ -875,7 +876,7 @@ pub fn lower_grammar(
         }
     }
 
-    // 5. 结构化 SemFactTables 降低（Trait impls + Scope rules + Typing rules）
+    // Lower trait implementations, scope rules and typing rules into semantic fact tables.
     let schema_by_name: BTreeMap<&str, &CompiledNodeSchema> =
         node_schemas.iter().map(|s| (s.name.as_str(), s)).collect();
     let trait_impls = ir
@@ -919,7 +920,7 @@ pub fn lower_grammar(
         follow_sets,
     };
 
-    // 6. 降低至 ParserLir 并执行内部健全性断言（含 U32/U64 类型闭环）
+    // Lower to parser LIR and verify the result, including `U32` and `U64` type consistency.
     let lir = build_parser_lir(&compiled, &ctx_bit_by_name);
     assert_lir_well_formed(&lir).map_err(LowerError::LirVerify)?;
 
@@ -1560,7 +1561,8 @@ fn lower_rule_item(
                 false,
                 depth + 1,
             )?;
-            // 规格 03 §1.3：含多元素或引导符的内联可选组 `(? (seq ...))` 规范化为独立可选子 node 槽位，防父槽位漂移
+            // Give an optional sequence with multiple items or a leading delimiter its own child
+            // slot. Later fields then keep the same indices when the group is absent.
             match compiled_inner {
                 CompiledSeqItem::Seq(items) if items.len() > 1 => {
                     let group_kind = *next_aux_kind;
@@ -2746,7 +2748,7 @@ fn emit_choice_branches(
         default: default_arm.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
     }];
 
-    // `(try ...)` 局部试探回滚分支（基于 24B ParseCheckpoint，规格 02 §4.3）
+    // Roll back a failed `(try ...)` branch to its 24-byte `ParseCheckpoint`.
     for (first_set, try_body) in try_branches.into_iter().rev() {
         let cp_local = locals.len() as u16;
         locals.push(LirType::U32);
@@ -2786,7 +2788,7 @@ fn emit_choice_branches(
         }
     }
 
-    // `:ctx` 条件守卫分支（配合目标 FIRST 集精准触发）
+    // Require both the `:ctx` guard and a token in the target's FIRST set.
     for (ctx_cond, first_set, then_body) in ctx_guarded.into_iter().rev() {
         let cond = ctx.lower_ctx_cond(&ctx_cond);
         let guarded_then = if first_set.is_empty() {
@@ -2809,7 +2811,8 @@ fn emit_choice_branches(
         }];
     }
 
-    // 前缀守卫合并优化（规格 02 §4.2）：将共享首 Token 的连续 `guard (peek p0 p1 ...)` 合并为两级跳转
+    // Group consecutive `guard (peek p0 p1 ...)` branches by first token, then dispatch on the
+    // remaining lookahead.
     let mut i = guarded.len();
     while i > 0 {
         // Find contiguous run ending at i sharing a non-wildcard first token kind
@@ -3209,7 +3212,8 @@ fn emit_seq_item_lir(
         CompiledSeqItem::Alt(items) => {
             let mut virtual_fallback: Option<Vec<LirStmt>> = None;
             let mut arm_map: BTreeMap<u32, Vec<LirStmt>> = BTreeMap::new();
-            // 逆序折叠分支：守卫分支 `(guard cond body)` 与后续同首 Token 分支串联为 `If { cond, then, else }`
+            // Fold branches in reverse so a failed guard falls through to the next branch with
+            // the same first token.
             for sub in items.iter().rev() {
                 if matches!(sub, CompiledSeqItem::Virtual { .. }) {
                     let mut fb = Vec::new();
@@ -3288,7 +3292,7 @@ fn build_peek_cond_from(
                         Box::new(LirExpr::Const32(tk as u32)),
                     )
                 } else {
-                    // 软关键字（如 Python 的 `match`/`case`/`type`）：按词素文本匹配
+                    // Match Python's soft keywords `match`, `case` and `type` by token text.
                     let sid = if let Some(p) = strings.iter().position(|x| x == lit) {
                         p as u32
                     } else {

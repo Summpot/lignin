@@ -1,4 +1,4 @@
-//! 唯一共享完整表单解码器：SExprView -> SurfaceGrammarIr（规格 07 §3.1）
+//! Shared decoder for all `.lig` forms, from `SExprView` to `SurfaceGrammarIr`.
 
 use crate::sexpr::{DecodeError, SExprView};
 use crate::surface::*;
@@ -172,7 +172,7 @@ fn decode_mode<V: SExprView>(form: &V, rest: &[V]) -> Result<ModeForm, DecodeErr
             match list.first().and_then(|v| v.as_symbol()) {
                 Some("token") => tokens.push(decode_token(&rest[i], false)?),
                 Some("trivia") => {
-                    // 支持 (trivia NAME pattern) 和 (trivia (token ...) ...)
+                    // Accept both `(trivia NAME pattern)` and `(trivia (token ...) ...)`.
                     if list.len() >= 2 && list[1].as_symbol().is_some() {
                         trivia.push(decode_token_inner(&rest[i], &list[1..], true)?);
                     } else {
@@ -727,7 +727,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                 idx += 2;
                             }
                             let rest_items = &pl[idx..];
-                            // Support `(postfix 100 CallSuffix IndexSuffix)` multi-rule declarations (Spec 02 §4.4)
+                            // One form can list several rules, as in `(postfix 100 Call Index)`.
                             let all_rule_syms = fixity == "postfix"
                                 && rest_items.len() >= 2
                                 && rest_items.iter().all(|v| v.as_symbol().is_some());

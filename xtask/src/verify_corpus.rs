@@ -1,7 +1,9 @@
-//! Gate 2：`cargo xtask verify-corpus`（规格 10 §2 Gate 2）
-//! 1. 使用真实 `go/parser` 过滤 `GOROOT/src` 合法 `.go` 文件，断言 100% 无损且零诊断通过率 == 100.00%
-//! 2. 使用真实 `python -c "ast.parse"` 过滤 Python 3.x stdlib 合法 `.py` 文件，断言 100% 无损且零诊断通过率 >= 99.95%
-//! 3. 随机截断与字节破坏 Fuzz，断言 100% 无损、零 panic、线性停机
+//! Gate 2 (`cargo xtask verify-corpus`) checks lossless parsing on standard library sources.
+//!
+//! - All files accepted by `go/parser` under `GOROOT/src` must parse without diagnostics.
+//! - At least 99.95% of Python 3 library files accepted by `ast.parse` must parse cleanly.
+//! - Fuzz truncated and corrupted inputs to check that parsing terminates without panics and
+//!   preserves every byte.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,11 +12,13 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::{ExpectIo, read_source};
+
 pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
     let goroot_out = Command::new("go")
         .args(["env", "GOROOT"])
         .output()
-        .expect("run `go env GOROOT`");
+        .expect_io("could not run `go env GOROOT`");
     let goroot = String::from_utf8_lossy(&goroot_out.stdout)
         .trim()
         .to_string();
@@ -27,10 +31,10 @@ pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
 
     // Run a tiny temporary Go helper that validates every .go file under GOROOT/src with go/parser
     let helper_dir = root.join("target/go_corpus_filter");
-    let _ = std::fs::create_dir_all(&helper_dir);
+    std::fs::create_dir_all(&helper_dir).expect_io(helper_dir.display());
     let helper_go = helper_dir.join("main.go");
     let helper_src = include_str!("../benchmarks/valid_go.go");
-    std::fs::write(&helper_go, helper_src).expect("write go filter helper");
+    std::fs::write(&helper_go, helper_src).expect_io(helper_go.display());
     let out = Command::new("go")
         .args([
             "run",
@@ -38,7 +42,7 @@ pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
             src_dir.to_str().unwrap(),
         ])
         .output()
-        .expect("run go/parser corpus filter");
+        .expect_io("could not run the Go corpus filter");
     assert!(
         out.status.success(),
         "go/parser helper failed: {}",
@@ -70,7 +74,7 @@ for p in sorted(lib.rglob("*.py")):
     let out = Command::new("python")
         .args(["-X", "utf8", "-c", py_script])
         .output()
-        .expect("run python ast.parse corpus filter");
+        .expect_io("could not run the Python corpus filter");
     assert!(
         out.status.success(),
         "python ast.parse helper failed: {}",
@@ -102,7 +106,7 @@ fn verify_go_corpus(root: &Path) -> bool {
     let failures: Vec<(PathBuf, usize, String, usize, String)> = files
         .par_iter()
         .filter_map(|path| {
-            let src = std::fs::read_to_string(path).unwrap_or_else(|e|panic!("{}: {e}",path.display()));
+            let src = read_source(path);
             total_bytes.fetch_add(src.len(), Ordering::Relaxed);
             let tree = lignin_lang_go::parse_go(&src);
             let rt = tree.live_root.text(lignin_lang_go::ast::static_token_text);
@@ -149,7 +153,7 @@ fn verify_go_corpus(root: &Path) -> bool {
     };
     let mb_s = (bytes as f64 / (1024.0 * 1024.0)) / elapsed.max(1e-6);
     println!(
-        "[Gate 2: Go stdlib] {passed}/{total} ({rate:.3}%) zero-diag, lossless_fail={}, {:.2} MB in {:.2}s ({:.1} MB/s parallel)",
+        "[Gate 2: Go] {passed}/{total} files passed ({rate:.3}%), round-trip failures={}, {:.2} MiB in {:.2}s ({:.1} MiB/s parallel)",
         lossless_fail.load(Ordering::Relaxed),
         bytes as f64 / (1024.0 * 1024.0),
         elapsed,
@@ -168,7 +172,7 @@ fn verify_go_corpus(root: &Path) -> bool {
         .take(25)
     {
         eprintln!(
-            "  GO FAIL: {}:{} ({cnt} diags: {msg}) => `{txt}`",
+            "  Go check failed at {}:{} (diagnostics={cnt}): {msg} => `{txt}`",
             p.display(),
             line_no
         );
@@ -185,8 +189,7 @@ fn verify_python_corpus(root: &Path) -> bool {
     let failures: Vec<(PathBuf, usize, String, usize, String)> = files
         .par_iter()
         .filter_map(|path| {
-            let src =
-                std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let src = read_source(path);
             total_bytes.fetch_add(src.len(), Ordering::Relaxed);
             let tree = lignin_lang_python::parse_python(&src);
             if tree
@@ -232,7 +235,7 @@ fn verify_python_corpus(root: &Path) -> bool {
     };
     let mb_s = (bytes as f64 / (1024.0 * 1024.0)) / elapsed.max(1e-6);
     println!(
-        "[Gate 2: Python stdlib] {passed}/{total} ({rate:.3}%) zero-diag, lossless_fail={}, {:.2} MB in {:.2}s ({:.1} MB/s parallel)",
+        "[Gate 2: Python] {passed}/{total} files passed ({rate:.3}%), round-trip failures={}, {:.2} MiB in {:.2}s ({:.1} MiB/s parallel)",
         lossless_fail.load(Ordering::Relaxed),
         bytes as f64 / (1024.0 * 1024.0),
         elapsed,
@@ -240,7 +243,7 @@ fn verify_python_corpus(root: &Path) -> bool {
     );
     for (p, cnt, msg, line_no, txt) in failures.iter().take(25) {
         eprintln!(
-            "  PY FAIL: {}:{} ({cnt} diags: {msg}) => `{txt}`",
+            "  Python check failed at {}:{} (diagnostics={cnt}): {msg} => `{txt}`",
             p.display(),
             line_no
         );

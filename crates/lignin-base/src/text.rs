@@ -1,6 +1,6 @@
 use std::ops::{Add, Sub};
 
-/// 源码字节偏移（u32，单文件最大 4 GiB）
+/// A byte offset in a source file smaller than 4 GiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(transparent)]
 pub struct TextSize(pub u32);
@@ -61,7 +61,7 @@ impl From<u32> for TextSize {
     }
 }
 
-/// 源码字节半开区间 `[start, end)`
+/// A half-open byte range `[start, end)` in a source file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct TextRange {
     pub start: TextSize,
@@ -121,13 +121,15 @@ impl TextRange {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct LineCol {
-    /// 0-indexed 行号
+    /// Zero-based line number.
     pub line: u32,
-    /// 0-indexed 列偏移（单位由调用方法决定：UTF-8 / UTF-16 / Unicode Scalar）
+    /// Zero-based column in UTF-8 bytes, UTF-16 code units or Unicode scalar values, depending on
+    /// the conversion method.
     pub col: u32,
 }
 
-/// 预计算行首偏移表，支持 O(log L) UTF-8 / UTF-16 / Unicode Scalar 坐标互转
+/// Precomputed line starts for converting between byte offsets and line and column coordinates.
+/// Line lookup takes logarithmic time in the number of lines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineIndex {
     line_starts: Box<[TextSize]>,
@@ -246,11 +248,7 @@ mod tests {
 
     #[test]
     fn line_index_multibyte_and_emoji() {
-        // line 0: "a中😀b\n"
-        //   'a'  = 1 utf8, 1 utf16, 1 scalar
-        //   '中' = 3 utf8, 1 utf16, 1 scalar
-        //   '😀' = 4 utf8, 2 utf16, 1 scalar
-        //   'b'  = 1 utf8, 1 utf16, 1 scalar
+        // Before 'b', the three scalars occupy 8 UTF-8 bytes and 4 UTF-16 code units.
         let text = "a中😀b\nhello";
         let idx = LineIndex::new(text);
         let b_off = TextSize(1 + 3 + 4);

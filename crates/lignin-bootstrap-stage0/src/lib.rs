@@ -1,9 +1,12 @@
-//! Stage 0 极简手写 S 表达式 Reader（规格 07 §3.1）
-//! 仅覆盖 02 §1.1 的 6 类基础 Reader Token（含 #rx"..." 与 #rx#+"..."#+ 计数定界原始正则），
-//! 零表单语义解码、零正则->DFA、零模板展开重复。
+//! Handwritten Stage 0 S-expression reader.
+//!
+//! Reads lists and six kinds of atoms, including `#rx"..."` and raw regexes with matching hash
+//! delimiters. The shared decoder and lowering pass handle grammar forms, DFA construction and
+//! template expansion.
 
 use std::path::Path;
 
+use lignin_base::diag::{format_errors, io_error};
 use lignin_base::{TextRange, TextSize};
 use lignin_grammar_ir::{SExprView, SurfaceGrammarIr, decode_grammar};
 use lignin_grammar_lower::lower_grammar;
@@ -277,7 +280,7 @@ impl<'a> Reader<'a> {
 
 pub fn decode_stage0(src: &str) -> Result<SurfaceGrammarIr, String> {
     let forms = read_sexprs(src)?;
-    decode_grammar(&forms).map_err(|e| format!("{e:?}"))
+    decode_grammar(&forms).map_err(|errors| format_errors(&errors))
 }
 
 pub fn compile_stage0(src: &str) -> Result<(String, String, String), String> {
@@ -290,12 +293,18 @@ pub fn compile_stage0(src: &str) -> Result<(String, String, String), String> {
 }
 
 pub fn compile_stage0_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), String> {
-    let src = std::fs::read_to_string(input_path).map_err(|e| e.to_string())?;
-    let (ast_rs, parser_rs, sem_rs) = compile_stage0(&src)?;
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    std::fs::write(out_dir.join("ast.rs"), ast_rs).map_err(|e| e.to_string())?;
-    std::fs::write(out_dir.join("parser_lir.rs"), parser_rs).map_err(|e| e.to_string())?;
-    std::fs::write(out_dir.join("sem_tables.rs"), sem_rs).map_err(|e| e.to_string())?;
+    let src = std::fs::read_to_string(input_path).map_err(|e| io_error(input_path.display(), e))?;
+    let (ast, parser, tables) =
+        compile_stage0(&src).map_err(|e| format!("{}: {e}", input_path.display()))?;
+    std::fs::create_dir_all(out_dir).map_err(|e| io_error(out_dir.display(), e))?;
+    for (name, source) in [
+        ("ast.rs", ast),
+        ("parser_lir.rs", parser),
+        ("sem_tables.rs", tables),
+    ] {
+        let path = out_dir.join(name);
+        std::fs::write(&path, source).map_err(|e| io_error(path.display(), e))?;
+    }
     Ok(())
 }
 

@@ -1,4 +1,5 @@
-//! 运行时混合增量 Semi-Naive Datalog 内核（Z-Set + DRed + 30%/预算熔断回退 + 确定性 Functor，规格 05 §3）
+//! Incremental semi-naive Datalog evaluation with signed multiplicities (Z-sets), deletion and
+//! rederivation (DRed), and deterministic functor ordering.
 
 use lignin_base::SessionAstId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,10 +124,12 @@ pub struct SccState {
 #[derive(Clone)]
 pub struct DatalogEngine {
     rules: Vec<CoreRule>,
-    /// EDB 存储（Z-Set 引用计数）
+    /// Indexes for input facts in the extensional database (EDB).
     edb_indexes: BTreeMap<String, AstColumns>,
+    /// Signed multiplicities of input tuples, grouped by predicate.
     edb_counts: BTreeMap<String, BTreeMap<FactTuple, isize>>,
-    /// IDB 存储（非递归层 Z-Set 引用计数 / 递归层存活集合）
+    /// Derived facts in the intensional database (IDB). Nonrecursive strata store multiplicities
+    /// and recursive strata track membership.
     idb_counts: BTreeMap<String, BTreeMap<FactTuple, isize>>,
     sccs: Vec<SccState>,
     pred_to_scc: BTreeMap<String, usize>,
@@ -412,13 +415,13 @@ fn join_body<'a>(
     bindings
 }
 
-/// 惰性 Join-Key 切片索引：按已绑定列构造 `BTreeMap<key, Vec<&FactTuple>>`
+/// Builds a join index on demand from the columns with known values.
 fn join_atom_indexed(atom: &Atom, rel: &RelationView<'_>, bindings: &[Binding]) -> Vec<Binding> {
     if bindings.is_empty() || rel.len() == 0 {
         return Vec::new();
     }
     let arity = atom.terms.len();
-    // 识别在所有当前绑定中均已绑定的列（或常量列）用于构建惰性索引
+    // A key column must be constant or bound in every incoming row.
     let mut key_cols: SmallVec<[usize; 4]> = SmallVec::new();
     for (col, term) in atom.terms.iter().enumerate() {
         match term {
@@ -646,8 +649,8 @@ impl DatalogEngine {
         self.canonical_key = Some(f);
     }
 
-    /// 一次性注册 04 ↔ 05 双向协议的两个标准受控泛型 Functor（`subst_member_type` / `subst_call_return_type`）
-    /// 与基于 `TypeTermDigest128` 的跨运行确定性规范排序键（规格 04 §3.4 & 05 §2.3）
+    /// Registers `subst_member_type` and `subst_call_return_type` with a canonical sort key based
+    /// on `TypeTermDigest128` so evaluations use a reproducible order.
     pub fn register_sem_type_functors(
         &mut self,
         type_interner: Arc<lignin_sem::TypeInterner>,
@@ -819,7 +822,7 @@ impl DatalogEngine {
         self.sccs.get(idx)
     }
 
-    /// 规则分层器（Tarjan SCC + 分层否定校验 + 分层聚合校验）
+    /// Stratifies rules with Tarjan's algorithm and checks negation and aggregation constraints.
     pub fn stratify(&mut self) -> Result<(), DatalogError> {
         let mut all_preds = BTreeSet::new();
         let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -918,7 +921,7 @@ impl DatalogEngine {
             }
         }
 
-        // 检查同 SCC 内是否含否定边
+        // Look for negated dependencies within a strongly connected component (SCC).
         for scc in &raw_sccs {
             for (head, dep) in &neg_edges {
                 if scc.contains(head) && scc.contains(dep) {
@@ -956,7 +959,7 @@ impl DatalogEngine {
         Ok(())
     }
 
-    /// 全量分层求值（Semi-Naive 不动点）
+    /// Evaluates all strata to a fixed point using semi-naive iteration.
     fn prepare_indexes(&mut self) {
         for (name, table) in &self.edb_counts {
             if let Some((tuple, _)) = table.first_key_value()
@@ -983,7 +986,9 @@ impl DatalogEngine {
         Ok(())
     }
 
-    /// 增量应用 EDB 变更：非递归层 O(|Δ|) Z-Set 双线性差分 + 递归层 DRed（30% 过删/预算熔断回退）
+    /// Applies EDB changes using Z-set deltas for nonrecursive strata and DRed for recursive
+    /// strata. Exceeding the budget or overdeleting at least 30% of a component's tuples
+    /// triggers a full recomputation of that component.
     pub fn apply_delta(
         &mut self,
         added: &[(String, FactTuple)],
@@ -993,7 +998,7 @@ impl DatalogEngine {
             self.stratify()?;
         }
 
-        // 更新 EDB 引用计数并提取净增删集合（0->1 与 1->0 跃迁）
+        // Only reference count transitions between zero and one change EDB membership.
         let mut pred_added: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
         let mut pred_removed: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
 
@@ -1046,7 +1051,7 @@ impl DatalogEngine {
                 continue;
             }
 
-            // O(1) 检查本层依赖是否有任何变动
+            // Skip strata whose dependencies have not changed.
             let mut dep_changed = false;
             let mut neg_changed = false;
             let mut has_agg = false;
@@ -1106,7 +1111,7 @@ impl DatalogEngine {
                 .filter_map(|p| self.idb_counts.get(p))
                 .map(BTreeMap::len)
                 .sum();
-            // 递归 SCC：检查 was_budget_exceeded 强制干净重算（规格 05 §2.3）
+            // Recompute recursive SCCs that exceeded their budget on the previous run.
             if self.sccs[idx].was_budget_exceeded {
                 let old_scc_tuples = self.snapshot_idb(&scc_preds);
                 self.sccs[idx].last_fallback_used = true;
@@ -1124,7 +1129,7 @@ impl DatalogEngine {
                 continue;
             }
 
-            // 递归 SCC 默认执行 DRed（Over-delete -> Rederive）
+            // DRed removes potentially invalid tuples and rederives those still supported.
             let mut budget = FunctorBudgetTracker::new(self.max_functor_new_terms_per_scc_eval);
             let mut aborted_to_clean = false;
 
@@ -1163,7 +1168,8 @@ impl DatalogEngine {
                         }
                     }
                 }
-                // 1a-neg. 当否定依赖的底层谓词新增元组（`+Added`）时，同样种子化过删集合（保证分层否定下 DRed 完备性）
+                // An insertion into a negated predicate can invalidate existing results. Seed the
+                // deletion set for these dependencies too.
                 for neg in &r.negated_body {
                     if neg.is_ne_constraint {
                         continue;
@@ -1406,7 +1412,8 @@ impl DatalogEngine {
         out
     }
 
-    /// 非递归层双线性 Z-Set 差分更新：Δ(R ⋈ S) = (R_new ⋈ ΔS+) + (ΔR+ ⋈ S_old) - (ΔR- ⋈ S_old) - (R_new ⋈ ΔS-)
+    /// Updates a nonrecursive join using signed Z-set deltas. For two inputs,
+    /// `Δ(R ⋈ S) = ΔR ⋈ S_old + R_new ⋈ ΔS`.
     fn update_nonrec_zset(
         &mut self,
         scc_rules: &[CoreRule],
@@ -1428,7 +1435,8 @@ impl DatalogEngine {
                 let get_old = |p: &str| self.previous_view(p, pred_added, pred_removed);
                 let get_new = |p: &str| self.view(p);
 
-                // 逐步将每个体谓词从 old 切换为 new，确保多谓词同时变动时双线性差分严格精确
+                // Switch one body predicate at a time from the old to the new relation so
+                // concurrent changes contribute exactly once.
                 let mut switched: BTreeSet<usize> = BTreeSet::new();
                 for i in 0..n {
                     let pred = &r.positive_body[i].predicate;
@@ -1502,11 +1510,11 @@ impl DatalogEngine {
         }
     }
 
-    /// 干净全量求值单个 SCC（递归层采用真正 Semi-Naive `Total`/`Delta`/`New`）
+    /// Recomputes one SCC from scratch, using `Total`, `Delta` and `New` for recursive rules.
     fn eval_scc_clean(&mut self, scc_idx: usize) {
         let preds = self.sccs[scc_idx].predicates.clone();
         self.sccs[scc_idx].was_budget_exceeded = false;
-        // 清理该 SCC 此前遗留的熔断诊断（确保坏边删除恢复后诊断清零）
+        // Clear stale budget diagnostics in case deleting an edge fixed the problem.
         self.diagnostics.retain(|d| match d {
             EngineDiagnostic::TypeFlowBudgetExceeded { scc_predicates, .. } => {
                 !scc_predicates.iter().any(|p| preds.contains(p))
@@ -1548,12 +1556,12 @@ impl DatalogEngine {
             return;
         }
 
-        // Semi-Naive 递归求值：Total / Delta / New 三视图
+        // Semi-naive recursion tracks all known tuples, the last delta and the next delta.
         let mut total: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
         let mut delta: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
         let mut total_derived = 0usize;
 
-        // Round 0: 非递归基规则种子
+        // Seed the initial delta with nonrecursive rules.
         for r in &scc_rules {
             let has_rec = r.positive_body.iter().any(|a| preds.contains(&a.predicate));
             if has_rec {
@@ -1580,7 +1588,7 @@ impl DatalogEngine {
             }
         }
 
-        // Round >= 1: 每轮至少一个递归子目标读取 Delta
+        // In later rounds, at least one recursive subgoal must read the last delta.
         while !delta.is_empty() && !self.sccs[scc_idx].was_budget_exceeded {
             let mut next_delta: BTreeMap<String, BTreeSet<FactTuple>> = BTreeMap::new();
             for r in &scc_rules {
@@ -1708,8 +1716,8 @@ impl DatalogEngine {
         provider: &dyn Fn(&str) -> RelationView<'a>,
         budget: &mut FunctorBudgetTracker,
     ) -> Vec<FactTuple> {
-        // 各正原子产出的绑定具有相同的列。每个否定原子只读取一次关系，
-        // 对含通配符的关系投影已绑定列，避免为每个候选行复制并扫描全表。
+        // Positive atoms bind the same columns in every row. Read each negated relation once and
+        // project away wildcard columns to avoid a full scan for every candidate.
         let mut filtered = bindings;
         for neg in &rule.negated_body {
             let Some(first) = filtered.first() else {
@@ -1761,7 +1769,7 @@ impl DatalogEngine {
         }
         filtered.retain(|b| rule.comparisons.iter().all(|cmp| eval_comparison(cmp, b)));
 
-        // 2. 执行 External Functors（按跨运行确定性规范序排序后求值，规格 05 §2.3）
+        // 2. Evaluate external functors in canonical order for reproducible results.
         if !rule.functors.is_empty() {
             filtered.sort_by_cached_key(|b| {
                 let mut key = Vec::new();
@@ -1804,7 +1812,7 @@ impl DatalogEngine {
             filtered = after_fn;
         }
 
-        // 3. 分层聚合（count / min / max）
+        // 3. Apply stratified `count`, `min` and `max` aggregates.
         if let Some(ref agg) = rule.aggregate {
             let group_vars: Vec<String> = rule
                 .head
@@ -1865,7 +1873,7 @@ impl DatalogEngine {
             return out;
         }
 
-        // 4. 投影头部元组
+        // 4. Project tuples for the rule head.
         let mut out = Vec::with_capacity(filtered.len());
         for b in filtered {
             let mut head_vals = SmallVec::with_capacity(rule.head.terms.len());

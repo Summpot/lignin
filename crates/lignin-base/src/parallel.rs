@@ -1,4 +1,5 @@
-/// 跨平台并行调度抽象（原生默认启用 Rayon，wasm32 透明降级为顺序执行，规格 07 §2.4）
+/// Schedules work with Rayon when the `parallel` feature is enabled. Sequential builds, including
+/// the default WebAssembly build, process items in order.
 pub trait ParallelRuntime: Send + Sync + 'static {
     fn par_map<T, R, F>(&self, items: &[T], f: F) -> Vec<R>
     where

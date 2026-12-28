@@ -1,4 +1,4 @@
-//! LigninQL (`.ligq`) S 表达式表面语法解析、`(match ...)` 脱糖与标准规则库（规格 05 §1–§2, §4）
+//! LigninQL (`.ligq`) S-expression parser, `(match ...)` desugaring and standard rules.
 
 use crate::engine::{
     AggOp, AggregateSpec, Atom, CompareOp, Comparison, CoreRule, FunctorCall, NegatedAtom, Term,
@@ -6,7 +6,7 @@ use crate::engine::{
 use crate::fact::{FactValue, trait_pred_name};
 
 pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
-;; 规格 05 §2.4：跨语言 May-Leak 资源泄漏可达性分析
+;; Report resources that can reach an exit or a nonterminating loop while still open.
 (rule (live_res ?res ?next)
   (acquire_ok ?res ?acquire_node)
   (cfg_succ ?acquire_node ?next ?edge_kind)
@@ -31,7 +31,7 @@ pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
 "#;
 
 pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
-;; 规格 05 §2.3：原子化类型流传播、成员决议与受控泛型 Functor 归约
+;; Propagate individual types, resolve members and apply bounded generic substitutions.
 (rule (flow_type_of ?expr ?tid)
   (local_type_of ?expr ?tid)
   (not (type_union_member ?tid _)))
@@ -71,7 +71,7 @@ pub const STDLIB_FLOW_TYPE_LIGQ: &str = r#"
 "#;
 
 pub const STDLIB_CLEANUP_UNUSED_IMPORTS_LIGQ: &str = r#"
-;; 规格 05 §4.3：可组合后置清理阶段（含完整 unused_import 推导规则）
+;; Remove unused imports after resolving both direct and inferred references.
 (rule (import_used ?imp)
   (import_binding ?imp ?binding)
   (resolves_to _ ?binding))
@@ -286,7 +286,7 @@ pub fn parse_ligq(src: &str) -> Result<LigqProgram, String> {
     parse_ligq_with_resolver(src, &|_| None)
 }
 
-/// 解析 `.ligq` 源码并展开所有 `(import ...)`（内建标准库 + 可选外部模块加载器，规格 05 §1）
+/// Parses `.ligq` and expands imports from the standard library or an optional module loader.
 pub fn parse_ligq_with_resolver(
     src: &str,
     resolver: &dyn Fn(&str) -> Option<String>,
@@ -616,7 +616,8 @@ fn parse_body(
                 out.include_incomplete = true;
             }
             "incomplete" if sub.len() == 2 => {
-                // 规格 05 §1.2：显式查询 `(incomplete ?node)` 自动脱糖为 `(is_incomplete ?node)` 并放行残缺节点
+                // An explicit `(incomplete ?node)` becomes `(is_incomplete ?node)` and allows
+                // incomplete nodes to match.
                 out.include_incomplete = true;
                 out.pos.push(Atom {
                     predicate: "is_incomplete".into(),
@@ -634,7 +635,8 @@ fn parse_body(
                 if sub.len() < 2 {
                     return Err("`not` requires an inner form".into());
                 }
-                // 复合否定 `(not (and a b))` 或 `(not a b ...)`：合成辅助谓词规则
+                // Generate a helper predicate for compound negation, either `(not (and a b))` or
+                // `(not a b ...)`.
                 let compound_items: Option<&[Sx]> = if sub.len() > 2 {
                     Some(&sub[1..])
                 } else if let Sx::List(il) = &sub[1]
@@ -768,7 +770,7 @@ fn parse_body(
                 let tin_b = fresh_var("tin_b", fresh);
                 let tout_b = fresh_var("tout_b", fresh);
                 let bnd = fresh_var("cfg_bnd", fresh);
-                // 同块守卫：确保不跨不同函数边界误比 Euler 时间戳（规格 05 §2.4）
+                // Euler timestamps are comparable only within the same function boundary.
                 out.pos.push(Atom {
                     predicate: "cfg_node_boundary".into(),
                     terms: vec![parse_term(&sub[1]), Term::Var(bnd.clone())],

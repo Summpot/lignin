@@ -1,4 +1,4 @@
-//! Type-as-Scope 统一归约模型、多维封顶 TypeTerm 与 Narrowing Scope（规格 04 §3–4）
+//! Member lookup through type scopes, bounded type terms and lexical type narrowing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
@@ -43,7 +43,7 @@ pub enum TypeTerm {
 }
 
 impl TypeTerm {
-    /// 计算跨线程、跨运行确定性的 128 位规范结构摘要
+    /// Computes a deterministic 128-bit structural digest using the current declaration IDs.
     pub fn digest128(&self) -> TypeTermDigest128 {
         let mut h = blake3::Hasher::new();
         h.update(b"lignin.typeterm.v1\0");
@@ -93,7 +93,8 @@ impl TypeTerm {
         }
     }
 
-    /// 跨进程/跨线程确定性规范摘要（使用 `(CanonicalUnitKey, BoundaryId, LocalNodeIndex)` 而非瞬态 DeclId）
+    /// Computes a digest stable across processes and threads by identifying declarations with
+    /// `(CanonicalUnitKey, BoundaryId, LocalNodeIndex)`.
     pub fn digest128_canonical<F>(&self, decl_key: &F) -> TypeTermDigest128
     where
         F: Fn(DeclId) -> (CanonicalUnitKey, BoundaryId, LocalNodeIndex),
@@ -163,7 +164,8 @@ impl TypeTerm {
         }
     }
 
-    /// 归一化与防发散截断：深度、节点数、Union 基数及构造器重入拓宽（截断时保留外层 Nominal 壳，规格 04 §3.2）
+    /// Bounds type growth by limiting depth, node count, union size and repeated constructors.
+    /// Widening preserves the outer nominal type.
     pub fn normalize_bounded(&self, max_depth: u8) -> TypeTerm {
         let mut nodes_used = 0usize;
         let mut ancestors = BTreeSet::new();
@@ -178,7 +180,8 @@ impl TypeTerm {
         ancestors: &mut BTreeSet<DeclId>,
     ) -> TypeTerm {
         if depth >= max_depth || *nodes_used >= MAX_TYPE_TERM_NODES {
-            // 规格 04 §3.2：深度或节点数触及上界时保留外层 Nominal 壳，内层实参拓宽为 Dynamic
+            // At the depth or node limit, retain the nominal constructor and widen its arguments
+            // to `Dynamic`.
             if let TypeTerm::Nominal { type_decl, args } = self {
                 return TypeTerm::Nominal {
                     type_decl: *type_decl,
@@ -194,7 +197,7 @@ impl TypeTerm {
         *nodes_used += 1;
         match self {
             TypeTerm::Nominal { type_decl, args } => {
-                // 构造器重入拓宽：保留外层 Nominal 壳，内层实参拓宽为 Dynamic
+                // Stop recursive expansion by widening inner type arguments to `Dynamic`.
                 if !ancestors.insert(*type_decl) {
                     return TypeTerm::Nominal {
                         type_decl: *type_decl,
@@ -230,7 +233,7 @@ impl TypeTerm {
             },
             TypeTerm::TypeParam(d) => TypeTerm::TypeParam(*d),
             TypeTerm::Union(elems) => {
-                // 拍平嵌套 Union 并去重（超过 MAX_UNION_ARITY 拓宽为 Dynamic）
+                // Flatten and deduplicate unions. Widen to `Dynamic` above `MAX_UNION_ARITY`.
                 let mut set = BTreeSet::new();
                 for e in elems.iter() {
                     let ne = e.norm_inner(depth + 1, max_depth, nodes_used, ancestors);
@@ -267,7 +270,7 @@ struct TypeInternerInner {
     terms: Vec<(TypeTerm, TypeTermDigest128)>,
 }
 
-/// 并发安全单调递增 TypeTerm 驻留表（同步缓存跨运行确定性 TypeTermDigest128，规格 04 §3.2）
+/// Thread-safe type interner with increasing IDs and cached `TypeTermDigest128` values.
 #[derive(Debug, Default)]
 pub struct TypeInterner {
     inner: RwLock<TypeInternerInner>,
@@ -349,7 +352,7 @@ impl TypeInterner {
     }
 }
 
-/// 预裁剪有效成员表行（供 05 Datalog 单调等值 Join）
+/// A resolved member row ready for monotonic Datalog equijoins.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EffectiveTypeMember {
     pub type_decl: DeclId,
@@ -358,7 +361,7 @@ pub struct EffectiveTypeMember {
     pub status: u8,
 }
 
-/// Type-as-Scope 左侧身份三路分派（规格 04 §3.1）
+/// Selects the lookup scope based on whether the receiver is a module, type or value.
 pub fn resolve_member_access(
     graph: &ScopeGraph,
     lhs_decl: DeclId,
@@ -413,7 +416,7 @@ pub fn resolve_member_access(
                 return Resolution::DynamicUnknown;
             };
             let mut cur = ty;
-            // auto_deref 透明解引用（如 Go *User -> User）
+            // Transparently dereference configured wrappers, such as Go's `*User`.
             while let TypeTerm::Wrapper { kind, inner } = cur {
                 if cfg.auto_deref_wrappers.contains(kind) {
                     cur = inner;
@@ -449,7 +452,7 @@ pub fn resolve_member_access(
     }
 }
 
-/// 词法 Narrowing Scope 感知的成员访问解析（沿外层 LEX 链查找有效收窄覆写，规格 04 §4）
+/// Resolves a member using the nearest valid type refinement along the lexical scope chain.
 pub fn resolve_member_access_in_scope(
     graph: &ScopeGraph,
     scope: ScopeId,
@@ -506,7 +509,8 @@ fn resolve_member_on_type(
     }
 }
 
-/// 预裁剪有效成员表构建器（完成 INHERIT*/EMBED* 偏序裁决与 auto_deref 展开供 Datalog 单调 Join，规格 04 §3.4）
+/// Builds the effective member table for Datalog joins by resolving inheritance and embedding
+/// precedence and expanding automatically dereferenced types.
 pub fn build_effective_type_members(
     graph: &ScopeGraph,
     cfg: &ScopeLanguageConfig,
@@ -532,7 +536,8 @@ pub fn build_effective_type_members(
                         && d.namespace == Namespace::Value
                     {
                         names.insert(d.name);
-                        // 若该成员为 auto_deref 包装的嵌入字段（如 Go `*Base`），展开其关联作用域成员
+                        // Include members of an embedded type behind an automatically
+                        // dereferenced wrapper, such as Go's `*Base`.
                         if graph.decl_member_edges.get(did) == Some(&EdgeLabel::Embed)
                             && let Some(ty) = &d.meta.type_term
                         {
@@ -605,7 +610,8 @@ pub fn build_effective_type_members(
     out
 }
 
-/// 单次递归 SCC Functor 预算控制器（按不同新生成 TypeTerm 摘要计数，规格 04 §3.2 & 05 §2.3）
+/// Limits new type terms produced by functors during one evaluation of a recursive strongly
+/// connected component (SCC).
 #[derive(Clone, Debug)]
 pub struct FunctorBudget {
     pub created: usize,
@@ -642,7 +648,7 @@ impl FunctorBudget {
         true
     }
 
-    /// 仅对尚未在当前 SCC 求值中出现过的不同 TypeTerm 扣减预算（重复产出同一项不虚耗预算）
+    /// Charges each distinct type digest only once per SCC evaluation.
     #[inline]
     pub fn record_term(&mut self, term: &TypeTerm) -> bool {
         let d = term.digest128();
@@ -762,7 +768,7 @@ fn unwrap_nominal_args(ty: &TypeTerm) -> Option<&[TypeTerm]> {
     }
 }
 
-/// 跨函数受控泛型成员类型归约 Functor（规格 04 §3.4 & 05 §2.3）
+/// Substitutes receiver type arguments into a generic member within the functor budget.
 pub fn subst_member_type(
     member_type: &TypeTerm,
     type_params: &[DeclId],
@@ -785,7 +791,7 @@ pub fn subst_member_type(
     out
 }
 
-/// 跨函数受控泛型调用返回类型归约 Functor（规格 04 §3.4 & 05 §2.3）
+/// Resolves a generic call's return type within the functor budget.
 pub fn subst_call_return_type(
     callable_type: &TypeTerm,
     type_params: &[DeclId],
@@ -801,13 +807,13 @@ pub fn subst_call_return_type(
         return TypeTerm::Dynamic;
     };
     let mut subst = BTreeMap::new();
-    // 优先级 1：显式类型实参
+    // Explicit type arguments take precedence.
     if !explicit_type_args.is_empty() {
         for (tp, arg) in type_params.iter().zip(explicit_type_args.iter()) {
             subst.insert(*tp, arg.clone());
         }
     }
-    // 优先级 2：接收者类型实参
+    // Fill remaining type parameters from the receiver.
     if let Some(rt) = recv_type
         && let Some(args) = unwrap_nominal_args(rt)
     {
@@ -815,7 +821,7 @@ pub fn subst_call_return_type(
             subst.entry(*tp).or_insert_with(|| arg.clone());
         }
     }
-    // 优先级 3：单层实参结构匹配推导（覆盖 TypeParam / Nominal / Wrapper / Callable）
+    // Infer unbound parameters by matching one level of type structure in the call arguments.
     for (p, a) in params.iter().zip(call_arg_types.iter()) {
         unify_single_level(p, a, &mut subst);
     }
@@ -826,7 +832,7 @@ pub fn subst_call_return_type(
     out
 }
 
-/// 词法 Narrowing Scope 覆写表（含外层 LEX 继承与块内重赋值失效守卫，规格 04 §4）
+/// Tracks narrowed types inherited through lexical scopes and invalidated by reassignment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NarrowingScopeTracker {
     overrides: BTreeMap<(ScopeId, DeclId), TypeTerm>,
@@ -857,7 +863,7 @@ impl NarrowingScopeTracker {
         self.overrides.get(&(scope, decl))
     }
 
-    /// 沿词法 `LEX` 链向上查找有效收窄类型；若沿途任一作用域存在重赋值则失效（规格 04 §4）
+    /// Follows `LEX` edges to a narrowed type unless an intervening assignment invalidates it.
     pub fn narrowed_type_in_graph(
         &self,
         graph: &ScopeGraph,
@@ -918,7 +924,7 @@ mod tests {
             other => panic!("expected Nominal, got {other:?}"),
         }
 
-        // 深度截断保留外层 Nominal 壳
+        // The outer nominal type survives truncation at the depth limit.
         let deep = TypeTerm::Nominal {
             type_decl: DeclId(10),
             args: Box::new([TypeTerm::Nominal {
@@ -941,7 +947,7 @@ mod tests {
             other => panic!("expected outer Nominal shell preserved, got {other:?}"),
         }
 
-        // 嵌套 Union 拍平与去重
+        // Flatten nested unions and remove duplicate members.
         let t1 = TypeTerm::Nominal { type_decl: DeclId(1), args: Box::new([]) };
         let t2 = TypeTerm::Nominal { type_decl: DeclId(2), args: Box::new([]) };
         let t3 = TypeTerm::Nominal { type_decl: DeclId(3), args: Box::new([]) };

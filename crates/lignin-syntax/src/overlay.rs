@@ -1,4 +1,4 @@
-//! Copy-on-Write Overlay 重写与线性压实（规格 03 §1.4）
+//! Copy-on-write tree rewrites and linear-time overlay compaction.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,20 +28,20 @@ pub struct RewriteOriginMap {
     pub renamed_boundaries: Box<[(BoundaryId, BoundaryId)]>,
 }
 
-/// 默认 Overlay 链自动压实深度阈值（规格 03 §1.4）
+/// Overlay depth at which automatic compaction runs.
 pub const OVERLAY_COMPACT_THRESHOLD: usize = 4;
 
-/// 轻量 Overlay 构建器：仅对修改路径分配新节点，未修改兄弟通过 External 零拷贝复用
+/// Copies only the paths affected by edits and shares unchanged siblings through external slots.
 pub struct OverlayBuilder {
     pub file_id: FileId,
     pub boundary_id: BoundaryId,
     pub replacements: BTreeMap<LocalNodeIndex, (GreenSubtree, bool)>,
     pub renamed_boundaries: Vec<(BoundaryId, BoundaryId)>,
-    /// 可选的 ctx 重置节点判定（压实时自底向上重算 `ctx_hazard_mask`）
+    /// Identifies nodes that reset `ctx_hazard_mask` during bottom-up compaction.
     pub is_ctx_reset_kind: fn(u16) -> bool,
-    /// 可选外部子树 ID 映射（供 External 零拷贝搬运节点保留 `Preserved` 血缘）
+    /// ID maps for external subtrees, so moved nodes retain their `Preserved` origins.
     pub external_ast_ids: BTreeMap<lignin_base::StructuralDigest128, (BoundaryId, Arc<LocalAstIdMap>)>,
-    /// Overlay 链叠加深度（超过阈值触发线性压实）
+    /// Current overlay depth. Reaching the threshold triggers compaction.
     pub overlay_depth: usize,
 }
 
@@ -75,7 +75,8 @@ impl OverlayBuilder {
         self.external_ast_ids.insert(digest, (boundary_id, ast_ids));
     }
 
-    /// 构造轻量 CoW Overlay GreenArena（未修改兄弟经 TaggedSlot::External 零拷贝复用，规格 03 §1.4）
+    /// Builds a copy-on-write `GreenArena` that shares unchanged siblings through
+    /// `TaggedSlot::External`.
     pub fn build_cow_overlay(
         &mut self,
         root: &GreenSubtree,
@@ -301,7 +302,8 @@ impl OverlayBuilder {
     }
 }
 
-/// 线性压实 Overlay 为单一紧凑 GreenArena 并产出严格按前序 LocalNodeIndex 对齐的 RewriteOriginMap
+/// Compacts the overlay into one `GreenArena` in linear time and returns a `RewriteOriginMap`
+/// indexed by preorder `LocalNodeIndex`.
 pub fn compact_with_origin_map(
     root: &GreenSubtree,
     old_ast_ids: &LocalAstIdMap,
@@ -356,7 +358,7 @@ pub fn compact_with_origin_map(
         node: root_id,
     };
     let ast_ids = LocalAstIdMap::build(overlay.boundary_id, &subtree);
-    // Remap post-order node_origins into strict pre-order LocalNodeIndex order (Spec 03 §1.4)
+    // Reorder node origins from postorder to match the preorder used by `LocalNodeIndex`.
     let mut origins = Vec::with_capacity(ast_ids.local_to_node.len());
     for &nid in ast_ids.local_to_node.iter() {
         origins.push(c.node_origins[nid.0 as usize].clone());
@@ -399,8 +401,8 @@ impl<'a> Compactor<'a> {
             && let Some((rep_tree, allow_rebind)) = reps.get(&local)
         {
             let old_id = CanonicalAstId::new(self.file_id, self.boundary_id, local);
-            // If replacement subtree shares the original arena, pass `old_ast_ids` + `reps`
-            // excluding `local` so nested child replacements compose bottom-up (Spec 05 §4.4).
+            // For a replacement in the same arena, pass on the IDs and all replacements except
+            // `local` so nested edits compose from the bottom up.
             let same_arena = Arc::ptr_eq(&rep_tree.arena, &subtree.arena);
             let nested_old = if same_arena {
                 old_ast_ids

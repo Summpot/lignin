@@ -1,5 +1,6 @@
-//! Spec 10 Gate #4 (Incremental Firewall, Warm Full-Stack Eviction & ExternalDrift Cancel)
-//! & Gate #6 (Cross-Process Relocatable DiskCache, Zero-Parse Hydration & Block-Level Anti-Poisoning)
+//! Gate 4 checks incremental invalidation, eviction and cancellation on external changes.
+//! Gate 6 checks cache relocation between processes, loading without reparsing and validation of
+//! transitive dependencies per block.
 
 use std::sync::Arc;
 

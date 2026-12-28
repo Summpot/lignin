@@ -1,10 +1,9 @@
-//! 作用域布局度量原语与 `LayoutFacts`（规格 02 §2.2–2.3 & 03 §4）
-//! 替代旧式 `filter`（`PythonIndentFilter` / `GoAutoSemiFilter` / `IndentFrame` / `TriviaFlags`）。
+//! Indentation metrics, layout facts and rules for entering and leaving scoped layout blocks.
 
 use lignin_base::TextRange;
 use lignin_syntax::LayoutFrame;
 
-/// 无状态局部 Trivia 跳过计算出的布局信号（随 `ScannedToken` 返回）
+/// Layout information computed while skipping trivia and returned with each scanned token.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct LayoutFacts {
     pub has_preceding_newline: bool,
@@ -12,7 +11,7 @@ pub struct LayoutFacts {
     pub is_joint_with_prev: bool,
 }
 
-/// 布局度量策略（`(@layout-block :metric ...)`）
+/// How `(@layout-block :metric ...)` measures indentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LayoutMetric {
     CpythonDualTab8,
@@ -20,21 +19,22 @@ pub enum LayoutMetric {
     ByteCol,
 }
 
-/// 布局对齐规则（`(@layout-block :rule ...)`）
+/// Alignment rule selected by `(@layout-block :rule ...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LayoutRule {
     StrictGreater,
     AlignFirstToken,
 }
 
-/// 错位退缩进处理策略（`(@layout-block :on-misalign ...)`）
+/// How `(@layout-block :on-misalign ...)` handles a dedent between active levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MisalignPolicy {
     ConvergeTop,
     ErrorOnly,
 }
 
-/// CPython 双列宽缩进计算（`tabstop=8` 与 `tabstop=1`，兼容合法混排并检出 `TabError`）
+/// Measures indentation at two tab widths. CPython uses 8 and 1 to detect ambiguous mixtures of
+/// tabs and spaces that cause a `TabError`.
 #[inline]
 pub fn visual_cols_dual(slice: &str, tab_width: u32) -> LayoutFrame {
     let tw = if tab_width == 0 { 8 } else { tab_width };
@@ -55,7 +55,7 @@ pub fn visual_cols_dual(slice: &str, tab_width: u32) -> LayoutFrame {
     }
 }
 
-/// 按度量策略计算行首空白的 `LayoutFrame`
+/// Measures leading whitespace using the selected indentation metric.
 #[inline]
 pub fn measure_layout_col(slice: &str, metric: LayoutMetric) -> LayoutFrame {
     match metric {
@@ -77,7 +77,8 @@ pub fn measure_layout_col(slice: &str, metric: LayoutMetric) -> LayoutFrame {
     }
 }
 
-/// `LayoutEnter` 判定与压栈辅助（返回 `Some(frame)` 表示允许进入并已校验 TabError）
+/// Returns the frame to push, if any, and a separate diagnostic for invalid indentation or
+/// inconsistent use of tabs and spaces.
 #[inline]
 pub fn check_layout_enter(
     metric: LayoutMetric,
@@ -89,7 +90,8 @@ pub fn check_layout_enter(
     check_layout_enter_frame(metric, rule, parent, frame)
 }
 
-/// 支持按真实首 Token 列宽（含同物理行前缀如 `let x = 1`）执行 `AlignFirstToken` 判定
+/// For `AlignFirstToken`, count the entire line prefix before the first token, including any code
+/// on the same line.
 #[inline]
 pub fn check_layout_enter_col(
     metric: LayoutMetric,
@@ -138,18 +140,18 @@ fn check_layout_enter_frame(
     }
 }
 
-/// `LayoutCheck` 动作
+/// Action to take after `LayoutCheck`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutCheckOutcome {
-    /// 继续留在当前块内
+    /// Stay in the current block.
     Continue,
-    /// 命中退缩进或 `:close-on` / 切片末尾，应退出当前块并执行 `LayoutExit`
+    /// Run `LayoutExit` on a dedent, a `:close-on` token or the end of the input slice.
     Close,
-    /// 错位退缩进：栈顶已原地收敛至 `new_top`（仅 `MisalignPolicy::ConvergeTop`），不发射 DEDENT
+    /// Replace the top frame after a misaligned dedent without emitting `DEDENT`.
     ConvergeTop(LayoutFrame),
 }
 
-/// 判定当前行首 Token 相对于 `layout_stack` 的下一步动作
+/// Compares the first token's indentation with the layout stack to choose the next action.
 #[inline]
 pub fn check_layout_next(
     metric: LayoutMetric,
@@ -193,7 +195,7 @@ pub fn check_layout_next(
         };
         (LayoutCheckOutcome::Close, err)
     } else {
-        // 错位退缩进（prev.col_primary < cols.col_primary < top.col_primary）
+        // The dedent falls strictly between the two innermost indentation levels.
         let err = Some("unindent does not match any outer indentation level");
         match policy {
             MisalignPolicy::ConvergeTop => (LayoutCheckOutcome::ConvergeTop(cols), err),

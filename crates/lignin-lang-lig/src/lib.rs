@@ -1,4 +1,5 @@
-//! L3 `.lig` 自举语言前端包（纯 Rust 签入 src/generated/，零 build.rs，无循环依赖）
+//! Layer 3 frontend for the `.lig` bootstrap language. Checking the generated Rust sources into
+//! `src/generated/` keeps the grammar compiler out of the build dependency graph.
 
 pub mod generated;
 

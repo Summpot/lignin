@@ -5,7 +5,7 @@ use parking_lot::RwLock;
 
 use crate::id::{SymbolId, TypeTermDigest128, TypeTermId};
 
-/// 单调递增、永不复用的分片无锁字符串驻留器
+/// A sharded string interner that assigns monotonically increasing IDs and never reuses them.
 pub struct ConcurrentInterner {
     map: DashMap<Arc<str>, SymbolId>,
     vec: RwLock<Vec<Arc<str>>>,
@@ -54,7 +54,7 @@ impl ConcurrentInterner {
     }
 }
 
-/// 单调递增、缓存 TypeTermDigest128 的无锁类型摘要驻留器（规格 04 §3.2 & 06 §3.3）
+/// A concurrent interner that caches `TypeTermDigest128` values and assigns increasing IDs.
 pub struct TypeDigestInterner {
     map: DashMap<TypeTermDigest128, TypeTermId>,
     vec: RwLock<Vec<TypeTermDigest128>>,

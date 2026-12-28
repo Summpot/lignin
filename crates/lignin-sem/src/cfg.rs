@@ -1,4 +1,5 @@
-//! 按需块内轻量 CFG 与严格 O(N) 内存 Cooper-Harvey-Kennedy 支配树 + Euler 序区间（规格 04 §1.1, 05 §2.4 & 10 #5）
+//! On-demand control-flow graphs for individual bodies. The Cooper-Harvey-Kennedy algorithm
+//! builds dominator trees in linear space. Euler tour intervals support dominance queries.
 
 use std::collections::BTreeMap;
 
@@ -54,7 +55,7 @@ impl EulerInterval {
     }
 }
 
-/// 语言 L3 控制流与资源清理节点的 `SyntaxKind` 映射表
+/// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
 #[derive(Clone, Debug, Default)]
 pub struct CfgSyntaxKinds {
     pub block_kinds: Vec<u16>,
@@ -65,34 +66,35 @@ pub struct CfgSyntaxKinds {
     pub unconditional_cleanup_kinds: Vec<u16>,
     pub conditional_cleanup_kinds: Vec<u16>,
     pub exception_kinds: Vec<u16>,
-    /// Python `with` 等作用域包裹式清理节点（正常退出与异常展开均走 `UnconditionalCleanup`）
+    /// Scoped cleanup such as Python's `with`. Both normal and exceptional exits run
+    /// `UnconditionalCleanup`.
     pub scoped_cleanup_kinds: Vec<u16>,
-    /// 普通语句/调用节点（在 CFG 中独立成节点并绑定 `LocalNodeIndex`）
+    /// Statements and calls with their own CFG node and `LocalNodeIndex`.
     pub stmt_kinds: Vec<u16>,
-    /// Go `fallthrough` 语句节点
+    /// Go `fallthrough` statements.
     pub fallthrough_kinds: Vec<u16>,
-    /// `else` / `elif` 子句节点
+    /// `else` and `elif` clauses.
     pub else_kinds: Vec<u16>,
     pub else_token_kinds: Vec<u16>,
     pub default_token_kinds: Vec<u16>,
-    /// `except` / `catch` 异常处理子句节点
+    /// Exception handlers such as `except` and `catch`.
     pub except_kinds: Vec<u16>,
-    /// `finally` 无条件清理子句节点
+    /// Unconditional cleanup in a `finally` clause.
     pub finally_kinds: Vec<u16>,
-    /// `switch` / `match` 的 `case` 分支子句节点
+    /// Case clauses in `switch` or `match`.
     pub case_kinds: Vec<u16>,
-    /// `break` 语句节点
+    /// `break` statements.
     pub break_kinds: Vec<u16>,
-    /// `continue` 语句节点
+    /// `continue` statements.
     pub continue_kinds: Vec<u16>,
-    /// 统一分支跳转节点（如 Go `BranchStmt`）内部首 Token 的细分匹配
+    /// Leading tokens distinguish jumps that share a node kind, such as Go's `BranchStmt`.
     pub fallthrough_token_kinds: Vec<u16>,
     pub break_token_kinds: Vec<u16>,
     pub continue_token_kinds: Vec<u16>,
 }
 
 impl CfgSyntaxKinds {
-    /// 从语言静态 `StaticSemFactTables` 的 L3 Universal Trait 实现表自动推导 `CfgSyntaxKinds`
+    /// Infers CFG node kinds from the language's Layer 3 universal trait implementations.
     pub fn from_sem_tables(tables: &StaticSemFactTables) -> Self {
         Self::from_owned(&lignin_std::OwnedSemFactTables::from_static(tables, ""))
     }
@@ -131,9 +133,10 @@ pub struct BodyCfg {
     pub branch_edges: Vec<CfgBranchEdge>,
     pub node_to_local: BTreeMap<CfgNodeId, LocalNodeIndex>,
     pub dom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
-    /// 基于 Normal | Exceptional | UnconditionalCleanup（显式排除 ConditionalCleanup 与死循环）
+    /// Postdominators over normal, exceptional and unconditional cleanup edges. Conditional
+    /// cleanup edges and nodes with no path to the exit are excluded.
     pub pdom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
-    /// 仅基于 Normal | UnconditionalCleanup
+    /// Postdominators over normal and unconditional cleanup edges only.
     pub normal_pdom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
 }
 
@@ -152,11 +155,11 @@ struct CfgBuilder<'a> {
     edges: Vec<CfgEdge>,
     branch_edges: Vec<CfgBranchEdge>,
     node_to_local: BTreeMap<CfgNodeId, LocalNodeIndex>,
-    /// 当前函数作用域内已注册的无条件 LIFO 清理节点（如顶层 `defer`）
+    /// Unconditional function cleanups, such as top-level `defer` calls, in registration order.
     uncond_cleanups: Vec<CfgNodeId>,
-    /// 当前活跃的 `finally` / `with` 块出口清理节点栈（供 `return` 路径串联）
+    /// Active `finally` and `with` cleanups to run along a `return` path.
     enclosing_cleanups: Vec<CfgNodeId>,
-    /// 当前嵌套循环栈（供 `break`/`continue` 跳转）
+    /// Enclosing loops for resolving `break` and `continue`.
     loop_stack: Vec<LoopCtx>,
 }
 
@@ -191,7 +194,8 @@ impl<'a> CfgBuilder<'a> {
             .collect()
     }
 
-    /// 将当前节点串联经过全部活跃的无条件清理（`enclosing_cleanups` + `uncond_cleanups` LIFO）到达 `virtual_exit`
+    /// Connects a node to `virtual_exit` through enclosing cleanups and then function cleanups in
+    /// reverse registration order.
     fn wire_to_exit(&mut self, from: CfgNodeId) {
         let mut cur = from;
         for i in (0..self.enclosing_cleanups.len()).rev() {
@@ -219,7 +223,7 @@ impl<'a> CfgBuilder<'a> {
         });
     }
 
-    /// 检查节点或其直接 Token 子槽是否包含目标 Token Kind
+    /// Returns the kind of the first token in a direct child slot.
     fn first_token_kind(&self, nid: NodeId) -> Option<u16> {
         for s in self.arena.node_slots(nid) {
             if let DecodedSlot::LocalToken(tidx) = s.decode() {
@@ -229,7 +233,7 @@ impl<'a> CfgBuilder<'a> {
         None
     }
 
-    /// 检测子树是否包含 `fallthrough` 语句（节点或 `BranchStmt` + `fallthrough` Token）
+    /// Looks for a matching node or a `BranchStmt` whose first token is `fallthrough`.
     fn subtree_has_kind(&self, root: NodeId, targets: &[u16]) -> bool {
         let mut stack = vec![root];
         while let Some(n) = stack.pop() {
@@ -252,7 +256,7 @@ impl<'a> CfgBuilder<'a> {
         false
     }
 
-    /// 展平语法生成的列表容器节点（`is_list()`），供 `switch`/`if`/`try` 直接发现 `case`/`elif`/`except`/`finally` 子句
+    /// Flattens generated list nodes so `switch`, `if` and `try` can find their clauses directly.
     fn flat_clause_children(&self, nid: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
         for ch in self.child_nodes(nid) {
@@ -268,7 +272,8 @@ impl<'a> CfgBuilder<'a> {
         out
     }
 
-    /// 递归构建结构化控制流；返回 `None` 表示该路径已终止（`return` / `break` / `continue` / 死循环）
+    /// Builds structured control flow recursively. `None` ends the current path after a return,
+    /// jump or loop with no exit.
     fn build_node(
         &mut self,
         nid: NodeId,
@@ -277,7 +282,7 @@ impl<'a> CfgBuilder<'a> {
     ) -> Option<CfgNodeId> {
         let k = self.arena.nodes[nid.0 as usize].kind;
 
-        // 1. Return 语句：经所有无条件清理直连 virtual_exit，终止后续直线流
+        // 1. Route returns through all unconditional cleanups and end sequential flow.
         if self.kinds.return_kinds.contains(&k) {
             let cid = self.alloc_node(Some(nid));
             self.add_edge(cur, cid, CfgEdgeKind::Normal);
@@ -288,7 +293,8 @@ impl<'a> CfgBuilder<'a> {
             return None;
         }
 
-        // 2. Break / Continue / Fallthrough 跳转（支持独立节点与 Go 统一 `BranchStmt`）
+        // 2. Handle `break`, `continue` and `fallthrough` as separate nodes or a shared Go
+        //    `BranchStmt`.
         let is_break = self.kinds.break_kinds.contains(&k)
             || (self.kinds.jump_kinds.contains(&k)
                 && self
@@ -330,7 +336,7 @@ impl<'a> CfgBuilder<'a> {
             return Some(cid);
         }
 
-        // 3. Defer 等声明式清理（区分顶层无条件 UnconditionalCleanup 与条件分支内 ConditionalCleanup）
+        // 3. Classify deferred cleanup by whether registration is conditional.
         if self.kinds.unconditional_cleanup_kinds.contains(&k)
             || self.kinds.conditional_cleanup_kinds.contains(&k)
         {
@@ -338,10 +344,11 @@ impl<'a> CfgBuilder<'a> {
             let is_cond = self.kinds.conditional_cleanup_kinds.contains(&k) || in_conditional;
             if is_cond {
                 self.add_edge(cur, cid, CfgEdgeKind::ConditionalCleanup);
-                // 条件清理节点不进入 uncond_cleanups，也不连向必达出口；仅保留继续流出的路径
+                // Keep the continuation separate. A conditional cleanup cannot be required on
+                // every exit path.
                 return Some(cur);
             } else {
-                // 顶层无条件 defer：记录注册点并挂入 LIFO 清理栈（正常返回与隐式落出均经过它）
+                // Run top-level defers in LIFO order on both explicit returns and implicit exits.
                 let registration = self.alloc_node(None);
                 self.add_edge(cur, registration, CfgEdgeKind::Normal);
                 self.uncond_cleanups.push(cid);
@@ -349,7 +356,7 @@ impl<'a> CfgBuilder<'a> {
             }
         }
 
-        // 4. Python `with` 等词法作用域清理（正常退出与异常展开均必经 `__exit__`）
+        // 4. Python `with` runs `__exit__` on both normal exit and exception unwinding.
         if self.kinds.scoped_cleanup_kinds.contains(&k) {
             let enter_id = self.alloc_node(None);
             let exit_cleanup = self.alloc_node(Some(nid));
@@ -362,17 +369,17 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
             self.enclosing_cleanups.pop();
-            // 异常展开边直接指向 `__exit__` 清理节点
+            // Unwinding goes directly to the `__exit__` node.
             self.add_edge(enter_id, exit_cleanup, CfgEdgeKind::Exceptional);
             if let Some(end) = body_cur {
                 self.add_edge(end, exit_cleanup, CfgEdgeKind::UnconditionalCleanup);
                 return Some(exit_cleanup);
             }
-            // 即便体部全部 return，exit_cleanup 已由 wire_to_exit 接入 virtual_exit
+            // If every path returns, `wire_to_exit` has already connected cleanup to the exit.
             return None;
         }
 
-        // 5. Python `try / except / else / finally` 异常处理结构
+        // 5. Model Python `try`, `except`, `else` and `finally` clauses.
         if self.kinds.exception_kinds.contains(&k) {
             let try_entry = self.alloc_node(Some(nid));
             self.add_edge(cur, try_entry, CfgEdgeKind::Normal);
@@ -410,7 +417,7 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
 
-            // `else` 仅在 try 正常无异常完成时执行
+            // Run `else` only if the try body completed normally.
             let mut normal_end = try_end;
             for ec in else_children {
                 if let Some(c) = normal_end {
@@ -418,7 +425,7 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
 
-            // `except` 处理器由 try_entry 经 Exceptional 边进入
+            // Exceptional edges from `try_entry` lead to the handlers.
             let mut handler_ends = Vec::new();
             for hc in except_children {
                 let h_entry = self.alloc_node(Some(hc));
@@ -436,7 +443,7 @@ impl<'a> CfgBuilder<'a> {
                 for he in handler_ends {
                     self.add_edge(he, fn_id, CfgEdgeKind::UnconditionalCleanup);
                 }
-                // 未被捕获的异常也会经 Exceptional 边进入 finally
+                // Uncaught exceptions also enter `finally` on an exceptional edge.
                 self.add_edge(try_entry, fn_id, CfgEdgeKind::Exceptional);
                 let mut f_cur = Some(fn_id);
                 for fc in finally_children {
@@ -460,13 +467,13 @@ impl<'a> CfgBuilder<'a> {
             return if any_reach { Some(merge) } else { None };
         }
 
-        // 6. 分支结构（`if`/`elif`/`else` 与 `switch`/`match` 含 Go `fallthrough`）
+        // 6. Handle conditional branches and multi-way selection, including Go fallthrough.
         if self.kinds.branch_kinds.contains(&k) {
             let cond_id = self.alloc_node(Some(nid));
             self.add_edge(cur, cond_id, CfgEdgeKind::Normal);
             let children = self.flat_clause_children(nid);
 
-            // 检查是否为 `switch`/`match` 多 case 结构
+            // Look for the case clauses of a `switch` or `match`.
             let case_nodes: Vec<NodeId> = children
                 .iter()
                 .copied()
@@ -511,7 +518,7 @@ impl<'a> CfgBuilder<'a> {
                 return any_reach.then_some(merge);
             }
 
-            // `if` / `elif` / `else` 结构
+            // Split an `if` statement into its true and false paths.
             let mut then_nodes = Vec::new();
             let mut else_nodes = Vec::new();
             for ch in children {
@@ -530,7 +537,7 @@ impl<'a> CfgBuilder<'a> {
             let merge = self.alloc_node(None);
             let mut any_reach = false;
 
-            // True 分支
+            // Follow the true branch.
             let true_entry = self.alloc_node(None);
             self.add_edge(cond_id, true_entry, CfgEdgeKind::Normal);
             self.add_branch(cond_id, CfgBranchKind::True, true_entry);
@@ -545,7 +552,7 @@ impl<'a> CfgBuilder<'a> {
                 any_reach = true;
             }
 
-            // False 分支（有 else/elif 则遍历，无 else 则直接短路至 merge）
+            // Follow `else` or `elif` when present. Otherwise go directly to the merge.
             if else_nodes.is_empty() {
                 self.add_edge(cond_id, merge, CfgEdgeKind::Normal);
                 self.add_branch(cond_id, CfgBranchKind::False, merge);
@@ -569,14 +576,14 @@ impl<'a> CfgBuilder<'a> {
             return if any_reach { Some(merge) } else { None };
         }
 
-        // 7. 循环结构（`for` / `while`，支持死循环排除出 post-dom）
+        // 7. Exclude loops with no exit from postdominance analysis.
         if self.kinds.loop_kinds.contains(&k) {
             let header = self.alloc_node(Some(nid));
             let loop_exit = self.alloc_node(None);
             self.add_edge(cur, header, CfgEdgeKind::Normal);
 
             let children = self.child_nodes(nid);
-            // 仅含单个 Block 子节点（无条件表达式，如 Go `for { ... }`）视为潜在无限循环
+            // A loop with only a block child, such as Go's `for { ... }`, has no condition.
             let is_unconditional_loop = children.len() == 1
                 && self
                     .kinds
@@ -606,7 +613,7 @@ impl<'a> CfgBuilder<'a> {
                 self.add_branch(header, CfgBranchKind::False, loop_exit);
                 return Some(loop_exit);
             }
-            // 无条件死循环：仅当体内存在 `break` 跳出时 `loop_exit` 才可达；否则不连向 `virtual_exit`
+            // An unconditional loop can reach `loop_exit` only through an explicit jump.
             return if lp.saw_exit_jump && self.edges.iter().any(|e| e.to == loop_exit) {
                 Some(loop_exit)
             } else {
@@ -614,14 +621,14 @@ impl<'a> CfgBuilder<'a> {
             };
         }
 
-        // 8. 普通语句/调用节点：独立成 CFG 节点并继续遍历子节点
+        // 8. Give ordinary statements and calls their own CFG nodes before visiting children.
         if self.kinds.stmt_kinds.contains(&k) {
             let cid = self.alloc_node(Some(nid));
             self.add_edge(cur, cid, CfgEdgeKind::Normal);
             return self.build_children(nid, cid, in_conditional);
         }
 
-        // 9. Block 或容器节点（如 List/Suite）：顺序遍历子节点并在 return/break 后早停
+        // 9. Visit block and list children in order until control leaves the current path.
         self.build_children(nid, cur, in_conditional)
     }
 
@@ -710,7 +717,7 @@ impl BodyCfg {
         }
     }
 
-    /// 从无损绿树按 L3 控制流与清理语义递归构建结构化块内轻量 CFG（规格 04 §1.1 & 05 §2.4）
+    /// Builds a CFG from a lossless green subtree using Layer 3 control flow and cleanup rules.
     pub fn build_from_green(
         boundary_id: BoundaryId,
         subtree: &GreenSubtree,
@@ -734,7 +741,7 @@ impl BodyCfg {
         };
 
         if let Some(fallthrough_end) = builder.build_node(subtree.node, entry, false) {
-            // 隐式函数落出出口同样必须穿过全部顶层无条件清理（LIFO defer）到达 virtual_exit
+            // An implicit exit must also run all registered top-level defers in LIFO order.
             builder.wire_to_exit(fallthrough_end);
         }
 
@@ -777,14 +784,15 @@ impl BodyCfg {
     }
 }
 
-/// 严格 O(N) 内存 Cooper-Harvey-Kennedy 直接支配树与单次 DFS Euler 序区间投影
+/// Computes immediate dominators in linear space with Cooper-Harvey-Kennedy, then assigns Euler
+/// tour intervals in one depth-first traversal.
 fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId, EulerInterval> {
     let n = adj.len();
     if root >= n {
         return BTreeMap::new();
     }
 
-    // 1. 迭代 DFS 计算后序并反转得到 RPO（自然排除从 root 不可达的死循环节点）
+    // 1. Reverse the postorder from an iterative DFS. Unreachable nodes stay out of the result.
     let mut visited = vec![false; n];
     let mut postorder = Vec::with_capacity(n);
     let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -814,7 +822,7 @@ fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId,
         rpo_idx[u] = pos;
     }
 
-    // 2. Cooper-Harvey-Kennedy 迭代直接支配者数组 idom[0..n]（严格 O(N) 内存）
+    // 2. Iterate over the immediate dominator array using linear auxiliary space.
     let mut idom = vec![usize::MAX; n];
     idom[root] = root;
 
@@ -851,7 +859,7 @@ fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId,
         }
     }
 
-    // 3. 构建支配树并执行单次 O(N) DFS 投影 Euler 序进出区间
+    // 3. Build the dominator tree and record entry and exit times in one traversal.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     for &u in rpo.iter().skip(1) {
         let p = idom[u];
@@ -928,7 +936,7 @@ mod tests {
         assert!(cfg.dominates(CfgNodeId(0), CfgNodeId(3)));
         assert!(cfg.dominates(CfgNodeId(1), CfgNodeId(2)));
         assert!(cfg.post_dominates(CfgNodeId(3), CfgNodeId(1)));
-        // 死循环节点 2 无法到达 virtual_exit，不出现在 pdom_intervals
+        // Loop node 2 cannot reach `virtual_exit`, so it has no postdominator interval.
         assert!(!cfg.pdom_intervals.contains_key(&CfgNodeId(2)));
     }
 
@@ -964,8 +972,8 @@ mod tests {
     #[test]
     fn build_from_green_structural_defer_branch_fallthrough_and_infinite_loop() {
         // Block { alloc(30); if(10) { defer(20); return(15); } defer(20); }
-        // 1) if 内 defer 是 ConditionalCleanup，不后支配 alloc(30)
-        // 2) if 后面的顶层 defer 也不后支配 alloc(30)，因为 if 分支内存在早期 return！
+        // Neither defer postdominates `alloc(30)`. The first is conditional, and an early return
+        // in the branch bypasses the second.
         let mut rt = HostRuntime::new();
         rt.start_node(1, false, 0); // Block
         rt.start_node(30, false, 0); // alloc stmt
@@ -1000,7 +1008,7 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == CfgEdgeKind::ConditionalCleanup)
         );
-        // 找出 alloc 节点与顶层 defer 节点，验证顶层 defer 不后支配 alloc（因早期 return 绕过它）
+        // Locate the allocation and top-level defer on opposite sides of the early return.
         let alloc_cid = CfgNodeId(2);
         let top_defer_cid = cfg
             .edges
@@ -1054,7 +1062,7 @@ mod tests {
                 .any(|b| b.kind == CfgBranchKind::Fallthrough),
             "switch case with fallthrough must emit Fallthrough branch edge"
         );
-        // 无限循环头节点不可达 virtual_exit，不应出现在 pdom_intervals
+        // An infinite loop header cannot reach `virtual_exit` and has no postdominator interval.
         let loop_hdr = cfg
             .branch_edges
             .iter()

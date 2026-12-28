@@ -1,4 +1,4 @@
-//! 声明式 Scope Graphs 核心原语与专用 Rust 路径解析器（规格 04 §2, §5）
+//! Declarative scope graphs and a Rust implementation of name resolution over labeled paths.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -95,7 +95,7 @@ pub enum Resolution {
     PluginFault(Box<str>),
 }
 
-/// 语言级路径合法性与遮蔽偏序配置
+/// Language-specific rules for legal scope paths and shadowing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeLanguageConfig {
     pub language_name: &'static str,
@@ -105,7 +105,7 @@ pub struct ScopeLanguageConfig {
 }
 
 impl ScopeLanguageConfig {
-    /// Go: LEX* PKG? UNIVERSE?
+    /// Go lexical lookup can continue through the package to the universe scope.
     pub fn go() -> Self {
         Self {
             language_name: "go",
@@ -126,7 +126,8 @@ impl ScopeLanguageConfig {
         }
     }
 
-    /// Python: (GLOBAL_JMP | NONLOCAL_JMP | LEX*) STAR_IMP? BUILTIN? + CLASS_LEX 跳过
+    /// Python lookup accounts for `global`, `nonlocal`, wildcard imports and built-ins. Nested
+    /// functions skip the enclosing class body.
     pub fn python() -> Self {
         Self {
             language_name: "python",
@@ -164,7 +165,8 @@ impl ScopeLanguageConfig {
         }
     }
 
-    /// 遮蔽偏序（数值越小优先级越高：EMPTY < IMP < STAR_IMP < LEX < BUILTIN）
+    /// Lower ranks take precedence. For example, an explicit import shadows a wildcard import at
+    /// the same depth.
     pub fn shadow_rank(&self, label: EdgeLabel) -> u8 {
         match label {
             EdgeLabel::Imp | EdgeLabel::GlobalJmp | EdgeLabel::NonlocalJmp => 1,
@@ -179,7 +181,8 @@ impl ScopeLanguageConfig {
     }
 }
 
-/// 作用域锚点标签（支撑 Python CLASS_LEX 跳过与 TARGET_HOST 穿透，规格 04 §2.2–2.3）
+/// Scope tags identify Python class bodies to skip and comprehension targets to resolve through
+/// `TARGET_HOST`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ScopeTag {
     Module,
@@ -201,7 +204,7 @@ pub enum BuiltinTypeKind {
     None,
 }
 
-/// Go 1.18+ `IndexOrTypeArgsExpr`（`f[T]` / `f[*T]` / `f[pkg.T]`）语义消歧结果（规格 04 §3.1）
+/// Interpretation of a Go `IndexOrTypeArgsExpr` such as `f[T]`, `f[*T]` or `f[pkg.T]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GoIndexDisambiguation {
     GenericInstantiation(DeclId),
@@ -219,7 +222,8 @@ pub struct ScopeGraph {
     pub scope_tags: BTreeMap<ScopeId, ScopeTag>,
     pub decls: BTreeMap<DeclId, Decl>,
     pub decls_by_scope: BTreeMap<ScopeId, Vec<DeclId>>,
-    /// 开放式成员声明的边标签索引（区分 Field / Method / Static / Embed）
+    /// Edge labels for members added to an existing scope distinguish fields, methods, static
+    /// members and embedded types.
     pub decl_member_edges: BTreeMap<DeclId, EdgeLabel>,
     pub refs: Vec<Ref>,
 }
@@ -243,8 +247,8 @@ impl ScopeGraph {
         id
     }
 
-    /// 开放式成员作用域挂载：向类型 `assoc_scope` 注入 Go 跨文件接收者方法或 Python Layer 2b `self.*` 属性，
-    /// 精确记录边标签（`Field` / `Method` / `Static` / `Embed`）以供 Type-as-Scope 成员分派过滤。
+    /// Adds a Go receiver method from another file or a Python `self` attribute discovered in
+    /// Layer 2b to the type's `assoc_scope`. The edge label identifies the access kind.
     pub fn inject_open_member_decl(
         &mut self,
         type_decl: DeclId,
@@ -259,7 +263,8 @@ impl ScopeGraph {
         Some(did)
     }
 
-    /// 沿 Python 推导式 `TARGET_HOST` 边解析海象运算符（`:=`）的目标宿主作用域（规格 04 §2.3）
+    /// Follows `TARGET_HOST` edges out of Python comprehensions to find the binding scope of an
+    /// assignment expression (`:=`).
     pub fn resolve_walrus_host(&self, start: ScopeId) -> ScopeId {
         let mut cur = start;
         let mut seen = BTreeSet::new();
@@ -276,7 +281,7 @@ impl ScopeGraph {
         cur
     }
 
-    /// 构造并填充 Go 内置 `UNIVERSE` 作用域（类型、常量、内置函数，规格 04 §2.3）
+    /// Populates Go's `UNIVERSE` scope with predefined types, constants and functions.
     pub fn populate_go_universe(&mut self, interner: &ConcurrentInterner) -> ScopeId {
         let uni = self.new_tagged_scope(ScopeTag::Package);
         let synthetic_file = GO_UNIVERSE_FILE;
@@ -344,7 +349,7 @@ impl ScopeGraph {
         uni
     }
 
-    /// 构造并填充 Python 内置 `BUILTIN` 作用域（核心内建类型、成员方法与函数，规格 04 §2.3）
+    /// Populates Python's `BUILTIN` scope with core types, methods and functions.
     pub fn populate_python_builtins(&mut self, interner: &ConcurrentInterner) -> ScopeId {
         let bi = self.new_tagged_scope(ScopeTag::Module);
         let synthetic_file = PYTHON_BUILTINS_FILE;
@@ -507,7 +512,8 @@ impl ScopeGraph {
         bi
     }
 
-    /// 合并 Go 同包多个文件作用域到共享 `PKG` 作用域（支持跨文件包内符号共享与跨文件接收者方法挂载）
+    /// Combines files in a Go package so they share declarations and receiver methods through a
+    /// common `PKG` scope.
     pub fn merge_go_package_files(
         &mut self,
         file_scopes: &[ScopeId],
@@ -517,7 +523,7 @@ impl ScopeGraph {
         if let Some(uni) = universe_scope {
             self.add_edge(pkg, EdgeLabel::Universe, uni);
         }
-        // 将各文件顶层声明复制到共享 PKG 作用域，并为每个文件作用域挂接 PKG 边
+        // Copy top-level declarations to the package and add a `PKG` edge from each file.
         for &fs in file_scopes {
             self.add_edge(fs, EdgeLabel::Pkg, pkg);
             let decl_ids: Vec<DeclId> = self.decls_by_scope.get(&fs).cloned().unwrap_or_default();
@@ -533,7 +539,7 @@ impl ScopeGraph {
         pkg
     }
 
-    /// Go 1.18+ `IndexOrTypeArgsExpr`（`f[T]` / `f[*T]` / `f[pkg.T]`）按 `EntityKind` 语义消歧（规格 04 §3.1）
+    /// Uses `EntityKind` to distinguish indexing from type arguments in Go 1.18 and later.
     pub fn disambiguate_go_index_or_type_args(
         &self,
         scope: ScopeId,
@@ -616,7 +622,7 @@ impl ScopeGraph {
             .unwrap_or_default()
     }
 
-    /// 专用 Rust 路径解析器（带环路检测与遮蔽偏序剪枝）
+    /// Resolves a reference with cycle detection and pruning of shadowed paths.
     pub fn resolve_ref(&self, r: &Ref, cfg: &ScopeLanguageConfig) -> Resolution {
         self.resolve_in_scope(r.scope, r.namespace, r.name, cfg, None)
     }
@@ -629,7 +635,7 @@ impl ScopeGraph {
         cfg: &ScopeLanguageConfig,
         allowed_override: Option<&[EdgeLabel]>,
     ) -> Resolution {
-        // 路径正则极小 DFA 状态机（规格 04 §2.3）
+        // The selected DFA restricts which sequences of edge labels form valid paths.
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         enum DfaMode {
             Override,
@@ -665,7 +671,8 @@ impl ScopeGraph {
                     (0 | 1, EdgeLabel::Universe) => Some(3),
                     _ => None,
                 },
-                // Python: (GLOBAL_JMP | NONLOCAL_JMP | LEX* | CLASS_LEX(非方法直属) | TARGET_HOST) (IMP EXP? | STAR_IMP)? BUILTIN?
+                // Python function lookup skips `CLASS_LEX`. Comprehensions can follow
+                // `TARGET_HOST` to the scope that binds a target.
                 DfaMode::Python => match (state, label) {
                     (0, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(0),
                     (0, EdgeLabel::ClassLex) if !entered_from_fn => Some(0),
@@ -694,25 +701,24 @@ impl ScopeGraph {
             }
         };
 
-        // 真正偏序遮蔽（规格 04 §2.3）：
-        // (tier, depth) 上定义偏序：
-        // - 同类边（如两条同深度的 STAR_IMP 或两条同深度的 EMBED/INHERIT）不可比较，产生 Ambiguous；
-        // - 不同层级满足严格遮蔽：Empty(0) < DirectMember/Imp/Global/Nonlocal(1) < StarImp/Embed/Inherit(2) < Lex(3) < Pkg(4) < Universe/Builtin(5)。
+        // Rank paths by their weakest edge, breaking ties in favor of shorter paths. Equally
+        // ranked paths of the same depth remain candidates. Distinct declarations reached through
+        // such paths make the reference ambiguous.
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         struct PathOrder {
             rank: u8,
             depth: u32,
         }
-        // 判定候选 a 是否严格遮蔽候选 b
+        // Shadow only on a better rank or, at equal rank, a shallower depth.
         let strictly_shadows = |a: PathOrder, b: PathOrder| -> bool {
             a.rank < b.rank || (a.rank == b.rank && a.depth < b.depth)
         };
 
-        // 状态去重按 (scope, dfa_state, rank) 保留最短 depth，防止同深多路被过早剪枝
+        // Keep the shortest depth per state, allowing all paths tied at that depth.
         let mut best_visited: BTreeMap<(ScopeId, u8, u8), u32> = BTreeMap::new();
         let mut frontier: Vec<(PathOrder, DeclId)> = Vec::new();
 
-        // BFS 队列：(scope, dfa_state, max_rank_on_path, step_depth, seen_terminal)
+        // Queue entries track scope, DFA state, maximum rank, depth and terminal status.
         let mut queue = std::collections::VecDeque::new();
         queue.push_back((start, 0u8, 0u8, 0u32, false));
 
@@ -729,7 +735,7 @@ impl ScopeGraph {
                 rank: path_rank,
                 depth,
             };
-            // 若当前前沿已有严格遮蔽该路径的候选，则直接剪枝
+            // Prune a path as soon as a candidate on the frontier shadows it.
             if frontier
                 .iter()
                 .any(|(fo, _)| strictly_shadows(*fo, cur_order))
@@ -737,12 +743,13 @@ impl ScopeGraph {
                 continue;
             }
 
-            // Go/Python 经过 IMP 后必须再经 EXP 到达目标导出作用域，不能直接命中中间导入节点
+            // A Go import must traverse `IMP` and `EXP` before lookup can reach exported
+            // declarations.
             let in_imp_transit = matches!(dfa_mode, DfaMode::Go | DfaMode::Python)
                 && dfa_state == 2
                 && dfa_mode == DfaMode::Go;
 
-            // Python 类作用域跳过：嵌套函数跨越类体直属作用域
+            // A nested Python function skips the enclosing class namespace.
             let skip_class_body = cfg.skip_class_lex_for_nested_fn
                 && entered_from_fn
                 && scope != start
@@ -750,7 +757,7 @@ impl ScopeGraph {
 
             if !skip_class_body && !in_imp_transit {
                 let mut locals = self.lookup_local(scope, namespace, name);
-                // 若通过 allowed_override 查成员（Field/Method/Static），过滤不匹配的开放式成员边标签
+                // Limit open members to the edge labels permitted by this lookup.
                 if let Some(allowed) = allowed_override {
                     locals.retain(|did| {
                         self.decl_member_edges
@@ -759,7 +766,7 @@ impl ScopeGraph {
                     });
                 }
                 if !locals.is_empty() {
-                    // 移除被新候选严格遮蔽的旧候选，保留不可比较的同级候选（触发 Ambiguous）
+                    // Keep tied candidates so ambiguity remains visible.
                     frontier.retain(|(fo, _)| !strictly_shadows(cur_order, *fo));
                     for d in locals {
                         if !frontier.iter().any(|(_, fd)| *fd == d) {
@@ -820,7 +827,7 @@ impl ScopeGraph {
     }
 }
 
-/// 顶层模块接口作用域图（包含 stub_entry_scopes 锚点表）
+/// Top-level module interface graph with `stub_entry_scopes` anchors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleInterfaceGraph {
     pub root_scope: ScopeId,
@@ -847,7 +854,8 @@ impl ModuleInterfaceGraph {
     }
 }
 
-/// Layer 2a 纯局部未决议接口贡献摘要（稀疏过滤：仅 has_self_attr_write == true 块）
+/// Unresolved local contributions to the Layer 2a interface. Only blocks that write `self`
+/// attributes contribute.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BoundaryInterfaceSummary {
     pub contributions: Box<[UnresolvedAttrContribution]>,

@@ -1,6 +1,8 @@
-//! ParserLir：6 组 27 条结构化指令 + 内部健全性断言（规格 09 §1.2–1.3）
-//! 第 4/5/6 组已对齐无状态按需词法 + 解析器驱动上下文（`LexModeOp`、`LayoutEnter`/`LayoutCheck`/`LayoutExit`、
-//! `Peek`、`EmitVirtual`、24 B `ParseCheckpoint` 与外层缩进防穿透 `RecoveryOp`）。
+//! Parser LIR and its verifier. The 27 structured instructions fall into six groups.
+//!
+//! Groups 4 through 6 let the parser control on-demand lexing, scoped layout, lookahead and
+//! virtual tokens. A 24-byte `ParseCheckpoint` supports rollback. Layout guards keep recovery
+//! from skipping into an enclosing block.
 
 use thiserror::Error;
 
@@ -32,7 +34,7 @@ pub enum CmpOp {
     Ge,
 }
 
-/// 对应 03 §5.2 的 7 条 SIMD 批量扫描原语
+/// The seven SIMD scanning primitives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SimdScanOp {
     AsciiWs,
@@ -44,18 +46,18 @@ pub enum SimdScanOp {
     UntilAny3(u8, u8, u8),
 }
 
-/// 第 4 组：`LexModeOp` 动作
+/// Group 4 actions for `LexModeOp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LexModeAction {
-    /// 获取当前 `lex_mode`
+    /// Read the current lexer mode.
     Get,
-    /// 设置 `lex_mode`（在 `with-lex-mode` 进入/退出时调用）
+    /// Set the lexer mode on entry to or exit from `with-lex-mode`.
     Set(u16),
-    /// 以 `(src_pos, lex_mode, prev_kind)` 查询键控 4 槽纯函数 `scan_cache`
+    /// Look up `(src_pos, lex_mode, prev_kind)` in the four-entry scan cache.
     ScanCacheLookup,
 }
 
-/// 第 4 组：布局度量（镜像 `lignin_std::LayoutMetric`）
+/// Group 4 indentation metrics corresponding to `lignin_std::LayoutMetric`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirLayoutMetric {
     CpythonDualTab8 = 0,
@@ -63,21 +65,21 @@ pub enum LirLayoutMetric {
     ByteCol = 2,
 }
 
-/// 第 4 组：布局规则
+/// Group 4 rules for opening a layout block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirLayoutRule {
     StrictGreater = 0,
     AlignFirstToken = 1,
 }
 
-/// 第 4 组：错位退缩进策略
+/// Group 4 policies for a dedent that matches no active indentation level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirMisalignPolicy {
     ConvergeTop = 0,
     ErrorOnly = 1,
 }
 
-/// 第 5 组：`Peek` 前瞻查询子类型（`Kind` / `TextEq` / `LayoutFlag`）
+/// Group 5 lookahead queries for `Peek`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PeekQuery {
     Kind {
@@ -87,7 +89,8 @@ pub enum PeekQuery {
         lookahead: u8,
         str_id: u32,
     },
-    /// 查询 `LayoutFlags`（bit 0: has_preceding_newline, bit 1: is_joint_with_prev, bit 2: is_virtual_asi, bit 3: is_eof）
+    /// Test `LayoutFlags`. Bits 0 through 3 indicate a preceding newline, adjacency to the
+    /// previous token, a virtual semicolon and end of input, respectively.
     LayoutFlag {
         lookahead: u8,
         flag_mask: u16,
@@ -134,7 +137,7 @@ pub struct LirFunction {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirExpr {
-    // 1. 标量运算
+    // 1. Scalar operations
     Const32(u32),
     Const64(u64),
     Alu(AluOp, Box<LirExpr>, Box<LirExpr>),
@@ -142,7 +145,7 @@ pub enum LirExpr {
     LocalGet(u16),
     Widen(Box<LirExpr>),
     Trunc(Box<LirExpr>),
-    // 3. 只读源码与常量表
+    // 3. Read-only source and constant tables
     SrcByte(Box<LirExpr>),
     SrcSliceEq {
         offset: Box<LirExpr>,
@@ -156,32 +159,34 @@ pub enum LirExpr {
         op: SimdScanOp,
         pos: Box<LirExpr>,
     },
-    // 4. 上下文词法与作用域布局查询
+    // 4. Contextual lexing and scoped layout queries
     LexModeOp(LexModeAction),
-    /// 读取当前静态上下文标志位掩码 `ctx_mask`（U32）
+    /// Read the current `ctx_mask` as a `U32`.
     CtxMaskGet,
-    /// 获取当前事件缓冲长度作为 `StartNode` 标记（供 Pratt `Precede` 与 Cover Grammar `ReshapeEvents` 使用）
+    /// Use the event buffer length as a `StartNode` marker for Pratt `Precede` and cover grammar
+    /// `ReshapeEvents` operations.
     EventMark,
-    /// 进入 `(@layout-block)`：返回 1 表示成功压栈并发射 `VirtualAtToken(open_kind)`，0 表示失败/Trap
+    /// Return 1 after pushing the layout frame and emitting `VirtualAtToken(open_kind)`. Return 0
+    /// on failure or trap.
     LayoutEnter {
         metric: LirLayoutMetric,
         rule: LirLayoutRule,
         open_kind: u16,
     },
-    /// 迭代检查 `(@layout-block)`：返回 1 表示继续，0 表示应关闭并执行 `LayoutExit`
+    /// Return 1 to continue the layout block or 0 to close it with `LayoutExit`.
     LayoutCheck {
         metric: LirLayoutMetric,
         misalign: LirMisalignPolicy,
         close_on_table: Option<u32>,
     },
-    // 5. 前瞻与检查点
+    // 5. Lookahead and checkpoints
     Peek(PeekQuery),
     Checkpoint,
-    // 6. 恢复查询
+    // 6. Recovery queries
     RecoveryContains {
         kind_expr: Box<LirExpr>,
     },
-    // 辅助调用表达式
+    // Helper call expressions
     CallExpr {
         func_name: String,
         args: Vec<LirExpr>,
@@ -190,9 +195,9 @@ pub enum LirExpr {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LirStmt {
-    // 1. 标量赋值
+    // 1. Scalar assignments
     LocalSet(u16, LirExpr),
-    // 2. 结构化控制流
+    // 2. Structured control flow
     Block {
         label: u32,
         body: Vec<LirStmt>,
@@ -222,16 +227,16 @@ pub enum LirStmt {
     },
     Return(Option<LirExpr>),
     Trap(u32),
-    // 4. 上下文词法与作用域布局动作
+    // 4. Contextual lexing and scoped layout actions
     LexModeSet(u16),
-    /// 从指定局部寄存器恢复先前的 `lex_mode`（支持任意深度嵌套 `with-lex-mode`）
+    /// Restore the lexer mode saved in a local register by a nested `with-lex-mode`.
     LexModeRestore(u16),
-    /// 更新当前静态上下文标志位掩码 `ctx_mask`
+    /// Update the current context flags in `ctx_mask`.
     CtxMaskSet(LirExpr),
     LayoutExit {
         close_kind: u16,
     },
-    // 5. 事件流与 Cover Grammar
+    // 5. Event stream and cover grammar
     Bump {
         expected_kind: Option<u16>,
         required: bool,
@@ -260,7 +265,7 @@ pub enum LirStmt {
         start_local: u16,
         op_id: u16,
     },
-    // 6. 恢复、诊断与边界
+    // 6. Recovery, diagnostics and boundaries
     RecoveryOp {
         op: RecoveryAction,
         arg: Option<LirExpr>,
@@ -328,7 +333,7 @@ pub fn group_switch_arms(arms: &[(u32, Vec<LirStmt>)]) -> Vec<(Vec<u32>, &[LirSt
     groups
 }
 
-/// 内部 IR 健全性断言（规格 09 §1.3：含索引封闭、结构化控制流、寄存器 U32/U64 类型闭环）
+/// Checks index bounds, structured control flow and consistent `U32` and `U64` register types.
 pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyError>> {
     let mut errors = Vec::new();
     let func_sigs: std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)> = module

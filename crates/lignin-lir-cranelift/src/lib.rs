@@ -1,7 +1,8 @@
-//! 原生端第三方 `.lig` Cranelift JIT 机械发射器（规格 07 §1.1 & 09 §1.1–1.4）
-//! 消费经 `lignin-grammar-lower` 产出的 `ParserLir`（6 组 27 条结构化指令），
-//! 毫秒级 JIT 为零拷贝原生机器码，直接操作宿主 `HostRuntime` 扁平缓冲区并链接宿主 SIMD 原语，
-//! 与 `lignin-lir-rust` (AOT) 保持逐字节 `FlatEvent`、`StructuralDigest128` 与 `CanonicalAstId` 一致。
+//! Cranelift JIT for third-party `.lig` grammars on native targets.
+//!
+//! The JIT lowers the 27 parser LIR instructions to native code that operates directly on
+//! `HostRuntime` buffers and calls the host SIMD scans. Events, structural digests and canonical
+//! AST IDs must match the Rust AOT backend byte for byte.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,9 +38,9 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CraneliftEmitError {
-    #[error("LIR verification failed: {0:?}")]
+    #[error("LIR verification failed: {}", lignin_base::diag::format_errors(.0))]
     Verify(Vec<LirVerifyError>),
-    #[error("cranelift module error: {0}")]
+    #[error("Cranelift module error: {0}")]
     Module(String),
     #[error("missing root function `{0}`")]
     MissingRoot(String),
@@ -113,7 +114,8 @@ fn compute_dfa_simd_hints(dfa: &CompiledDfa) -> Vec<JitSimdSelfLoop> {
     hints
 }
 
-/// 跨调用宿主执行上下文（无状态按需词法 + 4 槽键控 `ScanCacheEntry` + 边界复用/锚定）
+/// Host state shared across JIT calls for on-demand lexing, the four-entry scan cache, boundary
+/// anchors and subtree reuse.
 pub struct JitExecState<'a> {
     pub source: &'a str,
     pub bytes: &'a [u8],
@@ -247,7 +249,7 @@ impl<'a> JitExecState<'a> {
             let mut last_acc = 0u16;
             let mut last_end = pos;
             while i < len {
-                // 宿主 SIMD 自环加速（规格 02 & 10 §1）
+                // Use host SIMD scans for DFA self-loops.
                 if let Some(&hint) = simd_hints.get(st) {
                     let jumped = match hint {
                         JitSimdSelfLoop::None => i,
@@ -1667,7 +1669,7 @@ pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFac
     }
 }
 
-/// 将 `ParserLir` 编译为原生机器码（可传入 `CompiledGrammarIr` 以附带 DFA / Token 元数据）
+/// Compiles LIR to native code. Pass `CompiledGrammarIr` to include the DFA and token metadata.
 pub fn compile_lir_jit(
     lir: &LirModule,
     compiled: Option<&CompiledGrammarIr>,
@@ -2957,7 +2959,7 @@ impl CraneliftJitModule {
     }
 }
 
-/// 位于 L4：原生端承载直接从 `.lig` 源码降低并 JIT 的第三方语言包（规格 09 §1.1）
+/// A Layer 4 language package compiled from a third-party `.lig` grammar at runtime.
 pub struct DynamicLigLanguage {
     pub language_id: LanguageId,
     pub grammar_digest: Digest32,

@@ -1,4 +1,5 @@
-//! 虚拟文件系统（VFS）、MVCC 不可变快照、软链接去重、.gitignore 与 UTF-8 / LossyTranscoded 编码守卫（规格 08 §1）
+//! Virtual file system with immutable snapshots, symlink deduplication, `.gitignore` filtering
+//! and rewrite restrictions for transcoded files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -12,17 +13,17 @@ use lignin_sem::{PreprocessSourceHook, PreprocessedSource};
 pub struct VfsPath(pub Box<str>);
 
 impl VfsPath {
-    /// 归一化为 POSIX 风格规范路径
+    /// Normalizes path separators to forward slashes.
     pub fn new(raw: impl AsRef<str>) -> Self {
         let s = raw.as_ref().replace('\\', "/");
         Self(s.into_boxed_str())
     }
 
-    /// 对原生路径执行软链接规范化去重并转为 POSIX 风格
+    /// Canonicalizes the path when possible and normalizes separators for the VFS.
     pub fn from_os_path(path: &Path) -> Self {
         let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let s = canon.to_string_lossy().replace('\\', "/");
-        // 去除 Windows 扩展长度前缀 `//?/`
+        // Strip the Windows extended-length prefix `//?/`.
         let cleaned = s.strip_prefix("//?/").unwrap_or(&s);
         Self(cleaned.into())
     }
@@ -130,7 +131,8 @@ impl VfsFileEntry {
     }
 }
 
-/// 检测 Python PEP 263 编码声明（如 `# -*- coding: latin-1 -*-` 或 `# coding=cp1252`）
+/// Detects non-UTF-8 Python encoding declarations such as `# coding=cp1252` in the first two
+/// lines (PEP 263).
 fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
     let mut lines = bytes.split(|&b| b == b'\n').take(2);
     for line in &mut lines {
@@ -167,7 +169,7 @@ fn decode_bytes(path: &VfsPath, bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
     if (path.as_str().ends_with(".py") || path.as_str().ends_with(".pyi"))
         && detect_non_utf8_coding_cookie(bytes).is_some()
     {
-        // 显式按 Latin-1 单字节映射并标记为 LossyTranscoded（只读降级，禁止写回）
+        // Decode as Latin-1 for analysis and mark the result as lossy to prevent writes.
         let s: String = bytes.iter().map(|&b| b as char).collect();
         return (Arc::from(s), EncodingStatus::LossyTranscoded);
     }
@@ -221,11 +223,12 @@ impl VfsSnapshot {
         self.entries.get(&file_id)?.text.clone()
     }
 
-    /// 获取文件文本：Hot/MVCC 钉住态直接 O(1) 返回；已驱逐态回盘校验 ContentHash，失配返回 `ExternalDrift`
+    /// Returns text pinned by the snapshot in constant time. After eviction, reopens the file and
+    /// reports `ExternalDrift` if its content hash has changed.
     pub fn load_or_verify_text(&self, file_id: FileId) -> Result<Arc<str>, RematerializeError> {
         let Some(entry) = self.entries.get(&file_id) else {
             return Err(RematerializeError::IoError(
-                format!("unknown file id {file_id:?}").into(),
+                format!("unknown file ID {}", file_id.0).into(),
             ));
         };
         if let Some(ref t) = entry.text {
@@ -233,11 +236,12 @@ impl VfsSnapshot {
         }
         let Some(ref os_path) = entry.os_path else {
             return Err(RematerializeError::IoError(
-                format!("file {file_id:?} evicted with no backing os_path").into(),
+                format!("cannot reload file {} without a path on disk", file_id.0).into(),
             ));
         };
-        let bytes = std::fs::read(os_path)
-            .map_err(|e| RematerializeError::IoError(e.to_string().into()))?;
+        let bytes = std::fs::read(os_path).map_err(|e| {
+            RematerializeError::IoError(lignin_base::diag::io_error("cannot reload file", e).into())
+        })?;
         let actual = Digest32(*blake3::hash(&bytes).as_bytes());
         if actual != entry.content_hash {
             return Err(RematerializeError::ExternalDrift { file: file_id });
@@ -535,7 +539,8 @@ impl Vfs {
         Ok(self.set_file_bytes_with_os_path(vpath, Some(canon), root_kind, &bytes))
     }
 
-    /// 惰性冷态注册磁盘文件：仅计算 BLAKE3 摘要并保留 `text: None`，按需回盘校验物化（规格 06 §3.1）
+    /// Registers a disk file with its BLAKE3 digest and encoding, leaving `text` unset. A later
+    /// read verifies the digest before returning the text.
     pub fn register_cold_file(
         &mut self,
         os_path: &Path,
@@ -574,7 +579,8 @@ impl Vfs {
         Ok(file_id)
     }
 
-    /// 扫描目录并加载文件（软链接去重 + 嵌套 `.gitignore`（含 `!` 取反与 `**`）+ 额外忽略规则）
+    /// Loads files under a directory, deduplicating symlinks and applying nested `.gitignore`
+    /// rules (including `!` and `**`) and additional exclusions.
     pub fn load_directory(
         &mut self,
         root: &Path,
@@ -587,7 +593,7 @@ impl Vfs {
             .collect()
     }
 
-    /// 遍历时只读取忽略规则，文件内容由语言筛选后的加载器读取。
+    /// Reads only ignore rules. The loader filters by language before reading file contents.
     pub fn discover_paths(root: &Path, extra_ignores: &[String]) -> std::io::Result<Vec<PathBuf>> {
         let canon_root = std::fs::canonicalize(root)?;
         let mut rules = default_ignore_rules(&canon_root, extra_ignores);

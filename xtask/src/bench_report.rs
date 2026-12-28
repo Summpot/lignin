@@ -1,10 +1,11 @@
-//! Spec 10 §1 Quantitative Benchmark & Memory Inflation Measurement Harness
+//! Benchmarks for parser throughput, memory use and incremental analysis.
 
 use std::hint::black_box;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::{ExpectIo, read_source};
 use lignin_base::{LanguageId, TextRange, TextSize};
 use lignin_db::{DatalogSession, DiskCache, LanguageBundle, RootKind, VfsPath, Workspace};
 use lignin_lang_go::{GoLanguage, parse_go};
@@ -151,9 +152,9 @@ fn percentile_ms(samples_ns: &mut [u128], p: f64) -> f64 {
 }
 
 pub fn run_bench_report() {
-    println!("=== Lignin Spec 10 §1 Quantitative Benchmark Report ===");
+    println!("=== Lignin benchmark report ===");
 
-    // 1. Realistic-density Go AOT throughput & arena inflation (Spec 03 §1.1 baseline)
+    // 1. Measure Go AOT throughput and arena size relative to the source.
     let go_real = build_go_realistic_corpus(200);
     let go_real_iters = 50usize;
     let t = Instant::now();
@@ -185,7 +186,7 @@ pub fn run_bench_report() {
             "Go REALISTIC GreenArena:   {go_real_inf:7.2}x      (target <= 5.5x) | Arena+AstId: {go_real_inf_ids:.2}x (target <= 6.5x)"
         );
         println!(
-            "  [per KB: {:.0} nodes, {:.0} slots, {:.0} tok, {:.0} triv, {}B txt, {} diags, {} bounds]",
+            "  Per KiB: nodes={:.0}, slots={:.0}, tokens={:.0}, trivia={:.0}, text={} B. Total: diagnostics={}, boundaries={}",
             a.nodes.len() as f64 / kb,
             a.slots.len() as f64 / kb,
             a.tokens.len() as f64 / kb,
@@ -195,7 +196,7 @@ pub fn run_bench_report() {
             tr.boundaries.entries.len(),
         );
         if let Some(d) = tr.diagnostics.first() {
-            println!("  [first diag] {:?}", d);
+            println!("  First diagnostic: {d}");
         }
     }
 
@@ -231,7 +232,7 @@ pub fn run_bench_report() {
             "Python REALISTIC Arena:    {py_real_inf:7.2}x      (target <= 5.5x) | Arena+AstId: {py_real_inf_ids:.2}x (target <= 6.5x)"
         );
         println!(
-            "  [per KB: {:.0} nodes, {:.0} slots, {:.0} tok, {:.0} triv, {}B txt, {} diags, {} bounds]",
+            "  Per KiB: nodes={:.0}, slots={:.0}, tokens={:.0}, trivia={:.0}, text={} B. Total: diagnostics={}, boundaries={}",
             a.nodes.len() as f64 / kb,
             a.slots.len() as f64 / kb,
             a.tokens.len() as f64 / kb,
@@ -241,7 +242,7 @@ pub fn run_bench_report() {
             tr.boundaries.entries.len(),
         );
         if let Some(d) = tr.diagnostics.first() {
-            println!("  [first diag] {:?}", d);
+            println!("  First diagnostic: {d}");
         }
     }
 
@@ -403,7 +404,7 @@ pub fn run_bench_report() {
     );
 
     // 4c. Cranelift JIT vs AOT throughput ratio on lig.lig, Go, and Python
-    let lig_src = std::fs::read_to_string("grammars/lig/lig.lig").expect("read lig.lig");
+    let lig_src = read_source("grammars/lig/lig.lig");
     let lig_ir = lignin_codegen::decode_codegen(&lig_src).expect("decode lig.lig");
     let lig_low =
         lignin_grammar_lower::lower_grammar(lig_src.as_bytes(), &lig_ir).expect("lower lig.lig");
@@ -432,7 +433,7 @@ pub fn run_bench_report() {
         }
     );
 
-    let go_gsrc = std::fs::read_to_string("grammars/go/go.lig").expect("read go.lig");
+    let go_gsrc = read_source("grammars/go/go.lig");
     let go_ir = lignin_codegen::decode_codegen(&go_gsrc).expect("decode go.lig");
     let go_low =
         lignin_grammar_lower::lower_grammar(go_gsrc.as_bytes(), &go_ir).expect("lower go.lig");
@@ -465,7 +466,7 @@ pub fn run_bench_report() {
         }
     );
 
-    let py_gsrc = std::fs::read_to_string("grammars/python/python.lig").expect("read python.lig");
+    let py_gsrc = read_source("grammars/python/python.lig");
     let py_ir = lignin_codegen::decode_codegen(&py_gsrc).expect("decode python.lig");
     let py_low =
         lignin_grammar_lower::lower_grammar(py_gsrc.as_bytes(), &py_ir).expect("lower python.lig");
@@ -571,7 +572,10 @@ console.log(mb_s.toFixed(2) + " " + acc);
                 );
             }
             Err(e) => {
-                eprintln!("Node not available for Wasm bench: {e}");
+                eprintln!(
+                    "{}",
+                    lignin_base::diag::io_error("could not run Node.js", e)
+                );
             }
         }
         let _ = std::fs::remove_file(&tmp_wasm);
@@ -604,7 +608,7 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
                 std::env::temp_dir().join(format!("lignin-{}-{language}.wasm", std::process::id()));
             let pack = lignin_lir_wasm::emit_wasm_module(&ir.lir, Some(&ir.compiled))
                 .expect("compile language pack");
-            std::fs::write(&path, pack).unwrap();
+            std::fs::write(&path, pack).expect_io(path.display());
             let mut child = Command::new("node")
                 .args(["-e", script])
                 .arg(&module)
@@ -612,15 +616,15 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
                 .arg(&path)
                 .stdin(Stdio::piped())
                 .spawn()
-                .expect("run Node parser");
+                .expect_io("could not start the Node.js parser");
             child
                 .stdin
                 .take()
                 .unwrap()
                 .write_all(source.as_bytes())
-                .unwrap();
-            let status = child.wait().unwrap();
-            std::fs::remove_file(path).unwrap();
+                .expect_io("could not send source to Node.js");
+            let status = child.wait().expect_io("could not wait for Node.js");
+            std::fs::remove_file(&path).expect_io(path.display());
             assert!(status.success(), "Node full parse failed");
         }
     }
@@ -810,7 +814,7 @@ fn bench_workspace() {
     use std::io::Write;
     let root = crate::repo_root();
     let dir = std::env::temp_dir().join(format!("lignin-corpus-{}", std::process::id()));
-    std::fs::create_dir(&dir).expect("create isolated benchmark directory");
+    std::fs::create_dir(&dir).expect_io(dir.display());
     let corpus = CorpusDir(dir);
     let mut loc = 0usize;
     let mut bytes = 0;
@@ -823,9 +827,9 @@ fn bench_workspace() {
         paths.sort();
         let start = loc;
         for path in paths {
-            let src = std::fs::read_to_string(path).unwrap();
+            let src = read_source(path);
             let copy = corpus.0.join(format!("{:05}.{ext}", files.len()));
-            std::fs::write(&copy, &src).unwrap();
+            std::fs::write(&copy, &src).expect_io(copy.display());
             hash.update(ext.as_bytes());
             hash.update(blake3::hash(src.as_bytes()).as_bytes());
             files.push(copy);
@@ -848,11 +852,11 @@ fn bench_workspace() {
     );
     let scan = |label: &str, expected: usize| {
         let now = Instant::now();
-        let out = Command::new(std::env::current_exe().unwrap())
+        let out = Command::new(std::env::current_exe().expect_io("could not locate xtask"))
             .arg("bench-scan")
             .arg(&corpus.0)
             .output()
-            .unwrap();
+            .expect_io("could not run the benchmark scan");
         let seconds = now.elapsed().as_secs_f64();
         assert!(
             out.status.success(),
@@ -879,8 +883,11 @@ fn bench_workspace() {
         } else {
             "//"
         };
-        let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-        writeln!(file, "\n{comment} benchmark edit {i}").unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect_io(path.display());
+        writeln!(file, "\n{comment} benchmark edit {i}").expect_io(path.display());
     }
     let warm = scan("warm (1% edited)", changed);
     assert_eq!(cold, warm, "comment edits changed the query result");
@@ -889,8 +896,8 @@ fn bench_workspace() {
 pub fn bench_scan(dir: &Path) {
     let mut ws = Workspace::new();
     let mut paths = Vec::new();
-    for file in std::fs::read_dir(dir).unwrap() {
-        let path = file.unwrap().path();
+    for file in std::fs::read_dir(dir).expect_io(dir.display()) {
+        let path = file.expect_io(dir.display()).path();
         let lang = match path.extension().and_then(|e| e.to_str()) {
             Some("go") => LanguageId(2),
             Some("py") => LanguageId(1),
@@ -925,8 +932,10 @@ pub fn bench_scan(dir: &Path) {
         facts: Some(Arc::new(lignin_lang_python::fact_projector())),
         cfg_kinds: CfgSyntaxKinds::from_sem_tables(PythonLanguage::sem_fact_tables()),
     });
-    ws.attach_disk_cache(Arc::new(DiskCache::open(&dir.join("cache.redb")).unwrap()));
-    ws.add_disk_files(&paths, RootKind::Workspace).unwrap();
+    let cache = dir.join("cache.redb");
+    ws.attach_disk_cache(DiskCache::open_shared(&cache).expect_io(cache.display()));
+    ws.add_disk_files(&paths, RootKind::Workspace)
+        .expect_io(dir.display());
     let prog = parse_ligq(
         r#"
 (query (match ?n (CallExpr)) (emit-diagnostic :kind "call" :node ?n))

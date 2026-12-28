@@ -1,4 +1,5 @@
 use lignin_base::LanguageId;
+use lignin_base::diag::io_error;
 use lignin_db::{PluginConfig, Workspace};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -11,7 +12,7 @@ pub fn register(
     let mut binaries = Vec::new();
     for (index, plugin) in plugins.iter().enumerate() {
         let path = root.join(&plugin.path);
-        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let bytes = std::fs::read(&path).map_err(|e| io_error(path.display(), e))?;
         if let Some(expected) = &plugin.digest {
             lignin_wasm::verify_plugin_sha256(&bytes, expected)
                 .map_err(|e| format!("{}: {e}", plugin.name))?;
@@ -107,7 +108,7 @@ impl lignin_db::ProjectDiscovererHook for ProjectHook {
             if PROJECT_MANIFESTS.contains(&name) {
                 let text = vfs
                     .load_or_verify_text(file)
-                    .map_err(|e| format!("{path}: {e:?}"))?;
+                    .map_err(|e| format!("{path}: {e}"))?;
                 manifests.push((path.to_owned(), text.to_string()));
             } else if name != "lignin.toml" {
                 paths.push(path.to_owned());

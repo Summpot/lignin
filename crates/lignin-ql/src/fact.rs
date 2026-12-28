@@ -1,4 +1,5 @@
-//! 会话无关/会话内双层事实切片与按需 EDB 投影契约（规格 05 §2.1–2.4 & 07 §2.1/2.3）
+//! Session-independent fact slices, session-local facts and on-demand projection of extensional
+//! database (EDB) predicates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -66,7 +67,7 @@ impl FactTuple {
     }
 }
 
-/// 会话无关事实值（Salsa Layer 4 与磁盘缓存层使用）
+/// A session-independent fact value used by Salsa Layer 4 and the disk cache.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SessionAgnosticValue {
     LocalNode(LocalNodeIndex),
@@ -183,7 +184,7 @@ impl CanonicalPredicateSet {
     }
 }
 
-/// 统一的规范谓词键映射（保证规划器与所有投影器生成完全一致的 `CanonicalPredicateKey`）
+/// Maps predicates to the same `CanonicalPredicateKey` in the planner and every projection.
 pub fn pred_key(name: &str, arity: u16) -> CanonicalPredicateKey {
     let ns = if name.starts_with("cfg_") {
         "cfg"
@@ -207,7 +208,7 @@ pub fn pred_key(name: &str, arity: u16) -> CanonicalPredicateKey {
     CanonicalPredicateKey::compute(ns, name, arity.min(u8::MAX as u16) as u8, 1)
 }
 
-/// 将 PascalCase Universal Trait 名称转为 `u_<snake_case>` 谓词名
+/// Converts a PascalCase universal trait name to a `u_<snake_case>` predicate.
 pub fn trait_pred_name(trait_name: &str) -> String {
     let mut out = String::with_capacity(trait_name.len() + 4);
     out.push_str("u_");
@@ -231,7 +232,7 @@ pub fn trait_pred_name(trait_name: &str) -> String {
     out
 }
 
-/// 静态规划活跃规则集实际引用的 EDB 谓词集合（规格 05 §2.2）
+/// Determines which EDB predicates the active rules reference.
 pub fn plan_active_predicates(program: &LigqProgram) -> CanonicalPredicateSet {
     CanonicalPredicateSet(active_predicate_names(program).into_keys().collect())
 }
@@ -313,7 +314,7 @@ pub fn is_sem_predicate(key: CanonicalPredicateKey) -> bool {
     KEYS.contains(&key)
 }
 
-/// 会话私有双向表：(FileId, BoundaryId) <-> BoundaryInternId(u32)
+/// Session-local bidirectional mapping between `(FileId, BoundaryId)` and `BoundaryInternId`.
 #[derive(Clone, Debug, Default)]
 pub struct BoundaryInternTable {
     forward: BTreeMap<(FileId, BoundaryId), BoundaryInternId>,
@@ -377,7 +378,7 @@ impl BoundaryInternTable {
     }
 }
 
-/// 将已投影的会话无关切片直接装载入 `DatalogEngine`
+/// Loads projected, session-independent fact slices into a `DatalogEngine`.
 pub fn load_slice_into_engine(
     engine: &mut DatalogEngine,
     interns: &mut BoundaryInternTable,
@@ -971,7 +972,7 @@ impl FactProjector for TableDrivenFactProjector {
     }
 }
 
-/// 将 04 语义层结果按需投影为会话无关 EDB 切片（规格 05 §2.3）
+/// Projects the requested semantic facts into session-independent EDB slices.
 #[allow(clippy::too_many_arguments)]
 pub fn project_sem_facts(
     resolved: &ResolvedBody,
@@ -1172,7 +1173,8 @@ fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticV
     if let Some(&local) = cfg.node_to_local.get(&cid) {
         SessionAgnosticValue::LocalNode(local)
     } else {
-        // 高位置位 0x8000_0000 编码虚拟入口/出口/汇合节点，打包为边界作用域隔离的 SessionAstId，跨函数永不碰撞
+        // Reserve the high bit for synthetic entry, exit and merge nodes. The boundary in
+        // `SessionAstId` keeps their IDs distinct across functions.
         SessionAgnosticValue::LocalNode(LocalNodeIndex(0x8000_0000 | cid.0))
     }
 }
@@ -1339,7 +1341,7 @@ pub fn project_resource_facts(
     }
 }
 
-/// 将按需块内轻量 CFG 投影为会话无关 EDB 切片（规格 05 §2.4）
+/// Projects a body's control-flow graph into session-independent EDB slices on demand.
 pub fn project_cfg_facts(
     cfg: &BodyCfg,
     active_preds: &CanonicalPredicateSet,
@@ -1475,13 +1477,15 @@ pub struct DirtySliceBatch {
     pub slices: Vec<(FileId, BoundaryId, Arc<SessionAgnosticFactSlice>)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RematerializeError {
+    #[error("file {} changed on disk", file.0)]
     ExternalDrift { file: FileId },
+    #[error("{0}")]
     IoError(Box<str>),
 }
 
-/// 规格 07 §2.3：lignin-ql ↔ lignin-db 桥接 Trait
+/// Interface between `lignin-ql` and `lignin-db`.
 pub trait IncrementalFactSource {
     fn pull_dirty_slices(
         &self,

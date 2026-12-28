@@ -30,7 +30,7 @@ pub trait AstNode: Clone + Eq + Hash + Send + Sync + 'static {
     }
 }
 
-/// 惰性零分配强类型节点列表迭代器，逐项产出 `SyntaxResult<T>`
+/// Yields one `SyntaxResult<T>` at a time without allocating an intermediate collection.
 pub struct AstList<T> {
     list_node: Option<SyntaxNode>,
     index: usize,

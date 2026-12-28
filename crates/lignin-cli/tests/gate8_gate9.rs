@@ -1,5 +1,6 @@
-//! Spec 10 Gate #8 (Tier B Sandbox, Static Fuel Instrumentation, wasm32 Language Pack & JsHookBridge)
-//! & Gate #9 (Multithreaded Cycle SCC, Polymorphic Recursive Functor & ExternalDrift Cancel Stress)
+//! Gate 8 checks the Tier B sandbox, static fuel instrumentation, WebAssembly language packs and
+//! JavaScript hooks. Gate 9 stresses concurrent cycles, recursive polymorphic functors and
+//! cancellation on external changes.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -82,7 +83,7 @@ fn build_resolve_member_wasm(kind: &str) -> Vec<u8> {
             f.instruction(&Instruction::End);
         }
         "membomb" => {
-            // 尝试分配 1024 页（64 MiB）内存，超过 ResourceLimiter 上限时返回 -1 并触发 trap
+            // Request 1,024 pages (64 MiB). Trap if the limiter makes `memory.grow` return -1.
             f.instruction(&Instruction::I32Const(1024));
             f.instruction(&Instruction::MemoryGrow(0));
             f.instruction(&Instruction::I32Const(-1));
@@ -191,7 +192,7 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
         "expected ResourceLimiter to deny 64 MiB memory.grow, got {res_bomb:?}"
     );
 
-    // Live mid-flight epoch cancel aborts running infinite loop in <= 2 ms (Spec 10 §1)
+    // Epoch cancellation should stop a running infinite loop within 2 ms.
     let cancel_sandbox = WasmtimeSandbox::new(SandboxConfig {
         fuel_budget: 1_000_000_000,
         max_memory_bytes: 1024 * 1024,

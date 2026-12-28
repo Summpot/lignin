@@ -1,7 +1,7 @@
-;; Lignin Python 3.12–3.14 生产级声明式文法（规格 01 §3.2 & 02）
+;; Lignin grammar for Python 3.12 through 3.14
 (grammar python
   (lexer
-    ;; 一等零宽虚拟 Token（不进入 Stage 1 DFA 转移表，规格 02 §2.1）
+    ;; Zero-width virtual tokens have no entries in the Stage 1 DFA transition tables.
     (virtual-token INDENT DEDENT NEWLINE)
     (mode default
       (trivia WS      #rx"[ \t\f]+")
@@ -9,7 +9,7 @@
       (trivia CONT    #rx"\\\r?\n")
       (trivia PHYS_NL #rx"\r?\n" :newline true)
 
-      ;; 关键字（match / case / type 为软关键字，保持 IDENT）
+      ;; The soft keywords `match`, `case` and `type` remain IDENT tokens.
       (token KW_ASYNC    "async")
       (token KW_AWAIT    "await")
       (token KW_DEF      "def")
@@ -46,19 +46,20 @@
       (token KW_TRUE     "True")
       (token KW_FALSE    "False")
 
-      ;; 三引号与单引号普通字符串（非 f/t 前缀，含 CRLF 续行）
+      ;; Ordinary short and triple-quoted strings, including CRLF line continuations
       (token TSTRING  #rx"([rRuUbB]|[rR][bB]|[bB][rR])?\"\"\"([^\"\\]|\\(\r\n|[^\n]|\n)|\"([^\"\\]|\\(\r\n|[^\n]|\n))|\"\"([^\"\\]|\\(\r\n|[^\n]|\n)))*\"\"\"")
       (token TSSTRING #rx"([rRuUbB]|[rR][bB]|[bB][rR])?'''([^'\\]|\\(\r\n|[^\n]|\n)|'([^'\\]|\\(\r\n|[^\n]|\n))|''([^'\\]|\\(\r\n|[^\n]|\n)))*'''")
       (token STRING   #rx"([rRuUbB]|[rR][bB]|[bB][rR])?\"([^\"\\\r\n]|\\(\r\n|[^\n]|\n))*\"")
       (token SSTRING  #rx"([rRuUbB]|[rR][bB]|[bB][rR])?'([^'\\\r\n]|\\(\r\n|[^\n]|\n))*'")
-      ;; PEP 701 / PEP 750 f-string / t-string 开定界符（配合 with-lex-mode 支持任意嵌套与多行插值）
+      ;; Opening delimiters for f-strings (PEP 701) and t-strings (PEP 750). The `with-lex-mode`
+      ;; form supports nested strings and multiline interpolation.
       (token FSTR_TD_OPEN #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])\"\"\"")
       (token FSTR_TS_OPEN #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])'''")
       (token FSTR_D_OPEN  #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])\"")
       (token FSTR_S_OPEN  #rx"([fFtT]|[rR][fFtT]|[fFtT][rR])'")
       (token NUMBER   #rx"(0[xX]_?[0-9a-fA-F][0-9a-fA-F_]*|0[bB]_?[01][01_]*|0[oO]_?[0-7][0-7_]*|\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?[jJ]?|[0-9][0-9_]*(\.[0-9_]*)?([eE][+-]?[0-9][0-9_]*)?[jJ]?)")
 
-      ;; 多字符运算符（置于单字符之前）
+      ;; Multi-character operators precede their single-character prefixes.
       (token COLONEQ    ":=")
       (token ARROW      "->")
       (token ELLIPSIS   "...")
@@ -84,7 +85,7 @@
       (token PIPEEQ     "|=")
       (token CARETEQ    "^=")
 
-      ;; 单字符标点与运算符
+      ;; Single-character punctuation and operators
       (token LPAREN  "(")
       (token RPAREN  ")")
       (token LBRACK  "[")
@@ -110,10 +111,10 @@
       (token GT      ">")
       (token BANG    "!")
 
-      ;; PEP 3131 Unicode 标识符
+      ;; Unicode identifiers (PEP 3131)
       (token IDENT #rx"[\p{XID_Start}_][\p{XID_Continue}]*"))
 
-    ;; PEP 701 f-string / t-string 独立无状态词法模式
+    ;; Separate stateless lexer modes for f-strings and t-strings
     (mode fstr_d
       (token FSTR_D_CLOSE  "\"")
       (token FSTR_D_LBRACE "{")
@@ -267,7 +268,7 @@
     (field decorators (+ Decorator))
     (field target (alt AsyncStmt FuncDef ClassDef)))
 
-  ;; 语法驱动型逻辑行终结（显式 `;` 或零宽虚拟 NEWLINE，规格 02 §2.3D）
+  ;; An explicit semicolon or a zero-width virtual NEWLINE ends a logical line.
   (template py-stmt-end ()
     (alt ";" (virtual NEWLINE :anchor before-trivia
                       :when (or (has-preceding-newline) (at-eof)))))
@@ -452,7 +453,7 @@
     (* (guard (or allow-nl (not (has-preceding-newline)))
          (seq "," (? (guard (or allow-nl (not (has-preceding-newline))) Expr))))))
 
-  ;; Python Pratt 表达式（携带 `:ctx (allow-nl bool false) (no-in bool false) (no-if bool false)`）
+  ;; Pratt expressions carry the `allow-nl`, `no-in` and `no-if` flags, all false by default.
   (node NameExpr (field name IDENT))
 
   (pratt Expr
@@ -625,7 +626,7 @@
       (seq "**" Expr)
       (seq Expr (? (seq ":" Expr)))))
 
-  ;; 通用语法 Trait 映射（L1 / L2 / L3）
+  ;; Universal syntax trait mappings for layers L1, L2 and L3
   (impl ParamDecl :for ParamName
     (fn name () :ret Identifier (. self name)))
 

@@ -1,17 +1,18 @@
-//! 7 条批量 SIMD 扫描原语（规格 03 §5.2）
-//! 三目标共享完全一致的单调推进与停机语义；原生端提供 AVX2 / NEON / 无分支 SWAR 快路径与 C ABI 导出供 Cranelift JIT 链接。
+//! Seven SIMD scans with the same progress and stopping rules across all three backends. Native
+//! builds use AVX2, NEON or branchless SWAR and expose a C ABI for the Cranelift JIT.
 
 #[inline(always)]
 fn swar_eq_byte(word: u64, byte: u8) -> u64 {
     let splat = (byte as u64).wrapping_mul(0x0101_0101_0101_0101);
     let x = word ^ splat;
-    // 无跨字节借位/进位的逐通道判零：低 7 位加 0x7F 至多得 0xFE，绝不向下一字节进位
+    // Adding 0x7F to the low seven bits yields at most 0xFE, so the zero test cannot carry into
+    // an adjacent byte.
     let low7 = x & 0x7F7F_7F7F_7F7F_7F7F;
     let non_zero = (low7.wrapping_add(0x7F7F_7F7F_7F7F_7F7F) | x) & 0x8080_8080_8080_8080;
     non_zero ^ 0x8080_8080_8080_8080
 }
 
-/// 检查 8 字节中每字节是否落在 `[lo, hi]` 闭区间内（要求 `word` 高位均为 0，即纯 ASCII）
+/// Tests each byte against the inclusive range `[lo, hi]`. All eight bytes must be ASCII.
 #[inline(always)]
 fn swar_in_ascii_range(word: u64, lo: u8, hi: u8) -> u64 {
     let ge_lo = word.wrapping_add((128u8 - lo) as u64 * 0x0101_0101_0101_0101);
@@ -128,7 +129,7 @@ unsafe fn scan_ascii_digits_avx2(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// 1. 连续跳过水平空白 `[ \t]`（不越过 `\r` / `\n`）
+/// Skips horizontal whitespace `[ \t]` and stops before `\r` or `\n`.
 #[inline(always)]
 pub fn scan_ascii_ws(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
@@ -156,7 +157,7 @@ pub fn scan_ascii_ws(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// 2. 连续跳过空白与换行 `[ \t\r\n]`
+/// Skips spaces, tabs and line breaks `[ \t\r\n]`.
 #[inline(always)]
 pub fn scan_ascii_ws_nl(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
@@ -187,7 +188,7 @@ pub fn scan_ascii_ws_nl(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// 3. 连续跳过 ASCII 标识符字符 `[a-zA-Z0-9_]`（遇 >= 0x80 停止并回落 UCD-Trie DFA）
+/// Skips ASCII identifier bytes `[a-zA-Z0-9_]`. The DFA handles non-ASCII input.
 #[inline(always)]
 pub fn scan_ascii_ident(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
@@ -221,7 +222,7 @@ pub fn scan_ascii_ident(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// 4. 连续跳过 ASCII 数字与下划线 `[0-9_]`
+/// Skips ASCII digits and underscores `[0-9_]`.
 #[inline(always)]
 pub fn scan_ascii_digits(bytes: &[u8], mut pos: usize) -> usize {
     let len = bytes.len();
@@ -252,7 +253,7 @@ pub fn scan_ascii_digits(bytes: &[u8], mut pos: usize) -> usize {
     pos
 }
 
-/// 5. 扫描直至命中 `b1` 或 EOF（返回命中的下标或 `bytes.len()`）
+/// Returns the first index of `b1`, or `bytes.len()` at end of input.
 #[inline(always)]
 pub fn scan_until_byte(bytes: &[u8], pos: usize, b1: u8) -> usize {
     if pos >= bytes.len() {
@@ -264,7 +265,7 @@ pub fn scan_until_byte(bytes: &[u8], pos: usize, b1: u8) -> usize {
     }
 }
 
-/// 6. 扫描直至命中 `b1` 或 `b2` 或 EOF
+/// Scans to the first `b1` or `b2`, or to the end of input.
 #[inline(always)]
 pub fn scan_until_any2(bytes: &[u8], pos: usize, b1: u8, b2: u8) -> usize {
     if pos >= bytes.len() {
@@ -276,7 +277,7 @@ pub fn scan_until_any2(bytes: &[u8], pos: usize, b1: u8, b2: u8) -> usize {
     }
 }
 
-/// 7. 扫描直至命中 `b1`、`b2` 或 `b3` 或 EOF
+/// Scans to the first `b1`, `b2` or `b3`, or to the end of input.
 #[inline(always)]
 pub fn scan_until_any3(bytes: &[u8], pos: usize, b1: u8, b2: u8, b3: u8) -> usize {
     if pos >= bytes.len() {
@@ -289,7 +290,7 @@ pub fn scan_until_any3(bytes: &[u8], pos: usize, b1: u8, b2: u8, b3: u8) -> usiz
 }
 
 // =========================================================================
-// C ABI exports for Cranelift JIT linkage (Spec 03 §5.2)
+// C ABI exports for the Cranelift JIT.
 // =========================================================================
 
 #[inline]

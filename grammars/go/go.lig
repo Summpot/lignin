@@ -1,4 +1,4 @@
-;; Lignin Go 1.22+ 生产级声明式文法（规格 01 §3.3 & 02）
+;; Lignin grammar for Go 1.22 and later
 (grammar go
   (asi :mode lexical
        :token SEMI
@@ -12,7 +12,7 @@
       (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
       (trivia NEWLINE       #rx"\r?\n" :newline true)
 
-      ;; Go 全部 25 个关键字
+      ;; All 25 Go keywords
       (token KW_BREAK       "break")
       (token KW_CASE        "case")
       (token KW_CHAN        "chan")
@@ -39,14 +39,15 @@
       (token KW_TYPE        "type")
       (token KW_VAR         "var")
 
-      ;; 字符串 / Rune / 完整 Go 1.13+ 数字字面量（十六进制浮点、前导点浮点、指数浮点、十六/二/八进制整数）
+      ;; Strings, runes and Go 1.13+ numeric literals, including hexadecimal floats, leading dots,
+      ;; exponents and binary, octal and hexadecimal integers
       (token RAW_STRING #rx"`[^`]*`")
       (token STRING     #rx"\"([^\"\\\r\n]|\\.)*\"")
       (token RUNE       #rx"'([^'\\\r\n]|\\.)*'")
       (token FLOAT      #rx"(0[xX](_?[0-9a-fA-F]+(\.[0-9a-fA-F_]*)?|\.[0-9a-fA-F][0-9a-fA-F_]*)[pP][+-]?[0-9][0-9_]*|[0-9][0-9_]*\.[0-9_]*([eE][+-]?[0-9][0-9_]*)?|\.[0-9][0-9_]*([eE][+-]?[0-9][0-9_]*)?|[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*)i?")
       (token INT        #rx"(0[xX]_?[0-9a-fA-F][0-9a-fA-F_]*|0[bB]_?[01][01_]*|0[oO]_?[0-7][0-7_]*|[0-9][0-9_]*)i?")
 
-      ;; 多字符运算符
+      ;; Multi-character operators
       (token ELLIPSIS  "...")
       (token SHLEQ     "<<=")
       (token SHREQ     ">>=")
@@ -73,7 +74,7 @@
       (token PIPEEQ    "|=")
       (token CARETEQ   "^=")
 
-      ;; 单字符标点与运算符
+      ;; Single-character punctuation and operators
       (token LPAREN  "(")
       (token RPAREN  ")")
       (token LBRACK  "[")
@@ -98,7 +99,7 @@
       (token LT      "<")
       (token GT      ">")
 
-      ;; Unicode 标识符（Go Spec: letter { letter | unicode_digit }）
+      ;; Unicode identifiers follow the Go production `letter { letter | unicode_digit }`.
       (token IDENT #rx"[\p{XID_Start}_][\p{XID_Continue}]*")))
 
   (node SourceFile
@@ -346,7 +347,7 @@
   (node TypeOrExprList
     (field first TypeOrExpr) (* (seq "," TypeOrExpr)))
 
-  ;; Go Pratt 表达式（携带 `:ctx (no-struct-lit bool false)`，零冗余包装节点）
+  ;; Pratt expressions use `no-struct-lit` to restrict struct literals without wrapper nodes.
   (node NameExpr (field name IDENT))
 
   (pratt Expr
@@ -498,7 +499,7 @@
     (guard (peek "chan") ChanType)
     NormalExpr)
 
-  ;; 通用语法 Trait 映射（L1 / L2 / L3）
+  ;; Universal syntax trait mappings for layers L1, L2 and L3
   (impl ParamDecl :for ParamName
     (fn name () :ret Identifier (. self name)))
 

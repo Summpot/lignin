@@ -1,4 +1,4 @@
-//! 扁平事件缓冲区 ABI、4 槽扫描缓存、24 字节回滚检查点与运行时上下文（规格 03 §4–5）
+//! Parser runtime ABI with a flat event buffer, four scan cache entries and 24-byte checkpoints.
 
 pub const MAX_PARSE_DEPTH: u32 = 512;
 pub const MAX_LAYOUT_DEPTH: usize = 512;
@@ -41,9 +41,10 @@ impl EventTag {
     }
 }
 
-/// 8 字节定长布局栈帧（直接复用为 LirRuntimeCtx::layout_stack 元素与 ParseCheckpoint 载荷）
-/// - Python (`cpython-dual-tab8`): col_primary = col_8, col_secondary = col_1
-/// - Haskell / YAML (`col-1`):     col_primary = col_1, col_secondary = col_1
+/// An eight-byte layout frame shared by the runtime stack and `ParseCheckpoint`.
+///
+/// - Python (`cpython-dual-tab8`) measures columns at tab widths of 8 and 1.
+/// - Haskell and YAML (`col-1`) use a tab width of 1 for both columns.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LayoutFrame {
@@ -68,7 +69,7 @@ impl LayoutFrame {
     }
 }
 
-/// LayoutFlags 位标志（存于 ScanCacheEntry::layout_flags）
+/// Bit masks stored in `ScanCacheEntry::layout_flags`.
 pub struct LayoutFlags;
 impl LayoutFlags {
     pub const HAS_PRECEDING_NEWLINE: u16 = 1 << 0;
@@ -77,21 +78,21 @@ impl LayoutFlags {
     pub const IS_EOF: u16 = 1 << 3;
 }
 
-/// 单槽纯函数扫描缓存项（32 字节，键为 `(key_pos, key_mode, key_prev_kind)`）
-/// 仅加速相邻 `peek(k)` 与同一位置多次查询；切换 `lex_mode` 自动 miss 重扫，零脏状态风险。
+/// A 32-byte scan result keyed by `(key_pos, key_mode, key_prev_kind)`. Adjacent lookahead
+/// queries can reuse the result. A lexer mode change forces a fresh scan for the new mode.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScanCacheEntry {
-    pub key_pos: u32, // u32::MAX 表示空槽
+    pub key_pos: u32, // u32::MAX marks an empty entry.
     pub key_mode: u16,
     pub key_prev_kind: u16,
     pub token_kind: u16,
     pub layout_flags: u16,
-    pub token_start: u32,    // 真实 Token 起始偏移（虚拟 ASI 时等于 key_pos）
-    pub token_end: u32,      // 真实 Token 结束偏移（即下一扫描起点）
-    pub indent_start: u32,   // line_indent_range.start
-    pub indent_len: u32,     // line_indent_range.len
-    pub next_prev_kind: u16, // 消费本 Token 后的 prev_kind
+    pub token_start: u32,  // Token start, or key_pos for an inserted semicolon.
+    pub token_end: u32,    // Exclusive end and start of the next scan.
+    pub indent_start: u32, // line_indent_range.start
+    pub indent_len: u32,   // line_indent_range.len
+    pub next_prev_kind: u16, // Value of prev_kind after consuming this token.
     pub _pad: u16,
 }
 
@@ -144,11 +145,12 @@ impl ScanCacheEntry {
     }
 }
 
-/// 24 字节全标量精确回滚检查点（用于 `(try ...)` 零堆分配回滚）
-/// `state_bits` 位布局 (u32):
-///   - [0..12)  : prev_kind (12-bit，对齐 `TokenData::kind`)
-///   - [12..22) : layout_stack_len (10-bit，上限 1023 >= MAX_LAYOUT_DEPTH=512)
-///   - [22..32) : lex_mode (10-bit，上限 1023)
+/// A 24-byte checkpoint for rolling back `(try ...)` without heap allocation. The `state_bits`
+/// field packs three values.
+///
+/// - Bits `0..12` store `prev_kind`, matching `TokenData::kind`.
+/// - Bits `12..22` store the layout stack length, including the maximum depth of 512.
+/// - Bits `22..32` store `lex_mode` (up to 1023).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParseCheckpoint {
@@ -156,7 +158,8 @@ pub struct ParseCheckpoint {
     pub events_len: u32,
     pub diags_len: u32,
     pub state_bits: u32,
-    /// 保存检查点时刻 `layout_stack` 栈顶帧，防止 `try` 分支内错位退缩进原地收敛污染外层帧
+    /// A misaligned dedent can overwrite the top frame in place. Restoring the stack length alone
+    /// would leave that change visible after rollback.
     pub saved_layout_top: LayoutFrame,
 }
 
@@ -187,17 +190,17 @@ impl ParseCheckpoint {
     }
 }
 
-/// 16 字节定宽扁平事件
+/// A fixed-size, 16-byte parser event.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlatEvent {
-    /// 高 4 位 EventTag，低 28 位 Kind/Flags
+    /// The upper four bits hold the `EventTag` and the lower 28 hold the kind or flags.
     pub tag_and_kind: u32,
-    /// Token 起始偏移 / forward_parent 相对跳转 / 槽位下标 / 边界 RuleId
+    /// Token start, relative `forward_parent` offset, slot index or boundary `RuleId`.
     pub payload_a: u32,
-    /// Token 长度 / VirtualBeforeTrivia 的 threshold_col / 诊断码
+    /// Token length, `threshold_col` for `VirtualBeforeTrivia` or diagnostic code.
     pub payload_b: u32,
-    /// LayoutFlags / ctx_hazard 标志 / 保留
+    /// Event-specific flags, including layout and context hazards.
     pub extra: u32,
 }
 
@@ -263,7 +266,7 @@ pub enum TrapCode {
     FuelExhausted = 3,
 }
 
-/// 跨目标扁平运行时上下文（规格 03 §5.1）
+/// Flat runtime context shared by the parser backends.
 #[repr(C)]
 pub struct LirRuntimeCtx {
     pub src_ptr: *const u8,
@@ -277,7 +280,7 @@ pub struct LirRuntimeCtx {
     pub diags_cap: u32,
     pub layout_stack_ptr: *mut LayoutFrame,
     pub layout_stack_len: u32,
-    pub layout_stack_cap: u32, // 上限 MAX_LAYOUT_DEPTH = 512
+    pub layout_stack_cap: u32, // MAX_LAYOUT_DEPTH = 512
     pub lex_mode: u16,
     pub prev_kind: u16,
     pub ctx_mask: u8,
@@ -288,7 +291,8 @@ pub struct LirRuntimeCtx {
     pub trap_code: u32,
 }
 
-/// 跨目标扁平边界元数据（保留完整 64 位 BoundaryId 与边界状态，供 TreeSink 双视图构建与 Tier 1 增量重解析使用）
+/// Boundary metadata shared by all backends. `TreeSink` and Tier 1 reparsing need the full 64-bit
+/// `BoundaryId` and both entry and exit states.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryEventMeta {
     pub first_event: usize,
@@ -303,16 +307,17 @@ pub struct BoundaryEventMeta {
     pub exit_state: crate::ast_id::ParseBoundaryState,
     pub popped_col: Option<u32>,
     pub local_imports: Box<[crate::ast_id::RawImportSpec]>,
-    /// Tier 2 复用索引：非 `u32::MAX` 时指向 `HostRuntime::reused_boundaries`
+    /// Tier 2 index in `HostRuntime::reused_boundaries`, or `u32::MAX` for a fresh parse.
     pub reused_idx: u32,
 }
 
-/// Cover Grammar 重塑操作码（高 4 位表示模式，低 12 位表示目标 SyntaxKind）
+/// Cover grammar opcodes use the upper four bits for the mode and the lower 12 for the target
+/// `SyntaxKind`.
 pub const RESHAPE_MODE_RETAG: u16 = 0;
 pub const RESHAPE_MODE_PARAM_LIST: u16 = 1;
 pub const RESHAPE_MODE_UNWRAP_COND: u16 = 2;
 
-/// Cover Grammar 有界事件原地重塑（规格 03 §5.1）
+/// Reshapes a bounded range of events in place for a cover grammar.
 #[inline]
 pub fn reshape_events_slice(events: &mut [FlatEvent], start: usize, op_id: u16) {
     let mode = op_id >> 12;
@@ -379,7 +384,7 @@ pub fn reshape_events_slice(events: &mut [FlatEvent], start: usize, op_id: u16) 
     }
 }
 
-/// 512-bit 定宽恢复集合位图（规格 03 §5.3：沿调用栈合并，O(1) 判定）
+/// Union these 512-bit recovery sets along the call stack for constant-time membership tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RecoveryBitmap(pub [u64; 8]);
 
@@ -406,7 +411,8 @@ impl RecoveryBitmap {
     }
 }
 
-/// Safe Rust 宿主运行时，持有扁平事件/诊断/作用域布局栈/扫描缓存/恢复位图栈/边界元数据/Fuel 缓冲
+/// Safe Rust host runtime that owns the event and diagnostic buffers, layout and recovery stacks,
+/// scan cache, boundary metadata and fuel counter.
 #[derive(Debug, Default)]
 pub struct HostRuntime {
     pub events: Vec<FlatEvent>,
@@ -719,7 +725,8 @@ impl HostRuntime {
             .push(FlatEvent::new(EventTag::Finish, 0, 0, 0, 0));
     }
 
-    /// Pratt 左递归包裹：在 `marker` 前建立父节点（通过 forward_parent 相对偏移链接）
+    /// Wraps the left operand in a Pratt expression by linking `marker` to a new parent through a
+    /// relative `forward_parent` offset.
     #[inline]
     pub fn precede(&mut self, marker: usize, kind: u16) -> usize {
         let new_marker = self.start_node(kind, false, 0);
@@ -805,7 +812,7 @@ impl HostRuntime {
         });
     }
 
-    /// 抓取 24 字节全标量精确回滚检查点（含 `saved_layout_top` 防错位退缩进污染）
+    /// Saves 24 bytes, including the top layout frame that a dedent can overwrite.
     #[inline]
     pub fn checkpoint(&self, src_pos: usize) -> ParseCheckpoint {
         let top = self.layout_stack.last().copied().unwrap_or_default();
@@ -822,7 +829,8 @@ impl HostRuntime {
         }
     }
 
-    /// 精确回滚至检查点并写回 `saved_layout_top`；`scan_cache` 为键控纯函数缓存，无需清空
+    /// Restores the checkpoint and `saved_layout_top`. The scan cache is keyed by all scan
+    /// inputs, so its entries remain valid.
     #[inline]
     pub fn rollback(&mut self, cp: ParseCheckpoint) -> usize {
         self.events.truncate(cp.events_len as usize);
@@ -882,8 +890,9 @@ mod tests {
     }
 }
 
-/// 在块入口读取所属声明的显式锚点。只考察本次声明已完成的头部槽位，
-/// 注释、空白和未被选中的参数、返回类型均不参与身份计算。
+/// Reads the enclosing declaration's explicit anchor at block entry. Only selected, completed
+/// header slots contribute to identity. Comments, whitespace and unselected parameters and return
+/// types have no effect.
 pub fn boundary_anchor<'a>(
     events: &[FlatEvent],
     source: &[u8],

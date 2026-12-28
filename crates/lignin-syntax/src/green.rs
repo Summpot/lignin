@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bytemuck::{NoUninit, cast_slice};
 use lignin_base::{BoundaryId, NodeId, RuleId, StructuralDigest128, TextSize};
 
-/// 节点头标志位（NodeHeader::flags 低 8 位）
+/// Structural flags in the low eight bits of `NodeHeader::flags`.
 pub struct NodeFlags;
 impl NodeFlags {
     pub const HAS_ERROR: u16 = 1 << 0;
@@ -13,14 +13,14 @@ impl NodeFlags {
     pub const LOW_MASK: u16 = 0x00FF;
 }
 
-/// Token 标志位（TokenData [12..16)）
+/// Token flags stored in bits `12..16` of `TokenData`.
 pub struct TokenFlags;
 impl TokenFlags {
     pub const IS_VIRTUAL: u8 = 1 << 0;
     pub const HAS_DYNAMIC_TEXT: u8 = 1 << 1;
 }
 
-/// Trivia 类别（TriviaData [29..32), 3-bit，规格 03 §1.1）
+/// Trivia kind stored in bits `29..32` of `TriviaData`.
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TriviaKind {
@@ -50,12 +50,13 @@ impl TriviaKind {
     }
 }
 
-/// 12 字节定长节点头（Prefix-End 隐式槽位区间：起始下标为 prev.slots_end，首节点为 0）
+/// A 12-byte node header. The slot range starts at the preceding node's `slots_end`, or zero for
+/// the first node.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
 pub struct NodeHeader {
     pub kind: u16,
-    /// 低 8 位：结构标志位；高 8 位：ctx_hazard_mask
+    /// The low byte holds structural flags and the high byte holds `ctx_hazard_mask`.
     pub flags: u16,
     pub text_len: u32,
     pub slots_end: u32,
@@ -104,7 +105,7 @@ impl NodeHeader {
     }
 }
 
-/// 32 位编码槽位：高 3 位为 Tag，低 29 位为索引
+/// A 32-bit slot with a three-bit tag above a 29-bit index.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, NoUninit)]
 pub struct TaggedSlot(pub u32);
@@ -187,11 +188,12 @@ impl TaggedSlot {
     }
 }
 
-/// 8 字节定长 Token 元数据（双独立 Prefix-End 位打包）
-///   [0..12)  : SyntaxKind (u16)
-///   [12..16) : flags
-///   [16..40) : token_text_end (24-bit)
-///   [40..64) : trivia_end (24-bit)
+/// Eight bytes of token metadata with independent end offsets for text and trivia.
+///
+/// - Bits `0..12` store the syntax kind.
+/// - Bits `12..16` store the token flags.
+/// - Bits `16..40` store `token_text_end`.
+/// - Bits `40..64` store `trivia_end`.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
 pub struct TokenData(pub u64);
@@ -245,10 +247,8 @@ impl TokenData {
     }
 }
 
-/// 4 字节定长 Trivia 元数据
-///   [29..32) : TriviaKind (3-bit)
-///   [28]     : IS_TRAILING
-///   [0..28)  : trivia_text_end (28-bit)
+/// Four bytes of trivia metadata. Bits `0..28` store `trivia_text_end`, bit 28 marks trailing
+/// trivia and bits `29..32` store the trivia kind.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, NoUninit)]
 pub struct TriviaData(pub u32);
@@ -279,14 +279,15 @@ impl TriviaData {
     }
 }
 
-/// 边界擦除存根（不含子体字节长度或内容哈希）
+/// A placeholder for an erased boundary. Omitting the body's byte length and content hash keeps
+/// the skeleton stable across edits to the body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BoundaryStubData {
     pub boundary_id: BoundaryId,
     pub rule_id: RuleId,
 }
 
-/// 不可变连续存储绿树 Arena
+/// Immutable green tree stored in contiguous arrays.
 #[derive(Clone, Debug)]
 pub struct GreenArena {
     pub structural_digest: StructuralDigest128,
@@ -300,7 +301,8 @@ pub struct GreenArena {
     pub boundary_stubs: Box<[BoundaryStubData]>,
 }
 
-/// 任意绿树子树的统一句柄（16 字节，'static + Send + Sync）
+/// A `'static + Send + Sync` subtree handle. It occupies 16 bytes on 64-bit targets and eight
+/// bytes on 32-bit targets.
 #[derive(Clone, Debug)]
 pub struct GreenSubtree {
     pub arena: Arc<GreenArena>,
@@ -316,7 +318,8 @@ const _: () = assert!(core::mem::size_of::<GreenSubtree>() == 16);
 #[cfg(target_pointer_width = "32")]
 const _: () = assert!(core::mem::size_of::<GreenSubtree>() == 8);
 
-/// 使用 bytemuck::cast_slice + BLAKE3-128 计算单 Arena 平面切片及跨块 Merkle 组合摘要
+/// Hashes the arena's flat arrays with `bytemuck::cast_slice` and BLAKE3-128, then combines
+/// external subtree digests and boundary stubs into a Merkle digest.
 pub fn compute_structural_digest(
     nodes: &[NodeHeader],
     slots: &[TaggedSlot],
@@ -389,7 +392,7 @@ pub(crate) fn finish_arena_digest(
 }
 
 impl GreenArena {
-    /// 当前分块的连续存储和分配头估算，外部子树由各自句柄计费。
+    /// Estimates local storage and overhead. External handles account for their own subtrees.
     pub fn allocated_bytes(&self) -> usize {
         let slices = [
             size_of_val(&*self.nodes),
@@ -469,7 +472,7 @@ impl GreenArena {
         start..end
     }
 
-    /// 返回 (leading_trivia_range, trailing_trivia_range)
+    /// Returns `(leading_trivia_range, trailing_trivia_range)`.
     #[inline]
     pub fn split_token_trivia(
         &self,

@@ -1,5 +1,32 @@
+use std::{fmt, io};
+
 use crate::id::CanonicalAstId;
 use crate::text::TextRange;
+
+/// Formats an I/O failure for a tool or language binding. Raw OS messages depend on the
+/// machine's locale, so use the error kind and keep the numeric code for troubleshooting.
+pub fn io_error(context: impl fmt::Display, error: io::Error) -> String {
+    match error.raw_os_error() {
+        Some(code) => {
+            let reason = match error.kind() {
+                io::ErrorKind::NotFound => "file or directory not found".to_owned(),
+                io::ErrorKind::AlreadyExists => "file or directory already exists".to_owned(),
+                kind => kind.to_string(),
+            };
+            format!("{context}: {reason} (os error {code})")
+        }
+        None => format!("{context}: {error}"),
+    }
+}
+
+/// Renders a group of diagnostics as one message per line.
+pub fn format_errors(errors: &[impl fmt::Display]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Severity {
@@ -32,6 +59,16 @@ pub struct Diagnostic {
     pub canonical_id: Option<CanonicalAstId>,
 }
 
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:?}[{}] at bytes {}..{}: {}",
+            self.severity, self.code.0, self.range.start.0, self.range.end.0, self.message
+        )
+    }
+}
+
 impl Diagnostic {
     pub fn error(code: DiagnosticCode, message: impl Into<Box<str>>, range: TextRange) -> Self {
         Self {
@@ -51,5 +88,21 @@ impl Diagnostic {
             range,
             canonical_id: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_diagnostics_keep_os_codes_and_application_details() {
+        let error = io::Error::from_raw_os_error(2);
+        assert_eq!(
+            io_error("source.py", error),
+            "source.py: file or directory not found (os error 2)"
+        );
+        let error = io::Error::other("unknown project path");
+        assert_eq!(io_error("plugin", error), "plugin: unknown project path");
     }
 }

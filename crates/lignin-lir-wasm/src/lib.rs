@@ -1,6 +1,7 @@
-//! `wasm32` 目标机械发射器（规格 07 §1.1 & 09 §1.1–1.4）
-//! 消费 `ParserLir`（6 组 27 条结构化指令）与可选 `CompiledGrammarIr`（完整 `LGSM` v2 只读 `SemFactTables` 数据段），
-//! 经 `wasm-encoder` 直出标准 `.wasm` 模块，内联 Wasm SIMD128 (`v128`) 扫描原语与 `br_table` 跳转表。
+//! WebAssembly backend for parser LIR.
+//!
+//! `wasm-encoder` emits all 27 instructions with inline SIMD128 scans and `br_table` dispatch. A
+//! compiled grammar supplies read-only `LGSM` v2 semantic tables.
 
 use std::collections::BTreeMap;
 
@@ -22,7 +23,7 @@ use wasm_encoder::{
 
 #[derive(Debug, Error)]
 pub enum WasmEmitError {
-    #[error("LIR verification failed: {0:?}")]
+    #[error("LIR verification failed: {}", lignin_base::diag::format_errors(.0))]
     Verify(Vec<LirVerifyError>),
     #[error("missing root function `{0}`")]
     MissingRoot(String),
@@ -77,7 +78,7 @@ fn max_loop_depth(stmts: &[LirStmt]) -> usize {
     best
 }
 
-/// 将 `ParserLir` 与可选 `CompiledGrammarIr` 发射为标准 `.wasm` 二进制模块（含 Wasm SIMD128 扫描与完整 LGSM v2 表）
+/// Emits Wasm with SIMD128 scans. Pass `compiled` to embed the full `LGSM` v2 tables.
 pub fn emit_wasm_module(
     lir: &LirModule,
     compiled: Option<&CompiledGrammarIr>,

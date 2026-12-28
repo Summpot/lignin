@@ -1,4 +1,5 @@
-//! 确定性纯 Schema 强类型 AST 视图、Universal AST Trait 外观与静态 SemFactTables 发射器（规格 02 §5.2 & 07 §1.1）
+//! Deterministic generation of typed AST views, universal AST trait implementations and static
+//! `SemFactTables` from the compiled schema.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -254,7 +255,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
         }
     }
 
-    // Emit Universal AST Trait impls from `(impl Trait :for Node ...)` (Spec 02 §5.2 & 04 §1)
+    // Generate universal AST trait implementations from `(impl Trait :for Node ...)`.
     let schema_by_name: BTreeMap<&str, &CompiledNodeSchema> = compiled
         .node_schemas
         .iter()

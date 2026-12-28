@@ -1,4 +1,4 @@
-//! 分区 Tarjan SCC 凝聚与规范序集中不动点求解（入口顺序无关，规格 06 §1.1）
+//! Tarjan condensation and deterministic fixed-point evaluation of component interfaces.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use lignin_base::{Digest32, UnitId};
 
 pub const MAX_CYCLE_ITERS: usize = 8;
 
-/// 规范升序 SCC 键（保证多线程从环上任意节点切入均命中同一缓存键）
+/// Sorted component members form the same cache key regardless of where a thread enters a cycle.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CanonicalSccKey(pub Arc<[UnitId]>);
 
@@ -27,7 +27,8 @@ pub struct SccInterfaceResult {
     pub interface_digest: Digest32,
 }
 
-/// 确定性 Tarjan SCC 凝聚：无论遍历入口顺序如何，产出的 SCC 集合与成员顺序完全一致
+/// Computes strongly connected components with a stable order for both components and members,
+/// independent of traversal order.
 pub fn condense_sccs(
     units: &[UnitId],
     edges: &BTreeMap<UnitId, BTreeSet<UnitId>>,
@@ -106,7 +107,7 @@ pub fn condense_sccs(
     sccs
 }
 
-/// 规范序有界不动点接口求解（上限 MAX_CYCLE_ITERS = 8）
+/// Solves interfaces in canonical order for at most eight iterations (`MAX_CYCLE_ITERS`).
 pub fn resolve_scc_interfaces<F>(key: &CanonicalSccKey, mut step_fn: F) -> SccInterfaceResult
 where
     F: FnMut(UnitId, &BTreeMap<UnitId, Digest32>) -> Digest32,

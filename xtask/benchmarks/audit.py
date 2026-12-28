@@ -19,7 +19,10 @@ import warnings
 
 
 def command(*args):
-    return subprocess.check_output(args, encoding="utf-8").strip()
+    try:
+        return subprocess.check_output(args, encoding="utf-8").strip()
+    except FileNotFoundError:
+        raise SystemExit(f"Could not find {args[0]} on PATH") from None
 
 
 def go_files(root):
@@ -183,12 +186,20 @@ def codemod(args, root, files):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("binary")
-    parser.add_argument("--lines", type=int, default=1_000_000)
-    parser.add_argument("--max-gib", type=float, default=6)
-    parser.add_argument("--mode", choices=["light", "heavy", "both", "codemod"], default="both")
-    parser.add_argument("--edits", type=int, default=0, help="even number of local and interface edits on the warm heavy workspace")
+    parser = argparse.ArgumentParser(
+        prog="cargo xtask bench-audit",
+        description=__doc__,
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("binary", help=argparse.SUPPRESS)
+    parser.add_argument("--lines", type=int, default=1_000_000,
+                        help="minimum number of source lines in the workspace")
+    parser.add_argument("--max-gib", type=float, default=6,
+                        help="peak memory limit in GiB for each query scan")
+    parser.add_argument("--mode", choices=["light", "heavy", "both", "codemod"], default="both",
+                        help="run one or both query workloads, or verify source rewrites")
+    parser.add_argument("--edits", type=int, default=0,
+                        help="even number of local and interface edits after the warm heavy scan")
     args = parser.parse_args()
     if args.edits < 0 or args.edits % 2 or (args.edits and args.mode in ("light","codemod")):
         parser.error("--edits requires an even count and a heavy workload")
@@ -212,4 +223,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OSError as error:
+        code = getattr(error, "winerror", None) or error.errno
+        location = f" at {error.filename}" if error.filename else ""
+        detail = f" (os error {code})" if code is not None else ""
+        raise SystemExit(f"Benchmark I/O failed{location}: {type(error).__name__}{detail}") from None

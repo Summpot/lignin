@@ -1,4 +1,4 @@
-//! Workspace / SyntaxIngestionLayer / WorkspaceSnapshot / DatalogBridge / DatalogSession（规格 06 §1–4）
+//! Workspace updates, syntax ingestion, immutable snapshots and incremental Datalog sessions.
 
 mod interfaces;
 
@@ -29,7 +29,8 @@ use crate::db::{
 use crate::handle::{EvictableAstIdMapHandle, EvictableGreenHandle};
 use crate::vfs::{RootKind, Vfs, VfsPath, VfsSnapshot};
 
-/// 零拷贝 Pull↔Push 桥接器（按块 Arc::ptr_eq 短路 + 临时打包 O(k) 归并 Diff）
+/// Bridges demand-driven Salsa queries and incremental Datalog updates. Shared slices skip
+/// diffing via `Arc::ptr_eq`. Changed slices are packed and compared in linear time.
 #[derive(Default)]
 pub struct DatalogBridge {
     pub interns: BoundaryInternTable,
@@ -72,7 +73,7 @@ impl DatalogBridge {
             return Some((new_packed, Vec::new()));
         }
 
-        // O(k) 双指针有序归并 Diff
+        // Merge the two sorted slices in one pass to find additions and removals.
         let mut added = Vec::new();
         let mut removed = Vec::new();
         let (mut i, mut j) = (0usize, 0usize);
@@ -102,7 +103,8 @@ impl DatalogBridge {
         }
         Some((added, removed))
     }
-    /// 撤回当前快照中已消失的 `(file, boundary, pred)` 切片（防止删文件/删函数后残留脏元组）
+    /// Retracts `(file, boundary, predicate)` slices missing from this snapshot so deleting a
+    /// file or function leaves no stale tuples.
     pub fn retract_absent_keys(
         &mut self,
         present: &std::collections::BTreeSet<(FileId, BoundaryId, CanonicalPredicateKey)>,
@@ -126,7 +128,7 @@ impl DatalogBridge {
     }
 }
 
-/// 独立 Datalog 会话（多会话可共享同一 Salsa 实例）
+/// An independent Datalog session. Multiple sessions can share one Salsa database.
 pub struct DatalogSession {
     pub bridge: DatalogBridge,
     pub engine: DatalogEngine,
@@ -247,7 +249,8 @@ pub struct ResolvedSpan {
     pub line_col: LineCol,
 }
 
-/// 每个节点取首个非虚拟 Token 的位置，擦除存根按真实块长计入后续偏移。
+/// Use each node's first nonvirtual token. Advance past erased stubs by the actual block length
+/// to preserve subsequent offsets.
 pub(crate) fn node_offsets(
     tree: &GreenSubtree,
     base: u32,
@@ -383,7 +386,8 @@ impl WorkspaceSnapshot {
         self.layout.map(|input| input.layout(&self.db).as_ref())
     }
 
-    /// 每个文件仅建立一次行索引，每个命中块仅遍历一次，按调用者的 ID 顺序返回。
+    /// Resolves spans in input order, building one line index per file and visiting each
+    /// requested block once.
     pub fn resolve_spans(&self, ids: &[CanonicalAstId]) -> Vec<ResolvedSpan> {
         let mut grouped = BTreeMap::<FileId, BTreeMap<BoundaryId, Vec<_>>>::new();
         for (index, id) in ids.iter().enumerate() {
@@ -771,7 +775,7 @@ impl IncrementalFactSource for WorkspaceSnapshot {
     }
 }
 
-/// 批量原子事务上下文（规格 06 §4.1）
+/// Groups workspace edits into an atomic transaction.
 pub struct WorkspaceTransaction<'a> {
     ws: &'a mut Workspace,
     pending: Vec<(VfsPath, RootKind, LanguageId, String)>,
@@ -912,7 +916,8 @@ pub struct Workspace {
     workspace_layout_input: Option<crate::db::WorkspaceLayoutInput>,
     disk_cache: Option<Arc<DiskCache>>,
     revision: u64,
-    /// 可观测计数器：用于验证防火墙 1（函数体内编辑零写入 `FileSkeletonInput`）
+    /// Counts writes to `FileSkeletonInput` so tests can verify that body-only edits leave the
+    /// skeleton untouched.
     pub skeleton_write_count: usize,
     pub block_write_counts: BTreeMap<(FileId, BoundaryId), usize>,
 }
@@ -964,7 +969,8 @@ impl Workspace {
         self.disk_cache = Some(cache);
     }
 
-    /// 写入/更新 `WorkspaceLayoutInput`（固定 `Durability::MEDIUM`，隔离普通源码编辑，规格 06 §1）
+    /// Sets the `WorkspaceLayoutInput` at `Durability::MEDIUM` to isolate layout changes from
+    /// ordinary source edits.
     pub fn set_workspace_layout(
         &mut self,
         layout: crate::project::WorkspaceLayout,
@@ -1041,7 +1047,7 @@ impl Workspace {
             .insert(bundle.language_id, bundle);
     }
 
-    /// 注册 Tier B 扩展 Hook 与聚合插件摘要（规格 09 §2, §4）
+    /// Updates the combined Tier B plugin digest and invalidates cached interfaces.
     pub fn set_tier_b_plugin_digest(&mut self, digest: Digest32) {
         self.interfaces = Default::default();
         *self.shared.tier_b_plugin_digest.write() = digest;
@@ -1063,7 +1069,8 @@ impl Workspace {
         self.shared.preprocess_hooks.write().push(hook);
     }
 
-    /// Tier A：运行时直接编译第三方 `.lig` 文法为原生机器码并注册为动态语言包（规格 09 §1）
+    /// Compiles a Tier A `.lig` grammar to native code at runtime and registers it as a dynamic
+    /// language package.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     pub fn register_dynamic_lig_grammar(
         &mut self,
@@ -1072,9 +1079,9 @@ impl Workspace {
     ) -> Result<(), String> {
         let surface = lignin_bootstrap_stage0::decode_stage0(lig_source)?;
         let lowered = lignin_grammar_lower::lower_grammar(lig_source.as_bytes(), &surface)
-            .map_err(|e| format!("lower error: {e:?}"))?;
+            .map_err(|e| format!("grammar lowering failed: {e}"))?;
         let jit = lignin_lir_cranelift::compile_lir_jit(&lowered.lir, Some(&lowered.compiled))
-            .map_err(|e| format!("cranelift jit error: {e:?}"))?;
+            .map_err(|e| format!("Cranelift JIT error: {e}"))?;
         let dyn_lang =
             lignin_lir_cranelift::DynamicLigLanguage::new(language_id, lig_source.as_bytes(), jit);
         let syntax = Arc::new(dyn_lang);
@@ -1190,7 +1197,7 @@ impl Workspace {
         Ok(self.add_disk_files(&[(os_path.to_owned(), language_id)], root_kind)?[0])
     }
 
-    /// 批量读取和发布，共用一次 VFS 快照和磁盘缓存写事务。
+    /// Loads files in one batch with a single VFS snapshot and disk cache transaction.
     pub fn add_disk_files(
         &mut self,
         paths: &[(std::path::PathBuf, LanguageId)],
@@ -1249,9 +1256,10 @@ impl Workspace {
             }
         }
         if let Some(cache) = &self.disk_cache {
-            cache
-                .put_l1_headers_batch(&headers)
-                .map_err(std::io::Error::other)?;
+            let result = cache.put_l1_headers_batch(&headers);
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = result.map_err(crate::cache::cache_io_error);
+            result?;
         }
         self.publish();
         Ok(ids)
@@ -1829,7 +1837,7 @@ impl Workspace {
         self.shared.vfs.store(Arc::new(self.vfs.snapshot()));
     }
 
-    /// 仅驱逐指定文件的 Hot 文本、Live Tree 与该文件在 LRU 中的句柄（不误伤其余文件，模拟单文件 Warm/Cold 状态）
+    /// Evicts one file's live tree and LRU handles, optionally dropping its text as well.
     pub fn evict_file_to_warm(&mut self, file_id: FileId, also_evict_text: bool) {
         Arc::make_mut(&mut self.trees).remove(&file_id);
         self.shared.lru.evict_file(file_id);

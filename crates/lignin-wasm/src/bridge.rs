@@ -1,4 +1,5 @@
-//! Tier B 插件 SHA-256 锁定、标准 `.wasm` 语言包 `LGSM` 检查、Typeshed 挂载与同步 `JsHookBridge`（规格 09 §3–4）
+//! Tier B plugin digest verification, WebAssembly language pack inspection, embedded typeshed
+//! stubs and synchronous JavaScript hooks.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +20,7 @@ pub enum PluginError {
     InvalidLanguagePack(String),
 }
 
-/// 校验 Tier B `.wasm` 插件或第三方 `.lig` 的 SHA-256 锁定摘要（规格 09 §4）
+/// Verifies the pinned SHA-256 digest of a Tier B `.wasm` plugin or third-party `.lig` grammar.
 pub fn verify_plugin_sha256(bytes: &[u8], expected_hex: &str) -> Result<Digest32, PluginError> {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -36,7 +37,8 @@ pub fn verify_plugin_sha256(bytes: &[u8], expected_hex: &str) -> Result<Digest32
     Ok(Digest32(d))
 }
 
-/// 计算所有激活 Tier B 插件的聚合 SHA-256 摘要（穿透 `L2SccInterfaceKey` / `L2BodyFactsKey`）
+/// Computes the combined SHA-256 digest of active Tier B plugins for `L2SccInterfaceKey` and
+/// `L2BodyFactsKey`.
 pub fn compute_tier_b_plugin_digest(plugins: &[&[u8]]) -> Digest32 {
     let mut hasher = Sha256::new();
     hasher.update(b"lignin.tier_b.plugins.v1\0");
@@ -69,7 +71,8 @@ pub struct WasmLanguagePackInfo {
     pub sem_tables: Option<OwnedSemFactTables>,
 }
 
-/// 检查 `lignin compile --target wasm` 产出的标准 `.wasm` 语言包并解码 `LGSM` v2 只读语义表段
+/// Validates a language pack from `lignin compile --target wasm` and decodes its read-only `LGSM`
+/// v2 semantic tables.
 pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackInfo, PluginError> {
     wasmparser::Validator::new()
         .validate_all(wasm_bytes)
@@ -123,7 +126,8 @@ pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackI
     })
 }
 
-/// `wasm32` 浏览器 / Node 宿主纯同步预实例化 Hook 桥接接口（规格 09 §3.1，禁止 async/Promise）
+/// Synchronous bridge to hooks instantiated in advance by the browser or Node.js host. Hooks must
+/// return their results directly and cannot return promises.
 pub trait JsHookBridge: Send + Sync + 'static {
     fn invoke_member_hook(
         &self,
@@ -139,7 +143,8 @@ pub trait JsHookBridge: Send + Sync + 'static {
     ) -> Result<Option<Vec<u8>>, String>;
 }
 
-/// 将同步 `JsHookBridge` 包装为 `MemberResolutionHook`，任何异常/Trap 局部降级为 `PluginFault`
+/// Adapts `JsHookBridge` to `MemberResolutionHook` and reports exceptions or traps as a local
+/// `PluginFault`.
 pub struct BridgedMemberHook<B: JsHookBridge> {
     pub plugin_name: String,
     pub bridge: B,
@@ -169,7 +174,7 @@ impl<B: JsHookBridge> MemberResolutionHook for BridgedMemberHook<B> {
     }
 }
 
-/// 将同步 `JsHookBridge` 包装为 `TypeReductionHook`，异常局部降级为 `PluginFault`
+/// Adapts `JsHookBridge` to `TypeReductionHook` and reports hook failures as local diagnostics.
 pub struct BridgedTypeHook<B: JsHookBridge> {
     pub plugin_name: String,
     pub bridge: B,
@@ -196,7 +201,7 @@ impl<B: JsHookBridge> TypeReductionHook for BridgedTypeHook<B> {
     }
 }
 
-/// 跨平台 `wasm32` 宿主会话：挂载内置 Typeshed 核心桩、标准 `.wasm` 语言包与锁定插件清单
+/// WebAssembly host with embedded typeshed stubs, language packs and pinned plugin digests.
 pub struct WasmHostSession {
     pub typeshed_stubs: BTreeMap<&'static str, &'static str>,
     pub language_packs: BTreeMap<String, WasmLanguagePackInfo>,

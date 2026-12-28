@@ -21,7 +21,8 @@ define_id!(ScopeId, u32);
 define_id!(DeclId, u32);
 define_id!(BoundaryInternId, u32);
 
-/// 域分离 BLAKE3-64 复合路径锚定的边界 ID（0 保留给文件顶层骨架）
+/// A domain-separated BLAKE3-64 hash of the parent path, node kind, anchor and occurrence. Zero
+/// identifies the file's top-level skeleton.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(transparent)]
 pub struct BoundaryId(pub u64);
@@ -59,7 +60,7 @@ impl BoundaryId {
     }
 }
 
-/// 位置无关的规范 128 位节点身份
+/// A canonical 128-bit node ID independent of source offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct CanonicalAstId {
     pub file: FileId,
@@ -78,7 +79,8 @@ impl CanonicalAstId {
     }
 }
 
-/// Datalog 会话内压缩的 64 位节点键：[ 高 32 位: BoundaryInternId | 低 32 位: LocalNodeIndex ]
+/// A Datalog session key with a `BoundaryInternId` in the upper 32 bits and a `LocalNodeIndex` in
+/// the lower 32 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(transparent)]
 pub struct SessionAstId(pub u64);
@@ -100,7 +102,7 @@ impl SessionAstId {
     }
 }
 
-/// 跨进程确定性规范谓词键
+/// A canonical predicate key that is stable across processes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(transparent)]
 pub struct CanonicalPredicateKey(pub u64);
@@ -119,15 +121,16 @@ impl CanonicalPredicateKey {
     }
 }
 
-/// 128 位确定性结构摘要（BLAKE3-128）
+/// A deterministic 128-bit structural digest (BLAKE3-128).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct StructuralDigest128(pub [u8; 16]);
 
-/// 256 位摘要（SHA-256 / BLAKE3-256）
+/// A 256-bit digest (SHA-256 or BLAKE3-256).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Digest32(pub [u8; 32]);
 
-/// 跨进程确定性编译单元规范键（独立于进程内 FileId/UnitId 分配顺序，规格 04 §3.2 & 06 §3.4）
+/// A canonical compilation unit key that is stable across processes regardless of the order in
+/// which each process assigns `FileId` and `UnitId` values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct CanonicalUnitKey(pub String);
 
@@ -149,11 +152,11 @@ impl From<&str> for CanonicalUnitKey {
     }
 }
 
-/// 128 位 TypeTerm 规范结构摘要
+/// A 128-bit digest of a type term's canonical structure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct TypeTermDigest128(pub [u8; 16]);
 
-/// 类型擦除的解析边界状态快照（EncodedBoundaryState，规格 07 §2.1）
+/// A type-erased snapshot of the parser state at a boundary.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct EncodedBoundaryState(pub SmallVec<[u32; 8]>);
 

@@ -6,10 +6,43 @@ mod bench_report;
 mod verify_corpus;
 mod verify_lir;
 
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use lignin_lang_lig::ast::static_token_text;
 use sha2::{Digest, Sha256};
+
+const HELP: &str = "\
+Usage: cargo xtask [COMMAND]
+
+Commands:
+  verify-fixpoint  Check bootstrap and generated source consistency (default)
+  verify-corpus    Check standard library sources and malformed inputs
+                   Limit the run with --go, --python or --fuzz
+  verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
+  bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0
+  codegen          Regenerate the checked-in Rust sources for all three grammars
+  bench-report     Measure parser throughput, memory use and incremental analysis
+  bench-audit      Run workspace benchmarks (see bench-audit --help)";
+
+trait ExpectIo<T> {
+    fn expect_io(self, context: impl Display) -> T;
+}
+
+impl<T> ExpectIo<T> for std::io::Result<T> {
+    #[track_caller]
+    fn expect_io(self, context: impl Display) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{}", lignin_base::diag::io_error(context, error)),
+        }
+    }
+}
+
+fn read_source(path: impl AsRef<Path>) -> String {
+    let path = path.as_ref();
+    std::fs::read_to_string(path).expect_io(path.display())
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -19,7 +52,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn sha256_file(path: &Path) -> String {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("failed reading {path:?}: {e}"));
+    let bytes = std::fs::read(path).expect_io(path.display());
     let mut h = Sha256::new();
     h.update(&bytes);
     format!("{:x}", h.finalize())
@@ -33,11 +66,12 @@ fn main() {
     let generated_dir = root.join("crates/lignin-lang-lig/src/generated");
 
     match cmd {
+        "-h" | "--help" => println!("{HELP}"),
         "bootstrap" => {
             let out_dir = root.join("target/bootstrap/stage0");
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &out_dir)
-                .expect("stage0 bootstrap failed");
-            println!("Stage 0 generated into {}", out_dir.display());
+                .unwrap_or_else(|e| panic!("Stage 0 bootstrap failed: {e}"));
+            println!("Stage 0 wrote Rust files to {}", out_dir.display());
         }
         "codegen" => {
             for (gpath, gdir) in [
@@ -53,7 +87,7 @@ fn main() {
             ] {
                 lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &root.join(gdir))
                     .unwrap_or_else(|e| panic!("codegen failed for {gpath}: {e}"));
-                println!("Codegen updated {gdir}");
+                println!("Generated Rust files in {gdir}");
             }
         }
         "verify-fixpoint" => {
@@ -61,10 +95,8 @@ fn main() {
             let s1_dir = root.join("target/bootstrap/stage1");
             let s2_dir = root.join("target/bootstrap/stage2");
 
-            // 1. Structural Stage 0 audit (Spec 07 §3.1): Stage 0 must NOT duplicate DFA / FIRST-FOLLOW / form decoding
-            let stage0_src =
-                std::fs::read_to_string(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"))
-                    .expect("read stage0 lib.rs");
+            // Stage 0 must reuse form decoding, DFA construction and FIRST/FOLLOW analysis.
+            let stage0_src = read_source(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"));
             for forbidden in [
                 "CompiledDfa",
                 "first_sets",
@@ -84,9 +116,11 @@ fn main() {
             );
 
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &s0_dir)
-                .expect("stage0 failed");
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir).expect("stage1 failed");
-            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s2_dir).expect("stage2 failed");
+                .unwrap_or_else(|e| panic!("Stage 0 compilation failed: {e}"));
+            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s1_dir)
+                .unwrap_or_else(|e| panic!("Stage 1 compilation failed: {e}"));
+            lignin_codegen::compile_codegen_to_dir(&grammar_path, &s2_dir)
+                .unwrap_or_else(|e| panic!("Stage 2 compilation failed: {e}"));
 
             let files = ["ast.rs", "parser_lir.rs", "sem_tables.rs"];
             let mut ok = true;
@@ -122,6 +156,7 @@ fn main() {
                 let tmp_dir = root.join(format!("target/bootstrap/verify_{name}"));
                 lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &tmp_dir)
                     .unwrap_or_else(|e| panic!("codegen verify failed for {name}: {e}"));
+                let mut matches = true;
                 for f in files {
                     let h_fresh = sha256_file(&tmp_dir.join(f));
                     let h_checked = sha256_file(&root.join(gdir).join(f));
@@ -129,17 +164,23 @@ fn main() {
                         eprintln!(
                             "MISMATCH in {name}/{f}: checked-in {h_checked} != fresh {h_fresh}"
                         );
-                        ok = false;
+                        matches = false;
                     }
                 }
-                println!("Checked-in generated parity ({name}): OK");
+                if matches {
+                    println!("Generated {name} sources match the checked-in files");
+                }
+                ok &= matches;
             }
 
             // 100% lossless round-trip & 0 diagnostics on grammars/lig/lig.lig
-            let src = std::fs::read_to_string(&grammar_path).expect("read lig.lig");
+            let src = read_source(&grammar_path);
             let tree = lignin_lang_lig::parse_lig(&src);
             if !tree.diagnostics.is_empty() {
-                eprintln!("diagnostics on lig.lig: {:?}", tree.diagnostics);
+                eprintln!(
+                    "lig.lig: {}",
+                    lignin_base::diag::format_errors(&tree.diagnostics)
+                );
                 ok = false;
             }
             let rt = tree.live_root.text(static_token_text);
@@ -197,12 +238,12 @@ fn main() {
                 println!("Full-syntax parity (Stage 0 == Stage 1): OK");
             }
 
-            // Verify acyclic feature-gated builds (Spec 07 §3.2)
+            // Check the feature combinations for build dependency cycles.
             let check_all = std::process::Command::new("cargo")
                 .args(["check", "--workspace", "--all-features"])
                 .current_dir(&root)
                 .status()
-                .expect("run cargo check --all-features");
+                .expect_io("could not run cargo check --all-features");
             if !check_all.success() {
                 eprintln!("cargo check --workspace --all-features failed");
                 ok = false;
@@ -212,7 +253,7 @@ fn main() {
                     .args(["check", "-p", pkg, "--no-default-features"])
                     .current_dir(&root)
                     .status()
-                    .expect("run cargo check --no-default-features");
+                    .expect_io("could not run cargo check --no-default-features");
                 if !check_no_def.success() {
                     eprintln!("cargo check -p {pkg} --no-default-features failed");
                     ok = false;
@@ -245,10 +286,10 @@ fn main() {
         "bench-audit" => {
             let status = std::process::Command::new("python")
                 .arg(repo_root().join("xtask/benchmarks/audit.py"))
-                .arg(std::env::current_exe().unwrap())
+                .arg(std::env::current_exe().expect_io("could not locate xtask"))
                 .args(&args[2..])
                 .status()
-                .expect("run audit benchmark");
+                .expect_io("could not run the Python audit benchmark");
             if !status.success() {
                 std::process::exit(1);
             }
@@ -258,9 +299,7 @@ fn main() {
             bench_report::run_bench_report();
         }
         other => {
-            eprintln!(
-                "unknown xtask command `{other}`. expected: bootstrap | codegen | verify-fixpoint | verify-lir | verify-corpus | bench-report | bench-audit"
-            );
+            eprintln!("Unknown xtask command `{other}`\n\n{HELP}");
             std::process::exit(1);
         }
     }

@@ -10,7 +10,7 @@ struct RedParent {
     slot_index: usize,
 }
 
-/// 不可变 Red 节点句柄（'static + Send + Sync）
+/// An immutable red node handle with `'static + Send + Sync` bounds.
 #[derive(Clone, Debug)]
 pub struct SyntaxNode {
     green: GreenSubtree,
@@ -362,7 +362,7 @@ impl SyntaxToken {
         TextRange::new(self.offset, self.offset + len)
     }
 
-    /// 返回不包含 Leading/Trailing Trivia 的纯 Token 字节区间
+    /// Returns the token's byte range excluding leading and trailing trivia.
     #[inline]
     pub fn token_text_range(&self, static_text: fn(u16) -> Option<&'static str>) -> TextRange {
         let (lead, _) = self.green.arena.split_token_trivia(self.tok_idx);

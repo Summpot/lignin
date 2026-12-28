@@ -1,4 +1,5 @@
-//! 原生端 Tier B `wasmtime` 零环境权限沙箱 + ResourceLimiter 内存上限 + Fuel/Epoch 协同取消 + 4 类 Hook（规格 09 §3）
+//! Native Wasmtime sandbox for Tier B hooks. It limits memory growth, meters fuel and uses epoch
+//! interruption for cancellation.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +43,7 @@ impl Default for SandboxConfig {
     }
 }
 
-/// 沙箱内存/表硬上限限流器（防止内存炸弹导致宿主 OOM，规格 09 §3 & 10 #8）
+/// Caps linear memory and table growth to protect the host from excessive allocations.
 struct SandboxLimiter {
     max_memory_bytes: usize,
 }
@@ -71,7 +72,8 @@ struct SandboxStoreData {
     limiter: SandboxLimiter,
 }
 
-/// 跨线程实时取消句柄：触发原子标志并推进 Wasmtime Epoch（确保正在运行的插件 ≤ 2 ms 内中止）
+/// Cross-thread cancellation handle. Setting the flag and advancing the Wasmtime epoch interrupts
+/// running plugins with a target latency of 2 ms.
 #[derive(Clone)]
 pub struct SandboxCancelHandle {
     engine: Engine,
@@ -93,7 +95,7 @@ impl SandboxCancelHandle {
     }
 }
 
-/// 零环境权限（无 WASI / 无文件系统 / 无网络 / 无时钟）`wasmtime` 沙箱
+/// Wasmtime sandbox without WASI, filesystem, network or clock access.
 pub struct WasmtimeSandbox {
     engine: Engine,
     cfg: SandboxConfig,
@@ -530,7 +532,8 @@ fn plugin_fault(name: &str, msg: String) -> HookResolution {
     HookResolution::PluginFault(fault_diag(name, msg))
 }
 
-/// 在关闭引擎 Fuel 的情况下运行经过静态字节码插桩的 `.wasm`，证明静态插桩本身可同步熔断死循环
+/// Runs an instrumented module with engine fuel metering disabled to test that the injected
+/// checks alone can stop an infinite loop.
 pub fn run_instrumented_without_engine_fuel(
     instrumented_wasm: &[u8],
     export_name: &str,

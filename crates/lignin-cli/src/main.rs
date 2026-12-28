@@ -4,9 +4,9 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use lignin_base::diag::io_error;
 use lignin_base::{LanguageId, LineIndex, TextSize};
 use lignin_db::{DatalogSession, DiskCache, LigninConfig, RootKind, Vfs, Workspace};
 use lignin_ffi::TargetFile;
@@ -16,7 +16,7 @@ mod plugins;
 #[derive(Parser)]
 #[command(
     name = "lignin",
-    about = "Lignin multi-language frontend & static analysis CLI"
+    about = "Check, query and rewrite source code with Lignin"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -25,33 +25,45 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Parse and check syntax diagnostics for a file or workspace directory
+    /// Check a file or workspace for syntax errors
     Check {
+        /// Source file or workspace directory
         path: PathBuf,
+        /// Store the analysis cache in this directory
         #[arg(long)]
         cache_dir: Option<PathBuf>,
+        /// Report the detected Go and Python toolchains before checking
         #[arg(long)]
         probe_toolchain: bool,
     },
-    /// Run a LigninQL (.ligq) query file against a target file or directory
+    /// Run LigninQL queries and report matching source locations
     Query {
+        /// LigninQL query file (.ligq)
         query_file: PathBuf,
+        /// Source file or workspace directory
         target: PathBuf,
+        /// Store the analysis cache in this directory
         #[arg(long)]
         cache_dir: Option<PathBuf>,
     },
-    /// Run a LigninQL (.ligq) rewrite/codemod against a target file (dry-run diff by default)
+    /// Preview LigninQL rewrites as a unified diff
     Rewrite {
+        /// LigninQL rewrite file (.ligq)
         rewrite_file: PathBuf,
+        /// Source file or workspace directory
         target: PathBuf,
+        /// Write the changes to the source files as well as printing the diff
         #[arg(long)]
         apply: bool,
     },
-    /// Compile a .lig grammar file to pure Rust generated files or a standard .wasm module
+    /// Compile a grammar to Rust source files or a WebAssembly module
     Compile {
+        /// Output format (rust or wasm)
         #[arg(long, default_value = "rust")]
         target: String,
+        /// Lignin grammar file (.lig)
         input: PathBuf,
+        /// Output directory for Rust or .wasm file for WebAssembly
         #[arg(short, long)]
         out: PathBuf,
     },
@@ -61,9 +73,9 @@ fn make_workspace(cache_dir: Option<&Path>) -> Workspace {
     let mut ws = lignin_ffi::builtin_workspace();
     if let Some(dir) = cache_dir {
         let db_path = dir.join("cache.redb");
-        let cache = DiskCache::open(&db_path)
-            .unwrap_or_else(|e| fail(format!("{}: {e}", db_path.display())));
-        ws.attach_disk_cache(Arc::new(cache));
+        let cache = DiskCache::open_shared(&db_path)
+            .unwrap_or_else(|e| fail(io_error(db_path.display(), e)));
+        ws.attach_disk_cache(cache);
     }
     ws
 }
@@ -73,9 +85,14 @@ fn fail(message: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
+fn count(n: usize, singular: &str, plural: &str) -> String {
+    let noun = if n == 1 { singular } else { plural };
+    format!("{n} {noun}")
+}
+
 fn read_program(path: &Path) -> lignin_ql::LigqProgram {
     let source =
-        std::fs::read_to_string(path).unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+        std::fs::read_to_string(path).unwrap_or_else(|e| fail(io_error(path.display(), e)));
     let root = path.parent().unwrap_or(Path::new("."));
     lignin_ql::parse_ligq_with_resolver(&source, &|name| {
         let p = root.join(name);
@@ -103,7 +120,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         Ok(src) => LigninConfig::from_toml(&src)
             .unwrap_or_else(|e| fail(format!("{}: {e}", config_file.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => LigninConfig::default(),
-        Err(e) => fail(format!("{}: {e}", config_file.display())),
+        Err(e) => fail(io_error(config_file.display(), e)),
     };
     let mut extensions = BTreeMap::from([
         ("lig".to_string(), LanguageId(0)),
@@ -121,7 +138,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         for dir in roots {
             paths.extend(
                 Vfs::discover_paths(&dir, &config.ignore)
-                    .unwrap_or_else(|e| fail(format!("{}: {e}", dir.display()))),
+                    .unwrap_or_else(|e| fail(io_error(dir.display(), e))),
             );
         }
         paths.sort();
@@ -150,7 +167,9 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     for file in manifests {
         let path = root.join(file);
         if path.is_file() {
-            metadata.push(std::fs::canonicalize(&path).unwrap_or_else(|e| fail(e)));
+            metadata.push(
+                std::fs::canonicalize(&path).unwrap_or_else(|e| fail(io_error(path.display(), e))),
+            );
         }
     }
     metadata.sort();
@@ -168,9 +187,9 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     }
     let ids = ws
         .add_disk_files(&inputs, RootKind::Workspace)
-        .unwrap_or_else(|e| fail(format!("{}: {e}", target.display())));
+        .unwrap_or_else(|e| fail(io_error(target.display(), e)));
     ws.discover_project(root, &metadata, &config.to_target_profile())
-        .unwrap_or_else(|e| fail(e));
+        .unwrap_or_else(|e| fail(io_error(root.display(), e)));
     let mut files: Vec<_> = ids
         .into_iter()
         .zip(inputs)
@@ -264,7 +283,7 @@ fn main() {
                     let text = snap
                         .vfs
                         .load_or_verify_text(*fid)
-                        .unwrap_or_else(|e| fail(format!("{}: {e:?}", os_path.display())));
+                        .unwrap_or_else(|e| fail(format!("{}: {e}", os_path.display())));
                     let idx = LineIndex::new(&text);
                     for d in diagnostics {
                         let lc = idx.line_col_utf8(TextSize(d.range.start.0));
@@ -283,7 +302,10 @@ fn main() {
             }
 
             if total_diags == 0 {
-                println!("OK: {} file(s) checked (0 errors)", files.len());
+                println!(
+                    "OK: {} checked (0 errors)",
+                    count(files.len(), "file", "files")
+                );
             } else {
                 std::process::exit(1);
             }
@@ -298,7 +320,7 @@ fn main() {
             load_target_files(&mut ws, &target);
             let snap = ws.snapshot();
             let session = DatalogSession::run_program(&snap, &prog)
-                .unwrap_or_else(|e| fail(format!("datalog error: {e}")));
+                .unwrap_or_else(|e| fail(format!("Datalog error: {e}")));
             let engine = &session.engine;
             let interns = &session.bridge.interns;
             let mut total_hits = 0usize;
@@ -326,10 +348,10 @@ fn main() {
                 total_hits += hits.len();
             }
             println!(
-                "Query OK on {} ({} queries evaluated, {} hits)",
+                "Query OK on {} ({} evaluated, {})",
                 target.display(),
-                prog.queries.len(),
-                total_hits
+                count(prog.queries.len(), "query", "queries"),
+                count(total_hits, "hit", "hits")
             );
         }
         Commands::Rewrite {
@@ -346,8 +368,8 @@ fn main() {
             if apply {
                 for change in &changes {
                     let path = &change.path;
-                    let bytes = std::fs::read(path)
-                        .unwrap_or_else(|e| fail(format!("{}: {e}", path.display())));
+                    let bytes =
+                        std::fs::read(path).unwrap_or_else(|e| fail(io_error(path.display(), e)));
                     before
                         .check_content_hash(change.file, &bytes)
                         .unwrap_or_else(|_| {
@@ -359,7 +381,7 @@ fn main() {
                 print!("{}", change.diff);
                 if apply {
                     std::fs::write(&change.path, change.text.as_bytes())
-                        .unwrap_or_else(|e| fail(format!("{}: {e}", change.path.display())));
+                        .unwrap_or_else(|e| fail(io_error(change.path.display(), e)));
                 }
             }
             if changes.is_empty() {
@@ -372,14 +394,18 @@ fn main() {
                     eprintln!("compile error: {e}");
                     std::process::exit(1);
                 });
-                println!("Compiled (rust) {} -> {}", input.display(), out.display());
+                println!("Compiled {} to Rust in {}", input.display(), out.display());
             }
             "wasm" => {
                 lignin_codegen::compile_codegen_wasm_to_file(&input, &out).unwrap_or_else(|e| {
                     eprintln!("compile error: {e}");
                     std::process::exit(1);
                 });
-                println!("Compiled (wasm) {} -> {}", input.display(), out.display());
+                println!(
+                    "Compiled {} to WebAssembly in {}",
+                    input.display(),
+                    out.display()
+                );
             }
             other => {
                 eprintln!("unsupported target `{other}` (supported: rust | wasm)");

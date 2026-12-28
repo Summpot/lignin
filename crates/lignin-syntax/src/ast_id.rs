@@ -9,7 +9,7 @@ use smallvec::SmallVec;
 use crate::abi::LayoutFrame;
 use crate::green::{DecodedSlot, GreenSubtree};
 
-/// 严格按单块隔离的局部身份映射
+/// Maps node identities within a single boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalAstIdMap {
     pub boundary: BoundaryId,
@@ -18,7 +18,7 @@ pub struct LocalAstIdMap {
 }
 
 impl LocalAstIdMap {
-    /// 对单块内节点按确定性前序结构 DFS 从 0 连续分配 LocalNodeIndex
+    /// Assigns `LocalNodeIndex` values from zero in deterministic depth-first preorder.
     pub fn build(boundary: BoundaryId, root: &GreenSubtree) -> Self {
         let arena = &root.arena;
         let node_count = arena.nodes.len();
@@ -61,8 +61,8 @@ impl LocalAstIdMap {
     }
 }
 
-/// 解析边界入口/出口的最小完备状态快照（替代原 LexStateSnapshot，规格 03 §4）
-/// 非缩进语言 `layout_stack` 为空，固定开销极低
+/// Parser state required at boundary entry and exit. Languages without indentation rules leave
+/// `layout_stack` empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParseBoundaryState {
     pub lex_mode: LexModeId,
@@ -113,12 +113,12 @@ impl ParseBoundaryState {
     }
 }
 
-/// 块边界的闭合终结策略
+/// How a block ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundaryTermination {
     ExplicitDelimiter,
     LayoutDedent {
-        /// 本块内部主体的基准缩进主列宽（严格大于入口栈顶 col_primary）
+        /// Minimum body indentation, strictly above the top frame's `col_primary` at entry.
         body_min_col: u32,
     },
     SingleLineSuite,
@@ -155,7 +155,8 @@ impl BoundaryTable {
         self.entries.iter().find(|e| e.id == id)
     }
 
-    /// 二分查找严格包裹 `range` 的最内层边界（假设 `entries` 按 `lex_range.start()` 升序排列）
+    /// Finds the smallest boundary covering `range`. Entries must be sorted by
+    /// `lex_range.start()`.
     pub fn find_innermost_covering(&self, range: TextRange) -> Option<&BoundaryEntry> {
         let upper = self
             .entries
@@ -166,7 +167,7 @@ impl BoundaryTable {
             .min_by_key(|e| e.lex_range.len().0)
     }
 
-    /// 查找所有包裹 `range` 的边界，按跨度由内向外排序（供 Tier 1 逐层向上升级，规格 03 §4.1）
+    /// Lists boundaries from innermost to outermost for Tier 1 retries at wider scopes.
     pub fn find_covering_inner_to_outer(&self, range: TextRange) -> Vec<&BoundaryEntry> {
         let upper = self
             .entries
@@ -180,7 +181,7 @@ impl BoundaryTable {
     }
 }
 
-/// 前端热文件聚合视图
+/// In-memory view of a parsed file, including its live tree and erased skeleton.
 #[derive(Clone, Debug)]
 pub struct LigninFileTree {
     pub live_root: GreenSubtree,

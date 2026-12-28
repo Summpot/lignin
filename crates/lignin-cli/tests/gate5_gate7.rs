@@ -1,4 +1,5 @@
-//! Spec 10 Gate #5 (Cross-language May-Leak CFG + Datalog) & Gate #7 (Codemod 4 Safety Guards)
+//! Gate 5 checks resource leaks across languages with CFGs and Datalog.
+//! Gate 7 exercises the four rewrite safety checks.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -191,7 +192,7 @@ func condDefer(cond bool) {
         "expected ConditionalCleanup edge for defer inside if"
     );
 
-    // 4. All 5 Spec 10 #5 Go May-Leak cases evaluated through STDLIB_MAY_LEAK_LIGQ + switch fallthrough
+    // 4. Exercise all five Go leak cases and switch fallthrough with `STDLIB_MAY_LEAK_LIGQ`.
     let s = |x: &str| FactValue::Str(x.into());
     // Case A: if err != nil { return err }; defer f.Close() -> 0 leaks
     let cfg_a = BodyCfg::build(

@@ -1,4 +1,4 @@
-//! Tier B 受控纯函数扩展槽与宏展开保护契约（规格 09 §2）
+//! Tier B hooks for pure semantic operations and safeguards for macro expansion.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ pub struct LocalSemanticView<'a> {
     pub cfg: &'a ScopeLanguageConfig,
 }
 
-/// 槽位 1：参数依赖查找（ADL）、重载决议、Rust Trait 方法查找
+/// Hook 1 handles argument-dependent lookup, overload resolution and Rust trait method lookup.
 pub trait MemberResolutionHook: Send + Sync + 'static {
     fn resolve_member(
         &self,
@@ -32,12 +32,13 @@ pub trait MemberResolutionHook: Send + Sync + 'static {
     ) -> HookResolution;
 }
 
-/// 槽位 2：条件类型 / 映射类型 / 关联类型归约
+/// Hook 2 reduces conditional, mapped and associated types.
 pub trait TypeReductionHook: Send + Sync + 'static {
     fn reduce_type(&self, term: &TypeTerm) -> Result<TypeTerm, Diagnostic>;
 }
 
-/// 双向宏展开血缘表（保障诊断溯源并拦截对宏合成区间的 `(rewrite ...)`，规格 09 §2.1）
+/// Links an expanded node to its call and definition sites so diagnostics can trace its origin
+/// and rewrites can reject synthesized spans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpansionEntry {
     pub expanded_id: CanonicalAstId,
@@ -85,7 +86,7 @@ pub struct MacroExpansionOutput {
     pub expansion_map: ExpansionMap,
 }
 
-/// 槽位 3：语法 / Token-Tree 级宏展开（原始 GreenArena 保持不可变）
+/// Hook 3 expands syntax or token trees while keeping the original `GreenArena` immutable.
 pub trait MacroExpansionHook: Send + Sync + 'static {
     fn expand_macro(
         &self,
@@ -94,7 +95,8 @@ pub trait MacroExpansionHook: Send + Sync + 'static {
     ) -> Result<MacroExpansionOutput, Diagnostic>;
 }
 
-/// Stage 0 词法前预处理器输出（如 C/C++ `#define` / `#ifdef`，默认禁止写回）
+/// Output of preprocessing before lexing, such as C or C++ `#define` and `#ifdef` expansion.
+/// Preprocessed sources are read-only by default.
 #[derive(Clone, Debug)]
 pub struct PreprocessedSource {
     pub text: Arc<str>,

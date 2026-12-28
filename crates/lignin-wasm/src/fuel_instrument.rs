@@ -1,4 +1,4 @@
-//! `wasm32` 非受信任第三方 `.wasm` 插件静态 Fuel 字节码插桩器（规格 09 §3.1）
+//! Static fuel instrumentation for untrusted WebAssembly plugins on `wasm32`.
 
 use thiserror::Error;
 use wasm_encoder::{
@@ -10,7 +10,7 @@ use wasmparser::{Operator, Parser, Payload};
 #[derive(Clone, Copy, Debug)]
 pub struct FuelInstrumentConfig {
     pub fuel_budget: u64,
-    /// 仅第一方受信任插件显式置位 `true` 时跳过插桩以零开销运行
+    /// Set this only for trusted first-party plugins that can run without fuel instrumentation.
     pub trusted_uninstrumented: bool,
 }
 

@@ -1,4 +1,4 @@
-//! L2 语义驱动 Trait、只读构建上下文与数据驱动 `TableDrivenSemanticDriver`（规格 04 §2, §5 & 07 §2.1 & 09 §1.1）
+//! Layer 2 semantic driver interface, read-only build context and table-driven implementation.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -96,7 +96,8 @@ pub trait SemanticDriver: Send + Sync + 'static {
     fn scope_config(&self) -> &ScopeLanguageConfig;
 }
 
-/// 统一数据驱动适配器：消费静态或动态 Arc<StaticSemFactTables>，零拷贝遍历 GreenArena，零 FFI 往返
+/// Walks the green arena directly using semantic fact tables from a static or dynamic language
+/// package. Traversal requires no FFI calls or tree copies.
 pub struct TableDrivenSemanticDriver {
     pub tables: Arc<OwnedSemFactTables>,
     pub scope_config: ScopeLanguageConfig,
@@ -129,7 +130,8 @@ impl TableDrivenSemanticDriver {
     }
 }
 
-/// 从节点指定槽位提取文本（支持静态 Token、动态 Token 以及复合子节点如 `DottedName`/`ImportSpec`）
+/// Reads a slot's text from a static token, dynamic token or composite child such as `DottedName`
+/// or `ImportSpec`.
 fn text_at_slot(
     arena: &GreenArena,
     node: NodeId,
@@ -345,7 +347,7 @@ fn parse_scope_tag(s: &str) -> ScopeTag {
     }
 }
 
-/// 根据 RHS 文本与参数表推导 Layer 2a 纯局部未决议类型提示（规格 04 §5）
+/// Infers an unresolved Layer 2a type hint using only the right-hand side and local parameters.
 fn classify_rhs_hint(
     rhs_text: &str,
     param_names: &[String],
@@ -362,11 +364,11 @@ fn classify_rhs_hint(
     if t.is_empty() {
         return UnresolvedTypeHint::Dynamic;
     }
-    // 1. 匹配函数形参
+    // 1. Check for a function parameter.
     if let Some(pos) = param_names.iter().position(|p| p == t) {
         return UnresolvedTypeHint::ParamRef(pos as u16);
     }
-    // 2. 内建字面量
+    // 2. Recognize built-in literals.
     match t {
         "True" | "False" | "true" | "false" => {
             return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bool);
@@ -398,7 +400,7 @@ fn classify_rhs_hint(
     {
         return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Float);
     }
-    // 3. 构造器调用路径，如 `Repo(...)`、`pkg.User(...)`
+    // 3. Recognize constructor paths such as `Repo(...)` or `pkg.User(...)`.
     if let Some(paren_pos) = t.find('(') {
         let callee = t[..paren_pos].trim();
         if !callee.is_empty()
@@ -684,7 +686,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         boundary: &GreenSubtree,
     ) -> Option<BoundaryInterfaceSummary> {
         let arena = &boundary.arena;
-        // 收集当前边界内声明的参数名（用于识别 `ParamRef(i)`）
+        // Collect parameter names in this boundary to recognize `ParamRef(i)`.
         let mut param_names: Vec<String> = Vec::new();
         for ti in &self.tables.trait_impls {
             if ti.trait_name == "ParamDecl" {
@@ -808,7 +810,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                 .map(|local| CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local))
         };
 
-        // 栈元素：(node_id, cur_scope, enclosing_non_class, enclosing_non_comp)
+        // Track each node's scope and its nearest non-class and non-comprehension scopes.
         let mut stack: Vec<(NodeId, ScopeId, ScopeId, ScopeId)> =
             vec![(boundary.node, entry_port, entry_port, entry_port)];
 
@@ -827,7 +829,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                         let st = parse_scope_tag(tag);
                         let inner = graph.new_tagged_scope(st);
                         if is_python && st == ScopeTag::Function {
-                            // Python 类内方法 LEX 边跨越类体，直连外层非类作用域（规格 04 §2.3）
+                            // A Python method's lexical parent skips the class body.
                             graph.add_edge(inner, EdgeLabel::Lex, non_class);
                             next_non_class = inner;
                             next_non_comp = inner;

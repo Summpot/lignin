@@ -1,5 +1,5 @@
-//! `.lig` 8 项静态校验清单（规格 02 §6）
-//! 校验项 3 与 4 已对齐无状态按需词法 + 解析器驱动上下文契约。
+//! Eight static checks for `.lig` grammars. The parser controls lexer modes and layout, so the
+//! lexer must be stateless and make progress on every match.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +55,8 @@ pub fn validate_surface_grammar(ir: &SurfaceGrammarIr) -> Result<(), Vec<Validat
     }
 }
 
-/// 1. LL(1) 冲突校验（传递 FIRST 计算 + 忽略显式 guard / try 分支）
+/// 1. Detect LL(1) conflicts using transitive FIRST sets. Explicit `guard` and `try` branches
+///    resolve their own conflicts.
 fn check_ll1_conflicts(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut token_names = BTreeSet::new();
     for lex in &ir.lexers {
@@ -240,7 +241,7 @@ fn collect_item_first_transitive(
     }
 }
 
-/// 2. 直接与间接左递归校验（穿透可空前缀、Alt 与 Repeat）
+/// 2. Detect direct and indirect left recursion through nullable prefixes, choices and loops.
 fn check_left_recursion(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for n in &ir.nodes {
@@ -307,10 +308,8 @@ fn collect_leading_rule_refs<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>
     }
 }
 
-/// 3. 词法模式完备性与无状态停机校验（规格 02 §6 #3）
-///    - 禁止任何隐式词法状态栈动作（:push / :pop / :switch）
-///    - 检测零消费空匹配字面量与未闭合 delimited
-///    - 校验所有 (with-lex-mode <m> ...) 引用目标存在
+/// 3. Check lexer modes and termination. Reject implicit stack actions, empty matches, invalid
+///    delimiters and cyclic inheritance. Require every `with-lex-mode` to name a declared mode.
 fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut declared = BTreeSet::new();
     let mut extends_map: BTreeMap<&str, &str> = BTreeMap::new();
@@ -336,7 +335,7 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
                 match &t.pattern {
                     TokenPattern::Literal(s) if s.is_empty() => {
                         errors.push(ValidationError::LexerMode {
-                            message: format!("token `{}` has empty literal match", t.name),
+                            message: format!("token `{}` matches an empty string", t.name),
                         });
                     }
                     TokenPattern::Regex(rx) => {
@@ -475,7 +474,7 @@ fn collect_with_lex_modes<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// 4. 虚拟 Token、布局块与隐式终结良构性校验（规格 02 §6 #4）
+/// 4. Validate virtual tokens, layout blocks and implicit terminators.
 fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut real_tokens = BTreeSet::new();
     let mut virtual_tokens = BTreeSet::new();
@@ -659,7 +658,7 @@ fn check_virtual_items(
     }
 }
 
-/// 5. 模板展开终止性校验（禁止递归调用）
+/// 5. Reject recursive template calls so expansion terminates.
 fn check_templates(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let names: BTreeSet<&str> = ir.templates.iter().map(|t| t.name.as_str()).collect();
     let mut calls: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -744,7 +743,7 @@ const KNOWN_UNIVERSAL_TRAITS: &[&str] = &[
     "ExceptionEdge",
 ];
 
-/// 6. Universal Trait (impl ...) 契约校验
+/// 6. Check `(impl ...)` declarations against the universal trait contracts.
 fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut nodes: BTreeMap<&str, BTreeSet<&str>> = ir
         .nodes
@@ -819,7 +818,7 @@ fn collect_field_names<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
     }
 }
 
-/// 7. 上下文标志 `:ctx` 有界性校验（严格仅允许 `bool` 或有限静态 `(enum ...)`，规格 02 §6 #7）
+/// 7. Restrict `:ctx` flags to `bool` or a finite static `(enum ...)`.
 fn check_ctx_boundedness(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let check_params =
         |rule: &str, params: &[lignin_grammar_ir::CtxParam], errs: &mut Vec<ValidationError>| {
@@ -855,7 +854,7 @@ fn check_ctx_boundedness(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError
     }
 }
 
-/// 8. (@boundary :mode erased ...) 接口防泄漏校验
+/// 8. Prevent module interfaces from exposing fields erased by `(@boundary :mode erased ...)`.
 fn check_boundary_leak(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
     let mut erased_fields = BTreeSet::new();
     for n in &ir.nodes {
