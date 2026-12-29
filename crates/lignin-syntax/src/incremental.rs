@@ -182,6 +182,40 @@ where
 }
 
 impl BoundaryTable {
+    /// Reparse a leaf only when the surrounding skeleton can be kept as is.
+    /// Both the workspace and syntax-only callers use the same eligibility checks.
+    pub fn reparse_leaf(
+        &self,
+        source: &str,
+        edit: &TextEdit,
+        parse: impl FnMut(
+            RuleId,
+            &str,
+            &ParseBoundaryState,
+            BoundaryTermination,
+        ) -> BoundaryReparseResult,
+    ) -> Option<BoundaryEntry> {
+        let outcome = reparse_tier1(source, self, edit, parse);
+        let Tier1Outcome::Applied {
+            boundary_id,
+            updated_entry,
+            skeleton_dirty: false,
+        } = outcome
+        else {
+            return None;
+        };
+        let old = self.find_by_id(boundary_id)?;
+        if updated_entry.subtree.text_len() != updated_entry.lex_range.len()
+            || old.subtree.header().kind != updated_entry.subtree.header().kind
+            || old.subtree.header().flags != updated_entry.subtree.header().flags
+            || edit.range.start() <= old.tight_range.start()
+            || edit.range.end() >= old.tight_range.end()
+        {
+            return None;
+        }
+        Some(updated_entry)
+    }
+
     /// Apply a validated leaf edit. A same-length edit leaves sibling positions untouched.
     pub fn replace_leaf(&mut self, entry: BoundaryEntry) {
         let start = entry.lex_range.start();

@@ -115,6 +115,20 @@ jobs:
       - run: cargo test --locked --all-features --release -p lignin-cli --test gate8_gate9
       - uses: actions/checkout@v4
         with:
+          repository: tree-sitter/tree-sitter-go
+          ref: 2346a3ab1bb3857b48b29d779a1ef9799a248cd7
+          path: target/corpora/tree-sitter-go
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-python
+          ref: 26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64
+          path: target/corpora/tree-sitter-python
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           repository: tree-sitter/tree-sitter-json
           ref: 254c42a6476413b776221e03982ac8ae159eeb72
           path: target/corpora/tree-sitter-json
@@ -169,3 +183,12 @@ jobs:
       - run: cargo run --locked --release -p xtask -- bench-audit --edits 100
         env:
           RAYON_NUM_THREADS: '8'
+      - name: Compare parsers on generated files and incremental edits
+        run: cargo bench-tree-sitter --json target/parsers-generated.json
+      - name: Compare parsers on upstream corpus inputs
+        run: cargo bench-tree-sitter --corpus target/corpora --json target/parsers-corpus.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: parser-benchmarks
+          path: target/parsers-*.json
+          if-no-files-found: error

@@ -6,10 +6,10 @@ use lignin_std::StaticSyntaxLanguage;
 
 use crate::{ExpectIo, read_source, repo_root, verify_lir};
 
-struct Case {
-    name: String,
-    source: String,
-    error: bool,
+pub(crate) struct Case {
+    pub name: String,
+    pub source: String,
+    pub error: bool,
 }
 
 fn divider(line: &str, ch: char) -> bool {
@@ -34,6 +34,8 @@ fn parse_file(label: &str, input: &str) -> Vec<Case> {
             title.push_str(line);
         }
         let title = title.trim();
+        let marker = title.strip_suffix("\n:error");
+        let title = marker.unwrap_or(title).trim_end();
         assert!(
             !title.is_empty() && !title.contains('\n'),
             "unsupported corpus header in {label}: {title}"
@@ -60,21 +62,15 @@ fn parse_file(label: &str, input: &str) -> Vec<Case> {
         cases.push(Case {
             name: format!("{label}/{title}"),
             source,
-            error: expected.contains("(ERROR") || expected.contains("(MISSING"),
+            error: marker.is_some() || expected.contains("(ERROR") || expected.contains("(MISSING"),
         });
     }
     assert!(!cases.is_empty(), "no cases in {label}");
     cases
 }
 
-fn verify<L: StaticSyntaxLanguage>(
-    root: &Path,
-    name: &str,
-    events: fn(&str) -> Vec<lignin_syntax::FlatEvent>,
-    all_targets: bool,
-) -> bool {
-    let dir = root.join(format!("tree-sitter-{name}/test/corpus"));
-    let mut files: Vec<_> = std::fs::read_dir(&dir)
+pub(crate) fn cases(dir: &Path) -> Vec<Case> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
         .expect_io(dir.display())
         .map(|entry| entry.expect_io(dir.display()).path())
         .filter(|p| p.extension().is_some_and(|e| e == "txt"))
@@ -89,6 +85,17 @@ fn verify<L: StaticSyntaxLanguage>(
             &input,
         ));
     }
+    cases
+}
+
+fn verify<L: StaticSyntaxLanguage>(
+    root: &Path,
+    name: &str,
+    events: fn(&str) -> Vec<lignin_syntax::FlatEvent>,
+    all_targets: bool,
+) -> bool {
+    let dir = root.join(format!("tree-sitter-{name}/test/corpus"));
+    let cases = cases(&dir);
     let mut passed = 0;
     for case in &cases {
         let tree = L::parse_file(&case.source, None);
@@ -181,4 +188,7 @@ fn corpus_cases_preserve_source_and_detect_expected_recovery() {
     assert_eq!(cases[0].source, "\nx\n");
     assert!(!cases[0].error);
     assert!(cases[1].error);
+    let flagged = parse_file("fixture", "===\ninvalid\n:error\n===\nx\n---\n(root)\n");
+    assert_eq!(flagged[0].name, "fixture/invalid");
+    assert!(flagged[0].error);
 }

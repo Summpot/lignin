@@ -351,10 +351,68 @@ cargo xtask verify-tree-sitter target/corpora --all-targets
 ```
 
 The check reads `test/corpus/*.txt` offline. Each case must round-trip
-losslessly. Expected trees containing `ERROR` or `MISSING` must trigger
-recovery. Every other case must parse completely with zero diagnostics.
+losslessly. A `:error` marker or an expected tree containing `ERROR` or
+`MISSING` must trigger recovery. Every other case must parse completely
+with zero diagnostics.
 `--all-targets` also compares parse events, structural digests, boundary
 identities and diagnostics across Rust, Cranelift and Wasmtime. Tree-sitter
 and Lignin have different node schemas. The corpus test does not compare
 their AST shapes. Frontend tests under `grammars/*/tests` check selected
 node shapes and negative examples independently of these checkouts.
+
+### Benchmark against Tree-sitter
+
+`cargo bench-tree-sitter` builds the optimized `xtask` with its optional
+`tree-sitter` feature. It compares native Lignin AOT and Tree-sitter parsers
+for Go, Python, JavaScript, Java, Rust, JSON, HTML and CSS. The CLI and
+language crates do not depend on Tree-sitter.
+
+```sh
+cargo bench-tree-sitter
+cargo bench-tree-sitter --language go,rust,java --kib 4,64,256 --json target/parsers.json
+cargo bench-tree-sitter --sources crates --language rust
+cargo bench-tree-sitter --corpus target/corpora
+```
+
+The default generates one roughly 64 KiB file per language. Each full
+parse builds and drops a complete syntax tree without a previous tree.
+Throughput is the total input size divided by the median time per pass
+in MiB/s. The benchmark warms up both parsers, runs on one thread and
+alternates which parser goes first. The default is `--samples 31`.
+
+Each edit scenario measures `--edit-pairs 100` forward changes and their
+inverses (200 timings). The output shows median and p95 microseconds.
+
+| Scenario | Edit |
+| --- | --- |
+| `value` | Change `142` to `132` at eight rotating locations inside the file |
+| `tail` | Change `142` to `143` at the same locations. In Python the last digit ends the function body |
+| `item` | Insert a complete function, method, element, object or style rule in the middle of the file |
+
+Inputs and edit coordinates are prepared before timing. Tree-sitter updates
+the old tree with [`Tree::edit`](https://docs.rs/tree-sitter/latest/tree_sitter/struct.Tree.html#method.edit)
+and passes it to `Parser::parse`. Lignin patches a leaf when possible.
+Otherwise it reparses the file and reuses eligible boundaries. `leaf`
+counts successful local patches. Before timing, each edit and undo is checked against a fresh
+parse by the same engine. The timings exclude file I/O, source-buffer edits,
+workspace publication, semantic analysis and validation. Each parser produces
+its own tree representation. Lignin also builds its erased skeleton and AST
+ID maps. The Rust benchmark uses mimalloc and the Tree-sitter C library uses
+its native allocator.
+
+`--sources DIR` and `--corpus DIR` measure full passes over real inputs.
+The first reads UTF-8 files by extension, skipping hidden directories,
+`target` and symlinks. The second reads `tree-sitter-<language>/test/corpus`
+checkouts. The nightly job uses the six revisions above plus
+[Go](https://github.com/tree-sitter/tree-sitter-go/tree/2346a3ab1bb3857b48b29d779a1ef9799a248cd7/test/corpus)
+and [Python](https://github.com/tree-sitter/tree-sitter-python/tree/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/test/corpus)
+for benchmarking. The checkouts supply test inputs. `Cargo.lock` pins the
+parser implementations. Expected errors are excluded first. Both parsers
+then time exactly the same files accepted without errors by both, with
+lossless reconstruction checked on the Lignin side.
+
+The ratio is Tree-sitter time divided by Lignin time, so values above 1
+favor Lignin. Compare runs on the same machine and check the corpus
+fingerprints and coverage first. `--json FILE` records the library versions,
+rejected input names, raw nanoseconds and summary metrics. The nightly
+`parser-benchmarks` artifact contains both reports without speed thresholds.

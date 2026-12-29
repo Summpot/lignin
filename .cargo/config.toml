@@ -1,2 +1,3 @@
 [alias]
 xtask = "run --package xtask --"
+bench-tree-sitter = "run --locked --release --package xtask --features tree-sitter -- bench-tree-sitter"

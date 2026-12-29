@@ -4,6 +4,8 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod aot_cases;
 mod audit;
 mod bench_report;
+#[cfg(feature = "tree-sitter")]
+mod bench_tree_sitter;
 mod bindings;
 mod stages;
 mod verify_corpus;
@@ -28,6 +30,7 @@ Commands:
   verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
   bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0
   codegen          Regenerate the checked-in Rust sources for the bundled grammars
+  bench-tree-sitter  Compare bundled parsers with Tree-sitter (cargo bench-tree-sitter --help)
   bench-report     Measure parser throughput, memory use and incremental analysis
   bench-audit      Run workspace benchmarks (see bench-audit --help)";
 
@@ -299,6 +302,20 @@ fn main() {
             &args[3],
             args.get(4).map(|s| s.parse().unwrap()).unwrap_or_default(),
         ),
+        "bench-tree-sitter" => {
+            #[cfg(feature = "tree-sitter")]
+            if let Err(message) = bench_tree_sitter::run(&args[1..]) {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+            #[cfg(not(feature = "tree-sitter"))]
+            {
+                eprintln!(
+                    "Run cargo bench-tree-sitter to enable the Tree-sitter dependencies and release optimizations."
+                );
+                std::process::exit(2);
+            }
+        }
         "bench-audit" => {
             let status = std::process::Command::new("python")
                 .arg(repo_root().join("xtask/benchmarks/audit.py"))

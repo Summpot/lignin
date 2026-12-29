@@ -2284,33 +2284,11 @@ impl Workspace {
         source: &str,
         edit: &lignin_syntax::TextEdit,
     ) -> Option<lignin_syntax::BoundaryEntry> {
-        let outcome = lignin_syntax::reparse_tier1(
-            source,
-            &tree.boundaries,
-            edit,
-            |rule, slice, entry, term| {
+        tree.boundaries
+            .reparse_leaf(source, edit, |rule, slice, entry, term| {
                 shared.parse_counter.fetch_add(1, Ordering::Relaxed);
                 bundle.syntax.parse_boundary(rule, slice, entry, term)
-            },
-        );
-        let lignin_syntax::Tier1Outcome::Applied {
-            boundary_id,
-            updated_entry,
-            skeleton_dirty: false,
-        } = outcome
-        else {
-            return None;
-        };
-        let old = tree.boundaries.find_by_id(boundary_id)?;
-        if updated_entry.subtree.text_len() != updated_entry.lex_range.len()
-            || old.subtree.header().kind != updated_entry.subtree.header().kind
-            || old.subtree.header().flags != updated_entry.subtree.header().flags
-            || edit.range.start() <= old.tight_range.start()
-            || edit.range.end() >= old.tight_range.end()
-        {
-            return None;
-        }
-        Some(updated_entry)
+            })
     }
 
     /// Evict all disk-backed source buffers and tree payloads in one VFS publication.
