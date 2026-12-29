@@ -109,6 +109,7 @@ pub(super) fn signatures(tree: &Tree<'_>, root: NodeId) -> Vec<Signature> {
                 rows.push(Signature {
                     local: local.0,
                     name: tree.text(n, "name"),
+                    has_receiver_parameter: !owner.is_empty(),
                     owner,
                     parameters: params,
                     result,

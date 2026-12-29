@@ -119,8 +119,8 @@ pub fn split_outer(s: &str, separator: char) -> Vec<&str> {
     let mut start = 0;
     for (i, c) in s.char_indices() {
         match c {
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => depth = depth.saturating_sub(1),
+            '[' | '(' | '{' | '<' => depth += 1,
+            ']' | ')' | '}' | '>' => depth = depth.saturating_sub(1),
             c if c == separator && depth == 0 => {
                 args.push(s[start..i].trim());
                 start = i + 1;

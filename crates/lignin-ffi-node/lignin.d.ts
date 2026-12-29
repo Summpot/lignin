@@ -1713,3 +1713,1912 @@ export class GoIndexListExpr {
     lhs(): GoExpr;
     op(): GoIndexOrTypeArgs;
 }
+
+export class JsonDocument {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonDocument;
+    node(): AstNodeHandle;
+    value(): JsonValue;
+    rest(): JsonValue[];
+}
+
+export class JsonObject {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonObject;
+    node(): AstNodeHandle;
+    members(): JsonMembers | null;
+}
+
+export class JsonMembers {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonMembers;
+    node(): AstNodeHandle;
+    first(): JsonPair;
+    rest(): JsonPair[];
+}
+
+export class JsonPair {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonPair;
+    node(): AstNodeHandle;
+    key(): string;
+    value(): JsonValue;
+}
+
+export class JsonArray {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonArray;
+    node(): AstNodeHandle;
+    elements(): JsonElements | null;
+}
+
+export class JsonElements {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonElements;
+    node(): AstNodeHandle;
+    first(): JsonValue;
+    rest(): JsonValue[];
+}
+
+export class JsonStringValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonStringValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JsonNumberValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonNumberValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JsonBooleanValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonBooleanValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JsonNullValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonNullValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JsonValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsonValue;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptProgram;
+    node(): AstNodeHandle;
+    statements(): JavascriptStmt[];
+}
+
+export class JavascriptPropertyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptPropertyKey;
+    node(): AstNodeHandle;
+    key(): JavascriptPropertyKeyKey;
+}
+
+export class JavascriptComputedKey {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptComputedKey;
+    node(): AstNodeHandle;
+    value(): JavascriptExpr;
+}
+
+export class JavascriptBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBlock;
+    node(): AstNodeHandle;
+    stmts(): JavascriptStmt[];
+}
+
+export class JavascriptHtmlComment {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptHtmlComment;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptExprStmt;
+    node(): AstNodeHandle;
+    expr(): JavascriptExprList;
+}
+
+export class JavascriptDebuggerStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptDebuggerStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptLabeledStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptLabeledStmt;
+    node(): AstNodeHandle;
+    label(): string;
+    stmt(): JavascriptStmt;
+}
+
+export class JavascriptIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptIfStmt;
+    node(): AstNodeHandle;
+    cond(): JavascriptExprList;
+    body(): JavascriptStmt;
+    alternative(): JavascriptStmt | null;
+}
+
+export class JavascriptWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptWhileStmt;
+    node(): AstNodeHandle;
+    cond(): JavascriptExprList;
+    body(): JavascriptStmt;
+}
+
+export class JavascriptDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptDoStmt;
+    node(): AstNodeHandle;
+    body(): JavascriptStmt;
+    cond(): JavascriptExprList;
+}
+
+export class JavascriptWithStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptWithStmt;
+    node(): AstNodeHandle;
+    value(): JavascriptExprList;
+    body(): JavascriptStmt;
+}
+
+export class JavascriptReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptReturnStmt;
+    node(): AstNodeHandle;
+    value(): JavascriptExprList | null;
+}
+
+export class JavascriptJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    label(): string | null;
+}
+
+export class JavascriptThrowStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptThrowStmt;
+    node(): AstNodeHandle;
+    value(): JavascriptThrowArgument;
+}
+
+export class JavascriptSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): JavascriptExprList;
+    cases(): JavascriptCaseClause[];
+}
+
+export class JavascriptCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptCaseClause;
+    node(): AstNodeHandle;
+    body(): JavascriptStmt[];
+}
+
+export class JavascriptTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptTryStmt;
+    node(): AstNodeHandle;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptCatchClause;
+    node(): AstNodeHandle;
+    binding(): JavascriptPattern | null;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptFinallyClause;
+    node(): AstNodeHandle;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptForStmt;
+    node(): AstNodeHandle;
+    initial(): JavascriptForInitial | null;
+    body(): JavascriptStmt;
+}
+
+export class JavascriptForClauses {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptForClauses;
+    node(): AstNodeHandle;
+    condition(): JavascriptExprList | null;
+    update(): JavascriptExprList | null;
+}
+
+export class JavascriptForTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptForTarget;
+    node(): AstNodeHandle;
+    value(): JavascriptExpr;
+}
+
+export class JavascriptUsingBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptUsingBindings;
+    node(): AstNodeHandle;
+    bindings(): JavascriptBindings;
+}
+
+export class JavascriptUsingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptUsingDecl;
+    node(): AstNodeHandle;
+    decl(): JavascriptUsingBindings;
+}
+
+export class JavascriptVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptVarDecl;
+    node(): AstNodeHandle;
+    decl(): JavascriptDeclarationBindings;
+}
+
+export class JavascriptConstBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptConstBindings;
+    node(): AstNodeHandle;
+    first(): JavascriptConstBinding;
+}
+
+export class JavascriptConstBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptConstBinding;
+    node(): AstNodeHandle;
+    pattern(): JavascriptPattern;
+    value(): JavascriptExpr;
+}
+
+export class JavascriptVarBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptVarBindings;
+    node(): AstNodeHandle;
+    kind(): string;
+    bindings(): JavascriptBindings;
+}
+
+export class JavascriptBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBindings;
+    node(): AstNodeHandle;
+    first(): JavascriptBinding;
+}
+
+export class JavascriptBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBinding;
+    node(): AstNodeHandle;
+    pattern(): JavascriptPattern;
+    value(): JavascriptExpr | null;
+}
+
+export class JavascriptBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBindingName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavascriptImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportDecl;
+    node(): AstNodeHandle;
+    clause(): JavascriptImportClause | null;
+    path(): string;
+}
+
+export class JavascriptImportAttributes {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportAttributes;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptImportClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportClause;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptNamespaceImport {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptNamespaceImport;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavascriptNamedImports {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptNamedImports;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptImportName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportName;
+    node(): AstNodeHandle;
+    name(): JavascriptImportNameName;
+    alias(): JavascriptImportNameAlias | null;
+}
+
+export class JavascriptExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptExportDecl;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptFuncDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): JavascriptParamList;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptFunctionExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    params(): JavascriptParamList;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParamList;
+    node(): AstNodeHandle;
+    items(): JavascriptParam[];
+}
+
+export class JavascriptParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParamName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavascriptParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParam;
+    node(): AstNodeHandle;
+    pattern(): JavascriptParamPattern;
+    value(): JavascriptExpr | null;
+}
+
+export class JavascriptDecorator {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptDecorator;
+    node(): AstNodeHandle;
+    value(): JavascriptExpr;
+}
+
+export class JavascriptDecoratedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptDecoratedDecl;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    base(): JavascriptExpr | null;
+    body(): JavascriptClassBody;
+}
+
+export class JavascriptClassExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptClassExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    base(): JavascriptExpr | null;
+    body(): JavascriptClassBody;
+}
+
+export class JavascriptClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptClassBody;
+    node(): AstNodeHandle;
+    members(): JavascriptClassElement[];
+}
+
+export class JavascriptMemberDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptMemberDecl;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptClassMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptClassMember;
+    node(): AstNodeHandle;
+    name(): JavascriptPropertyKey;
+}
+
+export class JavascriptExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptExprList;
+    node(): AstNodeHandle;
+    first(): JavascriptExpr;
+    rest(): JavascriptExpr[];
+}
+
+export class JavascriptNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavascriptLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JavascriptParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptArrayExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptObjectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptObjectExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptSpreadProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptSpreadProperty;
+    node(): AstNodeHandle;
+    value(): JavascriptExpr;
+}
+
+export class JavascriptProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptProperty;
+    node(): AstNodeHandle;
+    key(): JavascriptPropertyKey;
+}
+
+export class JavascriptRegExpLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptRegExpLiteral;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptTemplateLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptTemplateLiteral;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptYieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptYieldExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptNewTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptNewTarget;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptAsyncParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptAsyncParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavascriptCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptCallArgs;
+    node(): AstNodeHandle;
+    items(): JavascriptExpr[];
+}
+
+export class JavascriptMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptMemberTail;
+    node(): AstNodeHandle;
+    member(): JavascriptPropertyName;
+}
+
+export class JavascriptIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptIndexTail;
+    node(): AstNodeHandle;
+    index(): JavascriptExprList;
+}
+
+export class JavascriptOptionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptOptionalTail;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptConditionalTail;
+    node(): AstNodeHandle;
+    then(): JavascriptExpr;
+    other(): JavascriptExpr;
+}
+
+export class JavascriptArrowTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptArrowTail;
+    node(): AstNodeHandle;
+    body(): JavascriptArrowTailBody;
+}
+
+export class JavascriptJsxElement {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxElement;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxBody;
+    node(): AstNodeHandle;
+    name(): JavascriptJsxName | null;
+    attributes(): JavascriptJsxAttribute[];
+}
+
+export class JavascriptJsxName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxName;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxAttribute;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxExpression;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxNested {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxNested;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptPropertyName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptPropertyName;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptThrowArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptThrowArgument;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptForInitial {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptForInitial;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptDeclarationBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptDeclarationBindings;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptPattern;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptImportList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportList;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptExportDefault {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptExportDefault;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptParamPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParamPattern;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptClassElement {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptClassElement;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptObjectMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptObjectMember;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptTemplatePart {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptTemplatePart;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxValue;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptJsxChild {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptJsxChild;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptCallExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptCallArgs;
+}
+
+export class JavascriptMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptMemberTail;
+}
+
+export class JavascriptIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptIndexTail;
+}
+
+export class JavascriptOptionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptOptionalExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptOptionalTail;
+}
+
+export class JavascriptTaggedTemplate {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptTaggedTemplate;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptTemplateLiteral;
+}
+
+export class JavascriptNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptNewExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+}
+
+export class JavascriptUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptMulExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptAddExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptInExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptInExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptAndExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptOrExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptConditionalTail;
+}
+
+export class JavascriptArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptArrowExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): JavascriptArrowTail;
+}
+
+export class JavascriptAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): JavascriptExpr;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptSpreadExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptSpreadExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JavascriptExpr;
+}
+
+export class JavascriptExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptPropertyKeyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptPropertyKeyKey;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptImportNameName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportNameName;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptImportNameAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptImportNameAlias;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptArrowTailBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptArrowTailBody;
+    node(): AstNodeHandle;
+}
+
+export class JavaCompilationUnit {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCompilationUnit;
+    node(): AstNodeHandle;
+    items(): JavaItem[];
+}
+
+export class JavaAttributedItem {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAttributedItem;
+    node(): AstNodeHandle;
+}
+
+export class JavaModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaModuleDecl;
+    node(): AstNodeHandle;
+    name(): JavaQualifiedName;
+}
+
+export class JavaRequiresDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaRequiresDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaExportsDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaExportsDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaOpensDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaOpensDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaUsesDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaUsesDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaProvidesDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaProvidesDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaNameList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNameList;
+    node(): AstNodeHandle;
+}
+
+export class JavaQualifiedName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaQualifiedName;
+    node(): AstNodeHandle;
+}
+
+export class JavaPackageDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaPackageDecl;
+    node(): AstNodeHandle;
+    name(): JavaQualifiedName;
+}
+
+export class JavaImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaImportDecl;
+    node(): AstNodeHandle;
+    path(): JavaQualifiedName;
+}
+
+export class JavaType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaType;
+    node(): AstNodeHandle;
+    base(): JavaTypeBase;
+}
+
+export class JavaDimension {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDimension;
+    node(): AstNodeHandle;
+}
+
+export class JavaNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavaTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeArgs;
+    node(): AstNodeHandle;
+}
+
+export class JavaWildcard {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaWildcard;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeParams;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavaTypeList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeList;
+    node(): AstNodeHandle;
+}
+
+export class JavaAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAnnotation;
+    node(): AstNodeHandle;
+    name(): JavaQualifiedName;
+}
+
+export class JavaNamedAnnotationArg {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNamedAnnotationArg;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): JavaAnnotationValue;
+}
+
+export class JavaAnnotationArray {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAnnotationArray;
+    node(): AstNodeHandle;
+}
+
+export class JavaDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDeclaration;
+    node(): AstNodeHandle;
+    declaration(): JavaDecl;
+}
+
+export class JavaClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    base(): JavaType | null;
+    body(): JavaClassBody;
+}
+
+export class JavaInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): JavaClassBody;
+}
+
+export class JavaAnnotationDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAnnotationDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): JavaClassBody;
+}
+
+export class JavaRecordDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaRecordDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): JavaParamList;
+    body(): JavaClassBody;
+}
+
+export class JavaEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavaEnumConstant {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaEnumConstant;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavaClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaClassBody;
+    node(): AstNodeHandle;
+    members(): JavaMember[];
+}
+
+export class JavaStaticInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaStaticInitializer;
+    node(): AstNodeHandle;
+    body(): JavaBlock;
+}
+
+export class JavaGenericConstructor {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaGenericConstructor;
+    node(): AstNodeHandle;
+}
+
+export class JavaConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaConstructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): JavaParamList;
+    body(): JavaBlock;
+}
+
+export class JavaCompactConstructor {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCompactConstructor;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): JavaBlock;
+}
+
+export class JavaTypedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypedDecl;
+    node(): AstNodeHandle;
+    fieldType(): JavaTypedDeclFieldType;
+    member(): JavaTypedMember;
+}
+
+export class JavaMethodDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMethodDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): JavaParamList;
+    body(): JavaMethodBody;
+}
+
+export class JavaAbstractBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAbstractBody;
+    node(): AstNodeHandle;
+}
+
+export class JavaFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaFieldDecl;
+    node(): AstNodeHandle;
+    variables(): JavaDeclarators;
+}
+
+export class JavaParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaParamList;
+    node(): AstNodeHandle;
+    items(): JavaParam[];
+}
+
+export class JavaParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaParam;
+    node(): AstNodeHandle;
+    fieldType(): JavaType;
+    name(): JavaParamName;
+}
+
+export class JavaReceiver {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaReceiver;
+    node(): AstNodeHandle;
+}
+
+export class JavaThrows {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaThrows;
+    node(): AstNodeHandle;
+}
+
+export class JavaDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDeclarators;
+    node(): AstNodeHandle;
+    first(): JavaVariable;
+}
+
+export class JavaVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaVariable;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): JavaInitializer | null;
+}
+
+export class JavaArrayInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaArrayInitializer;
+    node(): AstNodeHandle;
+}
+
+export class JavaBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaBlock;
+    node(): AstNodeHandle;
+    stmts(): JavaStmt[];
+}
+
+export class JavaEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavaExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaExprStmt;
+    node(): AstNodeHandle;
+    expr(): JavaExpr;
+}
+
+export class JavaIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaIfStmt;
+    node(): AstNodeHandle;
+    cond(): JavaExpr;
+    body(): JavaStmt;
+    alternative(): JavaStmt | null;
+}
+
+export class JavaWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaWhileStmt;
+    node(): AstNodeHandle;
+    cond(): JavaExpr;
+    body(): JavaStmt;
+}
+
+export class JavaDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDoStmt;
+    node(): AstNodeHandle;
+    body(): JavaStmt;
+    cond(): JavaExpr;
+}
+
+export class JavaSynchronizedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaSynchronizedStmt;
+    node(): AstNodeHandle;
+    target(): JavaExpr;
+    body(): JavaBlock;
+}
+
+export class JavaLabeledStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLabeledStmt;
+    node(): AstNodeHandle;
+    label(): string;
+    stmt(): JavaStmt;
+}
+
+export class JavaJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    label(): string | null;
+}
+
+export class JavaReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaReturnStmt;
+    node(): AstNodeHandle;
+    value(): JavaExpr | null;
+}
+
+export class JavaYieldStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaYieldStmt;
+    node(): AstNodeHandle;
+    value(): JavaExpr;
+}
+
+export class JavaThrowStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaThrowStmt;
+    node(): AstNodeHandle;
+    value(): JavaExpr;
+}
+
+export class JavaAssertStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAssertStmt;
+    node(): AstNodeHandle;
+    cond(): JavaExpr;
+}
+
+export class JavaForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaForStmt;
+    node(): AstNodeHandle;
+    init(): JavaForInit | null;
+    body(): JavaStmt;
+}
+
+export class JavaLocalDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLocalDecl;
+    node(): AstNodeHandle;
+    fieldType(): JavaType;
+    variables(): JavaDeclarators;
+}
+
+export class JavaTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTryStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavaResources {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaResources;
+    node(): AstNodeHandle;
+}
+
+export class JavaCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCatchClause;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): JavaBlock;
+}
+
+export class JavaFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaFinallyClause;
+    node(): AstNodeHandle;
+    body(): JavaBlock;
+}
+
+export class JavaSwitchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaSwitchExpr;
+    node(): AstNodeHandle;
+    cond(): JavaExpr;
+    cases(): JavaSwitchArm[];
+}
+
+export class JavaSwitchArm {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaSwitchArm;
+    node(): AstNodeHandle;
+}
+
+export class JavaCaseExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCaseExpr;
+    node(): AstNodeHandle;
+    value(): JavaExpr;
+}
+
+export class JavaPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaPattern;
+    node(): AstNodeHandle;
+    fieldType(): JavaType;
+}
+
+export class JavaExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaExprList;
+    node(): AstNodeHandle;
+    first(): JavaExpr;
+    rest(): JavaExpr[];
+}
+
+export class JavaNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JavaLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JavaParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavaNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNewExpr;
+    node(): AstNodeHandle;
+    fieldType(): JavaNewExprFieldType;
+}
+
+export class JavaArrayDim {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaArrayDim;
+    node(): AstNodeHandle;
+}
+
+export class JavaArguments {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaArguments;
+    node(): AstNodeHandle;
+    items(): JavaExpr[];
+}
+
+export class JavaMethodReferenceType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMethodReferenceType;
+    node(): AstNodeHandle;
+    fieldType(): JavaType;
+}
+
+export class JavaClassLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaClassLiteral;
+    node(): AstNodeHandle;
+    fieldType(): JavaClassLiteralFieldType;
+}
+
+export class JavaCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): JavaType;
+    operand(): JavaExpr;
+}
+
+export class JavaQualifiedNewTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaQualifiedNewTail;
+    node(): AstNodeHandle;
+    value(): JavaNewExpr;
+}
+
+export class JavaMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMemberTail;
+    node(): AstNodeHandle;
+    member(): string;
+}
+
+export class JavaIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaIndexTail;
+    node(): AstNodeHandle;
+    index(): JavaExpr;
+}
+
+export class JavaMethodRefTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMethodRefTail;
+    node(): AstNodeHandle;
+    member(): string;
+}
+
+export class JavaUnsignedShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaUnsignedShiftTail;
+    node(): AstNodeHandle;
+    rhs(): JavaExpr;
+}
+
+export class JavaRightShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaRightShiftTail;
+    node(): AstNodeHandle;
+    rhs(): JavaExpr;
+}
+
+export class JavaInstanceOfTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaInstanceOfTail;
+    node(): AstNodeHandle;
+    pattern(): JavaPattern;
+}
+
+export class JavaConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaConditionalTail;
+    node(): AstNodeHandle;
+    then(): JavaExpr;
+    other(): JavaExpr;
+}
+
+export class JavaLambdaTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLambdaTail;
+    node(): AstNodeHandle;
+    body(): JavaLambdaTailBody;
+}
+
+export class JavaItem {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaItem;
+    node(): AstNodeHandle;
+}
+
+export class JavaDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDirective;
+    node(): AstNodeHandle;
+}
+
+export class JavaPrimitive {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaPrimitive;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypeArg {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeArg;
+    node(): AstNodeHandle;
+}
+
+export class JavaAnnotationArg {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAnnotationArg;
+    node(): AstNodeHandle;
+}
+
+export class JavaAnnotationValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAnnotationValue;
+    node(): AstNodeHandle;
+}
+
+export class JavaModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaModifier;
+    node(): AstNodeHandle;
+}
+
+export class JavaDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaDecl;
+    node(): AstNodeHandle;
+}
+
+export class JavaMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMember;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypedMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypedMember;
+    node(): AstNodeHandle;
+}
+
+export class JavaMethodBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMethodBody;
+    node(): AstNodeHandle;
+}
+
+export class JavaInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaInitializer;
+    node(): AstNodeHandle;
+}
+
+export class JavaStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaStmt;
+    node(): AstNodeHandle;
+}
+
+export class JavaForInit {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaForInit;
+    node(): AstNodeHandle;
+}
+
+export class JavaCaseValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCaseValue;
+    node(): AstNodeHandle;
+}
+
+export class JavaParenItem {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaParenItem;
+    node(): AstNodeHandle;
+}
+
+export class JavaCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaCallExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaArguments;
+}
+
+export class JavaQualifiedNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaQualifiedNewExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaQualifiedNewTail;
+}
+
+export class JavaMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaMemberTail;
+}
+
+export class JavaIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaIndexTail;
+}
+
+export class JavaMethodRef {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMethodRef;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaMethodRefTail;
+}
+
+export class JavaUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+}
+
+export class JavaUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaMulExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAddExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaUnsignedShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaUnsignedShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaUnsignedShiftTail;
+}
+
+export class JavaRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaRightShiftTail;
+}
+
+export class JavaRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaInstanceOfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaInstanceOfExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaInstanceOfTail;
+}
+
+export class JavaEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAndExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaOrExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaConditionalTail;
+}
+
+export class JavaLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLambdaExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): JavaLambdaTail;
+}
+
+export class JavaAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): JavaExpr;
+    op(): string;
+    rhs(): JavaExpr;
+}
+
+export class JavaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaExpr;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypeBase {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypeBase;
+    node(): AstNodeHandle;
+}
+
+export class JavaTypedDeclFieldType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaTypedDeclFieldType;
+    node(): AstNodeHandle;
+}
+
+export class JavaParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaParamName;
+    node(): AstNodeHandle;
+}
+
+export class JavaNewExprFieldType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaNewExprFieldType;
+    node(): AstNodeHandle;
+}
+
+export class JavaClassLiteralFieldType {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaClassLiteralFieldType;
+    node(): AstNodeHandle;
+}
+
+export class JavaLambdaTailBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaLambdaTailBody;
+    node(): AstNodeHandle;
+}

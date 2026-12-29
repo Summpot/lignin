@@ -89,11 +89,11 @@ fn compute_dfa_simd_hints(dfa: &CompiledDfa) -> Vec<JitSimdSelfLoop> {
         }
         // 4. Line comment / quoted string body: almost all printable ASCII self-loop except 1 or 2 stop bytes
         let non_loop: Vec<u8> = (0u8..128).filter(|&b| row[b as usize] != st16).collect();
-        if non_loop.len() == 1 && dfa.non_ascii_next.get(st) == Some(&st16) {
+        if non_loop.len() == 1 && dfa.all_unicode_go_to(st, st16) {
             hints.push(JitSimdSelfLoop::UntilByte(non_loop[0]));
             continue;
         }
-        if non_loop.len() == 2 && dfa.non_ascii_next.get(st) == Some(&st16) {
+        if non_loop.len() == 2 && dfa.all_unicode_go_to(st, st16) {
             hints.push(JitSimdSelfLoop::UntilTwo(non_loop[0], non_loop[1]));
             continue;
         }
@@ -124,7 +124,6 @@ pub struct JitExecState<'a> {
     delim_open_kinds: &'a [u16],
     delim_close_kinds: &'a [u16],
     pub pos: usize,
-    prev_tok_end: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
     pub tables: &'a [Vec<u32>],
@@ -174,7 +173,6 @@ impl<'a> JitExecState<'a> {
             delim_open_kinds: &module.delim_open_kinds,
             delim_close_kinds: &module.delim_close_kinds,
             pos: 0,
-            prev_tok_end: usize::MAX,
             rt,
             diags: Vec::new(),
             tables: &module.tables,
@@ -265,29 +263,7 @@ impl<'a> JitExecState<'a> {
                     (dfa.states[st][b as usize], 1)
                 } else {
                     let ch = self.source[i..].chars().next().unwrap_or('\u{FFFD}');
-                    let step = ch.len_utf8();
-                    let is_xid_cont = ch == '_'
-                        || ch.is_alphanumeric()
-                        || ch == '\u{200C}'
-                        || ch == '\u{200D}'
-                        || ch == '\u{FF3F}'
-                        || ('\u{0300}'..='\u{036F}').contains(&ch)
-                        || ('\u{FE00}'..='\u{FE0F}').contains(&ch)
-                        || ('\u{E0100}'..='\u{E01EF}').contains(&ch);
-                    let n = if (ch == '_' || ch.is_alphabetic())
-                        && st < dfa.xid_start_next.len()
-                        && dfa.xid_start_next[st] != u16::MAX
-                    {
-                        dfa.xid_start_next[st]
-                    } else if is_xid_cont
-                        && st < dfa.xid_continue_next.len()
-                        && dfa.xid_continue_next[st] != u16::MAX
-                    {
-                        dfa.xid_continue_next[st]
-                    } else {
-                        dfa.non_ascii_next[st]
-                    };
-                    (n, step)
+                    (dfa.next_unicode(st, ch), ch.len_utf8())
                 };
                 if next == u16::MAX {
                     break;
@@ -373,11 +349,9 @@ impl<'a> JitExecState<'a> {
         let mut at_sol = pos == 0;
         let mut indent_start = 0u32;
         let mut indent_len = 0u32;
-        let mut seen_any_trivia = false;
         while cur < len {
             let b0 = self.bytes[cur];
             if mode == 0 && self.has_ws_trivia && (b0 == b' ' || b0 == b'\t') {
-                seen_any_trivia = true;
                 let end = simd::scan_ascii_ws(self.bytes, cur);
                 if at_sol {
                     if indent_len == 0 {
@@ -389,7 +363,6 @@ impl<'a> JitExecState<'a> {
                 continue;
             }
             if mode == 0 && self.has_nl_trivia && b0 == b'\n' {
-                seen_any_trivia = true;
                 if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
                     let entry = ScanCacheEntry {
                         key_pos: pos as u32,
@@ -417,7 +390,6 @@ impl<'a> JitExecState<'a> {
             }
             let (k, end) = self.raw_scan_at(cur, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
-                seen_any_trivia = true;
                 let slice = &self.bytes[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
                     if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
@@ -457,7 +429,9 @@ impl<'a> JitExecState<'a> {
             if has_prev_nl {
                 flags |= LayoutFlags::HAS_PRECEDING_NEWLINE;
             }
-            if !seen_any_trivia && cur == self.prev_tok_end {
+            // Lookahead may have cached this token before its predecessor
+            // was consumed. The scan starts at that predecessor's end.
+            if pos != 0 && cur == pos {
                 flags |= LayoutFlags::IS_JOINT_WITH_PREV;
             }
             let entry = ScanCacheEntry {
@@ -605,7 +579,6 @@ impl<'a> JitExecState<'a> {
             return false;
         };
         self.pos = end;
-        self.prev_tok_end = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         true
     }
@@ -709,7 +682,6 @@ impl<'a> JitExecState<'a> {
             );
         }
         self.pos = e.token_end as usize;
-        self.prev_tok_end = e.token_end as usize;
         self.rt.prev_kind = e.next_prev_kind;
     }
 
@@ -883,7 +855,8 @@ extern "C" fn jit_bump(ctx: *mut JitExecState<'_>, expected: i32, required: u32)
 
 extern "C" fn jit_emit_missing(ctx: *mut JitExecState<'_>) {
     let st = unsafe { &mut *ctx };
-    st.rt.push_missing();
+    let at = st.peek_entry(0).token_start;
+    st.rt.missing_child(&mut st.diags, at);
 }
 
 extern "C" fn jit_emit_empty(ctx: *mut JitExecState<'_>) {
@@ -1737,14 +1710,14 @@ pub fn compile_with_tables(
         anchor_slots,
         ..
     } = tables;
-    let has_ws_trivia = tables
-        .token_meta
-        .values()
-        .any(|t| t.is_trivia && t.trivia_kind == 0);
-    let has_nl_trivia = tables
-        .token_meta
-        .values()
-        .any(|t| t.is_trivia && t.trivia_kind == 1);
+    let inline_trivia = |kind| {
+        tables
+            .token_meta
+            .values()
+            .any(|t| t.is_trivia && t.trivia_kind == kind && dfa.can_inline_trivia(t.kind, kind))
+    };
+    let has_ws_trivia = inline_trivia(0);
+    let has_nl_trivia = inline_trivia(1);
     for (kind, meta) in tables.token_meta {
         let k = kind as usize;
         if k >= token_meta.len() {
@@ -2785,7 +2758,7 @@ impl lignin_std::RewriteDriver for DynamicLigLanguage {
     }
     fn raw_tokens(&self, source: &str) -> Vec<lignin_std::RawToken> {
         let st = JitExecState::new(source, &self.jit, None, None, u64::MAX);
-        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
+        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0)).collect()
     }
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.jit.static_text(kind)

@@ -12,7 +12,8 @@ pub struct Signature {
     pub owner: String,
     pub is_type: bool,
     pub is_property: bool,
-    pub is_static: bool,
+    /// Whether the first source parameter is the receiver of an instance method.
+    pub has_receiver_parameter: bool,
     pub static_fields: Vec<u32>,
     pub bases: Vec<String>,
     pub import: Option<SignatureImport>,

@@ -1,7 +1,8 @@
 # Lignin
 
 Lignin is a Rust frontend for parsing, querying and rewriting source code. It
-ships with grammars for Go, Python and Lignin's own grammar language (`.lig`).
+ships with grammars for Go, Python, JavaScript, Java, JSON and Lignin's own
+grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
@@ -77,10 +78,30 @@ For plugins in a JavaScript host, see the [WebAssembly hook ABI](crates/lignin-w
 
 ## Work on grammars
 
-The [Go](grammars/go/go.lig), [Python](grammars/python/python.lig) and
-[bootstrap](grammars/lig/lig.lig) grammars define tokens, parser rules and
-semantic mappings. The grammar compiler takes an output directory for Rust
-and a file path for WebAssembly.
+The bundled grammars define tokens, parser rules and semantic mappings. Each
+uses Lignin's parser generator and can be compiled to Rust or WebAssembly.
+
+| Frontend | Extensions | Workspace support |
+| --- | --- | --- |
+| [Go](grammars/go/) | `.go` | Packages, build constraints, modules and overlays |
+| [Python](grammars/python/) | `.py`, `.pyi` | Modules, relative imports, stubs and type annotations |
+| [JavaScript](grammars/javascript/) | `.js`, `.mjs`, `.cjs`, `.jsx` | Scripts, ECMAScript modules, JSX, lexical bindings and relative file imports |
+| [Java](grammars/java/) | `.java` | Declared packages, package imports, records, classes, fields and method signatures |
+| [JSON](grammars/json/) | `.json`, `.jsonc`, `.jsonl` | One file per unit, typed values, structural queries and rewrites |
+| [Bootstrap](grammars/lig/) | `.lig` | Grammar modules and embedded standard library sources |
+
+The JSON grammar accepts comments and newline-separated top-level values.
+It rejects trailing commas, invalid escapes and leading zeroes. It does not
+enforce one value per physical line for `.jsonl`. JavaScript resolves local
+`./` and `../` paths, adding `.js` to extensionless file names. npm package
+resolution and CommonJS `require` analysis are outside this adapter. Java
+groups files by package declaration and uses source signatures in the
+workspace. It does not read a classpath, Maven metadata or Gradle build files.
+The parsers accept editor fragments and provide recovery for incomplete
+input. Use a language compiler for full conformance checking.
+
+The grammar compiler takes an output directory for Rust and a file path for
+WebAssembly.
 
 ```sh
 cargo run --locked -p lignin-cli -- compile grammars/go/go.lig --out target/go
@@ -145,8 +166,10 @@ canonical module name, so a Python stub cannot shadow a Go package.
 [`lignin-bundled`](crates/lignin-bundled/src/lib.rs) registers the frontends
 for the CLI, host bindings and workspace tools. To bundle another frontend,
 give it a unique `LanguageId`, register its package in the Cargo workspace
-and add it to `LANGUAGES`. The bootstrap reader discovers packages by their
-manifests. `verify-fixpoint` checks the registry against that list and
+and add it to `LANGUAGES`. Register the typed views in
+[`lignin-ffi`](crates/lignin-ffi/src/views.rs) and add a backend comparison in
+[`verify_lir`](xtask/src/verify_lir.rs). The bootstrap reader discovers
+packages by their manifests. `verify-fixpoint` checks the registry against that list and
 checks the Cargo dependency graph. The core builds without bundled
 frontends, and each frontend can build independently of the others.
 
@@ -169,6 +192,23 @@ a line break unless `multiline` is set, and leaves `IN` for the caller when
   (atom Name)
   (prec (infix 40 :unless target Membership IN)))
 ```
+
+Use `:when` to restrict one operator to a particular token sequence or
+layout. Guards are checked in source order before consuming the operator.
+JavaScript permits a line break before binary `+` but ends the expression
+before a line-leading `++`. Java lexes `>` separately so nested type
+arguments can close independently, then recognizes shifts in expressions.
+
+```lisp
+(postfix 165 :when (not (has-preceding-newline)) UpdateExpr "++" "--")
+(postfix 120 :when (peek ">" ">") (RightShiftExpr RightShiftTail))
+(infix   110 RelationalExpr ">")
+```
+
+Lexer regular expressions accept individual Unicode scalars, `\u{2028}`
+escapes, escaped ASCII range endpoints such as `[\x00-\x1f]`, and the
+`XID_Start` and `XID_Continue` properties. The parser backends share these
+transitions, including the behavior of negated character classes.
 
 Pratt rules and the root rule are template parser entry points. Add a
 `(rewrite-entry Stmt)` declaration to try a statement rule after expressions
@@ -242,8 +282,33 @@ loader search path when running a binding.
 | `cargo test --locked --workspace --all-features` | Rust unit and integration tests, including the native bindings' shared implementation |
 | `cargo xtask verify-fixpoint` | Agreement between the bootstrap stages and checked-in generated files |
 | `cargo xtask verify-lir` | Parser behavior across Rust, Cranelift and WebAssembly |
-| `cargo xtask verify-corpus` | Lossless parsing of Go and Python standard libraries and malformed inputs |
+| `cargo xtask verify-corpus` | Go and Python standard libraries and truncated or malformed inputs for all six grammars |
+| `cargo xtask verify-tree-sitter <root> [--all-targets]` | Local Java, JavaScript and JSON Tree-sitter corpora |
 
 The corpus checks use `go` and `python` on `PATH`. With both installed, run
 `cargo test --locked -p lignin-cli --test workspace_cli -- --ignored` to build
 and test rewritten sample projects.
+
+### Check the Tree-sitter corpora
+
+The nightly CI job checks the following upstream revisions. To reproduce
+the check locally, place the three checkouts under a common directory.
+
+| Directory | Upstream revision | Cases | Expected errors |
+| --- | --- | ---: | ---: |
+| `tree-sitter-json` | [254c42a](https://github.com/tree-sitter/tree-sitter-json/tree/254c42a6476413b776221e03982ac8ae159eeb72/test/corpus) | 7 | 0 |
+| `tree-sitter-javascript` | [58404d8](https://github.com/tree-sitter/tree-sitter-javascript/tree/58404d8cf191d69f2674a8fd507bd5776f46cb11/test/corpus) | 116 | 1 |
+| `tree-sitter-java` | [e10607b](https://github.com/tree-sitter/tree-sitter-java/tree/e10607b45ff745f5f876bfa3e94fbcc6b44bdc11/test/corpus) | 108 | 0 |
+
+```sh
+cargo xtask verify-tree-sitter target/corpora --all-targets
+```
+
+The check reads `test/corpus/*.txt` offline. Each case must round-trip
+losslessly. Expected trees containing `ERROR` or `MISSING` must trigger
+recovery. Every other case must parse completely with zero diagnostics.
+`--all-targets` also compares parse events, structural digests, boundary
+identities and diagnostics across Rust, Cranelift and Wasmtime. Tree-sitter
+and Lignin have different node schemas. The corpus test does not compare
+their AST shapes. Frontend tests under `grammars/*/tests` check selected
+node shapes and negative examples independently of these checkouts.

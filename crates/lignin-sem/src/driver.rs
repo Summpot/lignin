@@ -173,6 +173,7 @@ impl ImportSite<'_> {
         let name = path.rsplit('/').next()?;
         Some(ParsedImport {
             path: path.into(),
+            relative_level: 0,
             star: false,
             bindings: vec![(self.node, name.into())],
         })
@@ -181,8 +182,18 @@ impl ImportSite<'_> {
 
 pub struct ParsedImport {
     pub path: String,
+    pub relative_level: u8,
     pub star: bool,
     pub bindings: Vec<(NodeId, String)>,
+}
+
+impl ParsedImport {
+    fn specifier(&self) -> RawImportSpec {
+        RawImportSpec {
+            specifier: self.path.as_str().into(),
+            relative_level: self.relative_level,
+        }
+    }
 }
 
 /// Bind a type-switch subject, narrow its case, or narrow a named value directly.
@@ -508,8 +519,9 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                     }
                     OwnedScopeAction::Import { path_slot, is_star } => {
                         if let Some(import) = self.parse_import(arena, nid, *path_slot) {
-                            let sym = ctx.interner.intern(&import.path);
-                            iface.imports.push((sym, u8::from(*is_star || import.star)));
+                            iface
+                                .imports
+                                .push((import.specifier(), *is_star || import.star));
                         }
                     }
                     _ => {}
@@ -960,13 +972,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                     }
                     OwnedScopeAction::Import { path_slot, is_star } => {
                         if let Some(parsed) = self.parse_import(arena, nid, *path_slot) {
-                            let path = parsed.path.trim_start_matches('.');
-                            let import = RawImportSpec {
-                                specifier: path.into(),
-                                relative_level: (parsed.path.len() - path.len())
-                                    .min(u8::MAX as usize)
-                                    as u8,
-                            };
+                            let import = parsed.specifier();
                             let star = (*is_star || parsed.star)
                                 && ctx.boundary_id == BoundaryId::ROOT
                                 && node_scope == entry_port;

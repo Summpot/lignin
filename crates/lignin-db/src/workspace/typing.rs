@@ -334,7 +334,7 @@ impl TypeIndex {
                             .or_default()
                             .insert(declaration(file, *local), ty.clone());
                     }
-                    if i != 0 || owner.is_none() || row.is_static {
+                    if i != 0 || !row.has_receiver_parameter {
                         params.push(ty.clone());
                     }
                     if let Some(body) = row.body {

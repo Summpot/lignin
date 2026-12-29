@@ -425,3 +425,42 @@ fn compound_fields_have_typed_variants_and_one_slot() {
     assert!(file.fields[2].is_token);
     compile_codegen_wasm(source).unwrap();
 }
+
+#[test]
+fn pratt_operators_can_share_a_trigger_with_a_conditional_suffix() {
+    check(
+        r#"(node File Expr) (node Double B B)
+           (pratt Expr (atom A) (prec
+             (postfix 30 :when (peek B B) (Twice Double))
+             (infix 10 Binary B)))"#,
+        None,
+    );
+    for predicate in ["(typo)", "(peek)", "(not)", "(and (at-eof) (unknown))"] {
+        check(
+            &format!(
+                "(node File Expr) (pratt Expr (atom A) (prec (postfix 10 :when {predicate} Op B)))"
+            ),
+            Some("invalid operator :when predicate"),
+        );
+    }
+}
+
+#[test]
+fn list_type_and_accessor_name_are_independent_of_surface_tokens() {
+    let source = r#"(grammar demo
+        (lexer (mode default (token A "a") (token SEP ",")))
+        (node File (field type Item) (field rest (* (seq SEP Item))))
+        (node Item A))"#;
+    let output = lignin_codegen::lower_source(source, None).unwrap();
+    let fields = &output
+        .compiled
+        .node_schemas
+        .iter()
+        .find(|schema| schema.name == "File")
+        .unwrap()
+        .fields;
+    assert_eq!(fields[0].name, "type");
+    assert_eq!(fields[0].rust_name, "field_type");
+    assert_eq!(fields[1].type_name, "Item");
+    assert!(!fields[1].is_token);
+}

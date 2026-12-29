@@ -256,6 +256,18 @@ impl SyntaxNode {
                     DecodedSlot::LocalToken(t) if arena.tokens[t as usize].has_dynamic_text() => {
                         Some(t)
                     }
+                    // A choice of tokens is represented by a one-token node.
+                    // This also admits a static keyword used as a property name.
+                    DecodedSlot::LocalNode(child) => {
+                        let [only] = arena.node_slots(lignin_base::NodeId(child)) else {
+                            return None;
+                        };
+                        if let DecodedSlot::LocalToken(t) = only.decode() {
+                            Some(t)
+                        } else {
+                            None
+                        }
+                    }
                     _ => None,
                 })?,
             _ => return None,

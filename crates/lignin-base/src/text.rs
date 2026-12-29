@@ -242,6 +242,26 @@ impl LineIndex {
     }
 }
 
+/// Disjoint character classes used by the lexer outside its ASCII table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnicodeClass {
+    XidStart,
+    XidContinue,
+    Other,
+}
+
+impl UnicodeClass {
+    pub fn of(ch: char) -> Self {
+        if unicode_ident::is_xid_start(ch) {
+            Self::XidStart
+        } else if unicode_ident::is_xid_continue(ch) {
+            Self::XidContinue
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,10 +273,7 @@ mod tests {
         let idx = LineIndex::new(text);
         let b_off = TextSize(1 + 3 + 4);
         assert_eq!(idx.line_col_utf8(b_off), LineCol { line: 0, col: 8 });
-        assert_eq!(
-            idx.line_col_utf16(text, b_off),
-            LineCol { line: 0, col: 4 }
-        );
+        assert_eq!(idx.line_col_utf16(text, b_off), LineCol { line: 0, col: 4 });
         assert_eq!(
             idx.line_col_scalar(text, b_off),
             LineCol { line: 0, col: 3 }

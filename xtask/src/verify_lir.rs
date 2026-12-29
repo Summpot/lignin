@@ -1,6 +1,6 @@
 //! Gate 3 (`cargo xtask verify-lir`) checks the Rust AOT, Cranelift JIT and Wasmtime backends.
 //!
-//! For `.lig`, Python and Go inputs, all three must preserve the source and agree on structural
+//! For each bundled grammar, all three must preserve the source and agree on structural
 //! digests, erased skeletons, canonical AST IDs and diagnostics. The suite covers all 27
 //! `ParserLir` instructions in six groups, seven SIMD scans, Wasm SIMD128 and `LGSM` v3 decoding.
 //!
@@ -526,7 +526,7 @@ fn all_backends_reuse_only_matching_suffix_blocks() {
     }
 }
 
-fn verify_grammar_3targets(
+pub(super) fn verify_grammar_3targets(
     lang_label: &str,
     grammar_path: &Path,
     aot_parse: fn(&str) -> LigninFileTree,
@@ -742,7 +742,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         .and_then(|p| p.parent())
         .expect("workspace root");
 
-    // 1. Validate `.lig`, Python, AND Go grammars across ALL 3 targets (AOT == Cranelift JIT == Wasmtime)
+    // 1. Compare each bundled grammar across all three backends.
     let lig_src = crate::read_source(grammar_path);
     ok &= verify_grammar_3targets(
         "lig",
@@ -821,6 +821,67 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 "switch_defer",
                 "package p\nfunc g(x int) int {\n\tdefer close()\n\tswitch x {\n\tcase 1:\n\t\tfallthrough\n\tcase 2:\n\t\treturn 20\n\tdefault:\n\t\treturn 0\n\t}\n}\n",
             ),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "json",
+        &root.join("grammars/json/json.lig"),
+        lignin_lang_json::parse_json,
+        lignin_lang_json::generated::parser_lir::parse_events,
+        lignin_lang_json::ast::static_token_text,
+        &[
+            (
+                "documents",
+                "// config\n\n{\"x\": [true, null, -0.75e+2]}\n\"\\u0030\"\n",
+            ),
+            ("malformed", "{\"broken\": [1, 2,]}"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "javascript",
+        &root.join("grammars/javascript/javascript.lig"),
+        lignin_lang_javascript::parse_javascript,
+        lignin_lang_javascript::generated::parser_lir::parse_events,
+        lignin_lang_javascript::ast::static_token_text,
+        &[
+            (
+                "module",
+                "export function f(x) { return x?.child ?? `id-${x}`; }",
+            ),
+            (
+                "line_breaks",
+                "\u{feff}let x = 1\n++x\nx\n+ 2 // stop\u{2028}x--",
+            ),
+            (
+                "jsx_and_regexp",
+                "const f = s => <p>{/ab+/.test(s) ? s : s / 2}</p>;",
+            ),
+            ("truncated", "const bad = {a: [1, 2"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "java",
+        &root.join("grammars/java/java.lig"),
+        lignin_lang_java::parse_java,
+        lignin_lang_java::generated::parser_lir::parse_events,
+        lignin_lang_java::ast::static_token_text,
+        &[
+            (
+                "class",
+                "package org.demo; class C<T> { int f(int a) { return a >>> 2; } }",
+            ),
+            (
+                "generic",
+                "record Pair<A, B>(A a, B b) {} List<List<String>> xs = new ArrayList<>();",
+            ),
+            (
+                "switch",
+                "int f(int x) { return switch(x) { case 0 -> 1; default -> x >> 2; }; }",
+            ),
+            ("truncated", "class C { String f(int x) { return "),
         ],
     );
 
@@ -1124,7 +1185,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
 
     if ok {
         println!(
-            "verify-lir PASSED (AOT == Cranelift == Wasmtime on lig/python/go, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
+            "verify-lir PASSED (AOT == Cranelift == Wasmtime on all six bundled grammars, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
         );
     }
     ok

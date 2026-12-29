@@ -272,6 +272,28 @@ fn verify_fuzzing() -> bool {
         "class C:\n    def m(self, x: int = 1, /, *args, **kw) -> list[int]:\n        with open(x) as f:\n            return [i for i in args if i > 0]\n",
         "async def run(xs):\n    match xs:\n        case [a, *b]:\n            return f\"{a}: {b!r}\"\n        case _:\n            return None\n",
     ];
+    type Parser = fn(&str) -> lignin_syntax::LigninFileTree;
+    type Lookup = fn(u16) -> Option<&'static str>;
+    let seeds: [(&str, &str, Parser, Lookup); 3] = [
+        (
+            "json",
+            "[{\"id\": 1, \"text\": \"\u{1f34e}\"}, null, false]\n/* note */\n42",
+            lignin_lang_json::parse_json,
+            lignin_lang_json::ast::static_token_text,
+        ),
+        (
+            "javascript",
+            "export function view(\u{03bb}) { return <p>{/e/.test(\u{03bb}) ? `a-${\u{03bb}}` : \u{03bb} / 2}</p>; }",
+            lignin_lang_javascript::parse_javascript,
+            lignin_lang_javascript::ast::static_token_text,
+        ),
+        (
+            "java",
+            "package org.demo; record Pair<T>(T a, T b) { int f(int n) { return n >>> 2; } }",
+            lignin_lang_java::parse_java,
+            lignin_lang_java::ast::static_token_text,
+        ),
+    ];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut next_u64 = || -> u64 {
         state ^= state << 13;
@@ -282,6 +304,26 @@ fn verify_fuzzing() -> bool {
     let mut cases = 0usize;
     let t0 = Instant::now();
     for round in 0..600 {
+        for (language, seed, parse, lookup) in seeds {
+            let cut = seed.floor_char_boundary(round % (seed.len() + 1));
+            let mut input = seed[..cut].to_owned();
+            let garbage = [
+                "",
+                "/*",
+                "(",
+                "\n\u{2028}}]",
+                "\"",
+                "{<",
+                "\x01",
+                "\u{0321}",
+            ];
+            input.push_str(garbage[round / (seed.len() + 1) % garbage.len()]);
+            if parse(&input).live_root.text(lookup) != input {
+                eprintln!("FUZZ FAIL {language} lossless on round {round}");
+                return false;
+            }
+            cases += 1;
+        }
         let base_go = seeds_go[round % seeds_go.len()];
         let cut = (next_u64() as usize) % (base_go.len() + 1);
         let mut s = base_go[..base_go.floor_char_boundary(cut)].to_string();

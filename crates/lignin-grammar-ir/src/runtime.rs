@@ -4,7 +4,7 @@ mod semantics;
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const HOST_SECTION: &str = "lignin.host.v4";
+pub const HOST_SECTION: &str = "lignin.host.v5";
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct TokenMeta {
@@ -88,6 +88,7 @@ impl ParserTables {
                     non_ascii_next: vec![],
                     xid_start_next: vec![],
                     xid_continue_next: vec![],
+                    unicode_next: Default::default(),
                     accept: vec![],
                 },
                 vec![],
@@ -162,6 +163,12 @@ impl ParserTables {
             if n > u16::MAX as usize
                 || dfa.accept.len() != n
                 || dfa.non_ascii_next.len() != n
+                || dfa.xid_start_next.len() != n
+                || dfa.xid_continue_next.len() != n
+                || dfa
+                    .unicode_next
+                    .iter()
+                    .any(|(ch, row)| ch.is_ascii() || row.len() != n)
                 || dfa
                     .states
                     .iter()
@@ -169,6 +176,7 @@ impl ParserTables {
                     .chain(&dfa.non_ascii_next)
                     .chain(&dfa.xid_start_next)
                     .chain(&dfa.xid_continue_next)
+                    .chain(dfa.unicode_next.values().flatten())
                     .any(|&v| v != u16::MAX && v as usize >= n)
             {
                 return Err("invalid lexer transition table".into());

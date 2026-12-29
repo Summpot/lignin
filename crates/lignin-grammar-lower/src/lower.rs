@@ -740,6 +740,7 @@ pub fn lower_grammar(
 
             compiled_precs.push(CompiledPrattPrec {
                 unless_bit: pr.unless.as_ref().map(|name| ctx_bit_by_name[name]),
+                when: pr.when.clone(),
                 fixity,
                 bp: pr.bp,
                 op_name: pr.op_name.clone(),
@@ -1082,7 +1083,7 @@ fn collect_schema_fields(
             let (type_name, is_token, cardinality, ctx_mask) = describe_field(item, tokens);
             out.push(CompiledNodeField {
                 name: name.clone(),
-                rust_name: to_snake_case(name),
+                rust_name: field_accessor_name(name),
                 slot_index,
                 sub_slot_index: None,
                 type_name,
@@ -1112,7 +1113,7 @@ fn collect_schema_fields(
                     };
                     out.push(CompiledNodeField {
                         name: name.clone(),
-                        rust_name: to_snake_case(name),
+                        rust_name: field_accessor_name(name),
                         slot_index,
                         sub_slot_index: Some(sub_idx),
                         type_name,
@@ -2017,7 +2018,22 @@ fn describe_field(
             }
         }
         CompiledSeqItem::RepeatZero { item, .. } | CompiledSeqItem::RepeatOne { item, .. } => {
-            let (ty, is_tok, _, mask) = describe_field(item, tokens);
+            // AstList iterates child nodes, skipping separators in either
+            // position. In a repeated sequence such as (seq "," Expr) the
+            // first slot is a token, while the sole child has type Expr.
+            let mut element = item.as_ref();
+            while let CompiledSeqItem::Guard { item, .. } = element {
+                element = item;
+            }
+            if let CompiledSeqItem::Seq(items) = element {
+                let mut children = items.iter().filter(|it| !describe_field(it, tokens).1);
+                if let Some(child) = children.next()
+                    && children.next().is_none()
+                {
+                    element = child;
+                }
+            }
+            let (ty, is_tok, _, mask) = describe_field(element, tokens);
             (ty, is_tok, FieldCardinality::List, mask)
         }
         CompiledSeqItem::Field { item, .. } | CompiledSeqItem::Guard { item, .. } => {
@@ -2426,6 +2442,31 @@ fn lower_covers(
     Ok(())
 }
 
+/// Install alternatives in reverse grammar order so a failed predicate
+/// falls through to the next operator sharing its first token.
+fn insert_operator_arm(
+    arms: &mut Vec<(u32, Vec<LirStmt>)>,
+    token: u16,
+    predicate: Option<&LirExpr>,
+    body: &[LirStmt],
+    default: &[LirStmt],
+) {
+    let key = u32::from(token);
+    let alternative = |fallback: &[LirStmt]| match predicate {
+        Some(cond) => vec![LirStmt::If {
+            cond: cond.clone(),
+            then_body: body.to_vec(),
+            else_body: fallback.to_vec(),
+        }],
+        None => body.to_vec(),
+    };
+    if let Some((_, previous)) = arms.iter_mut().find(|(kind, _)| *kind == key) {
+        *previous = alternative(previous);
+    } else {
+        arms.push((key, alternative(default)));
+    }
+}
+
 fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8>) -> LirModule {
     // Guards and virtual tokens can query layout outside the rule that
     // opens a block. Use the grammar's declared metric for these queries.
@@ -2651,7 +2692,11 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     &mut ctx,
                 );
                 let mut prefix_arms = Vec::new();
-                for pr in precs.iter().filter(|p| p.fixity == PrattFixity::Prefix) {
+                for pr in precs
+                    .iter()
+                    .rev()
+                    .filter(|p| p.fixity == PrattFixity::Prefix)
+                {
                     let arm_body = vec![
                         LirStmt::StartNode {
                             kind: pr.op_kind,
@@ -2681,15 +2726,18 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     } else {
                         arm_body
                     };
-                    for &tk in &pr.tokens {
-                        if !prefix_arms
-                            .iter()
-                            .any(|(k, _): &(u32, Vec<LirStmt>)| *k == tk as u32)
-                        {
-                            prefix_arms.push((tk as u32, arm_body.clone()));
-                        }
+                    let when = pr.when.as_deref().map(|p| ctx.lower_ctx_cond(p));
+                    for &tk in pr.tokens.iter().rev() {
+                        insert_operator_arm(
+                            &mut prefix_arms,
+                            tk,
+                            when.as_ref(),
+                            &arm_body,
+                            &atom_body,
+                        );
                     }
                 }
+                prefix_arms.reverse();
                 let mut prefix_or_atom = Vec::new();
                 if prefix_arms.is_empty() {
                     prefix_or_atom.extend(atom_body);
@@ -2757,7 +2805,11 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 }
 
                 let mut op_arms: Vec<(u32, Vec<LirStmt>)> = Vec::new();
-                for pr in precs.iter().filter(|p| p.fixity != PrattFixity::Prefix) {
+                for pr in precs
+                    .iter()
+                    .rev()
+                    .filter(|p| p.fixity != PrattFixity::Prefix)
+                {
                     let l_bp = pr.bp;
                     let r_bp = match pr.fixity {
                         PrattFixity::InfixLeft => pr.bp.saturating_add(1),
@@ -2834,12 +2886,18 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         else_body: op_body,
                     }];
 
-                    for tk in trigger_tokens {
-                        if !op_arms.iter().any(|(k, _)| *k == tk as u32) {
-                            op_arms.push((tk as u32, guarded_arm.clone()));
-                        }
+                    let when = pr.when.as_deref().map(|p| ctx.lower_ctx_cond(p));
+                    for tk in trigger_tokens.into_iter().rev() {
+                        insert_operator_arm(
+                            &mut op_arms,
+                            tk,
+                            when.as_ref(),
+                            &guarded_arm,
+                            &[LirStmt::Br(loop_lbl)],
+                        );
                     }
                 }
+                op_arms.reverse();
                 if !op_arms.is_empty() {
                     loop_inner.push(LirStmt::Switch {
                         scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
@@ -3183,10 +3241,13 @@ fn emit_seq_item_lir(
     ctx: &mut LirEmitCtx<'_>,
 ) {
     match item {
-        CompiledSeqItem::Token { kind, required } => {
+        CompiledSeqItem::Token { kind, .. } => {
+            // FIRST sets already decide whether an optional, repeated or
+            // alternative sequence is entered. Once selected, the sequence
+            // must consume each terminal, including closing delimiters.
             body.push(LirStmt::Bump {
                 expected_kind: Some(*kind),
-                required: *required,
+                required: true,
             });
         }
         CompiledSeqItem::TokText { kind, text } => {
@@ -3650,6 +3711,70 @@ fn guess_trivia_kind(name: &str) -> u8 {
     } else {
         0 // TriviaKind::Space
     }
+}
+
+/// Keep the surface field name intact for queries. The same accessor is
+/// emitted in Rust and in the native bindings, where raw identifiers do not
+/// have a portable spelling.
+fn field_accessor_name(name: &str) -> String {
+    let mut name = to_snake_case(name);
+    if matches!(
+        name.as_str(),
+        "as" | "break"
+            | "const"
+            | "continue"
+            | "crate"
+            | "else"
+            | "enum"
+            | "extern"
+            | "false"
+            | "fn"
+            | "for"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "pub"
+            | "ref"
+            | "return"
+            | "self"
+            | "static"
+            | "struct"
+            | "super"
+            | "trait"
+            | "true"
+            | "type"
+            | "unsafe"
+            | "use"
+            | "where"
+            | "while"
+            | "async"
+            | "await"
+            | "dyn"
+            | "abstract"
+            | "become"
+            | "box"
+            | "do"
+            | "final"
+            | "gen"
+            | "macro"
+            | "override"
+            | "priv"
+            | "try"
+            | "typeof"
+            | "unsized"
+            | "virtual"
+            | "yield"
+            | "_"
+    ) {
+        name.insert_str(0, "field_");
+    }
+    name
 }
 
 pub fn to_snake_case(s: &str) -> String {

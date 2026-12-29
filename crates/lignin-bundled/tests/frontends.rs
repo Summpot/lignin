@@ -58,6 +58,59 @@ fn generated_ast_traits_expose_real_parameters_members_and_arguments() {
             .trim(),
         "obj"
     );
+
+    use lignin_lang_java::ast as java;
+    let tree = lignin_lang_java::parse_java(
+        "class T { int run(int a, int b) { return obj.method(a, b); } }",
+    );
+    let all = nodes(tree.live_root, java::static_token_text);
+    let func = all
+        .iter()
+        .cloned()
+        .find_map(java::MethodDecl::cast)
+        .unwrap();
+    assert_eq!(func.param_nodes().len(), 2);
+    assert!(func.body_node().is_some());
+    let call = all.iter().cloned().find_map(java::CallExpr::cast).unwrap();
+    assert_eq!(call.arg_nodes().len(), 2);
+    let member = java::MemberExpr::cast(call.callee_node().unwrap()).unwrap();
+    assert_eq!(member.member_name().unwrap(), "method");
+    assert_eq!(
+        member
+            .receiver_node()
+            .unwrap()
+            .text(java::static_token_text)
+            .trim(),
+        "obj"
+    );
+
+    use lignin_lang_javascript::ast as javascript;
+    let tree =
+        lignin_lang_javascript::parse_javascript("function run(a, b) { return obj.method(a, b); }");
+    let all = nodes(tree.live_root, javascript::static_token_text);
+    let func = all
+        .iter()
+        .cloned()
+        .find_map(javascript::FuncDecl::cast)
+        .unwrap();
+    assert_eq!(func.param_nodes().len(), 2);
+    assert!(func.body_node().is_some());
+    let call = all
+        .iter()
+        .cloned()
+        .find_map(javascript::CallExpr::cast)
+        .unwrap();
+    assert_eq!(call.arg_nodes().len(), 2);
+    let member = javascript::MemberExpr::cast(call.callee_node().unwrap()).unwrap();
+    assert_eq!(member.member_name().unwrap(), "method");
+    assert_eq!(
+        member
+            .receiver_node()
+            .unwrap()
+            .text(javascript::static_token_text)
+            .trim(),
+        "obj"
+    );
 }
 
 #[test]
@@ -85,5 +138,53 @@ fn interface_parsers_preserve_offsets_without_building_function_bodies() {
         for b in &tree.boundaries.entries {
             assert_eq!(b.subtree.arena.nodes.len(), 1);
         }
+    }
+}
+
+#[test]
+fn body_edits_preserve_sibling_boundaries_and_match_a_fresh_parse() {
+    use lignin_base::{TextRange, TextSize};
+    use lignin_bundled::{JAVA, JAVASCRIPT, workspace};
+    use lignin_db::{RootKind, VfsPath};
+    type Parse = fn(&str) -> lignin_syntax::LigninFileTree;
+    for (lang, path, source, parse) in [
+        (
+            JAVA,
+            "Calc.java",
+            "class Calc { int f(int x) { return x + 1; } int g() { return 2; } }",
+            lignin_lang_java::parse_java as Parse,
+        ),
+        (
+            JAVASCRIPT,
+            "calc.js",
+            "export function f(x) { return x + 1; }\nfunction g() { return 2; }",
+            lignin_lang_javascript::parse_javascript as Parse,
+        ),
+    ] {
+        let mut ws = workspace();
+        let id = ws.add_file(VfsPath::new(path), RootKind::Workspace, lang, source);
+        let before = ws.snapshot();
+        let tree = before.tree(id).unwrap();
+        assert_eq!(tree.boundaries.entries.len(), 2, "{path}");
+        let at = source.find('1').unwrap() as u32;
+        let count = ws.parse_count();
+        ws.edit_file(id, TextRange::new(TextSize(at), TextSize(at + 1)), "100");
+        let after = ws.snapshot();
+        let current = after.tree(id).unwrap();
+        let full = parse(&source.replace('1', "100"));
+        assert_eq!(ws.parse_count(), count + 1, "{path}");
+        assert!(current.diagnostics.is_empty(), "{path}");
+        assert_eq!(
+            current.live_root.arena.structural_digest, full.live_root.arena.structural_digest,
+            "{path}"
+        );
+        assert_eq!(
+            tree.erased_skeleton.arena.structural_digest,
+            current.erased_skeleton.arena.structural_digest
+        );
+        assert_eq!(
+            tree.boundaries.entries[1].id,
+            current.boundaries.entries[1].id
+        );
     }
 }

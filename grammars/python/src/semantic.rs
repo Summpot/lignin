@@ -154,12 +154,17 @@ fn parse_import(site: ImportSite<'_>) -> Option<ParsedImport> {
     let index = site.path_slot;
     let at = |node, slot| site.text(node, slot);
     let from = at(node, 0).as_deref() == Some("from");
-    let mut path = at(node, index).unwrap_or_default();
-    if from {
-        let dots = (1..index).filter_map(|i| at(node, i)).collect::<String>();
-        path.insert_str(0, &dots);
-    }
-    if path.is_empty() {
+    let path = at(node, index).unwrap_or_default();
+    let relative_level = if from {
+        (1..index)
+            .filter_map(|i| at(node, i))
+            .map(|dots| dots.len())
+            .sum::<usize>()
+            .min(u8::MAX as usize) as u8
+    } else {
+        0
+    };
+    if path.is_empty() && relative_level == 0 {
         return None;
     }
     let star = from && at(node, index + 2).as_deref() == Some("*");
@@ -198,6 +203,7 @@ fn parse_import(site: ImportSite<'_>) -> Option<ParsedImport> {
         }
         return Some(ParsedImport {
             path,
+            relative_level,
             star,
             bindings: names,
         });
@@ -205,6 +211,7 @@ fn parse_import(site: ImportSite<'_>) -> Option<ParsedImport> {
     let name = alias(node).unwrap_or_else(|| path.split('.').next().unwrap_or_default().to_owned());
     Some(ParsedImport {
         path,
+        relative_level,
         star,
         bindings: vec![(node, name)],
     })

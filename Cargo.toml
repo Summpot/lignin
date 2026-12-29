@@ -17,6 +17,9 @@ members = [
     "grammars/lig",
     "grammars/python",
     "grammars/go",
+    "grammars/json",
+    "grammars/javascript",
+    "grammars/java",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-bundled",
@@ -35,6 +38,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+unicode-ident = "1"
 mimalloc = { version = "0.1", default-features = false }
 blake3 = { version = "1.8", features = ["pure"] }
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -76,6 +80,9 @@ lignin-bootstrap-stage0 = { path = "crates/lignin-bootstrap-stage0" }
 lignin-lang-lig = { path = "grammars/lig" }
 lignin-lang-python = { path = "grammars/python" }
 lignin-lang-go = { path = "grammars/go" }
+lignin-lang-json = { path = "grammars/json" }
+lignin-lang-javascript = { path = "grammars/javascript" }
+lignin-lang-java = { path = "grammars/java" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
 lignin-bundled = { path = "crates/lignin-bundled" }
@@ -94,6 +101,21 @@ opt-level = 2
 overflow-checks = false
 
 [profile.dev.package.lignin-lang-go]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-json]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-javascript]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-java]
 debug = 0
 opt-level = 2
 overflow-checks = false

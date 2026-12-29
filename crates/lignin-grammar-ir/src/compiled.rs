@@ -91,12 +91,56 @@ pub struct CompiledDfa {
     pub states: Vec<[u16; 128]>,
     /// Default transition for non-ASCII input at each state.
     pub non_ascii_next: Vec<u16>,
-    /// Transitions for non-ASCII `XID_Start` characters in Python and Go identifiers.
+    /// Transitions for non-ASCII `XID_Start` characters.
     pub xid_start_next: Vec<u16>,
-    /// Transitions for non-ASCII `XID_Continue` characters.
+    /// Transitions for `XID_Continue` characters outside `XID_Start`.
     pub xid_continue_next: Vec<u16>,
+    /// Exact non-ASCII scalar transitions take precedence over character classes.
+    pub unicode_next: BTreeMap<char, Vec<u16>>,
     /// Token kind accepted by each state, or `u16::MAX` for a nonaccepting state.
     pub accept: Vec<u16>,
+}
+
+impl CompiledDfa {
+    pub fn next_unicode(&self, state: usize, ch: char) -> u16 {
+        use lignin_base::text::UnicodeClass;
+        if let Some(row) = self.unicode_next.get(&ch) {
+            return row[state];
+        }
+        match UnicodeClass::of(ch) {
+            UnicodeClass::XidStart => self.xid_start_next[state],
+            UnicodeClass::XidContinue => self.xid_continue_next[state],
+            UnicodeClass::Other => self.non_ascii_next[state],
+        }
+    }
+
+    /// The inline trivia scans implement exactly `[ \t]+` and a single LF.
+    /// A matching trivia category alone does not guarantee the same token span.
+    pub fn can_inline_trivia(&self, kind: u16, trivia_kind: u8) -> bool {
+        let Some(start) = self.states.first() else {
+            return false;
+        };
+        let next = match trivia_kind {
+            0 if start[b' ' as usize] == start[b'\t' as usize] => start[b' ' as usize],
+            1 => start[b'\n' as usize],
+            _ => return false,
+        };
+        let state = next as usize;
+        self.accept.get(state) == Some(&kind)
+            && self.all_unicode_go_to(state, u16::MAX)
+            && self.states[state].iter().enumerate().all(|(byte, &edge)| {
+                let loop_back = trivia_kind == 0 && matches!(byte as u8, b' ' | b'\t');
+                edge == if loop_back { next } else { u16::MAX }
+            })
+    }
+
+    /// Byte-oriented scans can skip UTF-8 only when every scalar has the same edge.
+    pub fn all_unicode_go_to(&self, state: usize, next: u16) -> bool {
+        self.non_ascii_next[state] == next
+            && self.xid_start_next[state] == next
+            && self.xid_continue_next[state] == next
+            && self.unicode_next.values().all(|row| row[state] == next)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +178,7 @@ pub struct CompiledPrattPrec {
     /// The parser rejects this operator when the context bit is set. Rewrites
     /// use the same bit to decide whether to parenthesize its subtree.
     pub unless_bit: Option<u8>,
+    pub when: Option<String>,
     pub fixity: PrattFixity,
     pub bp: u32,
     pub op_name: String,

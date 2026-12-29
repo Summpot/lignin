@@ -788,6 +788,20 @@ impl HostRuntime {
         ));
     }
 
+    /// A failed required rule still occupies a slot. Report the missing
+    /// child to consumers that only inspect diagnostics, once per position.
+    pub fn missing_child(&mut self, diagnostics: &mut Vec<lignin_base::Diagnostic>, at: u32) {
+        use lignin_base::{Diagnostic, DiagnosticCode, TextRange, TextSize};
+        self.push_missing();
+        if self.trap.is_none() && diagnostics.last().is_none_or(|d| d.range.start.0 != at) {
+            diagnostics.push(Diagnostic::error(
+                DiagnosticCode::PARSE_ERROR,
+                "missing required syntax",
+                TextRange::empty(TextSize(at)),
+            ));
+        }
+    }
+
     #[inline]
     pub fn push_missing(&mut self) {
         self.events

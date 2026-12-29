@@ -625,7 +625,7 @@ pub enum UnresolvedTypeHint {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawModuleInterface {
     pub exports: Vec<(SymbolId, Namespace, EntityKind, CanonicalAstId)>,
-    pub imports: Vec<(SymbolId, u8)>,
+    pub imports: Vec<(lignin_syntax::RawImportSpec, bool)>,
     pub stub_boundaries: Vec<BoundaryId>,
 }
 

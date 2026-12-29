@@ -17,6 +17,24 @@ for cls in schema.body:
             if isinstance(method, ast.FunctionDef):
                 assert callable(getattr(view, method.name)), (cls.name, method.name)
 
+mixed = lignin.Workspace()
+for path, text, view in [
+    ("config.json", '{"message": "ok", "items": [true, null]}', lignin.JsonDocument),
+    ("app.mjs", "export function f(x) { return x?.name; }", lignin.JavascriptProgram),
+    ("Demo.java", "class Demo { int half(int n) { return n >> 1; } }", lignin.JavaCompilationUnit),
+]:
+    ident = mixed.add_file(path, text)
+    root = view.cast(mixed.snapshot().root(ident))
+    assert root.node().text() == text
+    if view == lignin.JsonDocument:
+        obj = lignin.JsonObject.cast(root.value().node())
+        assert obj.members().rest()[0].key() == '"items"'
+    elif view == lignin.JavascriptProgram:
+        assert len(root.statements()) == 1
+    else:
+        assert len(root.items()) == 1
+assert json.loads(mixed.snapshot().diagnostics()) == []
+
 ws = lignin.Workspace()
 source = "def f(x):\n    return old(x)\n"
 file = ws.add_file("f.py", source)

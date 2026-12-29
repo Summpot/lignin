@@ -130,3 +130,81 @@ fn project_hook_keeps_same_name_units_separate_and_rejects_ambiguous_origins() {
     assert!(err.contains("ambiguous origin unit"), "{err}");
     assert_eq!(layout, previous);
 }
+
+#[test]
+fn packages_relative_paths_and_data_files_coexist() {
+    use lignin_bundled::{JAVA, JAVASCRIPT, JSON};
+    let mut ws = workspace();
+    let files = ws.transaction(|tx| {
+        for (path, lang, src) in [
+            (
+                "src/lib/math.js",
+                JAVASCRIPT,
+                "export function twice(x) { return x * 2; }",
+            ),
+            (
+                "src/app/main.mjs",
+                JAVASCRIPT,
+                "import {twice as f} from '../lib/math.js'; f(1)",
+            ),
+            (
+                "src/lib/start.jsx",
+                JAVASCRIPT,
+                "import * as math from './math'; <p>{math.twice(1)}</p>",
+            ),
+            ("src/lib/config.json", JSON, r#"{"x": true}"#),
+            (
+                "java/a/Tools.java",
+                JAVA,
+                "/* c */ package lib.math; public class Tools {}",
+            ),
+            (
+                "java/a/Item.java",
+                JAVA,
+                "package lib.math; record Item(int x) {}",
+            ),
+            (
+                "java/b/Main.java",
+                JAVA,
+                "package app; import lib.math.Tools; class Main { Tools x; }",
+            ),
+            (
+                "java/b/More.java",
+                JAVA,
+                "package app; import lib.math.*; class More { Item y; }",
+            ),
+            (
+                "java/b/package-info.java",
+                JAVA,
+                "@Tag(value = Tools.class) package app; import lib.math.Tools;",
+            ),
+        ] {
+            tx.set_file(VfsPath::new(path), RootKind::Workspace, lang, src);
+        }
+    });
+    ws.discover_virtual_project();
+    let snap = ws.snapshot();
+    let layout = snap.layout().unwrap();
+    let target = |lang, name| layout.module(lang, name).unwrap().implementation.unwrap();
+    let js = target(JAVASCRIPT, "src/lib/math.js");
+    let java = target(JAVA, "lib.math");
+    assert_eq!(&*layout.units[&java].files, &files[4..6]);
+    assert_eq!(&*layout.units[&target(JAVA, "app")].files, &files[6..]);
+    assert_eq!(&*layout.units[&js].files, &files[..1]);
+    for (index, unit) in [(1, js), (2, js), (6, java), (7, java), (8, java)] {
+        assert_eq!(
+            edges(&ws, &snap, files[index]),
+            [ImportResolution::Unit(unit)],
+            "file {index}"
+        );
+    }
+    assert!(edges(&ws, &snap, files[3]).is_empty());
+    assert!(layout.module(JSON, "src/lib/config.json").is_some());
+    for id in files {
+        assert!(
+            snap.diagnostics(id).is_empty(),
+            "{:?}",
+            snap.diagnostics(id)
+        );
+    }
+}

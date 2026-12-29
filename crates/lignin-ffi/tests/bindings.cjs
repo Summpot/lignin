@@ -14,6 +14,26 @@ for (const [, name, body] of dts.matchAll(/export class (\w+) \{([^}]*)\}/g)) {
         }
     }
 }
+const examples = [
+    ["json", "config.json", '{"message": "ok", "items": [true, null]}', api.JsonDocument],
+    ["javascript", "app.jsx", "export function render(x) { return <p>{x?.title}</p>; }", api.JavascriptProgram],
+    ["java", "Demo.java", "class Demo { int half(int n) { return n >> 1; } }", api.JavaCompilationUnit],
+];
+const mixed = new api.Workspace();
+for (const [, fileName, text, view] of examples) {
+    const id = wasm ? mixed.add_file(fileName, text) : mixed.addFile(fileName, text);
+    const root = view.cast(mixed.snapshot().root(id));
+    assert.equal(root.node().text(), text);
+    if (view === api.JsonDocument) {
+        const obj = api.JsonObject.cast(root.value().node());
+        assert.equal(obj.members().rest()[0].key(), '"items"');
+    } else if (view === api.JavascriptProgram) {
+        assert.equal(root.statements().length, 1);
+    } else {
+        assert.equal(root.items().length, 1);
+    }
+}
+assert.deepEqual(JSON.parse(mixed.snapshot().diagnostics()), []);
 const ws = new api.Workspace();
 const source = "package p\nfunc f() { old() }\n";
 const file = wasm ? ws.add_file("f.go", source) : ws.addFile("f.go", source);
@@ -54,7 +74,10 @@ if (wasm) {
         assert.equal(host.round_trip("lig", src), src);
         assert.deepEqual(host.parse("lig",src), api.parse_summary("lig",src));
     }
-    for (const [language,src] of [["go",source],["python","def total(value):\n    return value + 1\n"]]) {
+    for (const [language,src] of [
+        ["go",source], ["python","def total(value):\n    return value + 1\n"],
+        ...examples.map(([name, , text]) => [name, text]),
+    ]) {
         const bytes=fs.readFileSync(path.join(path.dirname(process.argv[4]),language+".wasm"));
         assert.equal(host.load_language_pack(language,bytes),language);
         assert.deepEqual(host.parse(language,src), api.parse_summary(language,src));

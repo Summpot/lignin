@@ -43,7 +43,6 @@ pub struct WasmExecState {
     delim_open_kinds: Vec<u16>,
     delim_close_kinds: Vec<u16>,
     pos: usize,
-    prev_tok_end: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
     tables: Vec<Vec<u32>>,
@@ -94,7 +93,6 @@ impl WasmExecState {
             strings: tables.strings,
             static_kinds: tables.static_kinds,
             pos: 0,
-            prev_tok_end: usize::MAX,
             rt: HostRuntime::new(),
             diags: vec![],
             checkpoints: vec![],
@@ -111,7 +109,6 @@ impl WasmExecState {
         self.bytes.clear();
         self.bytes.extend_from_slice(source.as_bytes());
         self.pos = 0;
-        self.prev_tok_end = usize::MAX;
         self.rt = HostRuntime::new().with_fuel(fuel);
         self.diags.clear();
         self.checkpoints.clear();
@@ -210,7 +207,8 @@ impl WasmExecState {
         self.bump_token(e, req != 0);
     }
     fn emit_missing(&mut self) {
-        self.rt.push_missing();
+        let at = self.peek_entry(0).token_start;
+        self.rt.missing_child(&mut self.diags, at);
     }
     fn emit_empty(&mut self) {
         self.rt.push_empty();
@@ -464,7 +462,6 @@ impl WasmExecState {
             return 0;
         };
         self.pos = end;
-        self.prev_tok_end = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         1
     }
@@ -534,29 +531,7 @@ impl WasmExecState {
                     (dfa.states[st][b as usize], 1)
                 } else {
                     let ch = self.source[i..].chars().next().unwrap_or('\u{FFFD}');
-                    let step = ch.len_utf8();
-                    let is_xid_cont = ch == '_'
-                        || ch.is_alphanumeric()
-                        || ch == '\u{200C}'
-                        || ch == '\u{200D}'
-                        || ch == '\u{FF3F}'
-                        || ('\u{0300}'..='\u{036F}').contains(&ch)
-                        || ('\u{FE00}'..='\u{FE0F}').contains(&ch)
-                        || ('\u{E0100}'..='\u{E01EF}').contains(&ch);
-                    let n = if (ch == '_' || ch.is_alphabetic())
-                        && st < dfa.xid_start_next.len()
-                        && dfa.xid_start_next[st] != u16::MAX
-                    {
-                        dfa.xid_start_next[st]
-                    } else if is_xid_cont
-                        && st < dfa.xid_continue_next.len()
-                        && dfa.xid_continue_next[st] != u16::MAX
-                    {
-                        dfa.xid_continue_next[st]
-                    } else {
-                        dfa.non_ascii_next[st]
-                    };
-                    (n, step)
+                    (dfa.next_unicode(st, ch), ch.len_utf8())
                 };
                 if next == u16::MAX {
                     break;
@@ -648,11 +623,9 @@ impl WasmExecState {
         let mut at_sol = pos == 0;
         let mut indent_start = 0u32;
         let mut indent_len = 0u32;
-        let mut seen_any_trivia = false;
         while cur < len {
             let (k, end) = self.raw_scan_at(cur, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
-                seen_any_trivia = true;
                 let slice = &self.bytes[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
                     if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
@@ -692,7 +665,9 @@ impl WasmExecState {
             if has_prev_nl {
                 flags |= LayoutFlags::HAS_PRECEDING_NEWLINE;
             }
-            if !seen_any_trivia && cur == self.prev_tok_end {
+            // Lookahead may have cached this token before its predecessor
+            // was consumed. The scan starts at that predecessor's end.
+            if pos != 0 && cur == pos {
                 flags |= LayoutFlags::IS_JOINT_WITH_PREV;
             }
             let entry = ScanCacheEntry {
@@ -905,7 +880,6 @@ impl WasmExecState {
             );
         }
         self.pos = e.token_end as usize;
-        self.prev_tok_end = e.token_end as usize;
         self.rt.prev_kind = e.next_prev_kind;
     }
 

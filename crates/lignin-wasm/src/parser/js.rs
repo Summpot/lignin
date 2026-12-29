@@ -260,7 +260,7 @@ impl RewriteDriver for JsParser {
             return Vec::new();
         };
         st.reset(source, u64::MAX, None);
-        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
+        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0)).collect()
     }
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.static_kinds.get(&kind).map(String::as_str)

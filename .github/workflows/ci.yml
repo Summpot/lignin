@@ -69,7 +69,7 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
       - run: target/bindgen/bin/wasm-bindgen.exe --target nodejs --out-dir target/bindings/wasm target/wasm32-unknown-unknown/debug/lignin_wasm.wasm
       - run: |
-          foreach ($language in "lig","go","python") {
+          foreach ($language in "lig","go","python","json","javascript","java") {
             cargo run --locked -p lignin-cli -- compile --target wasm grammars/$language/$language.lig --out target/bindings/$language.wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -113,6 +113,29 @@ jobs:
         with:
           node-version: '24'
       - run: cargo test --locked --all-features --release -p lignin-cli --test gate8_gate9
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-json
+          ref: 254c42a6476413b776221e03982ac8ae159eeb72
+          path: target/corpora/tree-sitter-json
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-javascript
+          ref: 58404d8cf191d69f2674a8fd507bd5776f46cb11
+          path: target/corpora/tree-sitter-javascript
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-java
+          ref: e10607b45ff745f5f876bfa3e94fbcc6b44bdc11
+          path: target/corpora/tree-sitter-java
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - name: Check Tree-sitter corpora across all parser backends
+        run: cargo run --locked --release -p xtask -- verify-tree-sitter target/corpora --all-targets
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo build --locked --release -p lignin-wasm --target wasm32-unknown-unknown
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen

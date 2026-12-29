@@ -1086,7 +1086,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0012;
+const CACHE_VERSION: u32 = 0x0001_0013;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -1813,13 +1813,8 @@ impl Workspace {
                     id.local.0,
                 ));
             }
-            for (sym, _) in iface.imports {
-                let name = self.shared.interner.resolve(sym);
-                let stripped = name.trim_start_matches('.');
-                imports.push((
-                    stripped.to_string(),
-                    (name.len() - stripped.len()).min(255) as u8,
-                ));
+            for (spec, _) in iface.imports {
+                imports.push((spec.specifier.into_string(), spec.relative_level));
             }
         }
         let boundaries = tree

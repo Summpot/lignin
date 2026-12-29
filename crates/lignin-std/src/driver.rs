@@ -75,22 +75,25 @@ pub struct RawToken {
     pub range: std::ops::Range<usize>,
 }
 
-/// Walk a fragment with one scanner instance. End offsets are absolute.
-pub fn scan_raw_tokens(source: &str, scan: impl Fn(usize) -> (u16, usize)) -> Vec<RawToken> {
-    let mut tokens = Vec::new();
+/// Scan on demand so header readers can stop early. End offsets are absolute.
+pub fn scan_raw_tokens(
+    source: &str,
+    scan: impl Fn(usize) -> (u16, usize),
+) -> impl Iterator<Item = RawToken> {
     let mut start = 0;
-    while start < source.len() {
+    std::iter::from_fn(move || {
+        if start == source.len() {
+            return None;
+        }
         let (kind, end) = scan(start);
         if end <= start || !source.is_char_boundary(end) {
-            break;
+            return None;
         }
-        tokens.push(RawToken {
-            kind,
-            range: start..end,
-        });
+        let range = start..end;
         start = end;
-    }
-    tokens
+        Some(RawToken { kind, range })
+    })
+    .fuse()
 }
 
 pub trait RewriteDriver: Send + Sync {
@@ -192,5 +195,17 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
         (L::PARSER.parse_template_fragment)(rule_id, snippet, sigil)
+    }
+}
+
+#[test]
+fn raw_scan_stops_at_the_requested_prefix_and_checks_utf8_boundaries() {
+    let mut tokens = scan_raw_tokens("α body", |offset| {
+        assert_eq!(offset, 0, "scanned past the requested token");
+        (1, "α".len())
+    });
+    assert_eq!(tokens.next().unwrap().range, 0..2);
+    for end in [0, 1, 3] {
+        assert_eq!(scan_raw_tokens("α", |_| (1, end)).next(), None);
     }
 }

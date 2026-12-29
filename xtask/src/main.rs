@@ -8,6 +8,7 @@ mod bindings;
 mod stages;
 mod verify_corpus;
 mod verify_lir;
+mod verify_tree_sitter;
 
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ Commands:
   verify-fixpoint  Check bootstrap and generated source consistency (default)
   verify-corpus    Check standard library sources and malformed inputs
                    Limit the run with --go, --python or --fuzz
+  verify-tree-sitter <root> [--all-targets]  Check local Tree-sitter corpora
   verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
   bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0
   codegen          Regenerate the checked-in Rust sources for the bundled grammars
@@ -265,6 +267,20 @@ fn main() {
             println!(
                 "Fixpoint verification PASSED (Stage 0 == Stage 1 == Stage 2 == src/generated/, 0 diagnostics, 100% lossless, feature gates OK)."
             );
+        }
+        "verify-tree-sitter" => {
+            let Some(dir) = args.get(2) else {
+                eprintln!("{HELP}");
+                std::process::exit(2);
+            };
+            let all = args.get(3).is_some_and(|s| s == "--all-targets");
+            if args.len() > 3 + usize::from(all) {
+                eprintln!("{HELP}");
+                std::process::exit(2);
+            }
+            if !verify_tree_sitter::run(Path::new(dir), all) {
+                std::process::exit(1);
+            }
         }
         "verify-lir" => {
             if !verify_lir::run_verify_lir(&grammar_path) {

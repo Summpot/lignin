@@ -142,7 +142,7 @@ pub(super) fn signatures(tree: &Tree<'_>, root: NodeId) -> Vec<Signature> {
                 name: tree.text(n, "name"),
                 owner: owner.clone(),
                 is_property: properties.contains(&n),
-                is_static: static_methods.contains(&n),
+                has_receiver_parameter: !owner.is_empty() && !static_methods.contains(&n),
                 parameters: params,
                 result,
                 body: tree.body(n),

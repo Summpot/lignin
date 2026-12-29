@@ -11,6 +11,9 @@ lignin-db.workspace = true
 lignin-lang-lig = { workspace = true, features = ["workspace"] }
 lignin-lang-python = { workspace = true, features = ["workspace"] }
 lignin-lang-go = { workspace = true, features = ["workspace"] }
+lignin-lang-json = { workspace = true, features = ["workspace"] }
+lignin-lang-javascript = { workspace = true, features = ["workspace"] }
+lignin-lang-java = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-syntax.workspace = true

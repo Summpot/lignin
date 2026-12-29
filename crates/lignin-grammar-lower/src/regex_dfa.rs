@@ -16,8 +16,7 @@ enum RegexAst {
     Opt(Box<RegexAst>),
 }
 
-/// A 131-bit character set. Bits 0 through 127 represent ASCII. The last three represent
-/// `XID_Start`, `XID_Continue` and other non-ASCII characters.
+/// ASCII bitmap, disjoint Unicode classes and explicit non-ASCII scalars.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ByteSet {
     ascii_lo: u64,
@@ -25,6 +24,7 @@ struct ByteSet {
     non_ascii: bool,
     xid_start: bool,
     xid_continue: bool,
+    specific: BTreeMap<char, bool>,
 }
 
 impl ByteSet {
@@ -35,6 +35,7 @@ impl ByteSet {
             non_ascii: false,
             xid_start: false,
             xid_continue: false,
+            specific: BTreeMap::new(),
         }
     }
 
@@ -45,19 +46,39 @@ impl ByteSet {
             non_ascii: true,
             xid_start: true,
             xid_continue: true,
+            specific: BTreeMap::new(),
         }
     }
 
     fn add_byte(&mut self, b: u8) {
         if b < 64 {
             self.ascii_lo |= 1u64 << b;
-        } else if b < 128 {
-            self.ascii_hi |= 1u64 << (b - 64);
         } else {
-            self.non_ascii = true;
-            self.xid_start = true;
-            self.xid_continue = true;
+            debug_assert!(b.is_ascii());
+            self.ascii_hi |= 1u64 << (b - 64);
         }
+    }
+
+    fn scalar(ch: char) -> Self {
+        let mut set = Self::empty();
+        if ch.is_ascii() {
+            set.add_byte(ch as u8);
+        } else {
+            set.specific.insert(ch, true);
+        }
+        set
+    }
+
+    fn contains_unicode(&self, ch: char) -> bool {
+        use lignin_base::text::UnicodeClass;
+        self.specific
+            .get(&ch)
+            .copied()
+            .unwrap_or_else(|| match UnicodeClass::of(ch) {
+                UnicodeClass::XidStart => self.xid_start,
+                UnicodeClass::XidContinue => self.xid_continue,
+                UnicodeClass::Other => self.non_ascii,
+            })
     }
 
     fn add_range(&mut self, lo: u8, hi: u8) {
@@ -66,15 +87,34 @@ impl ByteSet {
         }
     }
 
+    fn single_ascii(&self) -> Option<u8> {
+        if self.non_ascii || self.xid_start || self.xid_continue || !self.specific.is_empty() {
+            return None;
+        }
+        let bits = u128::from(self.ascii_lo) | (u128::from(self.ascii_hi) << 64);
+        (bits.count_ones() == 1).then(|| bits.trailing_zeros() as u8)
+    }
+
     fn negate(&mut self) {
         self.ascii_lo = !self.ascii_lo;
         self.ascii_hi = !self.ascii_hi;
         self.non_ascii = !self.non_ascii;
         self.xid_start = !self.xid_start;
         self.xid_continue = !self.xid_continue;
+        for value in self.specific.values_mut() {
+            *value = !*value;
+        }
     }
 
     fn union_with(&mut self, other: &Self) {
+        if !self.specific.is_empty() || !other.specific.is_empty() {
+            self.specific = self
+                .specific
+                .keys()
+                .chain(other.specific.keys())
+                .map(|&ch| (ch, self.contains_unicode(ch) || other.contains_unicode(ch)))
+                .collect();
+        }
         self.ascii_lo |= other.ascii_lo;
         self.ascii_hi |= other.ascii_hi;
         self.non_ascii |= other.non_ascii;
@@ -90,12 +130,6 @@ impl ByteSet {
         } else {
             self.non_ascii
         }
-    }
-
-    fn single(b: u8) -> Self {
-        let mut s = Self::empty();
-        s.add_byte(b);
-        s
     }
 }
 
@@ -188,8 +222,20 @@ impl<'a> RegexParser<'a> {
                 Ok(RegexAst::ByteClass(s))
             }
             b'\\' => Ok(RegexAst::ByteClass(self.parse_escape()?)),
-            other => Ok(RegexAst::ByteClass(ByteSet::single(other))),
+            other => Ok(RegexAst::ByteClass(self.literal(other)?)),
         }
+    }
+
+    fn literal(&mut self, first: u8) -> Result<ByteSet, String> {
+        if first.is_ascii() {
+            return Ok(ByteSet::scalar(char::from(first)));
+        }
+        let ch = core::str::from_utf8(&self.bytes[self.pos - 1..])
+            .ok()
+            .and_then(|s| s.chars().next())
+            .ok_or("invalid UTF-8 in regex")?;
+        self.pos += ch.len_utf8() - 1;
+        Ok(ByteSet::scalar(ch))
     }
 
     fn parse_escape(&mut self) -> Result<ByteSet, String> {
@@ -267,17 +313,48 @@ impl<'a> RegexParser<'a> {
                     }
                 }
             }
-            b'x' => {
-                let h1 = self.bump().ok_or_else(|| "incomplete \\x escape".to_string())?;
-                let h2 = self.bump().ok_or_else(|| "incomplete \\x escape".to_string())?;
-                let hex = [h1, h2];
-                let hex_str = core::str::from_utf8(&hex).map_err(|_| "invalid \\x escape".to_string())?;
-                let val = u8::from_str_radix(hex_str, 16).map_err(|_| "invalid \\x escape".to_string())?;
-                s.add_byte(val);
+            b'u' if self.peek() == Some(b'{') => {
+                self.bump();
+                let start = self.pos;
+                while self.peek().is_some_and(|b| b.is_ascii_hexdigit()) {
+                    self.bump();
+                }
+                let hex = &self.bytes[start..self.pos];
+                if self.bump() != Some(b'}') || hex.len() > 6 {
+                    return Err("invalid Unicode escape".into());
+                }
+                let ch = core::str::from_utf8(hex)
+                    .ok()
+                    .and_then(|s| u32::from_str_radix(s, 16).ok())
+                    .and_then(char::from_u32)
+                    .ok_or("invalid Unicode scalar")?;
+                return Ok(ByteSet::scalar(ch));
             }
-            other => s.add_byte(other),
+            b'x' => {
+                let h1 = self
+                    .bump()
+                    .ok_or_else(|| "incomplete \\x escape".to_string())?;
+                let h2 = self
+                    .bump()
+                    .ok_or_else(|| "incomplete \\x escape".to_string())?;
+                let hex = [h1, h2];
+                let hex_str =
+                    core::str::from_utf8(&hex).map_err(|_| "invalid \\x escape".to_string())?;
+                let val = u8::from_str_radix(hex_str, 16)
+                    .map_err(|_| "invalid \\x escape".to_string())?;
+                return Ok(ByteSet::scalar(char::from(val)));
+            }
+            other => return self.literal(other),
         }
         Ok(s)
+    }
+
+    fn parse_class_item(&mut self) -> Result<ByteSet, String> {
+        match self.bump() {
+            Some(b'\\') => self.parse_escape(),
+            Some(b) => self.literal(b),
+            None => Err("unclosed character class".into()),
+        }
     }
 
     fn parse_char_class(&mut self) -> Result<ByteSet, String> {
@@ -296,26 +373,19 @@ impl<'a> RegexParser<'a> {
                 }
                 return Ok(set);
             }
-            if b == b'\\' {
+            let item = self.parse_class_item()?;
+            if self.peek() == Some(b'-')
+                && self.bytes.get(self.pos + 1).is_some_and(|&b| b != b']')
+                && let Some(start) = item.single_ascii()
+            {
                 self.bump();
-                let esc = self.parse_escape()?;
-                set.union_with(&esc);
+                let end = self
+                    .parse_class_item()?
+                    .single_ascii()
+                    .ok_or("expected an ASCII character at the end of a range")?;
+                set.add_range(start.min(end), start.max(end));
             } else {
-                self.bump();
-                if self.peek() == Some(b'-')
-                    && self.bytes.get(self.pos + 1).copied().is_some_and(|nb| nb != b']')
-                {
-                    self.bump(); // '-'
-                    let end = self.bump().ok_or_else(|| "unclosed range".to_string())?;
-                    let end_byte = if end == b'\\' {
-                        self.bump().unwrap_or(end)
-                    } else {
-                        end
-                    };
-                    set.add_range(b.min(end_byte), b.max(end_byte));
-                } else {
-                    set.add_byte(b);
-                }
+                set.union_with(&item);
             }
         }
         Err("unclosed `[` in regex".to_string())
@@ -359,9 +429,8 @@ impl DfaBuilder {
 
     pub fn add_literal(&mut self, text: &str, priority: usize, kind: u16) {
         let ast = RegexAst::Seq(
-            text.as_bytes()
-                .iter()
-                .map(|&b| RegexAst::ByteClass(ByteSet::single(b)))
+            text.chars()
+                .map(|ch| RegexAst::ByteClass(ByteSet::scalar(ch)))
                 .collect(),
         );
         let (s, e) = self.emit_ast(&ast);
@@ -470,93 +539,52 @@ impl DfaBuilder {
 
         state_map.insert(start_set.clone(), 0);
         queue.push_back(start_set);
-        states.push([u16::MAX; 128]);
-        non_ascii_next.push(u16::MAX);
-        xid_start_next.push(u16::MAX);
-        xid_continue_next.push(u16::MAX);
-        accept.push(u16::MAX);
+        let mut unicode_next: BTreeMap<char, Vec<u16>> = self
+            .nfa
+            .iter()
+            .flat_map(|ns| &ns.trans)
+            .flat_map(|(set, _)| set.specific.keys())
+            .map(|&ch| (ch, Vec::new()))
+            .collect();
 
         while let Some(cur_set) = queue.pop_front() {
-            let cur_id = state_map[&cur_set] as usize;
+            debug_assert_eq!(states.len(), state_map[&cur_set] as usize);
+            let best = cur_set
+                .iter()
+                .filter_map(|&ns| self.nfa[ns].accept)
+                .min_by_key(|&(priority, _)| priority);
+            accept.push(best.map_or(u16::MAX, |(_, kind)| kind));
 
-            let mut best: Option<(usize, u16)> = None;
-            for &ns in &cur_set {
-                if let Some((prio, kind)) = self.nfa[ns].accept
-                    && best.is_none_or(|(bp, _)| prio < bp)
-                {
-                    best = Some((prio, kind));
-                }
-            }
-            if let Some((_, kind)) = best {
-                accept[cur_id] = kind;
-            }
-
-            // ASCII 0..=127
-            let mut next_seeds = Vec::new();
-            for b in 0u8..128 {
-                next_seeds.clear();
+            let mut seeds = Vec::new();
+            let mut transition = |matches: &dyn Fn(&ByteSet) -> bool| {
+                seeds.clear();
                 for &ns in &cur_set {
-                    for (bs, target) in &self.nfa[ns].trans {
-                        if bs.contains(b) {
-                            next_seeds.push(*target);
+                    for (set, target) in &self.nfa[ns].trans {
+                        if matches(set) {
+                            seeds.push(*target);
                         }
                     }
                 }
-                if !next_seeds.is_empty() {
-                    let closure = self.epsilon_closure(&next_seeds);
-                    let next_id = if let Some(&existing) = state_map.get(&closure) {
-                        existing
-                    } else {
-                        let nid = state_map.len() as u16;
-                        state_map.insert(closure.clone(), nid);
-                        queue.push_back(closure);
-                        states.push([u16::MAX; 128]);
-                        non_ascii_next.push(u16::MAX);
-                        xid_start_next.push(u16::MAX);
-                        xid_continue_next.push(u16::MAX);
-                        accept.push(u16::MAX);
-                        nid
-                    };
-                    states[cur_id][b as usize] = next_id;
+                if seeds.is_empty() {
+                    return u16::MAX;
                 }
-            }
-
-            // Non-ASCII classes cover other characters, `XID_Start` and `XID_Continue`.
-            for class_idx in 0..3u8 {
-                next_seeds.clear();
-                for &ns in &cur_set {
-                    for (bs, target) in &self.nfa[ns].trans {
-                        let matched = match class_idx {
-                            0 => bs.non_ascii,
-                            1 => bs.xid_start || bs.non_ascii,
-                            _ => bs.xid_continue || bs.xid_start || bs.non_ascii,
-                        };
-                        if matched {
-                            next_seeds.push(*target);
-                        }
-                    }
+                let closure = self.epsilon_closure(&seeds);
+                if let Some(&existing) = state_map.get(&closure) {
+                    return existing;
                 }
-                if !next_seeds.is_empty() {
-                    let closure = self.epsilon_closure(&next_seeds);
-                    let next_id = if let Some(&existing) = state_map.get(&closure) {
-                        existing
-                    } else {
-                        let nid = state_map.len() as u16;
-                        state_map.insert(closure.clone(), nid);
-                        queue.push_back(closure);
-                        states.push([u16::MAX; 128]);
-                        non_ascii_next.push(u16::MAX);
-                        xid_start_next.push(u16::MAX);
-                        xid_continue_next.push(u16::MAX);
-                        accept.push(u16::MAX);
-                        nid
-                    };
-                    match class_idx {
-                        0 => non_ascii_next[cur_id] = next_id,
-                        1 => xid_start_next[cur_id] = next_id,
-                        _ => xid_continue_next[cur_id] = next_id,
-                    }
-                }
+                let id = state_map.len() as u16;
+                state_map.insert(closure.clone(), id);
+                queue.push_back(closure);
+                id
+            };
+            states.push(std::array::from_fn(|b| {
+                transition(&|s| s.contains(b as u8))
+            }));
+            non_ascii_next.push(transition(&|s| s.non_ascii));
+            xid_start_next.push(transition(&|s| s.xid_start));
+            xid_continue_next.push(transition(&|s| s.xid_continue));
+            for (&ch, table) in &mut unicode_next {
+                table.push(transition(&|s| s.contains_unicode(ch)));
             }
         }
 
@@ -565,6 +593,7 @@ impl DfaBuilder {
             non_ascii_next,
             xid_start_next,
             xid_continue_next,
+            unicode_next,
             accept,
         }
     }
@@ -600,7 +629,9 @@ pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
         p if p.contains(r"[^'\\{]") => SimdScanHint::UntilAny3(b'\'', b'\\', b'{'),
         p if p.contains(r#"[^\"\\]"#) => SimdScanHint::UntilAny2(b'"', b'\\'),
         p if p.contains(r"[^'\\]") => SimdScanHint::UntilAny2(b'\'', b'\\'),
-        p if (p.contains("a-zA-Z") || p.contains("XID_Start")) && (p.contains("0-9") || p.contains("XID_Continue")) => {
+        p if (p.contains("a-zA-Z") || p.contains("XID_Start"))
+            && (p.contains("0-9") || p.contains("XID_Continue")) =>
+        {
             SimdScanHint::AsciiIdent
         }
         _ => SimdScanHint::None,
@@ -652,24 +683,52 @@ mod tests {
     use super::*;
 
     fn run_dfa(dfa: &CompiledDfa, s: &str) -> Option<(u16, usize)> {
-        let bytes = s.as_bytes();
         let mut st = 0usize;
         let mut last_acc = None;
-        for (i, &b) in bytes.iter().enumerate() {
-            let next = if b < 128 {
-                dfa.states[st][b as usize]
+        for (i, ch) in s.char_indices() {
+            let next = if ch.is_ascii() {
+                dfa.states[st][ch as usize]
             } else {
-                dfa.non_ascii_next[st]
+                dfa.next_unicode(st, ch)
             };
             if next == u16::MAX {
                 break;
             }
             st = next as usize;
             if dfa.accept[st] != u16::MAX {
-                last_acc = Some((dfa.accept[st], i + 1));
+                last_acc = Some((dfa.accept[st], i + ch.len_utf8()));
             }
         }
         last_acc
+    }
+
+    #[test]
+    fn unicode_transitions_distinguish_literals_negated_sets_and_identifiers() {
+        let mut b = DfaBuilder::new();
+        b.add_literal("\u{03bb}", 0, 1);
+        b.add_regex(r"[\p{XID_Start}_][\p{XID_Continue}]*", 1, 2)
+            .unwrap();
+        b.add_regex(r"//[^\r\n\u{2028}\u{2029}]*", 2, 3).unwrap();
+        b.add_regex("[\\u{2028}\u{2029}]+", 3, 4).unwrap();
+        let dfa = b.build();
+        assert_eq!(run_dfa(&dfa, "\u{03bb}"), Some((1, 2)));
+        assert_eq!(run_dfa(&dfa, "\u{03bb}\u{0301}"), Some((2, 4)));
+        assert_eq!(run_dfa(&dfa, "\u{0301}"), None);
+        assert_eq!(run_dfa(&dfa, "\u{4e2d}"), Some((2, 3)));
+        assert_eq!(run_dfa(&dfa, "//\u{1f34e}\u{03bb}\u{2028}x"), Some((3, 8)));
+        assert_eq!(run_dfa(&dfa, "\u{2029}\u{2028}"), Some((4, 6)));
+        assert!(DfaBuilder::new().add_regex(r"\u{d800}", 0, 1).is_err());
+    }
+
+    #[test]
+    fn escaped_character_class_ranges_use_decoded_endpoints() {
+        let mut b = DfaBuilder::new();
+        b.add_regex(r"[^\x00-\x1f]+", 0, 1).unwrap();
+        let dfa = b.build();
+        for byte in 0..=127u8 {
+            let input = (byte as char).to_string();
+            assert_eq!(run_dfa(&dfa, &input), (byte >= 32).then_some((1, 1)));
+        }
     }
 
     #[test]

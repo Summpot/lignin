@@ -9,6 +9,7 @@ default = ["parallel"]
 parallel = ["dep:rayon"]
 
 [dependencies]
+unicode-ident.workspace = true
 blake3.workspace = true
 dashmap.workspace = true
 parking_lot.workspace = true

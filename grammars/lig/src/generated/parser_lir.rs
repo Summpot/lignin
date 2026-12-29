@@ -14,25 +14,13 @@ pub const GRAMMAR_HASH_HEX: &str = "3e6b866c270b4948d8b51b5a9c2534dbd81a73c20489
 pub const GRAMMAR_DIGEST: lignin_base::Digest32 = lignin_base::Digest32([62, 107, 134, 108, 39, 11, 73, 72, 216, 181, 27, 90, 156, 37, 52, 219, 216, 26, 115, 194, 4, 137, 129, 127, 47, 99, 98, 71, 82, 79, 21, 146]);
 pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
     digest: GRAMMAR_DIGEST,
-    raw_tokens,
+    raw_tokens: |source| raw_tokens(source).collect(),
     parse_file,
     parse_file_with_reuse,
     parse_interface,
     parse_boundary,
     parse_template_fragment,
 };
-#[inline]
-fn classify_non_ascii_char(bytes: &[u8], pos: usize) -> (u8, usize) {
-    let width = match bytes.get(pos) {Some(0xc2..=0xdf)=>2,Some(0xe0..=0xef)=>3,Some(0xf0..=0xf4)=>4,_=>return (0,1)};
-    let Some(rest)=bytes.get(pos..pos+width).and_then(|b|core::str::from_utf8(b).ok()) else {return (0,1)};
-    if let Some(ch) = rest.chars().next() {
-        let clen = ch.len_utf8();
-        if ch.is_alphabetic() { (1, clen) }
-        else if ch.is_numeric() || ch == '\u{200C}' || ch == '\u{200D}' || ch == '\u{FF3F}' || ('\u{0300}'..='\u{036F}').contains(&ch) || ('\u{FE00}'..='\u{FE0F}').contains(&ch) || ('\u{E0100}'..='\u{E01EF}').contains(&ch) { (2, clen) }
-        else { (0, clen) }
-    } else { (0, 1) }
-}
-
 static DFA_ACCEPT: [u16; 35] = [
     65535,
     1,
@@ -148,7 +136,8 @@ static DFA_ASCII: [[u8; 128]; 35] = [
 ];
 
 #[inline(always)]
-fn dfa_step_(bytes: &[u8], pos: usize) -> (u16, usize) {
+fn dfa_step_(source: &str, pos: usize) -> (u16, usize) {
+    let bytes = source.as_bytes();
     let len = bytes.len();
     let mut st = 0usize;
     let mut i = pos;
@@ -156,10 +145,18 @@ fn dfa_step_(bytes: &[u8], pos: usize) -> (u16, usize) {
     let mut last_end = pos;
     while i < len {
         let b = bytes[i];
-        let next = if b < 128 { DFA_ASCII[st][b as usize] } else { DFA_NON_ASCII[st] };
+        let (next, step) = if b < 128 {
+            (DFA_ASCII[st][b as usize], 1usize)
+        } else {
+            let ch = source[i..].chars().next().unwrap();
+            let nx = match ch {
+                _ => DFA_NON_ASCII[st],
+            };
+            (nx, ch.len_utf8())
+        };
         if next == 255 { break; }
         st = next as usize;
-        i += 1;
+        i += step;
         let acc = DFA_ACCEPT[st];
         if acc != u16::MAX {
             last_acc = acc;
@@ -271,7 +268,6 @@ struct ParseState<'a> {
     source: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    prev_tok_end: usize,
     rt: HostRuntime,
     diags: Vec<Diagnostic>,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
@@ -300,7 +296,6 @@ impl<'a> ParseState<'a> {
             source,
             bytes: source.as_bytes(),
             pos: 0,
-            prev_tok_end: usize::MAX,
             rt,
             diags: Vec::new(),
             boundary_stack: Vec::new(),
@@ -319,7 +314,7 @@ impl<'a> ParseState<'a> {
             return (k, end);
         }
         let _ = mode;
-        let (acc, end) = dfa_step_(self.bytes, pos);
+        let (acc, end) = dfa_step_(self.source, pos);
         if acc != 0 && end > pos {
             (acc, end)
         } else {
@@ -340,24 +335,9 @@ impl<'a> ParseState<'a> {
         let mut at_sol = pos == 0;
         let mut indent_start = 0u32;
         let mut indent_len = 0u32;
-        let mut seen_any_trivia = false;
         while cur < len {
-            if mode == 0 {
-                let _b = self.bytes[cur];
-                if _b == b' ' || _b == b'\t' {
-                    let end = simd::scan_ascii_ws(self.bytes, cur);
-                    seen_any_trivia = true;
-                    if at_sol {
-                        if indent_len == 0 { indent_start = cur as u32; }
-                        indent_len += (end - cur) as u32;
-                    }
-                    cur = end;
-                    continue;
-                }
-            }
             let (k, end) = self.raw_scan_at(cur, mode);
             if let Some(tk) = is_trivia_kind(k) {
-                seen_any_trivia = true;
                 let slice = &self.bytes[cur..end];
                 if trivia_triggers_newline(k, slice) {
                     has_prev_nl = true;
@@ -375,7 +355,7 @@ impl<'a> ParseState<'a> {
             }
             let mut flags = 0u16;
             if has_prev_nl { flags |= LayoutFlags::HAS_PRECEDING_NEWLINE; }
-            if !seen_any_trivia && cur == self.prev_tok_end { flags |= LayoutFlags::IS_JOINT_WITH_PREV; }
+            if pos != 0 && cur == pos { flags |= LayoutFlags::IS_JOINT_WITH_PREV; }
             let entry = ScanCacheEntry {
                 key_pos: pos as u32,
                 key_mode: mode,
@@ -440,15 +420,6 @@ impl<'a> ParseState<'a> {
         let mode = self.rt.lex_mode;
         let limit = stop.min(self.bytes.len());
         while self.pos < limit {
-            if mode == 0 {
-                let b = self.bytes[self.pos];
-                if b == b' ' || b == b'\t' {
-                    let end = simd::scan_ascii_ws(self.bytes, self.pos).min(limit);
-                    self.rt.push_trivia(TriviaKind::Space as u8, self.pos as u32, (end - self.pos) as u32);
-                    self.pos = end;
-                    continue;
-                }
-            }
             let (k, end) = self.raw_scan_at(self.pos, mode);
             if let Some(tk) = is_trivia_kind(k) {
                 self.rt.push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -545,7 +516,6 @@ impl<'a> ParseState<'a> {
             }
             if e.token_end as usize<=self.pos{break;}
             self.pos=e.token_end as usize;
-            self.prev_tok_end=self.pos;
             self.rt.prev_kind=e.next_prev_kind;
             if braced && depth==0 {break;}
         }
@@ -564,7 +534,6 @@ impl<'a> ParseState<'a> {
             boundary_is_erased(owner).then_some((parent, owner, key))
         }) else { return false; };
         self.pos = end;
-        self.prev_tok_end = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         true
     }
@@ -632,7 +601,6 @@ impl<'a> ParseState<'a> {
             self.rt.push_token(e.token_kind, e.token_start, e.token_end - e.token_start, dyn_text);
         }
         self.pos = e.token_end as usize;
-        self.prev_tok_end = e.token_end as usize;
         self.rt.prev_kind = e.next_prev_kind;
     }
 }
@@ -1011,7 +979,8 @@ fn parse_s_expr(st: &mut ParseState<'_>) {
                                                 parse_atom(st);
                                             }
                                             _ => {
-                                                st.rt.push_missing();
+                                                let at = st.peek_entry(0).token_start;
+                                                st.rt.missing_child(&mut st.diags, at);
                                             }
                                         }
                                     }
@@ -1031,7 +1000,8 @@ fn parse_s_expr(st: &mut ParseState<'_>) {
                 parse_atom(st);
             }
             _ => {
-                st.rt.push_missing();
+                let at = st.peek_entry(0).token_start;
+                st.rt.missing_child(&mut st.diags, at);
             }
         }
     }
@@ -1054,7 +1024,8 @@ fn parse_template_param(st: &mut ParseState<'_>) {
                     parse_atom(st);
                 }
                 _ => {
-                    st.rt.push_missing();
+                    let at = st.peek_entry(0).token_start;
+                    st.rt.missing_child(&mut st.diags, at);
                 }
             }
         }
@@ -1142,7 +1113,8 @@ fn parse_rule_item(st: &mut ParseState<'_>) {
                                                                                                             parse_atom(st);
                                                                                                         }
                                                                                                         _ => {
-                                                                                                            st.rt.push_missing();
+                                                                                                            let at = st.peek_entry(0).token_start;
+                                                                                                            st.rt.missing_child(&mut st.diags, at);
                                                                                                         }
                                                                                                     }
                                                                                                 }
@@ -1176,7 +1148,8 @@ fn parse_rule_item(st: &mut ParseState<'_>) {
                     parse_atom(st);
                 }
                 _ => {
-                    st.rt.push_missing();
+                    let at = st.peek_entry(0).token_start;
+                    st.rt.missing_child(&mut st.diags, at);
                 }
             }
         }
@@ -1228,7 +1201,8 @@ fn parse_atom(st: &mut ParseState<'_>) {
             st.rt.finish_node();
         }
         _ => {
-            st.rt.push_missing();
+            let at = st.peek_entry(0).token_start;
+            st.rt.missing_child(&mut st.diags, at);
         }
     }
     st.rt.exit_call();
@@ -1241,9 +1215,9 @@ fn make_sink_config(boundary_id: BoundaryId) -> TreeSinkConfig<'static> {
     cfg
 }
 
-pub fn raw_tokens(source: &str) -> Vec<lignin_std::RawToken> {
+pub fn raw_tokens(source: &str) -> impl Iterator<Item = lignin_std::RawToken> + '_ {
     let st = ParseState::new_with_cap(source, None, 0);
-    lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
+    lignin_std::driver::scan_raw_tokens(source, move |pos| st.raw_scan_at(pos, 0))
 }
 
 pub fn parse_events(source: &str) -> Vec<lignin_syntax::FlatEvent> {

@@ -1677,3 +1677,76 @@ def shadow(User):
         assert_eq!(out.matches("[target]").count(), 7, "{out}");
     }
 }
+
+#[test]
+fn java_imported_parameter_types_limit_member_resolution() {
+    let p = Project::new();
+    p.put(
+        "User.java",
+        "package core; public class User { public void save() {} }",
+    );
+    p.put("Job.java", "package app; import core.User; class Job { void run(User a, String b) { a.save(); b.save(); } }");
+    for predicate in [
+        "(call_target ?n ?d)",
+        "(match ?n (MemberAccess)) (resolves_to ?n ?d)",
+    ] {
+        p.put(
+            "calls.ligq",
+            format!(
+                r#"(import "std/flow-type")
+            (query {predicate} (match ?d (FunctionDecl name: "save"))
+                (emit-diagnostic :kind "target" :node ?n))"#
+            ),
+        );
+        let out = p.ok(&["query", "calls.ligq", "."]);
+        assert!(
+            out.contains("Job.java:1:73:") && out.contains("1 hit)"),
+            "{out}"
+        );
+    }
+}
+
+#[test]
+fn jsx_import_aliases_and_json_rewrites_use_the_registered_grammars() {
+    let p = Project::new();
+    p.put("math.js", "export function twice(n) { return n * 2; }");
+    p.put("main.jsx", "import {twice as fn} from './math.js';\nexport function render(x) { return <p>{fn(x)}</p> }");
+    p.put("settings.json", r#"{"items": [true, 2, null], "count": 7}"#);
+    p.put("refs.ligq",r#"(query (match ?n (IdentifierRef name: "fn")) (resolves_to ?n ?d) (emit-diagnostic :kind "bound" :node ?n))"#);
+    let result = p.ok(&["query", "refs.ligq", "."]);
+    assert!(
+        result.contains("main.jsx") && result.contains("1 hit)"),
+        "{result}"
+    );
+    p.put("call.ligq", r#"(rewrite inline (when (match ?n (CallExpr callee: "fn" args: (?arg)))) (replace ?n "twice($?arg)"))"#);
+    let js = p.ok(&["rewrite", "call.ligq", "main.jsx"]);
+    assert!(js.contains("<p>{twice(x)}</p>"), "{js}");
+    p.put(
+        "values.ligq",
+        r#"(rewrite replace (when (match ?n (json::NumberValue))) (replace ?n "42"))"#,
+    );
+    let data = p.ok(&["rewrite", "values.ligq", "settings.json"]);
+    assert!(
+        data.contains(r#"+{"items": [true, 42, null], "count": 42}"#),
+        "{data}"
+    );
+}
+
+#[test]
+fn check_reports_missing_nodes_in_all_three_frontends() {
+    let p = Project::new();
+    for (name, source) in [
+        ("config.json", r#"{"x":[1,2,]}"#),
+        ("broken.js", "let x = ;"),
+        ("Broken.java", "class Broken { int x = ; }"),
+    ] {
+        p.put(name, source);
+        let output = p.run(&["check", name]);
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{name}");
+        assert!(
+            errors.contains("missing required syntax"),
+            "{name} {errors}"
+        );
+    }
+}

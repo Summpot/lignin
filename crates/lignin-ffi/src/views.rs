@@ -5,6 +5,9 @@ use lignin_std::{AstNode, StaticSyntaxLanguage};
 use lignin_syntax::{SyntaxNode, SyntaxToken};
 
 pub use lignin_lang_go::{ast as go, lignin_go_schema};
+pub use lignin_lang_java::{ast as java, lignin_java_schema};
+pub use lignin_lang_javascript::{ast as javascript, lignin_javascript_schema};
+pub use lignin_lang_json::{ast as json, lignin_json_schema};
 pub use lignin_lang_lig::{ast as lig, lignin_lig_schema};
 pub use lignin_lang_python::{ast as python, lignin_python_schema};
 
@@ -52,6 +55,9 @@ macro_rules! export_views{
     ($emit:ident $options:tt)=>{
         $crate::views::lignin_python_schema!($emit $options);
         $crate::views::lignin_go_schema!($emit $options);
+        $crate::views::lignin_json_schema!($emit $options);
+        $crate::views::lignin_javascript_schema!($emit $options);
+        $crate::views::lignin_java_schema!($emit $options);
         $crate::views::lignin_lig_schema!($emit $options);
     };
 }

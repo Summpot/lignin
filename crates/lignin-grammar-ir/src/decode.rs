@@ -699,6 +699,33 @@ fn decode_peek_pat<V: SExprView>(p: &V) -> Result<PeekPat, DecodeError> {
     }
 }
 
+fn check_operator_predicate<V: SExprView>(expr: &V) -> Result<(), DecodeError> {
+    let invalid = || DecodeError::new(expr.span(), "invalid operator :when predicate");
+    let (head, args) = expr
+        .as_list()
+        .and_then(|list| list.split_first())
+        .ok_or_else(invalid)?;
+    match head.as_symbol() {
+        Some("has-preceding-newline" | "is-joint-with-prev" | "at-eof") if args.is_empty() => {
+            Ok(())
+        }
+        Some("peek")
+            if !args.is_empty()
+                && args.len() <= u8::MAX as usize
+                && args
+                    .iter()
+                    .all(|arg| arg.as_string().is_some() || arg.as_symbol().is_some()) =>
+        {
+            Ok(())
+        }
+        Some("not") if args.len() == 1 => check_operator_predicate(&args[0]),
+        Some("and" | "or") if !args.is_empty() => {
+            args.iter().try_for_each(check_operator_predicate)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeError> {
     let name = rest
         .first()
@@ -774,6 +801,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                             let mut idx = 2;
                             let mut assoc = None;
                             let mut unless = None;
+                            let mut when = None;
                             while let Some(key) = pl.get(idx).and_then(V::as_keyword) {
                                 let value = pl.get(idx + 1).and_then(V::as_symbol);
                                 match key {
@@ -787,6 +815,16 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                             ));
                                         };
                                         assoc = Some(value.to_owned());
+                                    }
+                                    ":when" if when.is_none() => {
+                                        let pred = pl.get(idx + 1).ok_or_else(|| {
+                                            DecodeError::new(
+                                                p.span(),
+                                                "expected a predicate after :when",
+                                            )
+                                        })?;
+                                        check_operator_predicate(pred)?;
+                                        when = Some(render_sexpr(pred));
                                     }
                                     ":unless" if unless.is_none() => {
                                         unless = Some(
@@ -835,6 +873,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                     bp,
                                     assoc,
                                     unless,
+                                    when,
                                     op_name: operator
                                         .as_symbol()
                                         .ok_or_else(|| {
@@ -859,6 +898,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                             bp,
                                             assoc: assoc.clone(),
                                             unless: unless.clone(),
+                                            when: when.clone(),
                                             op_name: sym.to_string(),
                                             suffix: None,
                                             tokens: Vec::new(),
@@ -883,6 +923,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                     bp,
                                     assoc,
                                     unless,
+                                    when,
                                     op_name,
                                     suffix: None,
                                     tokens,

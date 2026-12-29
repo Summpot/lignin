@@ -8,6 +8,9 @@ use lignin_std::StaticSyntaxLanguage;
 pub const LIG: LanguageId = lignin_lang_lig::LigLanguage::ID;
 pub const PYTHON: LanguageId = lignin_lang_python::PythonLanguage::ID;
 pub const GO: LanguageId = lignin_lang_go::GoLanguage::ID;
+pub const JSON: LanguageId = lignin_lang_json::JsonLanguage::ID;
+pub const JAVASCRIPT: LanguageId = lignin_lang_javascript::JavascriptLanguage::ID;
+pub const JAVA: LanguageId = lignin_lang_java::JavaLanguage::ID;
 
 pub struct Language {
     pub id: LanguageId,
@@ -33,6 +36,9 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_lig::LigLanguage>(),
     Language::of::<lignin_lang_python::PythonLanguage>(),
     Language::of::<lignin_lang_go::GoLanguage>(),
+    Language::of::<lignin_lang_json::JsonLanguage>(),
+    Language::of::<lignin_lang_javascript::JavascriptLanguage>(),
+    Language::of::<lignin_lang_java::JavaLanguage>(),
 ];
 
 pub fn embedded_source(language: &str, path: &str) -> Option<&'static str> {

@@ -58,7 +58,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     out.push_str(
         r#"pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
     digest: GRAMMAR_DIGEST,
-    raw_tokens,
+    raw_tokens: |source| raw_tokens(source).collect(),
     parse_file,
     parse_file_with_reuse,
     parse_interface,
@@ -67,27 +67,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
 };
 "#,
     );
-    // Classify Unicode identifier characters for Python (PEP 3131) and Go.
-    let _ = writeln!(out, "#[inline]");
-    let _ = writeln!(
-        out,
-        "fn classify_non_ascii_char(bytes: &[u8], pos: usize) -> (u8, usize) {{"
-    );
-    out.push_str(r#"    let width = match bytes.get(pos) {Some(0xc2..=0xdf)=>2,Some(0xe0..=0xef)=>3,Some(0xf0..=0xf4)=>4,_=>return (0,1)};
-    let Some(rest)=bytes.get(pos..pos+width).and_then(|b|core::str::from_utf8(b).ok()) else {return (0,1)};
-"#);
-    let _ = writeln!(out, "    if let Some(ch) = rest.chars().next() {{");
-    let _ = writeln!(out, "        let clen = ch.len_utf8();");
-    let _ = writeln!(out, "        if ch.is_alphabetic() {{ (1, clen) }}");
-    let _ = writeln!(
-        out,
-        "        else if ch.is_numeric() || ch == '\\u{{200C}}' || ch == '\\u{{200D}}' || ch == '\\u{{FF3F}}' || ('\\u{{0300}}'..='\\u{{036F}}').contains(&ch) || ('\\u{{FE00}}'..='\\u{{FE0F}}').contains(&ch) || ('\\u{{E0100}}'..='\\u{{E01EF}}').contains(&ch) {{ (2, clen) }}"
-    );
-    let _ = writeln!(out, "        else {{ (0, clen) }}");
-    let _ = writeln!(out, "    }} else {{ (0, 1) }}");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
-
     // Emit the main and per-mode DFAs with Unicode XID classes and SIMD scans for self-loops.
     emit_dfa_tables(&mut out, "", &compiled.dfa);
     let has_multi_mode = compiled.modes.len() > 1;
@@ -98,14 +77,14 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         }
         let _ = writeln!(
             out,
-            "fn dfa_step_mode(mode: u16, bytes: &[u8], pos: usize) -> (u16, usize) {{"
+            "fn dfa_step_mode(mode: u16, source: &str, pos: usize) -> (u16, usize) {{"
         );
         let _ = writeln!(out, "    match mode {{");
         for m in &compiled.modes {
             let pfx = format!("M{}_", m.id);
-            let _ = writeln!(out, "        {} => dfa_step_{pfx}(bytes, pos),", m.id);
+            let _ = writeln!(out, "        {} => dfa_step_{pfx}(source, pos),", m.id);
         }
-        let _ = writeln!(out, "        _ => dfa_step_(bytes, pos),");
+        let _ = writeln!(out, "        _ => dfa_step_(source, pos),");
         let _ = writeln!(out, "    }}");
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
@@ -385,7 +364,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    source: &'a str,");
     let _ = writeln!(out, "    bytes: &'a [u8],");
     let _ = writeln!(out, "    pos: usize,");
-    let _ = writeln!(out, "    prev_tok_end: usize,");
     let _ = writeln!(out, "    rt: HostRuntime,");
     let _ = writeln!(out, "    diags: Vec<Diagnostic>,");
     let _ = writeln!(
@@ -436,7 +414,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            source,");
     let _ = writeln!(out, "            bytes: source.as_bytes(),");
     let _ = writeln!(out, "            pos: 0,");
-    let _ = writeln!(out, "            prev_tok_end: usize::MAX,");
     let _ = writeln!(out, "            rt,");
     let _ = writeln!(out, "            diags: Vec::new(),");
     let _ = writeln!(out, "            boundary_stack: Vec::new(),");
@@ -467,11 +444,11 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     if has_multi_mode {
         let _ = writeln!(
             out,
-            "        let (acc, end) = dfa_step_mode(mode, self.bytes, pos);"
+            "        let (acc, end) = dfa_step_mode(mode, self.source, pos);"
         );
     } else {
         let _ = writeln!(out, "        let _ = mode;");
-        let _ = writeln!(out, "        let (acc, end) = dfa_step_(self.bytes, pos);");
+        let _ = writeln!(out, "        let (acc, end) = dfa_step_(self.source, pos);");
     }
     let _ = writeln!(out, "        if acc != 0 && end > pos {{");
     let _ = writeln!(out, "            (acc, end)");
@@ -490,16 +467,13 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    let ws_trivia_kind = compiled
-        .tokens
-        .iter()
-        .find(|t| t.is_trivia && t.trivia_kind == 0)
-        .map(|t| t.trivia_kind);
-    let nl_trivia_kind = compiled
-        .tokens
-        .iter()
-        .find(|t| t.is_trivia && t.trivia_kind == 1)
-        .map(|t| t.trivia_kind);
+    let inline_trivia = |kind| {
+        compiled.tokens.iter().any(|t| {
+            t.is_trivia && t.trivia_kind == kind && compiled.dfa.can_inline_trivia(t.kind, kind)
+        })
+    };
+    let inline_ws = inline_trivia(0);
+    let inline_nl = inline_trivia(1);
 
     let _ = writeln!(out, "    #[inline(always)]");
     let _ = writeln!(
@@ -520,9 +494,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "        let mut at_sol = pos == 0;");
     let _ = writeln!(out, "        let mut indent_start = 0u32;");
     let _ = writeln!(out, "        let mut indent_len = 0u32;");
-    let _ = writeln!(out, "        let mut seen_any_trivia = false;");
     let _ = writeln!(out, "        while cur < len {{");
-    if ws_trivia_kind.is_some() {
+    if inline_ws {
         let _ = writeln!(out, "            if mode == 0 {{");
         let _ = writeln!(out, "                let _b = self.bytes[cur];");
         let _ = writeln!(out, "                if _b == b' ' || _b == b'\\t' {{");
@@ -530,7 +503,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             out,
             "                    let end = simd::scan_ascii_ws(self.bytes, cur);"
         );
-        let _ = writeln!(out, "                    seen_any_trivia = true;");
         let _ = writeln!(out, "                    if at_sol {{");
         let _ = writeln!(
             out,
@@ -546,12 +518,11 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out, "                }}");
         let _ = writeln!(out, "            }}");
     }
-    if nl_trivia_kind.is_some() {
+    if inline_nl {
         let _ = writeln!(
             out,
             "            if mode == 0 && self.bytes[cur] == b'\\n' {{"
         );
-        let _ = writeln!(out, "                seen_any_trivia = true;");
         let _ = writeln!(out, "                has_prev_nl = true;");
         let _ = writeln!(out, "                at_sol = true;");
         let _ = writeln!(out, "                indent_start = (cur + 1) as u32;");
@@ -565,7 +536,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         "            let (k, end) = self.raw_scan_at(cur, mode);"
     );
     let _ = writeln!(out, "            if let Some(tk) = is_trivia_kind(k) {{");
-    let _ = writeln!(out, "                seen_any_trivia = true;");
     let _ = writeln!(out, "                let slice = &self.bytes[cur..end];");
     let _ = writeln!(
         out,
@@ -623,7 +593,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "            if !seen_any_trivia && cur == self.prev_tok_end {{ flags |= LayoutFlags::IS_JOINT_WITH_PREV; }}"
+        "            if pos != 0 && cur == pos {{ flags |= LayoutFlags::IS_JOINT_WITH_PREV; }}"
     );
     let _ = writeln!(out, "            let entry = ScanCacheEntry {{");
     let _ = writeln!(out, "                key_pos: pos as u32,");
@@ -743,7 +713,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "        let mode = self.rt.lex_mode;");
     let _ = writeln!(out, "        let limit = stop.min(self.bytes.len());");
     let _ = writeln!(out, "        while self.pos < limit {{");
-    if ws_trivia_kind.is_some() {
+    if inline_ws {
         let _ = writeln!(out, "            if mode == 0 {{");
         let _ = writeln!(out, "                let b = self.bytes[self.pos];");
         let _ = writeln!(out, "                if b == b' ' || b == b'\\t' {{");
@@ -760,7 +730,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out, "                }}");
         let _ = writeln!(out, "            }}");
     }
-    if nl_trivia_kind.is_some() {
+    if inline_nl {
         let _ = writeln!(
             out,
             "            if mode == 0 && self.bytes[self.pos] == b'\\n' {{"
@@ -930,7 +900,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             }
             if e.token_end as usize<=self.pos{break;}
             self.pos=e.token_end as usize;
-            self.prev_tok_end=self.pos;
             self.rt.prev_kind=e.next_prev_kind;
             if braced && depth==0 {break;}
         }
@@ -957,7 +926,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             boundary_is_erased(owner).then_some((parent, owner, key))
         }) else { return false; };
         self.pos = end;
-        self.prev_tok_end = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         true
     }
@@ -1088,7 +1056,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "        self.pos = e.token_end as usize;");
-    let _ = writeln!(out, "        self.prev_tok_end = e.token_end as usize;");
     let _ = writeln!(out, "        self.rt.prev_kind = e.next_prev_kind;");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "}}");
@@ -1178,9 +1145,9 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
 
     out.push_str(
-        r#"pub fn raw_tokens(source: &str) -> Vec<lignin_std::RawToken> {
+        r#"pub fn raw_tokens(source: &str) -> impl Iterator<Item = lignin_std::RawToken> + '_ {
     let st = ParseState::new_with_cap(source, None, 0);
-    lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
+    lignin_std::driver::scan_raw_tokens(source, move |pos| st.raw_scan_at(pos, 0))
 }
 
 "#,
@@ -1365,77 +1332,45 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     let has_xid =
         dfa.xid_start_next != dfa.non_ascii_next || dfa.xid_continue_next != dfa.non_ascii_next;
 
-    if use_u8 {
-        let _ = writeln!(out, "static {pfx}DFA_NON_ASCII: [u8; {num_states}] = [");
-        for &nx in &dfa.non_ascii_next {
-            let v = if nx == u16::MAX { 255 } else { nx as u8 };
-            let _ = writeln!(out, "    {v},");
+    let ty = if use_u8 { "u8" } else { "u16" };
+    let value = |nx: u16| if use_u8 && nx == u16::MAX { 255 } else { nx };
+    let mut emit_column = |name: &str, edges: &[u16]| {
+        let _ = writeln!(out, "static {pfx}DFA_{name}: [{ty}; {num_states}] = [");
+        for &nx in edges {
+            let _ = writeln!(out, "    {},", value(nx));
         }
         let _ = writeln!(out, "];");
-        if has_xid {
-            let _ = writeln!(out, "static {pfx}DFA_XID_START: [u8; {num_states}] = [");
-            for &nx in &dfa.xid_start_next {
-                let v = if nx == u16::MAX { 255 } else { nx as u8 };
-                let _ = writeln!(out, "    {v},");
-            }
-            let _ = writeln!(out, "];");
-            let _ = writeln!(out, "static {pfx}DFA_XID_CONT: [u8; {num_states}] = [");
-            for &nx in &dfa.xid_continue_next {
-                let v = if nx == u16::MAX { 255 } else { nx as u8 };
-                let _ = writeln!(out, "    {v},");
-            }
-            let _ = writeln!(out, "];");
-        }
-        let _ = writeln!(out);
-
-        let _ = writeln!(out, "static {pfx}DFA_ASCII: [[u8; 128]; {num_states}] = [");
-        for row in &dfa.states {
-            let _ = write!(out, "    [");
-            for (i, &v) in row.iter().enumerate() {
-                if i > 0 {
-                    let _ = write!(out, ",");
-                }
-                let bv = if v == u16::MAX { 255 } else { v as u8 };
-                let _ = write!(out, "{bv}");
-            }
-            let _ = writeln!(out, "],");
-        }
-        let _ = writeln!(out, "];");
-        let _ = writeln!(out);
-    } else {
-        let _ = writeln!(out, "static {pfx}DFA_NON_ASCII: [u16; {num_states}] = [");
-        for nx in &dfa.non_ascii_next {
-            let _ = writeln!(out, "    {nx},");
-        }
-        let _ = writeln!(out, "];");
-        if has_xid {
-            let _ = writeln!(out, "static {pfx}DFA_XID_START: [u16; {num_states}] = [");
-            for nx in &dfa.xid_start_next {
-                let _ = writeln!(out, "    {nx},");
-            }
-            let _ = writeln!(out, "];");
-            let _ = writeln!(out, "static {pfx}DFA_XID_CONT: [u16; {num_states}] = [");
-            for nx in &dfa.xid_continue_next {
-                let _ = writeln!(out, "    {nx},");
-            }
-            let _ = writeln!(out, "];");
-        }
-        let _ = writeln!(out);
-
-        let _ = writeln!(out, "static {pfx}DFA_ASCII: [[u16; 128]; {num_states}] = [");
-        for row in &dfa.states {
-            let _ = write!(out, "    [");
-            for (i, v) in row.iter().enumerate() {
-                if i > 0 {
-                    let _ = write!(out, ",");
-                }
-                let _ = write!(out, "{v}");
-            }
-            let _ = writeln!(out, "],");
-        }
-        let _ = writeln!(out, "];");
-        let _ = writeln!(out);
+    };
+    emit_column("NON_ASCII", &dfa.non_ascii_next);
+    if has_xid {
+        emit_column("XID_START", &dfa.xid_start_next);
+        emit_column("XID_CONT", &dfa.xid_continue_next);
     }
+    let mut columns = std::collections::BTreeMap::new();
+    for (&ch, edges) in &dfa.unicode_next {
+        columns.entry(edges).or_insert_with(|| {
+            let name = format!("U{:X}", ch as u32);
+            emit_column(&name, edges);
+            name
+        });
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "static {pfx}DFA_ASCII: [[{ty}; 128]; {num_states}] = ["
+    );
+    for row in &dfa.states {
+        let _ = write!(out, "    [");
+        for (i, &v) in row.iter().enumerate() {
+            if i > 0 {
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, "{}", value(v));
+        }
+        let _ = writeln!(out, "],");
+    }
+    let _ = writeln!(out, "];");
+    let _ = writeln!(out);
 
     // Identify DFA self-loops for SIMD or SWAR scans of identifiers, numbers and line comments.
     let mut ident_loop_states: Vec<(usize, u16)> = Vec::new();
@@ -1464,7 +1399,7 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
             } else {
                 row[b] as usize == st
             }
-        }) && dfa.non_ascii_next[st] as usize == st;
+        }) && dfa.all_unicode_go_to(st, st as u16);
         if is_line_comment_loop {
             line_comment_loop_states.push((st, acc));
         }
@@ -1473,11 +1408,12 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     let _ = writeln!(out, "#[inline(always)]");
     let _ = writeln!(
         out,
-        "fn dfa_step_{pfx}(bytes: &[u8], pos: usize) -> (u16, usize) {{"
+        "fn dfa_step_{pfx}(source: &str, pos: usize) -> (u16, usize) {{"
     );
     if num_states == 0 {
-        let _ = writeln!(out, "    let _ = (bytes, pos); (0, pos)");
+        let _ = writeln!(out, "    let _ = (source, pos); (0, pos)");
     } else {
+        let _ = writeln!(out, "    let bytes = source.as_bytes();");
         let _ = writeln!(out, "    let len = bytes.len();");
         let _ = writeln!(out, "    let mut st = 0usize;");
         let _ = writeln!(out, "    let mut i = pos;");
@@ -1486,33 +1422,42 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
         let _ = writeln!(out, "    while i < len {{");
         let _ = writeln!(out, "        let b = bytes[i];");
         let dead = if use_u8 { "255" } else { "u16::MAX" };
-        if has_xid {
-            let _ = writeln!(out, "        let (next, step) = if b < 128 {{");
-            let _ = writeln!(out, "            ({pfx}DFA_ASCII[st][b as usize], 1usize)");
-            let _ = writeln!(out, "        }} else {{");
-            let _ = writeln!(
-                out,
-                "            let (cls, clen) = classify_non_ascii_char(bytes, i);"
-            );
-            let _ = writeln!(out, "            let nx = match cls {{");
-            let _ = writeln!(out, "                1 => {pfx}DFA_XID_START[st],");
-            let _ = writeln!(out, "                2 => {pfx}DFA_XID_CONT[st],");
-            let _ = writeln!(out, "                _ => {pfx}DFA_NON_ASCII[st],");
-            let _ = writeln!(out, "            }};");
-            let _ = writeln!(out, "            (nx, clen)");
-            let _ = writeln!(out, "        }};");
-            let _ = writeln!(out, "        if next == {dead} {{ break; }}");
-            let _ = writeln!(out, "        st = next as usize;");
-            let _ = writeln!(out, "        i += step;");
-        } else {
-            let _ = writeln!(
-                out,
-                "        let next = if b < 128 {{ {pfx}DFA_ASCII[st][b as usize] }} else {{ {pfx}DFA_NON_ASCII[st] }};"
-            );
-            let _ = writeln!(out, "        if next == {dead} {{ break; }}");
-            let _ = writeln!(out, "        st = next as usize;");
-            let _ = writeln!(out, "        i += 1;");
+        let _ = writeln!(out, "        let (next, step) = if b < 128 {{");
+        let _ = writeln!(out, "            ({pfx}DFA_ASCII[st][b as usize], 1usize)");
+        let _ = writeln!(out, "        }} else {{");
+        let _ = writeln!(
+            out,
+            "            let ch = source[i..].chars().next().unwrap();"
+        );
+        let _ = writeln!(out, "            let nx = match ch {{");
+        for (&ch, edges) in &dfa.unicode_next {
+            let name = &columns[edges];
+            let _ = writeln!(out, "                {ch:?} => {pfx}DFA_{name}[st],");
         }
+        if has_xid {
+            let _ = writeln!(
+                out,
+                "                _ => match lignin_base::text::UnicodeClass::of(ch) {{"
+            );
+            let _ = writeln!(
+                out,
+                "                    lignin_base::text::UnicodeClass::XidStart => {pfx}DFA_XID_START[st],"
+            );
+            let _ = writeln!(
+                out,
+                "                    lignin_base::text::UnicodeClass::XidContinue => {pfx}DFA_XID_CONT[st],"
+            );
+            let _ = writeln!(out, "                    _ => {pfx}DFA_NON_ASCII[st],");
+            let _ = writeln!(out, "                }},");
+        } else {
+            let _ = writeln!(out, "                _ => {pfx}DFA_NON_ASCII[st],");
+        }
+        let _ = writeln!(out, "            }};");
+        let _ = writeln!(out, "            (nx, ch.len_utf8())");
+        let _ = writeln!(out, "        }};");
+        let _ = writeln!(out, "        if next == {dead} {{ break; }}");
+        let _ = writeln!(out, "        st = next as usize;");
+        let _ = writeln!(out, "        i += step;");
         let _ = writeln!(out, "        let acc = {pfx}DFA_ACCEPT[st];");
         let _ = writeln!(out, "        if acc != u16::MAX {{");
         let _ = writeln!(out, "            last_acc = acc;");
@@ -1523,10 +1468,7 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
             let _ = writeln!(out, "            i = simd::scan_ascii_ident(bytes, i);");
             let _ = writeln!(out, "            last_acc = {lacc};");
             let _ = writeln!(out, "            last_end = i;");
-            if dfa.non_ascii_next[*lst] == u16::MAX
-                && dfa.xid_start_next[*lst] == u16::MAX
-                && dfa.xid_continue_next[*lst] == u16::MAX
-            {
+            if dfa.all_unicode_go_to(*lst, u16::MAX) {
                 let _ = writeln!(out, "            break;");
             }
             let _ = writeln!(out, "        }}");
@@ -1781,7 +1723,8 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             }
         }
         LirStmt::EmitMissing => {
-            let _ = writeln!(out, "{pad}st.rt.push_missing();");
+            let _ = writeln!(out, "{pad}let at = st.peek_entry(0).token_start;");
+            let _ = writeln!(out, "{pad}st.rt.missing_child(&mut st.diags, at);");
         }
         LirStmt::EmitEmpty => {
             let _ = writeln!(out, "{pad}st.rt.push_empty();");

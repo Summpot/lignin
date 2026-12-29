@@ -1179,6 +1179,7 @@ dependencies = [
  "dashmap",
  "parking_lot 0.12.5",
  "rayon",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -1199,6 +1200,9 @@ dependencies = [
  "lignin-base",
  "lignin-db",
  "lignin-lang-go",
+ "lignin-lang-java",
+ "lignin-lang-javascript",
+ "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
  "lignin-std",
@@ -1281,6 +1285,9 @@ dependencies = [
  "lignin-bundled",
  "lignin-db",
  "lignin-lang-go",
+ "lignin-lang-java",
+ "lignin-lang-javascript",
+ "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
  "lignin-ql",
@@ -1351,6 +1358,42 @@ dependencies = [
  "lignin-std",
  "lignin-syntax",
  "serde",
+]
+
+[[package]]
+name = "lignin-lang-java"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-javascript"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-json"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
 ]
 
 [[package]]
@@ -3235,6 +3278,9 @@ dependencies = [
  "lignin-grammar-ir",
  "lignin-grammar-lower",
  "lignin-lang-go",
+ "lignin-lang-java",
+ "lignin-lang-javascript",
+ "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
  "lignin-lir-cranelift",

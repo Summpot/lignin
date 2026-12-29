@@ -209,6 +209,8 @@ pub struct PrattPrec {
     pub bp: u32,
     pub assoc: Option<String>,
     pub unless: Option<String>,
+    /// A lookahead or layout predicate, evaluated before consuming the operator.
+    pub when: Option<String>,
     pub op_name: String,
     pub suffix: Option<String>,
     pub tokens: Vec<String>,
