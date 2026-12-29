@@ -58,6 +58,13 @@ if (wasm) {
         assert.deepEqual(host.parse(language,src), api.parse_summary(language,src));
         assert.equal(host.round_trip(language,src), src);
     }
+    const inline = new api.Workspace();
+    inline.add_pack_file(host, "go", "inline.custom-go", "package p\nfunc f(){ return 2 / twice(a + b) }\n");
+    inline.add_pack_file(host, "python", "inline.custom-py", "def f():\n    return 2 / twice(a + b)\n");
+    const edits = inline.snapshot().query(
+        '(rewrite inline (when (match ?n (CallExpr callee: "twice" args: (?arg)))) (replace ?n "$?arg * 2"))'
+    ).diff();
+    assert.equal(edits.split("return 2 / ((a + b) * 2)").length - 1, 2, edits);
     const packs = new api.Workspace();
     const goId = packs.add_pack_file(host, "go", "file.custom-go", source);
     const pyText = "def g(value):\n    return old(value)\n";
@@ -86,6 +93,20 @@ if (wasm) {
     assert.equal(before.root(goId).text(), source);
     assert.equal(after.root(goId).text(), source.replace("old()", "return"));
     assert.deepEqual(JSON.parse(after.diagnostics()), []);
+    // Header edits take the full-file path with a reusable suffix. Exercise
+    // both directions and check that the old snapshot remains independently usable.
+    for (const [id, original, prefix] of [
+        [goId, source.replace("old()", "return"), "// header\n"],
+        [pyId, pyText.replace("old", "new_call"), "# header\n"],
+    ]) {
+        packs.edit(id, 0, 0, prefix);
+        const shifted = packs.snapshot();
+        assert.equal(shifted.root(id).text(), prefix + original);
+        assert.deepEqual(JSON.parse(shifted.diagnostics()), []);
+        packs.edit(id, 0, prefix.length, "");
+        assert.equal(packs.snapshot().root(id).text(), original);
+        assert.equal(shifted.root(id).text(), prefix + original);
+    }
     function plugin(name, body) {
         const section = (id, bytes) => [id, bytes.length, ...bytes];
         const expose = (name, kind, i) => [name.length, ...Buffer.from(name), kind, i];

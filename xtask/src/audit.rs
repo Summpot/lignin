@@ -29,13 +29,14 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
     let ids = ws
         .add_disk_files(&paths, RootKind::Workspace)
         .expect_io(dir.display());
+    let workspace_parses = ws.parse_count();
     ws.discover_project(dir, &[], &TargetProfile::default())
         .expect_io(dir.display());
-    let parsed = ws.parse_count();
+    let before_query = ws.parse_count();
+    let interface_parses = before_query - workspace_parses;
     eprintln!(
-        "Loaded {} files, {} parsed in {:.3}s",
+        "Loaded {} files, {workspace_parses} workspace parses and {interface_parses} interface parses in {:.3}s",
         ids.len(),
-        parsed,
         start.elapsed().as_secs_f64()
     );
     let prog = lignin_ql::parse_ligq(source).unwrap();
@@ -111,7 +112,10 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         }
         return;
     }
-    println!("{} {parsed} {after} {elapsed:.3} {hits:?}", ids.len());
+    println!(
+        "{} {workspace_parses} {interface_parses} {after} {elapsed:.3} {hits:?}",
+        ids.len()
+    );
     std::io::stdout()
         .flush()
         .expect_io("could not write audit results");

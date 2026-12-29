@@ -5,18 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use lignin_grammar_ir::{
     AluOp, BoundaryMode, ChoiceBranchKind, CmpOp, CompiledAsi, CompiledBranch, CompiledCtxParam,
     CompiledGrammarIr, CompiledLayoutBlock, CompiledNodeField, CompiledNodeSchema,
-    CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledScopeAction,
-    CompiledScopeRule, CompiledSemTables, CompiledSeqItem, CompiledToken, CompiledTraitImpl,
-    CompiledTypingAction, CompiledTypingRule, CompiledValidateLhs, FieldCardinality,
-    LayoutMetricKind, LayoutRuleKind, LexModeAction, LirExpr, LirFunction, LirLayoutMetric,
-    LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType, MisalignKind, PeekPat,
-    PeekQuery, PrattFixity, RecoveryAction, RuleItem, SimdScanHint, SurfaceGrammarIr, TemplateForm,
-    TokenPattern, VirtualWhenFlags, assert_lir_well_formed,
+    CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledSeqItem,
+    CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutMetricKind, LayoutRuleKind,
+    LexModeAction, LirExpr, LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy,
+    LirModule, LirStmt, LirType, MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction,
+    RuleItem, SimdScanHint, SurfaceGrammarIr, TemplateForm, TokenPattern, VirtualWhenFlags,
+    assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod fields;
+mod semantics;
 
 use crate::regex_dfa::{DfaBuilder, detect_simd_hint, lower_delimited};
 use crate::validate::{ValidationError, validate_surface_grammar};
@@ -25,6 +25,10 @@ use crate::validate::{ValidationError, validate_surface_grammar};
 pub enum LowerError {
     #[error("validation failed: {}", lignin_base::diag::format_errors(.0))]
     Validation(Vec<ValidationError>),
+    #[error("invalid semantic rule: {0}")]
+    Semantic(String),
+    #[error("invalid :min-bp for rule `{0}`")]
+    BindingPower(String),
     #[error("invalid cover grammar: {0}")]
     Cover(String),
     #[error("unresolved grammar import `{0}`")]
@@ -445,6 +449,7 @@ pub fn lower_grammar(
             boundary_anchor,
             layout_block,
             contributes_interface: n.contributes_interface,
+            binding_power: n.binding_power,
             ctx_params,
             validate_lhs,
             cover_tables: Vec::new(),
@@ -523,6 +528,7 @@ pub fn lower_grammar(
             boundary_anchor: Vec::new(),
             layout_block: None,
             contributes_interface: false,
+            binding_power: None,
             ctx_params,
             validate_lhs: None,
             cover_tables: Vec::new(),
@@ -581,6 +587,9 @@ pub fn lower_grammar(
 
         let mut compiled_precs = Vec::new();
         for pr in &p.precs {
+            // A chain accepts successive comparisons, but a nested comparison
+            // in either operand has to retain its own grouping.
+            let chain = pr.assoc.as_deref() == Some("chain");
             let fixity = match (pr.fixity.as_str(), pr.assoc.as_deref()) {
                 ("prefix", _) => PrattFixity::Prefix,
                 ("postfix", _) => PrattFixity::Postfix,
@@ -649,7 +658,7 @@ pub fn lower_grammar(
                             type_name: p.name.clone(),
                             is_token: false,
                             cardinality: FieldCardinality::Required,
-                            min_bp: pr.bp as u16,
+                            min_bp: pr.bp,
                             ctx_mask: 0,
                         },
                     ],
@@ -662,7 +671,9 @@ pub fn lower_grammar(
                             type_name: p.name.clone(),
                             is_token: false,
                             cardinality: FieldCardinality::Required,
-                            min_bp: pr.bp as u16,
+                            min_bp: pr.bp.saturating_add(u32::from(
+                                chain || pr.assoc.as_deref() == Some("right"),
+                            )),
                             ctx_mask: 0,
                         },
                         CompiledNodeField {
@@ -687,7 +698,9 @@ pub fn lower_grammar(
                                 type_name: p.name.clone(),
                                 is_token: false,
                                 cardinality: FieldCardinality::Required,
-                                min_bp: pr.bp as u16 + u16::from(fixity != PrattFixity::InfixLeft),
+                                min_bp: pr.bp.saturating_add(u32::from(
+                                    chain || fixity != PrattFixity::InfixLeft,
+                                )),
                                 ctx_mask: 0,
                             },
                             CompiledNodeField {
@@ -709,11 +722,9 @@ pub fn lower_grammar(
                                 type_name: p.name.clone(),
                                 is_token: false,
                                 cardinality: FieldCardinality::Required,
-                                min_bp: if fixity != PrattFixity::InfixRight {
-                                    (pr.bp + 1) as u16
-                                } else {
-                                    pr.bp as u16
-                                },
+                                min_bp: pr
+                                    .bp
+                                    .saturating_add(u32::from(fixity != PrattFixity::InfixRight)),
                                 ctx_mask: 0,
                             },
                         ]
@@ -750,6 +761,7 @@ pub fn lower_grammar(
             boundary_anchor: Vec::new(),
             layout_block: None,
             contributes_interface: false,
+            binding_power: None,
             ctx_params,
             validate_lhs: None,
             cover_tables: Vec::new(),
@@ -952,25 +964,7 @@ pub fn lower_grammar(
     }
 
     validate_alternatives(&rules, &first_sets, &nullable_rules, &follow_sets)?;
-    // Lower trait implementations, scope rules and typing rules into semantic fact tables.
-    let schema_by_name: BTreeMap<&str, &CompiledNodeSchema> =
-        node_schemas.iter().map(|s| (s.name.as_str(), s)).collect();
-    let trait_impls = ir
-        .trait_impls
-        .iter()
-        .map(|ti| CompiledTraitImpl {
-            trait_name: ti.trait_name.clone(),
-            node_name: ti.target_node.clone(),
-            node_kind: rule_kind_by_name.get(&ti.target_node).copied().unwrap_or(0),
-            methods: ti
-                .methods
-                .iter()
-                .map(|m| (m.name.clone(), m.body_expr.clone()))
-                .collect(),
-        })
-        .collect();
-    let scope_rules = lower_scope_rules(&ir.scopes, &rule_kind_by_name, &schema_by_name);
-    let typing_rules = lower_typing_rules(&ir.typings, &rule_kind_by_name, &schema_by_name);
+    let sem_tables = semantics::lower(ir, &node_schemas)?;
 
     let root_rule = ir.nodes.first().map(|n| n.name.clone());
 
@@ -987,11 +981,7 @@ pub fn lower_grammar(
         rules,
         node_schemas,
         root_rule: root_rule.clone(),
-        sem_tables: CompiledSemTables {
-            trait_impls,
-            scope_rules,
-            typing_rules,
-        },
+        sem_tables,
         nullable_rules,
         first_sets,
         follow_sets,
@@ -1062,6 +1052,16 @@ fn item_resets_ctx(item: &CompiledSeqItem) -> bool {
     }
 }
 
+fn field_min_bp(item: &CompiledSeqItem) -> u32 {
+    match item {
+        CompiledSeqItem::CallWithCtx { min_bp, .. } => min_bp.unwrap_or(0),
+        CompiledSeqItem::Optional(inner) | CompiledSeqItem::Guard { item: inner, .. } => {
+            field_min_bp(inner)
+        }
+        _ => 0,
+    }
+}
+
 fn collect_schema_fields(
     item: &CompiledSeqItem,
     slot_index: usize,
@@ -1079,7 +1079,7 @@ fn collect_schema_fields(
                 type_name,
                 is_token,
                 cardinality,
-                min_bp: 0,
+                min_bp: field_min_bp(item),
                 ctx_mask,
             });
         }
@@ -1109,7 +1109,7 @@ fn collect_schema_fields(
                         type_name,
                         is_token,
                         cardinality,
-                        min_bp: 0,
+                        min_bp: field_min_bp(item),
                         ctx_mask,
                     });
                 }
@@ -1247,198 +1247,6 @@ fn propagate_follow_item(
         }
         _ => false,
     }
-}
-
-fn resolve_slot_for_node(
-    node_name: &str,
-    field_name: &str,
-    schema_by_name: &BTreeMap<&str, &CompiledNodeSchema>,
-) -> u16 {
-    schema_by_name
-        .get(node_name)
-        .and_then(|s| {
-            s.fields
-                .iter()
-                .find(|f| f.name == field_name || f.rust_name == field_name)
-                .map(|f| f.slot_index as u16)
-        })
-        .unwrap_or(0)
-}
-
-fn split_sexpr_atoms(entry: &str) -> Vec<String> {
-    let trimmed = entry.trim();
-    let inner = trimmed
-        .strip_prefix('(')
-        .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(trimmed);
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_str = false;
-    let mut depth = 0usize;
-    for ch in inner.chars() {
-        if in_str {
-            if ch == '"' {
-                in_str = false;
-            } else {
-                cur.push(ch);
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_str = true,
-            '(' => {
-                depth += 1;
-                cur.push(ch);
-            }
-            ')' => {
-                depth = depth.saturating_sub(1);
-                cur.push(ch);
-            }
-            c if c.is_whitespace() && depth == 0 => {
-                if !cur.is_empty() {
-                    out.push(core::mem::take(&mut cur));
-                }
-            }
-            _ => cur.push(ch),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-fn find_kw_val<'a>(atoms: &'a [String], kw: &str) -> Option<&'a str> {
-    atoms.windows(2).find(|w| w[0] == kw).map(|w| w[1].as_str())
-}
-
-fn lower_scope_rules(
-    scopes: &[lignin_grammar_ir::ScopeForm],
-    rule_kind_by_name: &BTreeMap<String, u16>,
-    schema_by_name: &BTreeMap<&str, &CompiledNodeSchema>,
-) -> Vec<CompiledScopeRule> {
-    let mut out = Vec::new();
-    for sf in scopes {
-        for entry in &sf.raw_entries {
-            let atoms = split_sexpr_atoms(entry);
-            let head = atoms.first().map(String::as_str).unwrap_or("");
-            let node_name = atoms.get(1).map(String::as_str).unwrap_or("");
-            let node_kind = rule_kind_by_name.get(node_name).copied().unwrap_or(0);
-            let action = match head {
-                "open-scope" if atoms.len() >= 3 => CompiledScopeAction::OpenScope {
-                    tag: atoms[2].clone(),
-                },
-                "declare" if atoms.len() >= 3 => {
-                    let name_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    CompiledScopeAction::Declare {
-                        name_slot,
-                        namespace: find_kw_val(&atoms, ":ns").unwrap_or("value").to_string(),
-                        entity_kind: find_kw_val(&atoms, ":kind").unwrap_or("value").to_string(),
-                        visibility: find_kw_val(&atoms, ":vis").unwrap_or("public").to_string(),
-                    }
-                }
-                "reference" if atoms.len() >= 3 => {
-                    let name_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    CompiledScopeAction::Reference {
-                        name_slot,
-                        namespace: find_kw_val(&atoms, ":ns").unwrap_or("value").to_string(),
-                    }
-                }
-                "import" if atoms.len() >= 3 => {
-                    let path_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    let is_star = find_kw_val(&atoms, ":star").is_some_and(|v| v == "true");
-                    CompiledScopeAction::Import { path_slot, is_star }
-                }
-                "export" if atoms.len() >= 3 => {
-                    let name_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    CompiledScopeAction::Export { name_slot }
-                }
-                "member-access" if atoms.len() >= 4 => {
-                    let recv_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    let member_slot = resolve_slot_for_node(node_name, &atoms[3], schema_by_name);
-                    CompiledScopeAction::MemberAccess {
-                        recv_slot,
-                        member_slot,
-                    }
-                }
-                "name-jump"
-                    if matches!(
-                        atoms.get(2).map(String::as_str),
-                        Some("global" | "nonlocal")
-                    ) =>
-                {
-                    CompiledScopeAction::NameJump {
-                        global: atoms[2] == "global",
-                    }
-                }
-                "narrowing-guard" if atoms.len() >= 4 => {
-                    let cond_slot = resolve_slot_for_node(node_name, &atoms[2], schema_by_name);
-                    let body_slot = resolve_slot_for_node(node_name, &atoms[3], schema_by_name);
-                    CompiledScopeAction::NarrowingGuard {
-                        cond_slot,
-                        body_slot,
-                    }
-                }
-                _ => CompiledScopeAction::Raw {
-                    desc: entry.clone(),
-                },
-            };
-            out.push(CompiledScopeRule {
-                name: sf.name.clone(),
-                node_kind,
-                action,
-            });
-        }
-    }
-    out
-}
-
-fn lower_typing_rules(
-    typings: &[lignin_grammar_ir::TypingForm],
-    rule_kind_by_name: &BTreeMap<String, u16>,
-    schema_by_name: &BTreeMap<&str, &CompiledNodeSchema>,
-) -> Vec<CompiledTypingRule> {
-    let mut out = Vec::new();
-    for tf in typings {
-        for entry in &tf.raw_entries {
-            let atoms = split_sexpr_atoms(entry);
-            let head = atoms.first().map(String::as_str).unwrap_or("");
-            let node_name = atoms.get(1).map(String::as_str).unwrap_or("");
-            let node_kind = rule_kind_by_name.get(node_name).copied().unwrap_or(0);
-            let action = match head {
-                "literal" if atoms.len() >= 3 => CompiledTypingAction::Literal {
-                    builtin: atoms[2].clone(),
-                },
-                "annotation" if atoms.len() >= 3 => CompiledTypingAction::Annotation {
-                    type_slot: resolve_slot_for_node(node_name, &atoms[2], schema_by_name),
-                },
-                "call-return" if atoms.len() >= 3 => CompiledTypingAction::CallReturn {
-                    callee_slot: resolve_slot_for_node(node_name, &atoms[2], schema_by_name),
-                },
-                "member-type" if atoms.len() >= 4 => CompiledTypingAction::MemberType {
-                    recv_slot: resolve_slot_for_node(node_name, &atoms[2], schema_by_name),
-                    member_slot: resolve_slot_for_node(node_name, &atoms[3], schema_by_name),
-                },
-                "assign-flow" if atoms.len() >= 4 => CompiledTypingAction::AssignFlow {
-                    lhs_slot: resolve_slot_for_node(node_name, &atoms[2], schema_by_name),
-                    rhs_slot: resolve_slot_for_node(node_name, &atoms[3], schema_by_name),
-                },
-                "self-attr-write" if atoms.len() >= 4 => CompiledTypingAction::SelfAttrWrite {
-                    attr_slot: resolve_slot_for_node(node_name, &atoms[2], schema_by_name),
-                    rhs_slot: resolve_slot_for_node(node_name, &atoms[3], schema_by_name),
-                },
-                _ => CompiledTypingAction::Raw {
-                    desc: entry.clone(),
-                },
-            };
-            out.push(CompiledTypingRule {
-                name: tf.name.clone(),
-                node_kind,
-                action,
-            });
-        }
-    }
-    out
 }
 
 fn expand_template_item(
@@ -1864,13 +1672,21 @@ fn lower_rule_item(
                 }
             } else if let Some(&rk) = rule_kinds.get(name) {
                 let mut ctx_overrides = Vec::new();
+                let mut min_bp = None;
                 for (k, v) in named {
                     let cname = k.trim_start_matches(':');
-                    if let Some(&bit) = ctx_bits.get(cname) {
+                    if cname == "min-bp" {
+                        let bp = v
+                            .parse()
+                            .map_err(|_| LowerError::BindingPower(name.clone()))?;
+                        if min_bp.replace(bp).is_some() {
+                            return Err(LowerError::BindingPower(name.clone()));
+                        }
+                    } else if let Some(&bit) = ctx_bits.get(cname) {
                         ctx_overrides.push((bit, v == "true"));
                     }
                 }
-                if ctx_overrides.is_empty() {
+                if ctx_overrides.is_empty() && min_bp.is_none() {
                     Ok(CompiledSeqItem::Rule {
                         name: name.clone(),
                         syntax_kind: rk,
@@ -1881,6 +1697,7 @@ fn lower_rule_item(
                         name: name.clone(),
                         syntax_kind: rk,
                         ctx_overrides,
+                        min_bp,
                         required,
                     })
                 }
@@ -3366,6 +3183,7 @@ fn emit_seq_item_lir(
         CompiledSeqItem::CallWithCtx {
             name,
             ctx_overrides,
+            min_bp,
             ..
         } => {
             let saved_local = locals.len() as u16;
@@ -3396,10 +3214,13 @@ fn emit_seq_item_lir(
                 );
             }
             body.push(LirStmt::CtxMaskSet(new_ctx));
-            body.push(LirStmt::Call {
-                func_name: format!("parse_{}", to_snake_case(name)),
-                args: vec![],
-            });
+            let mut func_name = format!("parse_{}", to_snake_case(name));
+            let mut args = Vec::new();
+            if let Some(bp) = min_bp {
+                func_name.push_str("_bp");
+                args.push(LirExpr::Const32(*bp));
+            }
+            body.push(LirStmt::Call { func_name, args });
             body.push(LirStmt::CtxMaskSet(LirExpr::LocalGet(saved_local)));
         }
         CompiledSeqItem::Field { item, .. } => {

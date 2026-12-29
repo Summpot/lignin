@@ -130,12 +130,13 @@ def scan(args, root, mode, state, files, expected):
                 proc.wait()
     wall = time.perf_counter() - start
     assert proc.returncode == 0
-    count, initial, parsed, query_time, hits = result.read_text().strip().split(" ", 4)
-    print(f"{mode} {state}: {wall:.3f}s wall, {query_time}s through query, {initial}/{count} initially parsed, "
+    count, initial, interfaces, parsed, query_time, hits = result.read_text().strip().split(" ", 5)
+    print(f"{mode} {state}: {wall:.3f}s wall, {query_time}s through query, {initial}/{count} workspace files parsed, "
+          f"{interfaces} dependency interfaces parsed, "
           f"{parsed} total parses, {rss/1e6:.1f} MB warm RSS, {peak/1e6:.1f} MB peak, hits={hits}", flush=True)
     assert int(count) == len(files)
     assert int(initial) == expected
-    assert int(parsed) == expected, "unchanged files were reparsed during semantic queries"
+    assert int(parsed) == int(initial) + int(interfaces), "unchanged files were reparsed during semantic queries"
     return hits
 
 

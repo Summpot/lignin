@@ -65,13 +65,13 @@ impl LanguageHost {
 
     pub fn parse(&self, name: &str, source: &str) -> Result<Vec<u32>, JsValue> {
         let parser = self.parsers.get(name).ok_or("unknown language pack")?;
-        let tree = parser.parse(source)?;
+        let tree = parser.parse(source, None)?;
         Ok(lignin_ffi::parse_summary(&tree))
     }
 
     pub fn round_trip(&self, name: &str, source: &str) -> Result<String, JsValue> {
         let parser = self.parsers.get(name).ok_or("unknown language pack")?;
-        Ok(parser.text(&parser.parse(source)?))
+        Ok(parser.text(&parser.parse(source, None)?))
     }
 }
 

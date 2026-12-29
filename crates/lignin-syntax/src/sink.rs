@@ -18,6 +18,8 @@ use crate::green::{
     TokenFlags, TriviaData, TriviaKind, compute_structural_digest,
 };
 
+const BOGUS_NODE: u16 = 0x0FFE;
+
 pub type StaticTokenTextFn = fn(u16) -> Option<&'static str>;
 pub type ValidateLhsFn = fn(node_kind: u16, field_slot: usize, child_kind: u16) -> bool;
 
@@ -370,10 +372,8 @@ impl<'a> TreeSink<'a> {
                     let len = ev.payload_b;
                     let slots_start = sink.frame_slots.len();
                     sink.frames.push(OpenFrame {
-                        kind: 0x0FFE, // Reserved for bogus or error nodes.
-                        low_flags: (NodeFlags::HAS_ERROR
-                            | NodeFlags::IS_INCOMPLETE
-                            | NodeFlags::IS_BOGUS) as u8,
+                        kind: BOGUS_NODE,
+                        low_flags: 0,
                         ctx_hazard: 0,
                         text_len: 0,
                         slots_start,
@@ -940,6 +940,12 @@ impl<'a> TreeSink<'a> {
 
     fn finish_node(&mut self) -> NodeId {
         let mut frame = self.frames.pop().expect("balanced Finish event");
+        // Recovery can emit a regular Start/Finish pair to retain unmatched
+        // tokens. These nodes must invalidate the fragment just like Error events.
+        if frame.kind == BOGUS_NODE {
+            frame.low_flags |=
+                (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE | NodeFlags::IS_BOGUS) as u8;
+        }
         let slot_slice = &self.frame_slots[frame.slots_start..];
         // An empty slot preserves the parent's field indices without a 12-byte list header.
         if !self.frames.is_empty()
@@ -1629,6 +1635,22 @@ mod tests {
             .collect();
         assert!(d4_text.contains("# middle"), "d4_text={d4_text:?}");
         assert!(!d4_text.contains("# outer"));
+    }
+
+    #[test]
+    fn recovery_nodes_invalidate_an_otherwise_lossless_fragment() {
+        let mut rt = HostRuntime::new();
+        rt.start_node(100, false, 0);
+        rt.start_node(BOGUS_NODE, false, 0);
+        rt.push_token(10, 0, 3, true);
+        rt.finish_node();
+        rt.finish_node();
+        let out = TreeSink::build("bad", &rt.events, TreeSinkConfig::simple(static_tok));
+        assert_eq!(out.subtree.text(static_tok), "bad");
+        assert!(out.subtree.arena.nodes[0].is_bogus());
+        assert!(out.subtree.header().has_error());
+        assert!(out.subtree.header().is_incomplete());
+        assert!(!out.subtree.header().is_bogus());
     }
 
     #[test]

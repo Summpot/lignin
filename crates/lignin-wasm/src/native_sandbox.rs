@@ -322,12 +322,8 @@ impl MacroExpansionHook for WasmtimeMacroHook {
             if source.is_empty() || source.contains('\0') {
                 return Err(fault_diag(&self.plugin_name, "invalid macro output".into()));
             }
-            let sigil = lignin_std::TemplateSigil {
-                open: "\0".into(),
-                close: "".into(),
-            };
             let parsed = syntax
-                .parse_template_fragment(lignin_base::RuleId(kind), &source, sigil)
+                .parse_template_fragment(lignin_base::RuleId(kind), &source, None)
                 .map_err(|e| fault_diag(&self.plugin_name, e.message.to_string()))?;
             if parsed.root.header().has_error()
                 || parsed.root.text(|kind| syntax.static_token_text(kind)) != source

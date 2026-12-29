@@ -151,6 +151,7 @@ pub struct CompiledLayoutBlock {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledRule {
     pub name: String,
+    pub binding_power: Option<u32>,
     pub kind: CompiledRuleKind,
     pub syntax_kind: u16,
     pub is_list: bool,
@@ -198,6 +199,7 @@ pub enum CompiledSeqItem {
         name: String,
         syntax_kind: u16,
         ctx_overrides: Vec<(u8, bool)>,
+        min_bp: Option<u32>,
         required: bool,
     },
     Optional(Box<CompiledSeqItem>),
@@ -274,7 +276,7 @@ pub struct CompiledNodeField {
     pub is_token: bool,
     pub cardinality: FieldCardinality,
     /// Minimum binding power required to insert an expression here without parentheses.
-    pub min_bp: u16,
+    pub min_bp: u32,
     /// Context flags that require parentheses if the inserted subtree has a matching hazard.
     pub ctx_mask: u8,
 }
@@ -321,9 +323,6 @@ pub enum CompiledScopeAction {
         cond_slot: u16,
         body_slot: u16,
     },
-    Raw {
-        desc: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,7 +340,6 @@ pub enum CompiledTypingAction {
     MemberType { recv_slot: u16, member_slot: u16 },
     AssignFlow { lhs_slot: u16, rhs_slot: u16 },
     SelfAttrWrite { attr_slot: u16, rhs_slot: u16 },
-    Raw { desc: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -376,6 +374,7 @@ pub struct CompiledRewrite {
     pub slots: Vec<(u16, usize, u32, u8)>,
     pub operators: Vec<(u16, u32)>,
     pub expressions: Vec<u16>,
+    pub statement: Option<u16>,
     pub layout: bool,
     pub asi: bool,
 }
@@ -438,7 +437,7 @@ impl CompiledGrammarIr {
                     info.slots.push((
                         schema.syntax_kind,
                         field.slot_index,
-                        u32::from(field.min_bp),
+                        field.min_bp,
                         field.ctx_mask,
                     ));
                 }
@@ -446,6 +445,12 @@ impl CompiledGrammarIr {
         }
         for rule in &self.rules {
             info.layout |= rule.layout_block.is_some();
+            if rule.name == "Stmt" {
+                info.statement = Some(rule.syntax_kind);
+            }
+            if let Some(bp) = rule.binding_power {
+                info.operators.push((rule.syntax_kind, bp));
+            }
             if let CompiledRuleBody::Pratt { precs, .. } = &rule.body {
                 info.expressions.push(rule.syntax_kind);
                 info.operators

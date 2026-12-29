@@ -18,6 +18,31 @@ fn check(body: &str, expected: Option<&str>) {
 }
 
 #[test]
+fn expression_binding_powers_require_explicit_unsigned_values() {
+    check(
+        "(node File Expr) (pratt Expr (atom A) (prec (infix 40 :assoc)))",
+        Some("invalid :assoc"),
+    );
+    check(
+        "(node File (Ordinary :min-bp 5)) (node Ordinary A)",
+        Some("unknown callee"),
+    );
+    check(
+        "(node File (@binding-power -1) A)",
+        Some("nonnegative binding power"),
+    );
+    check(
+        "(node File (@binding-power 4) (@binding-power 5) A)",
+        Some("duplicate @binding-power"),
+    );
+    check(
+        "(node File (Expr :min-bp invalid)) (pratt Expr (atom A))",
+        Some("invalid :min-bp"),
+    );
+    check("(node File (Expr :min-bp 5)) (pratt Expr (atom A))", None);
+}
+
+#[test]
 fn nested_and_nullable_choices() {
     check("(node File (alt A B))", None);
     check("(node File (alt A (seq A B)))", Some("check 1"));
@@ -81,6 +106,114 @@ fn builtins_satisfy_contracts() {
     ] {
         compile_codegen(source).unwrap();
     }
+}
+
+#[test]
+fn semantic_actions_require_real_nodes_and_fields() {
+    let node = "(node File (field start A) (field name B))";
+    for (rule, error) in [
+        ("(scope s (declare File missing))", "File.missing"),
+        (
+            "(scope s (reference Unknown name))",
+            "unknown node `Unknown`",
+        ),
+        (
+            "(scope s (narrowing-guard File name missing))",
+            "File.missing",
+        ),
+        (
+            "(scope s (member-access File missing name))",
+            "File.missing",
+        ),
+        ("(scope s (declare File name :viss private))", ":viss"),
+        ("(scope s (open-scope File funciton))", "open-scope"),
+        ("(typing s (literal File \"\"))", "invalid typing action"),
+        ("(scope s (reference File))", "invalid scope action"),
+        ("(scope s (declrae File name))", "declrae"),
+        ("(typing s (annotation File missing))", "File.missing"),
+        (
+            "(typing s (literal Unknown bool))",
+            "unknown node `Unknown`",
+        ),
+        ("(typing s (assign-flow File name missing))", "File.missing"),
+        ("(typing s (member-type File missing name))", "File.missing"),
+        (
+            "(typing s (self-attr-write File name))",
+            "invalid typing action",
+        ),
+    ] {
+        check(&format!("{node} {rule}"), Some(error));
+    }
+    check(
+        &format!("{node} (scope s (reference File start)) (typing s (annotation File name))"),
+        None,
+    );
+}
+
+#[test]
+fn semantic_imports_use_the_consuming_grammars_schema() {
+    use lignin_codegen::{compile_codegen_to_dir, compile_codegen_wasm_to_file, lower_source};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("lignin-semantics-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.lig");
+    let lib = dir.join("semantics.lig");
+    let rules = "(scope tiny (declare File name)) (typing tiny (annotation File start))";
+    let grammar = |forms: &str| {
+        format!(
+            r#"(grammar demo (lexer (mode default (token A "a") (token B "b"))) {forms} (node File (field start A) (field name B)))"#
+        )
+    };
+    let tables = |forms: &str| {
+        lower_source(&grammar(forms), Some(&main))
+            .unwrap()
+            .compiled
+            .sem_tables
+    };
+    fs::write(&main, grammar(r#"(import "semantics" *)"#)).unwrap();
+    fs::write(&lib, format!("(grammar lib {rules})")).unwrap();
+    let expected = tables(rules);
+    assert_eq!(tables(r#"(import "semantics" *)"#), expected);
+    assert_eq!(tables(r#"(import "semantics" tiny)"#), expected);
+    let out = dir.join("rust");
+    compile_codegen_to_dir(&main, &out).unwrap();
+    let rust = fs::read_to_string(out.join("sem_tables.rs")).unwrap();
+    assert!(rust.contains("Declare { name_slot: 1") && rust.contains("Annotation { type_slot: 0"));
+    let wasm = dir.join("main.wasm");
+    compile_codegen_wasm_to_file(&main, &wasm).unwrap();
+    let bytes = fs::read(&wasm).unwrap();
+    let offset = bytes.windows(4).position(|w| w == b"LGSM").unwrap();
+    let sem = lignin_std::OwnedSemFactTables::decode_lgsm(&bytes[offset..]).unwrap();
+    assert!(matches!(
+        sem.scope_rules[0].action,
+        lignin_std::OwnedScopeAction::Declare { name_slot: 1, .. }
+    ));
+    assert!(matches!(
+        sem.typing_rules[0].action,
+        lignin_std::OwnedTypingAction::Annotation { type_slot: 0 }
+    ));
+    fs::write(
+        &lib,
+        format!("(grammar lib {rules} (scope unused (declare File missing)))"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("middle.lig"),
+        r#"(grammar middle (import "semantics" tiny))"#,
+    )
+    .unwrap();
+    assert_eq!(tables(r#"(import "middle" *)"#), expected);
+    assert!(
+        compile_codegen_to_dir(&main, &out)
+            .unwrap_err()
+            .contains("File.missing")
+    );
+    assert!(
+        compile_codegen_wasm_to_file(&main, &wasm)
+            .unwrap_err()
+            .contains("File.missing")
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

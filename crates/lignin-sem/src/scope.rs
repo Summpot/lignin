@@ -925,6 +925,8 @@ pub struct BodyScopeGraph {
     pub entry_port: ScopeId,
     pub graph: ScopeGraph,
     pub members: BTreeMap<CanonicalAstId, (CanonicalAstId, SymbolId)>,
+    /// Literal sites and the builtin names supplied by the grammar.
+    pub literal_types: BTreeMap<LocalNodeIndex, SymbolId>,
     /// A named jump affects only the specified symbol in this function.
     pub name_jumps: BTreeMap<SymbolId, EdgeLabel>,
     pub star_imports: Vec<lignin_syntax::RawImportSpec>,

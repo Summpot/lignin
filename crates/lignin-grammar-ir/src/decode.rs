@@ -72,24 +72,8 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         "impl" => {
             ir.trait_impls.push(decode_impl(form, rest)?);
         }
-        "scope" => {
-            let name = rest
-                .first()
-                .and_then(|v| v.as_symbol())
-                .unwrap_or("default")
-                .to_string();
-            let raw_entries = rest.iter().skip(1).map(render_sexpr).collect();
-            ir.scopes.push(ScopeForm { name, raw_entries });
-        }
-        "typing" => {
-            let name = rest
-                .first()
-                .and_then(|v| v.as_symbol())
-                .unwrap_or("default")
-                .to_string();
-            let raw_entries = rest.iter().skip(1).map(render_sexpr).collect();
-            ir.typings.push(TypingForm { name, raw_entries });
-        }
+        "scope" => ir.scopes.push(decode_semantic_form(form, rest)?),
+        "typing" => ir.typings.push(decode_semantic_form(form, rest)?),
         other => {
             return Err(DecodeError::new(
                 form.span(),
@@ -462,6 +446,13 @@ fn decode_layout_block<V: SExprView>(
     })
 }
 
+fn decode_binding_power<V: SExprView>(value: &V) -> Result<u32, DecodeError> {
+    value
+        .as_int()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| DecodeError::new(value.span(), "expected a nonnegative binding power"))
+}
+
 fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeError> {
     let name = rest
         .first()
@@ -470,6 +461,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
         .to_string();
     let mut ctx_params = Vec::new();
     let mut boundary = None;
+    let mut binding_power = None;
     let mut layout_block = None;
     let mut contributes_interface = false;
     let mut recover = None;
@@ -497,6 +489,19 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
                 _ => {}
             }
             match list.first().and_then(|v| v.as_symbol()) {
+                Some("@binding-power") => {
+                    let [_, value] = list else {
+                        return Err(DecodeError::new(
+                            expr.span(),
+                            "expected (@binding-power integer)",
+                        ));
+                    };
+                    let bp = decode_binding_power(value)?;
+                    if binding_power.replace(bp).is_some() {
+                        return Err(DecodeError::new(expr.span(), "duplicate @binding-power"));
+                    }
+                    continue;
+                }
                 Some("@boundary") => {
                     boundary = Some(decode_boundary(expr, &list[1..])?);
                     continue;
@@ -540,6 +545,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
 
     Ok(NodeForm {
         name,
+        binding_power,
         ctx_params,
         boundary,
         layout_block,
@@ -733,16 +739,23 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                             && pl.len() >= 3
                         {
                             let fixity = pl[0].as_symbol().unwrap_or("infix").to_string();
-                            let bp = pl[1].as_int().unwrap_or(0) as u32;
-                            let mut idx = 2;
-                            let mut assoc = None;
-                            if pl.get(idx).and_then(|v| v.as_keyword()) == Some(":assoc") {
-                                assoc = pl
-                                    .get(idx + 1)
-                                    .and_then(|v| v.as_symbol())
-                                    .map(str::to_string);
-                                idx += 2;
-                            }
+                            let bp = decode_binding_power(&pl[1])?;
+                            let (idx, assoc) = if pl[2].as_keyword() == Some(":assoc") {
+                                let Some(value @ ("left" | "right" | "none" | "chain")) =
+                                    pl.get(3).and_then(V::as_symbol)
+                                else {
+                                    return Err(DecodeError::new(p.span(), "invalid :assoc value"));
+                                };
+                                if pl.len() < 5 {
+                                    return Err(DecodeError::new(
+                                        p.span(),
+                                        "missing operator after :assoc",
+                                    ));
+                                }
+                                (4, Some(value.to_owned()))
+                            } else {
+                                (2, None)
+                            };
                             let rest_items = &pl[idx..];
                             // One form can list several rules, as in `(postfix 100 Call Index)`.
                             let all_rule_syms = fixity == "postfix"
@@ -878,6 +891,69 @@ fn decode_template<V: SExprView>(form: &V, rest: &[V]) -> Result<TemplateForm, D
         params,
         is_pub,
         body,
+    })
+}
+
+fn decode_semantic_form<V: SExprView>(form: &V, rest: &[V]) -> Result<SemanticForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(V::as_symbol)
+        .ok_or_else(|| DecodeError::new(form.span(), "semantic rule group requires a name"))?;
+    let mut entries = Vec::new();
+    for entry in &rest[1..] {
+        let [head, target, items @ ..] = entry.as_list().unwrap_or_default() else {
+            return Err(DecodeError::new(entry.span(), "expected (action Node ...)"));
+        };
+        let action = head
+            .as_symbol()
+            .ok_or_else(|| DecodeError::new(head.span(), "expected semantic action"))?;
+        let node = target
+            .as_symbol()
+            .ok_or_else(|| DecodeError::new(target.span(), "expected semantic target node"))?;
+        let mut args = Vec::new();
+        let mut options = std::collections::BTreeMap::new();
+        let mut iter = items.iter();
+        while let Some(item) = iter.next() {
+            if let Some(key) = item.as_keyword() {
+                let value = iter.next().ok_or_else(|| {
+                    DecodeError::new(item.span(), format!("missing value for {key}"))
+                })?;
+                let text = if let Some(b) = value.as_bool() {
+                    b.to_string()
+                } else {
+                    value
+                        .as_symbol()
+                        .ok_or_else(|| {
+                            DecodeError::new(value.span(), format!("invalid value for {key}"))
+                        })?
+                        .to_owned()
+                };
+                if options.insert(key.to_owned(), text).is_some() {
+                    return Err(DecodeError::new(
+                        item.span(),
+                        format!("duplicate option {key}"),
+                    ));
+                }
+            } else {
+                let arg = item
+                    .as_symbol()
+                    .or_else(|| item.as_string())
+                    .ok_or_else(|| {
+                        DecodeError::new(item.span(), format!("invalid argument for {action}"))
+                    })?;
+                args.push(arg.to_owned());
+            }
+        }
+        entries.push(SemanticEntry {
+            action: action.to_owned(),
+            node: node.to_owned(),
+            args,
+            options,
+        });
+    }
+    Ok(SemanticForm {
+        name: name.to_owned(),
+        entries,
     })
 }
 

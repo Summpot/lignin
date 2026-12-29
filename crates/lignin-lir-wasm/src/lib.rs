@@ -848,9 +848,6 @@ fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>)
                         CompiledScopeAction::NameJump { global } => {
                             OwnedScopeAction::NameJump { global: *global }
                         }
-                        CompiledScopeAction::Raw { desc } => {
-                            OwnedScopeAction::Raw { desc: desc.clone() }
-                        }
                     },
                 })
                 .collect(),
@@ -895,9 +892,6 @@ fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>)
                             attr_slot: *attr_slot,
                             rhs_slot: *rhs_slot,
                         },
-                        CompiledTypingAction::Raw { desc } => {
-                            OwnedTypingAction::Raw { desc: desc.clone() }
-                        }
                     },
                 })
                 .collect(),

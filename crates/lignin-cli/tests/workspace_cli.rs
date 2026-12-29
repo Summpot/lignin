@@ -314,6 +314,220 @@ fn project_profile_and_cross_file_resolution() {
 }
 
 #[test]
+fn grammar_rule_references_resolve_to_declarations_and_template_parameters() {
+    let p = Project::new();
+    p.put(
+        "tiny.lig",
+        r#"(grammar tiny
+  (lexer (mode default (token ID #rx"[a-z]+")))
+  (node SourceFile Name)
+  (node Name (field Name ID))
+  (template mark (ID) (field Name ID))
+  (node Marked (mark Name))
+  (node seq ID)
+  (template typed ((arg Rule)) (seq (field seq arg) (? Name))))"#,
+    );
+    p.put(
+        "refs.ligq",
+        r#"
+        (query (match ?r (IdentifierRef)) (resolves_to ?r ?d) (match ?d (lig::RuleDecl))
+               (emit-diagnostic :kind "rule" :node ?r))
+        (query (resolves_to ?r ?d) (match ?d (lig::TokenDecl))
+               (emit-diagnostic :kind "token" :node ?r))
+        (query (resolves_to ?r ?d) (match ?d (lig::ParamName))
+               (emit-diagnostic :kind "param" :node ?r))
+        (query (resolves_to ?r ?d) (match ?d (lig::TemplateDecl))
+               (emit-diagnostic :kind "template" :node ?r))
+    "#,
+    );
+    let hits = p.ok(&["query", "refs.ligq", "tiny.lig"]);
+    for (kind, lines) in [
+        ("rule", &[3, 6, 8][..]),
+        ("token", &[4, 7]),
+        ("param", &[5, 8]),
+        ("template", &[6]),
+    ] {
+        let matches = hits
+            .lines()
+            .filter(|l| l.contains(&format!("[{kind}]")))
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), lines.len(), "{hits}");
+        for line in lines {
+            assert!(
+                matches
+                    .iter()
+                    .any(|l| l.contains(&format!("tiny.lig:{line}:"))),
+                "{hits}"
+            );
+        }
+    }
+}
+
+#[test]
+fn universal_control_flow_includes_alternative_branches_loops_and_jumps() {
+    let p = Project::new();
+    p.put(
+        "flow.ligq",
+        r#"
+        (query (match ?s (Branch)) (emit-diagnostic :kind "branch" :node ?s))
+        (query (match ?s (Loop)) (emit-diagnostic :kind "loop" :node ?s))
+        (query (match ?s (Jump)) (emit-diagnostic :kind "jump" :node ?s))
+        (query (match ?s (ReturnLike)) (emit-diagnostic :kind "exit" :node ?s))
+    "#,
+    );
+    p.put(
+        "f.py",
+        "def f(xs):
+    for x in xs:
+        if x:
+            continue
+        elif xs:
+            break
+    while xs:
+        match xs:
+            case 1:
+                raise ValueError()
+        return xs
+",
+    );
+    p.put(
+        "f.go",
+        "package p
+func f(x int) {
+    for {
+        if x == 0 { break }
+        switch x {
+        case 1: fallthrough
+        default: continue
+        }
+        select { default: return }
+    }
+}
+",
+    );
+    for (name, counts) in [("f.py", [3, 2, 2, 2]), ("f.go", [3, 1, 3, 1])] {
+        p.ok(&["check", name]);
+        let hits = p.ok(&["query", "flow.ligq", name]);
+        for (kind, count) in ["branch", "loop", "jump", "exit"].into_iter().zip(counts) {
+            assert_eq!(hits.matches(&format!("[{kind}]")).count(), count, "{hits}");
+        }
+    }
+}
+
+#[test]
+fn captures_obey_each_template_slots_precedence() {
+    let p = Project::new();
+    for (name, head, lang) in [
+        ("f.py", "def f(a, b):\n    return ", "python"),
+        ("f.go", "package p\nfunc f(a, b int) int { return ", "go"),
+    ] {
+        let tail = if lang == "go" { " }\n" } else { "\n" };
+        for (input, template, expected) in [
+            ("a + b", r#""$?x * 2""#, "(a + b) * 2"),
+            (r#"a + "$?x""#, r#""$?x * 2""#, r#"(a + "$?x") * 2"#),
+            ("a + b", r#""($?x) * 2""#, "(a + b) * 2"),
+            ("a * b", r#""$?x + 2""#, "a * b + 2"),
+            ("a - b", r#""$?x - $?x""#, "a - b - (a - b)"),
+            (
+                "a + b",
+                r#":sigil ("@{" "}") "f(@{x}, 2 / @{x})""#,
+                "f(a + b, 2 / (a + b))",
+            ),
+        ] {
+            p.put(name, format!("{head}2 / twice({input}){tail}"));
+            p.put(
+                "inline.ligq",
+                format!(
+                    r#"(rewrite inline
+                    (when (match ?n (CallExpr callee: "twice" args: (?x))))
+                    (replace ?n ({lang}-expr {template})))"#
+                ),
+            );
+            p.ok(&["rewrite", "inline.ligq", name, "--apply"]);
+            let outer = if expected.starts_with("f(") {
+                expected.to_owned()
+            } else {
+                format!("({expected})")
+            };
+            assert_eq!(
+                std::fs::read_to_string(p.0.join(name)).unwrap(),
+                format!("{head}2 / {outer}{tail}"),
+                "{name} {input} {template}"
+            );
+        }
+        let ns = if lang == "go" { "go" } else { "py" };
+        p.put(name, format!("{head}twice(a + b){tail}"));
+        p.put(
+            "inline.ligq",
+            format!(
+                r#"(rewrite inline
+                (when (match ?n ({ns}::ReturnStmt))
+                      (match ?call (CallExpr callee: "twice" args: (?x))))
+                (replace ?n ({lang}-stmt "return $?x * 2")))"#
+            ),
+        );
+        p.ok(&["rewrite", "inline.ligq", name, "--apply"]);
+        assert_eq!(
+            std::fs::read_to_string(p.0.join(name)).unwrap(),
+            format!("{head}(a + b) * 2{tail}"),
+        );
+    }
+}
+
+#[test]
+fn captures_preserve_unary_tokens_lambdas_and_comparison_groups() {
+    let p = Project::new();
+    for (input, body, expected) in [
+        ("lambda: x", "$?arg()", "(lambda: x)()"),
+        ("a < b", "$?arg < 2", "(a < b) < 2"),
+        ("a is b", "$?arg is None", "(a is b) is None"),
+        ("a or b", "x is $?arg", "x is (a or b)"),
+        ("a < b", "x not in $?arg", "x not in (a < b)"),
+        (
+            "a if b else c",
+            "$?arg if test else 0",
+            "(a if b else c) if test else 0",
+        ),
+        (
+            "a if b else c",
+            "0 if $?arg else 1",
+            "0 if (a if b else c) else 1",
+        ),
+        ("3", "$?arg.bit_length()", "(3).bit_length()"),
+        ("a ** b", "$?arg ** 2", "(a ** b) ** 2"),
+        ("a ** b", "2 ** $?arg", "2 ** a ** b"),
+    ] {
+        p.put("g.py", format!("return_value = twice({input})\n"));
+        p.put(
+            "inline.ligq",
+            format!(
+                r#"(rewrite inline
+            (when (match ?n (CallExpr callee: "twice" args: (?arg))))
+            (replace ?n (python-expr "{body}")))"#
+            ),
+        );
+        p.ok(&["rewrite", "inline.ligq", "g.py", "--apply"]);
+        assert_eq!(
+            std::fs::read_to_string(p.0.join("g.py")).unwrap(),
+            format!("return_value = {expected}\n"),
+        );
+    }
+
+    p.put("g.go", "package p\nfunc g(a int) int { return neg(-a) }\n");
+    p.put(
+        "inline.ligq",
+        r#"(rewrite inline
+        (when (match ?n (CallExpr callee: "neg" args: (?arg))))
+        (replace ?n (go-expr "-$?arg")))"#,
+    );
+    p.ok(&["rewrite", "inline.ligq", "g.go", "--apply"]);
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("g.go")).unwrap(),
+        "package p\nfunc g(a int) int { return -(-a) }\n",
+    );
+}
+
+#[test]
 fn rewrites_preserve_precedence_and_check_cross_file_bindings() {
     let p = Project::new();
     p.put("f.py", "def f(a, b):\n    return 3 * pair(a, b)\n");
@@ -1005,6 +1219,58 @@ fn rewrites_coordinate_cross_file_renames_in_one_round() {
 
 #[test]
 #[cfg(feature = "jit")]
+fn imported_literal_and_member_typing_reach_query_results() {
+    use sha2::{Digest, Sha256};
+    let p = Project::new();
+    p.put(
+        "semantics.lig",
+        r#"(grammar semantics (typing sample
+            (literal Number int)
+            (literal Word str)
+            (member-type Access recv member)))"#,
+    );
+    let grammar = r#"(grammar sample
+        (import "semantics" *)
+        (lexer (mode default
+            (trivia WS #rx"[ \t\r\n]+")
+            (token ID #rx"[a-z]+")
+            (token N #rx"[0-9]+")
+            (token DOT ".")))
+        (node SourceFile Access Number Word)
+        (node Access (field recv Number) "." (field member ID))
+        (node Number N)
+        (node Word ID))"#;
+    p.put("sample.lig", grammar);
+    p.put(
+        "lignin.toml",
+        format!(
+            "[[plugins]]\nname='sample'\nkind='tier_a'\npath='sample.lig'\ndigest='{:x}'\n",
+            Sha256::digest(grammar)
+        ),
+    );
+    p.put("f.sample", "1.value\n2\nother\n");
+    p.put(
+        "check.ligq",
+        r#"
+        (query (local_type_of ?n ?ty) (emit-diagnostic :kind "typed" :node ?n))
+        (query (unresolved_member_access ?m ?r "value")
+               (local_type_of ?r ?ty) (local_type_of ?n ?ty)
+               (emit-diagnostic :kind "integer" :node ?n))
+    "#,
+    );
+    let hits = p.ok(&["query", "check.ligq", "f.sample"]);
+    assert_eq!(hits.matches("[typed]").count(), 3, "{hits}");
+    assert_eq!(hits.matches("[integer]").count(), 2, "{hits}");
+    assert!(
+        !hits
+            .lines()
+            .any(|l| l.contains("[integer]") && l.contains("f.sample:3:")),
+        "{hits}"
+    );
+}
+
+#[test]
+#[cfg(feature = "jit")]
 fn rewrites_dynamic_language_use_compiled_precedence_and_context() {
     use sha2::{Digest, Sha256};
     let p = Project::new();
@@ -1020,19 +1286,19 @@ fn rewrites_dynamic_language_use_compiled_precedence_and_context() {
     );
     p.put(
         "f.sample",
-        "package p\nfunc f(){ if old() {}; return 2 * pair() }\n",
+        "package p\nfunc f(){ if old() {}; return 2 / twice(a + b) }\n",
     );
     p.put(
         "edit.ligq",
         r#"
 (rewrite cond (when (match ?n (CallExpr callee: "old"))) (replace ?n "T{}.Ok()"))
-(rewrite add (when (match ?n (CallExpr callee: "pair"))) (replace ?n "a + b"))
+(rewrite inline (when (match ?n (CallExpr callee: "twice" args: (?arg)))) (replace ?n "$?arg * 2"))
 "#,
     );
     p.ok(&["rewrite", "edit.ligq", "f.sample", "--apply"]);
     assert_eq!(
         std::fs::read_to_string(p.0.join("f.sample")).unwrap(),
-        "package p\nfunc f(){ if (T{}.Ok()) {}; return 2 * (a + b) }\n"
+        "package p\nfunc f(){ if (T{}.Ok()) {}; return 2 / ((a + b) * 2) }\n"
     );
 }
 

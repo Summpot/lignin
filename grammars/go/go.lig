@@ -279,7 +279,7 @@
   (node CaseLabel (alt (seq "case" TypeOrExprList) "default"))
 
   (node SelectStmt
-    "select" "{" (* CommClause) "}" (? ";"))
+    "select" "{" (field cases (* CommClause)) "}" (? ";"))
 
   (node CommClause
     (alt
@@ -531,8 +531,18 @@
     (fn condition () :ret HeaderSimpleOrExpr (. self cond))
     (fn consequence () :ret Block (. self body)))
 
+  (impl Branch :for SwitchStmt
+    (fn condition () :ret HeaderSimpleOrExpr (. self cond))
+    (fn cases () :ret (List CaseClause) (. self cases)))
+
+  (impl Branch :for SelectStmt
+    (fn cases () :ret (List CommClause) (. self cases)))
+
   (impl Loop :for ForStmt
     (fn body () :ret Block (. self body)))
+
+  (impl Jump :for BranchStmt
+    (fn label () :ret Identifier (. self label)))
 
   (impl ReturnLike :for ReturnStmt
     (fn values () :ret ExprList (. self values)))

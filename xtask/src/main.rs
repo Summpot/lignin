@@ -229,8 +229,8 @@ fn main() {
     (alt ";" (virtual NEWLINE :anchor before-trivia :when (or (has-preceding-newline) (at-eof) (at-layout-close)))))
   (impl FunctionDecl :for FuncDef
     (fn name () :ret Identifier (. self name)))
-  (scope default (export FuncDef.name))
-  (typing default (rule default)))
+  (scope default (export FuncDef name))
+  (typing default (annotation FuncDef name)))
 "#;
             let ir0 = lignin_bootstrap_stage0::decode_stage0(sample).expect("stage0 decode sample");
             let ir1 = lignin_codegen::decode_codegen(sample).expect("stage1 decode sample");

@@ -266,47 +266,86 @@ pub fn patch_live_root_external(
 }
 
 /// Tier 2 index of boundaries that a new parse can skip.
-pub struct Tier2ReuseIndex<'a> {
-    old_table: &'a BoundaryTable,
+pub struct Tier2ReuseIndex<T> {
+    old_table: T,
     edit_old_end: u32,
     delta: isize,
+    cursor: usize,
 }
 
-impl<'a> Tier2ReuseIndex<'a> {
-    pub fn new(old_table: &'a BoundaryTable, edit: &TextEdit) -> Self {
+impl<T: std::borrow::Borrow<BoundaryTable>> Tier2ReuseIndex<T> {
+    pub fn new(old_table: T, edit_old_end: u32, delta: isize) -> Self {
         Self {
             old_table,
-            edit_old_end: edit.range.end().0,
-            delta: edit.delta_bytes(),
+            edit_old_end,
+            delta,
+            cursor: 0,
         }
     }
 
-    /// Maps `new_pos` back to the unchanged suffix and looks for a boundary with the same rule
-    /// and entry state.
-    pub fn try_reuse(
-        &self,
+    /// The parser normally visits boundaries in order. A speculative branch
+    /// can roll back, in which case seek to the earlier position again.
+    fn try_reuse(
+        &mut self,
         new_pos: TextSize,
         rule_id: RuleId,
         current_state: &ParseBoundaryState,
-    ) -> Option<&'a BoundaryEntry> {
-        let old_pos_signed = new_pos.0 as isize - self.delta;
-        if old_pos_signed < self.edit_old_end as isize {
+    ) -> Option<&BoundaryEntry> {
+        let old_pos = u32::try_from(i64::from(new_pos.0).checked_sub(self.delta as i64)?).ok()?;
+        if old_pos < self.edit_old_end {
             return None;
         }
-        let old_pos = old_pos_signed as u32;
-        let idx = self
-            .old_table
-            .entries
-            .partition_point(|e| e.lex_range.start().0 < old_pos);
-        for entry in &self.old_table.entries[idx..] {
-            if entry.lex_range.start().0 != old_pos {
-                break;
-            }
-            if entry.rule_id == rule_id && &entry.entry_state == current_state {
-                return Some(entry);
-            }
+        let entries = &self.old_table.borrow().entries;
+        if self.cursor > 0 && entries[self.cursor - 1].lex_range.start().0 >= old_pos {
+            self.cursor = entries.partition_point(|e| e.lex_range.start().0 < old_pos);
         }
-        None
+        while self.cursor < entries.len() && entries[self.cursor].lex_range.start().0 < old_pos {
+            self.cursor += 1;
+        }
+        entries[self.cursor..]
+            .iter()
+            .take_while(|e| e.lex_range.start().0 == old_pos)
+            .find(|e| {
+                e.rule_id == rule_id
+                    && &e.entry_state == current_state
+                    && e.subtree.arena.externals.is_empty()
+                    && !e.subtree.header().has_error()
+                    && !e.subtree.header().is_incomplete()
+            })
+    }
+
+    /// All hosts must validate the declaration anchor before claiming a
+    /// suffix block. A failed match must leave occurrence counts unchanged.
+    pub fn try_skip(
+        &mut self,
+        rt: &mut crate::HostRuntime,
+        pos: usize,
+        source_len: usize,
+        rule_id: RuleId,
+        counts: &mut std::collections::BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
+        erased_anchor: impl FnOnce(&[crate::FlatEvent]) -> Option<(BoundaryId, u16, Vec<u8>)>,
+    ) -> Option<usize> {
+        let start = TextSize(u32::try_from(pos).ok()?);
+        let entry = self.try_reuse(start, rule_id, &rt.snapshot_boundary_state())?;
+        let end = start.0.checked_add(entry.lex_range.len().0)?;
+        if end as usize > source_len || end <= start.0 {
+            return None;
+        }
+        let anchor = erased_anchor(&rt.events)?;
+        let occurrence = counts.get(&anchor).copied().unwrap_or_default();
+        if BoundaryId::compute(anchor.0, anchor.1, &anchor.2, occurrence) != entry.id {
+            return None;
+        }
+        counts.insert(anchor, occurrence + 1);
+        rt.clear_scan_cache();
+        rt.lex_mode = entry.exit_state.lex_mode.0;
+        rt.ctx_mask = entry.exit_state.ctx_mask;
+        rt.prev_kind = entry.exit_state.prev_kind;
+        rt.layout_stack.clear();
+        rt.layout_stack
+            .extend_from_slice(&entry.exit_state.layout_stack);
+        rt.push_reused_boundary(entry.clone(), rule_id, start.0, end);
+        Some(end as usize)
     }
 }
 
@@ -454,7 +493,7 @@ mod tests {
             range: TextRange::new(TextSize(0), TextSize(0)),
             replacement: "fn header() {}".into(),
         };
-        let reuse = Tier2ReuseIndex::new(&table, &edit);
+        let mut reuse = Tier2ReuseIndex::new(&table, edit.range.end().0, edit.delta_bytes());
         let state = ParseBoundaryState::default();
         let reused = reuse.try_reuse(TextSize(5 + 14), RuleId(1), &state);
         assert_eq!(reused.map(|e| e.id), Some(BoundaryId(2)));

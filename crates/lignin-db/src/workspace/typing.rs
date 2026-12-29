@@ -847,6 +847,27 @@ impl TypeIndex {
         }
         let graph =
             crate::materialize_body_scope_graph(db, block, &body_scope_graph_query(db, block));
+        // Builtins have a language-wide identity but no source declaration.
+        // Keep them distinct from user declarations even when the names match.
+        for (&local, &name) in &graph.literal_types {
+            let key = format!(
+                "\0builtin\0{}\0{}",
+                block.language(db).0,
+                strings.resolve(name)
+            );
+            let type_decl = types.declaration((
+                lignin_base::CanonicalUnitKey::new(key),
+                BoundaryId::ROOT,
+                LocalNodeIndex(0),
+            ));
+            values.insert(
+                Ast::new(file, boundary, local),
+                Ty::Nominal {
+                    type_decl,
+                    args: Box::new([]),
+                },
+            );
+        }
         let parameters = self.sites.get(&(file, boundary));
         let mut tracker = lignin_sem::NarrowingScopeTracker::new();
         let mut refs = BTreeMap::new();

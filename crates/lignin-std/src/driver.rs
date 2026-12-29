@@ -14,6 +14,7 @@ pub struct RewriteSyntax<'a> {
     pub slots: &'a [(u16, usize, u32, u8)],
     pub operators: &'a [(u16, u32)],
     pub expressions: &'a [u16],
+    pub statement: Option<u16>,
     pub layout: bool,
     pub asi: bool,
 }
@@ -43,7 +44,7 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     fn parse_template_fragment(
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError>;
 }
 
@@ -73,7 +74,7 @@ pub trait SyntaxDriver: Send + Sync + 'static {
         &self,
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError>;
 }
 
@@ -150,7 +151,7 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         &self,
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
         L::parse_template_fragment(rule_id, snippet, sigil)
     }

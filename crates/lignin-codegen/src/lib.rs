@@ -86,15 +86,7 @@ pub fn adapt_cst_to_sexprs(source: &str) -> Result<Vec<CstSExpr>, String> {
     }
     let root = SyntaxNode::new_root(tree.live_root);
     let mut forms = Vec::new();
-    for elem in root.children_with_tokens(static_token_text) {
-        match elem {
-            SyntaxElement::Node(n) => {
-                // Collect the top-level forms under `SourceFile`.
-                collect_sexprs(&n, &mut forms)?;
-            }
-            SyntaxElement::Token(_) => {}
-        }
-    }
+    collect_sexprs(&root, &mut forms)?;
     Ok(forms)
 }
 
@@ -102,13 +94,14 @@ fn collect_sexprs(node: &SyntaxNode, out: &mut Vec<CstSExpr>) -> Result<(), Stri
     for elem in node.children_with_tokens(static_token_text) {
         match elem {
             SyntaxElement::Node(child) => {
-                if child.kind() == SyntaxKind::List as u16 {
+                // Both generic lists and typed grammar forms own their parentheses.
+                // All other CST wrappers are transparent to the shared decoder.
+                if child
+                    .token_at_slot(0, static_token_text)
+                    .is_some_and(|t| t.kind() == SyntaxKind::LPAREN as u16)
+                {
                     let mut items = Vec::new();
-                    for list_elem in child.children_with_tokens(static_token_text) {
-                        if let SyntaxElement::Node(sub) = list_elem {
-                            collect_sexprs(&sub, &mut items)?;
-                        }
-                    }
+                    collect_sexprs(&child, &mut items)?;
                     out.push(CstSExpr {
                         span: child.text_range(),
                         kind: CstSExprKind::List(items),

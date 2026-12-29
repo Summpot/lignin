@@ -467,6 +467,68 @@ fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
             })
 }
 
+#[test]
+fn all_backends_reuse_only_matching_suffix_blocks() {
+    use lignin_std::{DynBoundaryReuseCtx, StaticSyntaxAdapter, SyntaxDriver};
+    use std::sync::Arc;
+    for (grammar, source, syntax) in [
+        (
+            include_str!("../../grammars/go/go.lig"),
+            "package p\nfunc first() { old() }\nfunc second() { kept() }\n",
+            &StaticSyntaxAdapter::<lignin_lang_go::GoLanguage>::default() as &dyn SyntaxDriver,
+        ),
+        (
+            include_str!("../../grammars/python/python.lig"),
+            "def first():\n    old()\n\ndef second():\n    import os\n    return os.name\n",
+            &StaticSyntaxAdapter::<lignin_lang_python::PythonLanguage>::default()
+                as &dyn SyntaxDriver,
+        ),
+    ] {
+        let lowered = lignin_codegen::lower_source(grammar, None).unwrap();
+        let jit = compile_lir_jit(&lowered.lir, Some(&lowered.compiled)).unwrap();
+        let wasm = emit_wasm_module(&lowered.lir, Some(&lowered.compiled)).unwrap();
+        let (_, initial) = run_wasm_module(&wasm, source, 2_000_000, None).unwrap();
+        assert!(initial.diagnostics.is_empty());
+        assert_eq!(initial.boundaries.entries.len(), 2);
+        let mut previous = Arc::new(initial);
+        let mut text = source.to_owned();
+        for (old, new) in [("first", "renamed_first"), ("renamed_first", "f")] {
+            let end = (text.find(old).unwrap() + old.len()) as u32;
+            let delta = new.len() as isize - old.len() as isize;
+            text = text.replacen(old, new, 1);
+            let reuse = DynBoundaryReuseCtx {
+                prev_tree: previous.clone(),
+                edit_old_end: end,
+                delta,
+            };
+            let (host, tree) = run_wasm_module(&wasm, &text, 2_000_000, Some(&reuse)).unwrap();
+            assert_eq!(host.rt.reused_boundaries.len(), 1);
+            let full = syntax.parse_file(&text, None);
+            let rust = syntax.parse_file(&text, Some(&reuse));
+            let j = jit.run_with_reuse(&text, Some((&previous.boundaries, end, delta)), 2_000_000);
+            for result in [&tree, &rust, &j.tree] {
+                assert_eq!(result.live_root.text(|k| syntax.static_token_text(k)), text);
+                assert_eq!(result.diagnostics, full.diagnostics);
+                assert!(same_identities(result, &full));
+                assert_eq!(
+                    result.live_root.arena.structural_digest,
+                    full.live_root.arena.structural_digest
+                );
+                assert_eq!(
+                    result.erased_skeleton.arena.structural_digest,
+                    full.erased_skeleton.arena.structural_digest
+                );
+                let prev = &previous.boundaries.entries;
+                let next = &result.boundaries.entries;
+                assert!(!Arc::ptr_eq(&prev[0].subtree.arena, &next[0].subtree.arena));
+                assert!(Arc::ptr_eq(&prev[1].subtree.arena, &next[1].subtree.arena));
+                assert!(Arc::ptr_eq(&prev[1].ast_ids, &next[1].ast_ids));
+            }
+            previous = Arc::new(tree);
+        }
+    }
+}
+
 fn verify_grammar_3targets(
     lang_label: &str,
     grammar_path: &Path,
@@ -601,7 +663,7 @@ fn verify_grammar_3targets(
         let aot = aot_parse(sample);
         let j = jit.run(sample, 2_000_000);
         let (w_st, w_tree) =
-            run_wasm_module(&wasm, sample, 2_000_000).expect("execute emitted language pack");
+            run_wasm_module(&wasm, sample, 2_000_000, None).expect("execute emitted language pack");
 
         let aot_txt = aot.live_root.text(aot_static_text);
         let j_txt = j.tree.live_root.text(|k| jit.static_text(k));
@@ -774,8 +836,8 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     let jit27 = compile_lir_jit(&m27, Some(&byte_grammar)).expect("jit m27");
     let wasm27 = emit_wasm_module(&m27, Some(&byte_grammar)).expect("wasm m27");
     let j27 = jit27.run("    ab 123 xyz", 10_000);
-    let (w27, _) =
-        run_wasm_module(&wasm27, "    ab 123 xyz", 10_000).expect("execute emitted language pack");
+    let (w27, _) = run_wasm_module(&wasm27, "    ab 123 xyz", 10_000, None)
+        .expect("execute emitted language pack");
     synthetic.push(
         "all_27_ops",
         &m27,
@@ -833,7 +895,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         .run(mr_src, 10_000);
     let w_mr_bytes = emit_wasm_module(&mr_mod, Some(&mr_compiled)).unwrap();
     let (w_mr, _) =
-        run_wasm_module(&w_mr_bytes, mr_src, 10_000).expect("execute emitted language pack");
+        run_wasm_module(&w_mr_bytes, mr_src, 10_000, None).expect("execute emitted language pack");
     synthetic.push(
         "rollback",
         &mr_mod,
@@ -923,8 +985,8 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             .unwrap()
             .run("/ab/", 10_000);
         let w_rs_bytes = emit_wasm_module(&rescan_mod, Some(&mlow.compiled)).unwrap();
-        let (w_rs, _) =
-            run_wasm_module(&w_rs_bytes, "/ab/", 10_000).expect("execute emitted language pack");
+        let (w_rs, _) = run_wasm_module(&w_rs_bytes, "/ab/", 10_000, None)
+            .expect("execute emitted language pack");
         synthetic.push(
             "rescan",
             &rescan_mod,
@@ -953,7 +1015,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     let aot_deep = lignin_lang_lig::parse_lig(&deep);
     let j_deep = jit.run(&deep, 1_000_000);
     let (w_deep, _) =
-        run_wasm_module(&wasm, &deep, 1_000_000).expect("execute emitted language pack");
+        run_wasm_module(&wasm, &deep, 1_000_000, None).expect("execute emitted language pack");
     let aot_has_trap = aot_deep
         .diagnostics
         .iter()
@@ -980,8 +1042,8 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         .unwrap()
         .run(&lo_src, 1_000_000);
     let w_lo_bytes = emit_wasm_module(&lo_mod, Some(&lo_compiled)).unwrap();
-    let (w_lo, _) =
-        run_wasm_module(&w_lo_bytes, &lo_src, 1_000_000).expect("execute emitted language pack");
+    let (w_lo, _) = run_wasm_module(&w_lo_bytes, &lo_src, 1_000_000, None)
+        .expect("execute emitted language pack");
     synthetic.push(
         "layout_overflow",
         &lo_mod,
@@ -1033,7 +1095,8 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         .unwrap()
         .run(&fuel_src, 32);
     let wf_bytes = emit_wasm_module(&fuel_loop, Some(&byte_grammar)).unwrap();
-    let (wf, _) = run_wasm_module(&wf_bytes, &fuel_src, 32).expect("execute emitted language pack");
+    let (wf, _) =
+        run_wasm_module(&wf_bytes, &fuel_src, 32, None).expect("execute emitted language pack");
     synthetic.push(
         "fuel_exhausted",
         &fuel_loop,

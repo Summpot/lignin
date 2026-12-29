@@ -940,6 +940,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         let entry_port = graph.new_tagged_scope(ScopeTag::Function);
         let mut stub_entry_scopes = BTreeMap::new();
         let mut members = BTreeMap::new();
+        let mut literal_types = BTreeMap::new();
         let mut narrowings = BTreeMap::new();
         let mut switches = BTreeMap::new();
         let mut writes = BTreeMap::new();
@@ -969,6 +970,25 @@ impl SemanticDriver for TableDrivenSemanticDriver {
             ctx.ast_ids
                 .local_of(child)
                 .map(|local| CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local))
+        };
+
+        // Both member-access and member-type identify the receiver and name.
+        // A grammar may specify either or both for a given access site.
+        let mut record_member = |nid: NodeId, recv_slot: u16, member_slot: u16| {
+            let Some(local) = ctx.ast_ids.local_of(nid) else {
+                return;
+            };
+            let site = CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local);
+            if let std::collections::btree_map::Entry::Vacant(entry) = members.entry(site)
+                && let Some(recv) = semantic_child(nid, recv_slot as usize)
+                && let Some(name) =
+                    text_at_slot(arena, nid, member_slot as usize, self.static_token_text)
+            {
+                let name = name.trim_start_matches('.').trim();
+                if !name.is_empty() && name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+                    entry.insert((recv, ctx.interner.intern(name)));
+                }
+            }
         };
 
         // Track each node's scope and its nearest non-class and non-comprehension scopes.
@@ -1169,25 +1189,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                     OwnedScopeAction::MemberAccess {
                         recv_slot,
                         member_slot,
-                    } => {
-                        if let Some(recv) = semantic_child(nid, *recv_slot as usize)
-                            && let Some(local) = ctx.ast_ids.local_of(nid)
-                            && let Some(name) = text_at_slot(
-                                arena,
-                                nid,
-                                *member_slot as usize,
-                                self.static_token_text,
-                            )
-                        {
-                            let name = name.trim_start_matches('.').trim();
-                            if !name.is_empty()
-                                && name.chars().all(|c| c == '_' || c.is_alphanumeric())
-                            {
-                                let cid = CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local);
-                                members.insert(cid, (recv, ctx.interner.intern(name)));
-                            }
-                        }
-                    }
+                    } => record_member(nid, *recv_slot, *member_slot),
                     OwnedScopeAction::NarrowingGuard {
                         cond_slot,
                         body_slot,
@@ -1285,7 +1287,6 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             }
                         }
                     }
-                    OwnedScopeAction::Raw { .. } => {}
                 }
             }
 
@@ -1412,9 +1413,17 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             }
                         }
                     }
-                    OwnedTypingAction::Literal { .. }
-                    | OwnedTypingAction::MemberType { .. }
-                    | OwnedTypingAction::Raw { .. } => {}
+                    OwnedTypingAction::Literal { builtin } => {
+                        if let Some(local) = ctx.ast_ids.local_of(nid) {
+                            literal_types.insert(local, ctx.interner.intern(builtin));
+                        }
+                    }
+                    OwnedTypingAction::MemberType {
+                        recv_slot,
+                        member_slot,
+                    } => {
+                        record_member(nid, *recv_slot, *member_slot);
+                    }
                 }
             }
 
@@ -1463,6 +1472,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         }
         BodyScopeGraph {
             members,
+            literal_types,
             narrowings,
             writes,
             name_jumps,

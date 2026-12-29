@@ -14,8 +14,8 @@ pub struct SurfaceGrammarIr {
     pub pratts: Vec<PrattForm>,
     pub templates: Vec<TemplateForm>,
     pub trait_impls: Vec<TraitImplForm>,
-    pub scopes: Vec<ScopeForm>,
-    pub typings: Vec<TypingForm>,
+    pub scopes: Vec<SemanticForm>,
+    pub typings: Vec<SemanticForm>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +147,8 @@ pub struct ValidateLhsAnnotation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeForm {
     pub name: String,
+    /// Binding power of a non-operator expression such as a lambda.
+    pub binding_power: Option<u32>,
     pub ctx_params: Vec<CtxParam>,
     pub boundary: Option<BoundaryAnnotation>,
     pub layout_block: Option<LayoutBlockAnnotation>,
@@ -282,13 +284,15 @@ pub struct TraitMethodForm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopeForm {
+pub struct SemanticForm {
     pub name: String,
-    pub raw_entries: Vec<String>,
+    pub entries: Vec<SemanticEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TypingForm {
-    pub name: String,
-    pub raw_entries: Vec<String>,
+pub struct SemanticEntry {
+    pub action: String,
+    pub node: String,
+    pub args: Vec<String>,
+    pub options: std::collections::BTreeMap<String, String>,
 }

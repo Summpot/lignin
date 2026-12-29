@@ -5,8 +5,8 @@ use lignin_grammar_ir::{
     runtime::{HOST_SECTION, ParserTables, TokenMeta},
 };
 use lignin_std::{
-    LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
-    check_layout_next, visual_cols_dual,
+    DynBoundaryReuseCtx, LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy,
+    check_layout_enter, check_layout_next, visual_cols_dual,
 };
 use lignin_syntax::{
     BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ParseCheckpoint, ScanCacheEntry,
@@ -53,6 +53,7 @@ pub struct WasmExecState {
     last_scan: ScanCacheEntry,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
     anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
+    reuse: Option<lignin_syntax::Tier2ReuseIndex<Arc<BoundaryTable>>>,
 }
 
 impl WasmExecState {
@@ -96,9 +97,10 @@ impl WasmExecState {
             last_scan: ScanCacheEntry::EMPTY,
             boundary_stack: vec![],
             anchor_counts: BTreeMap::new(),
+            reuse: None,
         }
     }
-    pub fn reset(&mut self, source: &str, fuel: u64) {
+    pub fn reset(&mut self, source: &str, fuel: u64, reuse: Option<&DynBoundaryReuseCtx>) {
         self.source.clear();
         self.source.push_str(source);
         self.bytes.clear();
@@ -112,11 +114,21 @@ impl WasmExecState {
         self.last_scan = ScanCacheEntry::EMPTY;
         self.boundary_stack.clear();
         self.anchor_counts.clear();
+        self.reuse = reuse
+            .filter(|ctx| ctx.prev_tree.diagnostics.is_empty())
+            .map(|ctx| {
+                lignin_syntax::Tier2ReuseIndex::new(
+                    ctx.prev_tree.boundaries.clone(),
+                    ctx.edit_old_end,
+                    ctx.delta,
+                )
+            });
     }
     pub fn finish(&mut self) -> LigninFileTree {
         self.finish_tree(true)
     }
     fn finish_tree(&mut self, whole_file: bool) -> LigninFileTree {
+        self.reuse = None;
         let st = self;
         if let Some(trap) = st.rt.trap {
             let code = match trap {
@@ -428,14 +440,43 @@ impl WasmExecState {
     fn recovery_contains(&mut self, k: i32) -> i32 {
         self.rt.recovery_contains(k as u16) as i32
     }
-    fn try_reuse_boundary(&mut self, _r: i32) -> i32 {
-        0
+    fn try_reuse_boundary(&mut self, rule: i32) -> i32 {
+        let (Some(reuse), Ok(rule)) = (&mut self.reuse, u16::try_from(rule)) else {
+            return 0;
+        };
+        let Some(end) = reuse.try_skip(
+            &mut self.rt,
+            self.pos,
+            self.bytes.len(),
+            RuleId(rule),
+            &mut self.anchor_counts,
+            |events| {
+                let parent = self
+                    .boundary_stack
+                    .last()
+                    .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
+                let (owner, key) =
+                    lignin_syntax::abi::boundary_anchor(events, &self.bytes, |kind| {
+                        self.anchor_slots.get(&kind).map(Vec::as_slice)
+                    });
+                (!self.non_erased_boundary_rules.contains(&owner)).then_some((parent, owner, key))
+            },
+        ) else {
+            return 0;
+        };
+        self.pos = end;
+        self.prev_tok_end = end;
+        self.last_scan = ScanCacheEntry::EMPTY;
+        1
     }
     fn boundary_hook(&mut self, t: i32, r: i32) {
         let st = self;
         match t {
             0 => st.enter_boundary(r as u16),
             1 => st.exit_boundary(),
+            2 => {
+                st.try_reuse_boundary(r);
+            }
             _ => {}
         }
     }
@@ -1024,7 +1065,7 @@ macro_rules! host_imports {
         $link!(layout_exit(close_kind: i32));
         $link!(recovery_op(tag: i32, arg: i32, lg: i32));
         $link!(recovery_contains(k: i32) -> i32);
-        $link!(try_reuse_boundary(_r: i32) -> i32);
+        $link!(try_reuse_boundary(rule: i32) -> i32);
         $link!(boundary_hook(t: i32, r: i32));
         $link!(emit_diag(code: i32, mid: i32));
 
@@ -1036,6 +1077,7 @@ pub fn run_wasm_module(
     wasm_bytes: &[u8],
     source: &str,
     fuel: u64,
+    reuse: Option<&DynBoundaryReuseCtx>,
 ) -> Result<(WasmExecState, LigninFileTree), String> {
     use wasmtime::{Caller, Engine, Linker, Module, Store};
     let mut cfg = wasmtime::Config::new();
@@ -1052,7 +1094,7 @@ pub fn run_wasm_module(
     }
     host_imports!(link);
     let mut state = WasmExecState::new(read_tables(wasm_bytes)?);
-    state.reset(source, fuel);
+    state.reset(source, fuel, reuse);
     let mut store = Store::new(&engine, state);
     store
         .set_fuel(1_000_000u64.saturating_add(fuel.saturating_mul(512)))

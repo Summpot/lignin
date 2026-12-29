@@ -24,7 +24,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "use std::sync::Arc;");
     let _ = writeln!(
         out,
-        "use lignin_base::{{BoundaryId, Diagnostic, DiagnosticCode, LocalNodeIndex, RuleId, TextRange, TextSize}};"
+        "use lignin_base::{{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, TextSize}};"
     );
     let _ = writeln!(
         out,
@@ -382,9 +382,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "    reuse_table: Option<(&'a BoundaryTable, u32, isize)>,"
+        "    reuse: Option<lignin_syntax::Tier2ReuseIndex<&'a BoundaryTable>>,"
     );
-    let _ = writeln!(out, "    reuse_cursor: usize,");
     let _ = writeln!(
         out,
         "    anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,"
@@ -429,9 +428,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            rt,");
     let _ = writeln!(out, "            diags: Vec::new(),");
     let _ = writeln!(out, "            boundary_stack: Vec::new(),");
-    let _ = writeln!(out, "            reuse_table: None,");
+    let _ = writeln!(out, "            reuse: None,");
     let _ = writeln!(out, "            interface: None,");
-    let _ = writeln!(out, "            reuse_cursor: 0,");
     let _ = writeln!(out, "            anchor_counts: BTreeMap::new(),");
     let _ = writeln!(out, "            is_boundary_slice,");
     let _ = writeln!(out, "            last_popped_col: None,");
@@ -940,108 +938,18 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "        if let Some(mode)=self.interface {{ return self.skip_implementation(rule_id,mode); }}"
     );
-    let _ = writeln!(
-        out,
-        "        let Some((table, edit_old_end, delta)) = self.reuse_table else {{ return false; }};"
-    );
-    let _ = writeln!(
-        out,
-        "        let old_pos_signed = self.pos as isize - delta;"
-    );
-    let _ = writeln!(
-        out,
-        "        if old_pos_signed < edit_old_end as isize {{ return false; }}"
-    );
-    let _ = writeln!(out, "        let old_pos = old_pos_signed as u32;");
-    let _ = writeln!(out, "        let entries = &table.entries;");
-    let _ = writeln!(
-        out,
-        "        while self.reuse_cursor < entries.len() && entries[self.reuse_cursor].lex_range.start().0 < old_pos {{"
-    );
-    let _ = writeln!(out, "            self.reuse_cursor += 1;");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        let mut idx = self.reuse_cursor;");
-    let _ = writeln!(
-        out,
-        "        while idx < entries.len() && entries[idx].lex_range.start().0 == old_pos {{"
-    );
-    let _ = writeln!(out, "            let e = &entries[idx];");
-    let _ = writeln!(
-        out,
-        "            if e.rule_id.0 == rule_id && e.subtree.arena.externals.is_empty()"
-    );
-    let _ = writeln!(
-        out,
-        "                && e.entry_state.lex_mode.0 == self.rt.lex_mode"
-    );
-    let _ = writeln!(
-        out,
-        "                && e.entry_state.ctx_mask == self.rt.ctx_mask"
-    );
-    let _ = writeln!(
-        out,
-        "                && e.entry_state.prev_kind == self.rt.prev_kind"
-    );
-    let _ = writeln!(
-        out,
-        "                && e.entry_state.layout_stack.as_slice() == self.rt.layout_stack.as_slice()"
-    );
-    let _ = writeln!(out, "            {{");
-    let _ = writeln!(out, "                let new_start = self.pos as u32;");
-    let _ = writeln!(
-        out,
-        "                let new_end = (e.lex_range.end().0 as isize + delta) as u32;"
-    );
-    let _ = writeln!(
-        out,
-        "                if (new_end as usize) <= self.bytes.len() && new_end >= new_start {{"
-    );
-    out.push_str(r#"                    let parent = self.boundary_stack.last().map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
-                    let (owner, key) = lignin_syntax::abi::boundary_anchor(&self.rt.events, self.bytes, anchor_slots);
-                    let count = self.anchor_counts.entry((parent, owner, key.clone())).or_default();
-                    if !boundary_is_erased(owner) || BoundaryId::compute(parent, owner, &key, *count) != e.id {return false;}
-                    *count += 1;
-                    self.rt.clear_scan_cache();
-                    let cloned = e.clone();
+    out.push_str(r#"        let Some(reuse) = &mut self.reuse else { return false; };
+        let Some(end) = reuse.try_skip(&mut self.rt, self.pos, self.bytes.len(), RuleId(rule_id), &mut self.anchor_counts, |events| {
+            let parent = self.boundary_stack.last().map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
+            let (owner, key) = lignin_syntax::abi::boundary_anchor(events, self.bytes, anchor_slots);
+            boundary_is_erased(owner).then_some((parent, owner, key))
+        }) else { return false; };
+        self.pos = end;
+        self.prev_tok_end = end;
+        self.last_scan = ScanCacheEntry::EMPTY;
+        true
+    }
 "#);
-    let _ = writeln!(out, "                    self.pos = new_end as usize;");
-    let _ = writeln!(
-        out,
-        "                    self.prev_tok_end = new_end as usize;"
-    );
-    let _ = writeln!(
-        out,
-        "                    self.rt.lex_mode = cloned.exit_state.lex_mode.0;"
-    );
-    let _ = writeln!(
-        out,
-        "                    self.rt.ctx_mask = cloned.exit_state.ctx_mask;"
-    );
-    let _ = writeln!(
-        out,
-        "                    self.rt.prev_kind = cloned.exit_state.prev_kind;"
-    );
-    let _ = writeln!(out, "                    self.rt.layout_stack.clear();");
-    let _ = writeln!(
-        out,
-        "                    self.rt.layout_stack.extend_from_slice(&cloned.exit_state.layout_stack);"
-    );
-    let _ = writeln!(
-        out,
-        "                    self.last_scan = ScanCacheEntry::EMPTY;"
-    );
-    let _ = writeln!(
-        out,
-        "                    self.rt.push_reused_boundary(cloned, RuleId(rule_id), new_start, new_end);"
-    );
-    let _ = writeln!(out, "                    self.reuse_cursor = idx + 1;");
-    let _ = writeln!(out, "                    return true;");
-    let _ = writeln!(out, "                }}");
-    let _ = writeln!(out, "            }}");
-    let _ = writeln!(out, "            idx += 1;");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        false");
-    let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
     // Hash the parent, declaration anchor and occurrence with domain-separated BLAKE3-64.
@@ -1303,7 +1211,7 @@ pub fn raw_first_len(source: &str) -> usize {
     );
     let _ = writeln!(
         out,
-        "    st.reuse_table = Some((old_table, edit_old_end, delta));"
+        "    st.reuse = Some(lignin_syntax::Tier2ReuseIndex::new(old_table, edit_old_end, delta));"
     );
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
     emit_finalize(&mut out, "st", "source");
@@ -1392,121 +1300,35 @@ pub fn raw_first_len(source: &str) -> usize {
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // Template mode injects metavariables during tokenization.
+    // Use the same template scanner and slot mapping as the JIT and Wasm drivers.
     let _ = writeln!(
         out,
-        "pub fn parse_template_fragment(rule_id: RuleId, snippet: &str, sigil: TemplateSigil) -> Result<TemplateGreenArena, TemplateError> {{"
-    );
-    let _ = writeln!(out, "    let open = sigil.open.as_ref();");
-    let _ = writeln!(out, "    let close = sigil.close.as_ref();");
-    let _ = writeln!(
-        out,
-        "    if open.is_empty() {{ return Err(TemplateError {{ message: \"empty template sigil\".into() }}); }}"
+        "pub fn parse_template_fragment(rule_id: RuleId, snippet: &str, sigil: Option<&TemplateSigil>) -> Result<TemplateGreenArena, TemplateError> {{"
     );
     let _ = writeln!(
         out,
-        "    let mut rewritten = String::with_capacity(snippet.len() + 32);"
+        "    lignin_std::ast::parse_template_with(snippet, sigil, static_token_text, |source| {{"
     );
-    let _ = writeln!(
-        out,
-        "    let mut placeholders: Vec<(String, String)> = Vec::new();"
-    );
-    let _ = writeln!(out, "    let mut rest = snippet;");
-    let _ = writeln!(out, "    while let Some(idx) = rest.find(open) {{");
-    let _ = writeln!(out, "        rewritten.push_str(&rest[..idx]);");
-    let _ = writeln!(out, "        let after_open = &rest[idx + open.len()..];");
-    let _ = writeln!(
-        out,
-        "        let (var_name, consumed) = if close.is_empty() {{"
-    );
-    let _ = writeln!(
-        out,
-        "            let end = after_open.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();"
-    );
-    let _ = writeln!(out, "            (&after_open[..end], end)");
-    let _ = writeln!(
-        out,
-        "        }} else if let Some(cend) = after_open.find(close) {{"
-    );
-    let _ = writeln!(out, "            (&after_open[..cend], cend + close.len())");
+    let _ = writeln!(out, "        let mut st = ParseState::new(source, None);");
+    let _ = writeln!(out, "        if rule_id.0 == 0 {{");
+    let _ = writeln!(out, "            {}(&mut st);", lir.root_func);
     let _ = writeln!(out, "        }} else {{");
-    let _ = writeln!(
-        out,
-        "            return Err(TemplateError {{ message: format!(\"unclosed template sigil `{{close}}`\") .into() }});"
-    );
-    let _ = writeln!(out, "        }};");
-    let _ = writeln!(out, "        if var_name.is_empty() {{");
-    let _ = writeln!(out, "            rewritten.push_str(open);");
-    let _ = writeln!(out, "            rest = after_open;");
-    let _ = writeln!(out, "            continue;");
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(
-        out,
-        "        let ph = format!(\"__lignin_meta_{{}}__\", placeholders.len());"
-    );
-    let _ = writeln!(
-        out,
-        "        placeholders.push((ph.clone(), var_name.to_string()));"
-    );
-    let _ = writeln!(out, "        rewritten.push_str(&ph);");
-    let _ = writeln!(out, "        rest = &after_open[consumed..];");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    rewritten.push_str(rest);");
-    let _ = writeln!(out, "    let mut st = ParseState::new(&rewritten, None);");
-    let _ = writeln!(out, "    if rule_id.0 == 0 {{");
-    let _ = writeln!(out, "        {}(&mut st);", lir.root_func);
-    let _ = writeln!(out, "    }} else {{");
-    let _ = writeln!(out, "        match rule_id.0 {{");
+    let _ = writeln!(out, "            match rule_id.0 {{");
     let mut seen_t = std::collections::BTreeSet::new();
     for f in &lir.functions {
         if f.rule_kind != 0 && f.params.is_empty() && seen_t.insert(f.rule_kind) {
-            let _ = writeln!(out, "            {} => {}(&mut st),", f.rule_kind, f.name);
+            let _ = writeln!(
+                out,
+                "                {} => {}(&mut st),",
+                f.rule_kind, f.name
+            );
         }
     }
-    let _ = writeln!(out, "            _ => {}(&mut st),", lir.root_func);
-    let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    let tree = finalize_tree(st, &rewritten);");
-    let _ = writeln!(
-        out,
-        "    let ids = lignin_syntax::LocalAstIdMap::build(BoundaryId::ROOT, &tree.live_root);"
-    );
-    let _ = writeln!(
-        out,
-        "    let mut slots: Vec<(LocalNodeIndex, Box<str>)> = Vec::new();"
-    );
-    let _ = writeln!(out, "    let arena = &tree.live_root.arena;");
-    let _ = writeln!(out, "    for (ni, _) in arena.nodes.iter().enumerate() {{");
-    let _ = writeln!(out, "        let nid = lignin_base::NodeId(ni as u32);");
-    let _ = writeln!(
-        out,
-        "        let Some(local) = ids.local_of(nid) else {{ continue; }};"
-    );
-    let _ = writeln!(out, "        for sl in arena.node_slots(nid) {{");
-    let _ = writeln!(
-        out,
-        "            if let lignin_syntax::DecodedSlot::LocalToken(ti) = sl.decode() {{"
-    );
-    let _ = writeln!(
-        out,
-        "                let txt = arena.token_str(ti, static_token_text);"
-    );
-    let _ = writeln!(
-        out,
-        "                if let Some((_, vname)) = placeholders.iter().find(|(ph, _)| ph == txt) {{"
-    );
-    let _ = writeln!(
-        out,
-        "                    slots.push((local, vname.clone().into_boxed_str()));"
-    );
-    let _ = writeln!(out, "                }}");
+    let _ = writeln!(out, "                _ => {}(&mut st),", lir.root_func);
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(
-        out,
-        "    Ok(TemplateGreenArena {{ root: tree.live_root, meta_var_slots: slots.into_boxed_slice() }})"
-    );
+    let _ = writeln!(out, "        Ok(finalize_tree(st, source).live_root)");
+    let _ = writeln!(out, "    }})");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 

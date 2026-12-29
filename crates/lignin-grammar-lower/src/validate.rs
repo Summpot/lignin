@@ -981,27 +981,15 @@ fn check_boundary_leak(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>)
         }
     }
     for sc in &ir.scopes {
-        for entry in &sc.raw_entries {
-            let atoms: Vec<_> = entry
-                .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
-                .filter(|s| !s.is_empty())
-                .collect();
-            if atoms
-                .iter()
-                .any(|a| matches!(*a, "export" | "module-interface" | "module_interface"))
+        for entry in &sc.entries {
+            if entry.action == "export"
+                && let Some(field) = entry.args.first()
+                && erased_fields.contains(&(entry.node.as_str(), field.as_str()))
             {
-                for &(rule, field) in &erased_fields {
-                    if atoms.windows(2).any(|p| p == [rule, field])
-                        || atoms
-                            .iter()
-                            .any(|a| a.split_once('.') == Some((rule, field)))
-                    {
-                        errors.push(ValidationError::BoundaryLeak {
-                            rule: rule.to_string(),
-                            field: field.to_string(),
-                        });
-                    }
-                }
+                errors.push(ValidationError::BoundaryLeak {
+                    rule: entry.node.clone(),
+                    field: field.clone(),
+                });
             }
         }
     }
@@ -1016,6 +1004,7 @@ mod tests {
     fn detects_left_recursion_and_recursive_template() {
         let mut ir = SurfaceGrammarIr::default();
         ir.nodes.push(NodeForm {
+            binding_power: None,
             name: "A".into(),
             ctx_params: vec![],
             boundary: None,
@@ -1027,6 +1016,7 @@ mod tests {
             items: vec![RuleItem::TokenOrRule("B".into())],
         });
         ir.nodes.push(NodeForm {
+            binding_power: None,
             name: "B".into(),
             ctx_params: vec![],
             boundary: None,
@@ -1111,6 +1101,7 @@ mod tests {
 
         // Check 4: undeclared @layout-block virtual tokens & bare virtual in loop
         ir.nodes.push(NodeForm {
+            binding_power: None,
             name: "BadLayout".into(),
             ctx_params: vec![],
             boundary: None,
@@ -1141,6 +1132,7 @@ mod tests {
 
         // Check 6: trait impl missing field; Check 7: unbounded ctx
         ir.nodes.push(NodeForm {
+            binding_power: None,
             name: "FuncDef".into(),
             ctx_params: vec![CtxParam {
                 name: "depth".into(),
@@ -1173,9 +1165,14 @@ mod tests {
         });
 
         // Check 8: erased boundary target referenced in scope export
-        ir.scopes.push(ScopeForm {
+        ir.scopes.push(SemanticForm {
             name: "default".into(),
-            raw_entries: vec!["(export FuncDef.body)".into()],
+            entries: vec![SemanticEntry {
+                action: "export".into(),
+                node: "FuncDef".into(),
+                args: vec!["body".into()],
+                options: Default::default(),
+            }],
         });
 
         let errs = validate_surface_grammar(&ir).unwrap_err();

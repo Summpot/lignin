@@ -792,6 +792,22 @@ pub fn matches_go_filename_constraints(path: &str, profile: &TargetProfile) -> b
     true
 }
 
+/// Resolve a go.work use path lexically. Virtual projects need not exist on disk.
+fn go_work_member(dir: &str, member: &str) -> String {
+    use std::path::{Component, Path, PathBuf};
+    let mut resolved = PathBuf::new();
+    for part in Path::new(dir).join(member).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir if resolved.file_name().is_some() => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    VfsPath::new(resolved.to_string_lossy()).as_str().to_owned()
+}
+
 pub struct GoProjectDiscoverer;
 impl ProjectDiscoverer for GoProjectDiscoverer {
     fn discover(&self, vfs: &VfsSnapshot, profile: &TargetProfile) -> WorkspaceLayout {
@@ -800,47 +816,65 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             ..Default::default()
         };
 
-        // Include `go.mod` replacement directives in `unit_layout_hash`.
-        let mut mod_replace_hash = 0u64;
+        // A package inherits only its nearest module and the workspaces that
+        // explicitly include it. Dependencies propagate through the import graph.
+        let profile_hash = profile.layout_hash();
         let mut modules = BTreeMap::new();
+        let mut workspaces = BTreeMap::<String, BTreeSet<[u8; 32]>>::new();
         for (_, entry) in vfs.files() {
-            if entry.path.as_str().ends_with("go.work")
-                && let Some(src) = &entry.text
-            {
-                mod_replace_hash ^= u64::from_le_bytes(
-                    blake3::hash(src.as_bytes()).as_bytes()[..8]
-                        .try_into()
-                        .unwrap(),
-                );
-            }
-            if entry.path.as_str().ends_with("go.mod")
-                && let Some(text) = &entry.text
-            {
-                let info = parse_go_mod(text);
-                if let Some(module) = info.module_path {
-                    let dir = entry
-                        .path
-                        .as_str()
-                        .rsplit_once('/')
-                        .map_or("", |(dir, _)| dir);
-                    modules.insert(dir, module);
+            let path = entry.path.as_str();
+            let (dir, filename) = path.rsplit_once('/').unwrap_or(("", path));
+            let Some(text) = entry.text.as_deref() else {
+                continue;
+            };
+            match filename {
+                "go.mod" => {
+                    let info = parse_go_mod(text);
+                    if let Some(module) = info.module_path {
+                        let mut hash = blake3::Hasher::new();
+                        hash.update(b"lignin.go.module\0");
+                        hash.update(&profile_hash.to_le_bytes());
+                        hash.update(module.as_bytes());
+                        for (name, version) in info.requires {
+                            hash.update(b"\0require\0")
+                                .update(name.as_bytes())
+                                .update(b"\0")
+                                .update(version.as_bytes());
+                        }
+                        for (name, target) in info.replaces {
+                            hash.update(b"\0replace\0")
+                                .update(name.as_bytes())
+                                .update(b"\0")
+                                .update(target.as_bytes());
+                        }
+                        modules.insert(dir, (module, hash));
+                    }
                 }
-                let mut h = blake3::Hasher::new();
-                for (module, version) in info.requires {
-                    h.update(module.as_bytes());
-                    h.update(version.as_bytes());
+                "go.work" => {
+                    let hash = *blake3::hash(text.as_bytes()).as_bytes();
+                    for member in parse_go_work(text) {
+                        workspaces
+                            .entry(go_work_member(dir, &member))
+                            .or_default()
+                            .insert(hash);
+                    }
                 }
-                for (k, v) in &info.replaces {
-                    h.update(k.as_bytes());
-                    h.update(b"=>");
-                    h.update(v.as_bytes());
-                    h.update(b"\n");
-                }
-                mod_replace_hash ^=
-                    u64::from_le_bytes(h.finalize().as_bytes()[..8].try_into().unwrap());
+                _ => {}
             }
         }
-        let unit_layout_hash = profile.layout_hash() ^ mod_replace_hash;
+        let modules = modules
+            .into_iter()
+            .map(|(dir, (module, mut hash))| {
+                if let Some(work) = workspaces.get(dir) {
+                    for digest in work {
+                        hash.update(b"\0work\0").update(digest);
+                    }
+                }
+                let fingerprint =
+                    u64::from_le_bytes(hash.finalize().as_bytes()[..8].try_into().unwrap());
+                (dir, (module, fingerprint))
+            })
+            .collect::<BTreeMap<_, _>>();
 
         #[derive(Default)]
         struct PkgBucket {
@@ -848,7 +882,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             test_overlay: Vec<FileId>,
             blackbox_test: Vec<FileId>,
         }
-        let mut by_pkg_dir: BTreeMap<String, PkgBucket> = BTreeMap::new();
+        let mut by_pkg_dir: BTreeMap<String, (u64, PkgBucket)> = BTreeMap::new();
 
         for (&fid, entry) in vfs.files() {
             let p = entry.path.as_str();
@@ -862,29 +896,33 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
             if !parse_go_build_directives(src, profile) {
                 continue;
             }
-            let dir = p.rsplit_once('/').map(|(d, _)| d).unwrap_or("").to_string();
+            let dir = p.rsplit_once('/').map_or("", |(d, _)| d);
             let is_test_file = p.ends_with("_test.go");
             let pkg_name = go_package_name(src).unwrap_or("");
-            let mut prefix = dir.as_str();
-            let canonical = if let Some(name) = dir.strip_prefix("vendor/") {
-                name.to_owned()
-            } else {
-                loop {
-                    if let Some(module) = modules.get(prefix) {
-                        let suffix = dir[prefix.len()..].trim_start_matches('/');
-                        break if suffix.is_empty() {
-                            module.clone()
-                        } else {
-                            format!("{module}/{suffix}")
-                        };
-                    }
-                    if prefix.is_empty() {
-                        break dir;
-                    }
-                    prefix = prefix.rsplit_once('/').map_or("", |(p, _)| p);
+            let mut prefix = dir;
+            let (canonical, hash) = loop {
+                if let Some((module, hash)) = modules.get(prefix) {
+                    let suffix = dir[prefix.len()..].trim_start_matches('/');
+                    let name = if let Some(vendored) = suffix.strip_prefix("vendor/") {
+                        vendored.to_owned()
+                    } else if suffix.is_empty() {
+                        module.clone()
+                    } else {
+                        format!("{module}/{suffix}")
+                    };
+                    break (name, *hash);
                 }
+                if prefix.is_empty() {
+                    break (
+                        dir.strip_prefix("vendor/").unwrap_or(dir).to_owned(),
+                        profile_hash,
+                    );
+                }
+                prefix = prefix.rsplit_once('/').map_or("", |(p, _)| p);
             };
-            let bucket = by_pkg_dir.entry(canonical).or_default();
+            let (_, bucket) = by_pkg_dir
+                .entry(canonical)
+                .or_insert_with(|| (hash, PkgBucket::default()));
             if is_test_file && pkg_name.ends_with("_test") {
                 bucket.blackbox_test.push(fid);
             } else if is_test_file {
@@ -895,7 +933,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
         }
 
         let mut next_uid = 0u32;
-        for (dir, mut bucket) in by_pkg_dir {
+        for (dir, (unit_layout_hash, mut bucket)) in by_pkg_dir {
             bucket.regular.sort();
             bucket.test_overlay.sort();
             bucket.blackbox_test.sort();
@@ -1200,6 +1238,57 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
 mod tests {
     use super::*;
     use crate::vfs::Vfs;
+
+    #[test]
+    fn go_layout_hash_follows_owning_module_and_workspace_membership() {
+        let mut vfs = Vfs::new();
+        for (path, text) in [
+            (
+                "a/go.mod",
+                "module example.com/a\nrequire example.com/dep v1.0.0\n",
+            ),
+            ("a/lib/lib.go", "package lib"),
+            ("a/lib/lib_test.go", "package lib_test"),
+            ("a/nested/go.mod", "module example.com/nested\n"),
+            ("a/nested/n.go", "package nested"),
+            ("b/go.mod", "module example.com/b\n"),
+            ("b/main.go", "package main"),
+            ("tools/go.work", "use ../a\n"),
+        ] {
+            vfs.set_file_str(VfsPath::new(path), RootKind::Workspace, text);
+        }
+        let hashes = |vfs: &Vfs| {
+            let layout = WorkspaceLayout::discover(&vfs.snapshot(), &TargetProfile::default());
+            [
+                "example.com/a/lib",
+                "example.com/a/lib_test",
+                "example.com/nested",
+                "example.com/b",
+            ]
+            .map(|name| {
+                let id = layout.by_name[&CanonicalUnitKey(name.into())];
+                layout.units[&id].unit_layout_hash
+            })
+        };
+        let before = hashes(&vfs);
+        vfs.set_file_str(
+            VfsPath::new("a/go.mod"),
+            RootKind::Workspace,
+            "module example.com/a\nrequire example.com/dep v1.1.0\n",
+        );
+        let after = hashes(&vfs);
+        assert_ne!(before[0], after[0]);
+        assert_eq!(after[0], after[1]);
+        assert_eq!(before[2..], after[2..]);
+        vfs.set_file_str(
+            VfsPath::new("tools/go.work"),
+            RootKind::Workspace,
+            "use ../a\nreplace example.com/dep => ../other\n",
+        );
+        let work = hashes(&vfs);
+        assert_ne!(work[0], after[0]);
+        assert_eq!(work[2..], after[2..]);
+    }
 
     #[test]
     fn go_internal_segment_guard_and_build_constraints() {

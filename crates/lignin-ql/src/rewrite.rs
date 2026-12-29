@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use lignin_base::{BoundaryId, CanonicalAstId, DeclId, FileId, LocalNodeIndex, NodeId};
+use lignin_base::{BoundaryId, CanonicalAstId, DeclId, FileId, LocalNodeIndex, NodeId, RuleId};
 use lignin_sem::{ExpansionMap, Namespace};
+use lignin_std::{SyntaxDriver, TemplateSigil};
 use lignin_syntax::{
     DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, NodeHeader, NodeOrigin, OverlayBuilder,
     RewriteOriginMap, TaggedSlot, TokenData, TokenFlags, TriviaData, TriviaKind,
@@ -345,79 +346,137 @@ pub fn reindent_to_frame(
     out
 }
 
-/// Interpolates metavariables in native code templates using `$?var` or custom delimiters such as
-/// `:sigil ("@{" "}")`.
-pub fn render_native_template(
-    body: &str,
-    sigil: Option<(&str, &str)>,
-    bindings: &BTreeMap<String, String>,
-) -> String {
-    let lookup = |name: &str| -> Option<&String> {
-        bindings
-            .get(name)
-            .or_else(|| bindings.get(&format!("?{name}")))
-            .or_else(|| name.strip_prefix('?').and_then(|s| bindings.get(s)))
-    };
-
-    match sigil {
-        Some((open, close)) => {
-            if open.is_empty() || close.is_empty() {
-                return body.to_owned();
-            }
-            let mut out = String::with_capacity(body.len());
-            let mut rest = body;
-            while let Some(start) = rest.find(open) {
-                out.push_str(&rest[..start]);
-                let after_open = &rest[start + open.len()..];
-                if let Some(end) = after_open.find(close) {
-                    let var_name = after_open[..end].trim();
-                    if let Some(val) = lookup(var_name) {
-                        out.push_str(val);
-                    } else {
-                        out.push_str(open);
-                        out.push_str(&after_open[..end]);
-                        out.push_str(close);
-                    }
-                    rest = &after_open[end + close.len()..];
-                } else {
-                    out.push_str(open);
-                    rest = after_open;
-                }
-            }
-            out.push_str(rest);
-            out
-        }
-        None => {
-            let mut out = String::with_capacity(body.len());
-            let bytes = body.as_bytes();
-            let mut i = 0;
-            while i < bytes.len() {
-                if bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'?' {
-                    let start = i + 2;
-                    let mut end = start;
-                    while end < bytes.len()
-                        && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                    {
-                        end += 1;
-                    }
-                    let name = &body[start..end];
-                    if !name.is_empty()
-                        && let Some(val) = lookup(name)
-                    {
-                        out.push_str(val);
-                    } else {
-                        out.push_str(&body[i..end]);
-                    }
-                    i = end;
-                } else {
-                    let ch = body[i..].chars().next().unwrap();
-                    out.push(ch);
-                    i += ch.len_utf8();
-                }
-            }
-            out
-        }
+/// Only exact expression fragments have a meaningful root binding power. Use the
+/// same grammar metadata for a capture in a template and for the final edit.
+pub fn parse_expression(syntax: &dyn SyntaxDriver, source: &str) -> Option<(GreenSubtree, u32)> {
+    if source.is_empty() || source.trim() != source {
+        return None;
     }
+    let rules = syntax.rewrite_syntax();
+    for &rule in rules.expressions {
+        let Ok(parsed) = syntax.parse_template_fragment(RuleId(rule), source, None) else {
+            continue;
+        };
+        let root = parsed.root;
+        if root.header().has_error()
+            || root.header().is_incomplete()
+            || root.text(|kind| syntax.static_token_text(kind)) != source
+        {
+            continue;
+        }
+        let bp = rules
+            .operators
+            .iter()
+            .find(|(kind, _)| *kind == root.header().kind)
+            .map_or(u32::MAX, |&(_, bp)| bp);
+        return Some((root, bp));
+    }
+    None
+}
+
+fn template_slots(
+    syntax: &dyn SyntaxDriver,
+    body: &str,
+    sigil: &TemplateSigil,
+) -> BTreeMap<usize, SlotRewriteMeta> {
+    let rules = syntax.rewrite_syntax();
+    let mut guards = BTreeMap::new();
+    if rules.slots.is_empty() {
+        return guards;
+    }
+    // Parse before interpolation. The same capture can occur in an argument,
+    // a callee and the right operand of a subtraction in one template.
+    for rule in rules
+        .expressions
+        .iter()
+        .copied()
+        .chain(rules.statement)
+        .chain([0])
+    {
+        let Ok(template) = syntax.parse_template_fragment(RuleId(rule), body, Some(sigil)) else {
+            continue;
+        };
+        let root = template.root;
+        if root.header().has_error()
+            || root.header().is_incomplete()
+            || template.meta_var_slots.is_empty()
+        {
+            continue;
+        }
+        for &(start, node) in &template.meta_var_slots {
+            let Some((parent, slot)) = find_parent_and_slot(&root.arena, root.node, node) else {
+                continue;
+            };
+            let kind = root.arena.nodes[parent.0 as usize].kind;
+            if let Some(&(_, _, min_bp, ctx_mask)) = rules
+                .slots
+                .iter()
+                .find(|&&(k, s, _, _)| k == kind && s == slot)
+            {
+                guards.insert(start, SlotRewriteMeta { min_bp, ctx_mask });
+            }
+        }
+        break;
+    }
+    guards
+}
+
+pub fn render_native_template(
+    syntax: &dyn SyntaxDriver,
+    body: &str,
+    sigil: &TemplateSigil,
+    bindings: &BTreeMap<String, String>,
+) -> Result<String, RewriteError> {
+    let holes = sigil
+        .holes(body)
+        .map_err(|e| RewriteError::Template(e.message))?;
+    if holes.is_empty() {
+        return Ok(body.to_owned());
+    }
+    let guards = template_slots(syntax, body, sigil);
+    Ok(interpolate(body, &holes, bindings, |range, value| {
+        let Some(&slot) = guards.get(&range.start) else {
+            return false;
+        };
+        parse_expression(syntax, value).is_some_and(|(child, bp)| {
+            let right = &body[range.end..];
+            needs_parens(bp, child.header().ctx_hazard_mask(), slot)
+                || needs_token_separator(&body[..range.start], value)
+                || (!right.is_empty()
+                    && check_token_fusion(value, right, Some(&|s| syntax.raw_first_len(s))))
+        })
+    }))
+}
+
+fn interpolate(
+    body: &str,
+    holes: &[lignin_std::ast::TemplateHole<'_>],
+    bindings: &BTreeMap<String, String>,
+    wrap: impl Fn(&std::ops::Range<usize>, &str) -> bool,
+) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut offset = 0;
+    for hole in holes {
+        out.push_str(&body[offset..hole.range.start]);
+        let name = hole.name.strip_prefix('?').unwrap_or(hole.name);
+        if let Some(val) = bindings
+            .get(&format!("?{name}"))
+            .or_else(|| bindings.get(name))
+        {
+            if wrap(&hole.range, val) {
+                out.push('(');
+                out.push_str(val);
+                out.push(')');
+            } else {
+                out.push_str(val);
+            }
+        } else {
+            out.push_str(&body[hole.range.clone()]);
+        }
+        offset = hole.range.end;
+    }
+    out.push_str(&body[offset..]);
+    out
 }
 
 /// Produces a unified diff.
@@ -618,6 +677,8 @@ impl ShadowSemanticOverlay {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum RewriteError {
+    #[error("invalid rewrite template: {0}")]
+    Template(Box<str>),
     #[error("refusing to rewrite lossy-transcoded non-UTF-8 source file `{0}`")]
     LossyEncodingRefused(String),
     #[error("conflicting rewrite actions targeting the same AST node {0:?}")]
@@ -745,12 +806,12 @@ fn subtree_has_macro_descendant(
 
 /// Converts Datalog `(rewrite ...)` matches into a `RewritePlan` by resolving boundary IDs and
 /// interpolating templates.
-#[allow(clippy::too_many_arguments)]
 pub fn build_rewrite_plan_from_engine(
     rewrites: &[LigqRewrite],
     engine: &DatalogEngine,
     interns: &BoundaryInternTable,
     resolve_text: &dyn Fn(CanonicalAstId) -> Option<String>,
+    resolve_syntax: &dyn Fn(FileId) -> Option<Arc<dyn SyntaxDriver>>,
 ) -> Result<RewritePlan, RewriteError> {
     let mut ordered: Vec<&LigqRewrite> = rewrites.iter().collect();
     ordered.sort_by(|a, b| {
@@ -790,15 +851,19 @@ pub fn build_rewrite_plan_from_engine(
                 }
             }
 
-            let resolve_template = |tpl: &TemplateSpec| -> GreenSubtree {
+            let resolve_template = |tpl: &TemplateSpec,
+                                    target: CanonicalAstId|
+             -> Result<GreenSubtree, RewriteError> {
                 let parse_snippet = |text: &str| build_synthetic_text_node(text, 0x0fe1, 0x0fe0);
-                match tpl {
+                Ok(match tpl {
                     TemplateSpec::Var(v) => {
                         parse_snippet(str_bindings.get(v).map_or(v.as_str(), String::as_str))
                     }
                     TemplateSpec::Native { sigil, body, .. } => {
-                        let sig = sigil.as_ref().map(|(a, b)| (a.as_str(), b.as_str()));
-                        let rendered = render_native_template(body, sig, &str_bindings);
+                        let syntax = resolve_syntax(target.file)
+                            .ok_or(RewriteError::TargetNotFound(target))?;
+                        let rendered =
+                            render_native_template(&*syntax, body, sigil, &str_bindings)?;
                         parse_snippet(&rendered)
                     }
                     TemplateSpec::SExpr(sexpr) => {
@@ -808,7 +873,7 @@ pub fn build_rewrite_plan_from_engine(
                         }
                         parse_snippet(&rendered)
                     }
-                }
+                })
             };
 
             for act in &rw.actions {
@@ -830,7 +895,7 @@ pub fn build_rewrite_plan_from_engine(
                         claimed.insert(target, rw.priority);
                         plan.actions.push(RewriteAction::Replace {
                             target,
-                            replacement: resolve_template(template),
+                            replacement: resolve_template(template, target)?,
                             allow_rebind: *allow_rebind,
                         });
                     }
@@ -854,7 +919,7 @@ pub fn build_rewrite_plan_from_engine(
                         if let Some(&anchor) = ast_bindings.get(anchor_var) {
                             plan.actions.push(RewriteAction::InsertBefore {
                                 anchor,
-                                snippet: resolve_template(template),
+                                snippet: resolve_template(template, anchor)?,
                             });
                         }
                     }
@@ -865,7 +930,7 @@ pub fn build_rewrite_plan_from_engine(
                         if let Some(&anchor) = ast_bindings.get(anchor_var) {
                             plan.actions.push(RewriteAction::InsertAfter {
                                 anchor,
-                                snippet: resolve_template(template),
+                                snippet: resolve_template(template, anchor)?,
                             });
                         }
                     }
@@ -1672,14 +1737,24 @@ mod tests {
         let mut b = BTreeMap::new();
         b.insert("?client".into(), "db".into());
         b.insert("?sql".into(), "\"SELECT 1\"".into());
-        assert_eq!(
-            render_native_template("$?client.Exec($?sql)", None, &b),
-            "db.Exec(\"SELECT 1\")"
-        );
-        assert_eq!(
-            render_native_template("@{client}.Exec(`raw`, @{sql})", Some(("@{", "}")), &b),
-            "db.Exec(`raw`, \"SELECT 1\")"
-        );
+        for (body, sigil, expected) in [
+            (
+                "$?client.Exec($?sql)",
+                TemplateSigil::default(),
+                "db.Exec(\"SELECT 1\")",
+            ),
+            (
+                "@{client}.Exec(`raw`, @{sql})",
+                TemplateSigil {
+                    open: "@{".into(),
+                    close: "}".into(),
+                },
+                "db.Exec(`raw`, \"SELECT 1\")",
+            ),
+        ] {
+            let holes = sigil.holes(body).unwrap();
+            assert_eq!(interpolate(body, &holes, &b, |_, _| false), expected);
+        }
 
         let diff = generate_unified_diff("a.go", "line1\nold\nline3\n", "line1\nnew\nline3\n");
         assert!(diff.contains("--- a/a.go"));

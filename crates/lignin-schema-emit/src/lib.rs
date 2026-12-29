@@ -75,6 +75,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out, "    slots: &{:?},", rewrite.slots);
     let _ = writeln!(out, "    operators: &{:?},", rewrite.operators);
     let _ = writeln!(out, "    expressions: &{:?},", rewrite.expressions);
+    let _ = writeln!(out, "    statement: {:?},", rewrite.statement);
     let _ = writeln!(out, "    layout: {}, asi: {},", rewrite.layout, rewrite.asi);
     let _ = writeln!(out, "}};");
     // static_token_text helper
@@ -1023,9 +1024,6 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
             CompiledScopeAction::NameJump { global } => {
                 format!("StaticScopeAction::NameJump {{ global: {global} }}")
             }
-            CompiledScopeAction::Raw { desc } => {
-                format!("StaticScopeAction::Raw {{ desc: {desc:?} }}")
-            }
         };
         let _ = writeln!(
             out,
@@ -1063,9 +1061,6 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
             } => format!(
                 "StaticTypingAction::SelfAttrWrite {{ attr_slot: {attr_slot}, rhs_slot: {rhs_slot} }}"
             ),
-            CompiledTypingAction::Raw { desc } => {
-                format!("StaticTypingAction::Raw {{ desc: {desc:?} }}")
-            }
         };
         let _ = writeln!(
             out,

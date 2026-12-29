@@ -144,6 +144,10 @@ fn stage(
         &session.engine,
         &session.bridge.interns,
         &|cid| binding(&snap, cid),
+        &|file| {
+            let lang = snap.file_skeleton_input(file)?.language(&snap.db);
+            Some(snap.db.shared().languages.read().get(lang)?.syntax.clone())
+        },
     )
     .map_err(|e| e.to_string())?;
     if plan.actions.is_empty() {

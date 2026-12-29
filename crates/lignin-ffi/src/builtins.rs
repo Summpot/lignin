@@ -2,16 +2,10 @@ use super::*;
 
 fn go_cfg_kinds() -> CfgSyntaxKinds {
     CfgSyntaxKinds {
-        block_kinds: vec![go_ast::SyntaxKind::Block as u16],
-        branch_kinds: vec![
-            go_ast::SyntaxKind::IfStmt as u16,
-            go_ast::SyntaxKind::SwitchStmt as u16,
+        case_kinds: vec![
+            go_ast::SyntaxKind::CaseClause as u16,
+            go_ast::SyntaxKind::CommClause as u16,
         ],
-        loop_kinds: vec![go_ast::SyntaxKind::ForStmt as u16],
-        return_kinds: vec![go_ast::SyntaxKind::ReturnStmt as u16],
-        jump_kinds: vec![go_ast::SyntaxKind::BranchStmt as u16],
-        unconditional_cleanup_kinds: vec![go_ast::SyntaxKind::DeferStmt as u16],
-        case_kinds: vec![go_ast::SyntaxKind::CaseClause as u16],
         else_token_kinds: vec![go_ast::SyntaxKind::KwElse as u16],
         default_token_kinds: vec![go_ast::SyntaxKind::KwDefault as u16],
         fallthrough_token_kinds: vec![go_ast::SyntaxKind::KwFallthrough as u16],
@@ -22,7 +16,7 @@ fn go_cfg_kinds() -> CfgSyntaxKinds {
             go_ast::SyntaxKind::VarDecl as u16,
             go_ast::SyntaxKind::CallExpr as u16,
         ],
-        ..Default::default()
+        ..CfgSyntaxKinds::from_sem_tables(GoLanguage::sem_fact_tables())
     }
 }
 
@@ -32,20 +26,6 @@ fn py_cfg_kinds() -> CfgSyntaxKinds {
             py_ast::SyntaxKind::BlockSuite as u16,
             py_ast::SyntaxKind::SingleLineSuite as u16,
         ],
-        branch_kinds: vec![
-            py_ast::SyntaxKind::IfStmt as u16,
-            py_ast::SyntaxKind::MatchStmt as u16,
-        ],
-        loop_kinds: vec![
-            py_ast::SyntaxKind::ForStmt as u16,
-            py_ast::SyntaxKind::WhileStmt as u16,
-        ],
-        return_kinds: vec![
-            py_ast::SyntaxKind::ReturnStmt as u16,
-            py_ast::SyntaxKind::RaiseStmt as u16,
-        ],
-        scoped_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
-        exception_kinds: vec![py_ast::SyntaxKind::TryStmt as u16],
         else_kinds: vec![
             py_ast::SyntaxKind::ElifClause as u16,
             py_ast::SyntaxKind::ElseClause as u16,
@@ -60,7 +40,7 @@ fn py_cfg_kinds() -> CfgSyntaxKinds {
             py_ast::SyntaxKind::ExprStmt as u16,
             py_ast::SyntaxKind::CallExpr as u16,
         ],
-        ..Default::default()
+        ..CfgSyntaxKinds::from_sem_tables(PythonLanguage::sem_fact_tables())
     }
 }
 

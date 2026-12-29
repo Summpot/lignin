@@ -92,7 +92,7 @@ impl StaticSyntaxLanguage for GoLanguage {
     fn parse_template_fragment(
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
         generated::parser_lir::parse_template_fragment(rule_id, snippet, sigil)
     }

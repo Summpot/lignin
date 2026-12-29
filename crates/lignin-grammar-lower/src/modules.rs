@@ -1,11 +1,30 @@
-//! Link template imports without exporting private helpers into the caller's namespace.
-use lignin_grammar_ir::{RuleItem, SurfaceGrammarIr, TemplateForm};
+//! Link named semantics and public templates before resolving nodes and slots.
+use lignin_grammar_ir::{RuleItem, SemanticForm, SurfaceGrammarIr, TemplateForm, TraitImplForm};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 type Decode = fn(&str) -> Result<SurfaceGrammarIr, String>;
-type Exports = BTreeMap<String, TemplateForm>;
+
+#[derive(Clone)]
+struct Exports {
+    templates: BTreeMap<String, TemplateForm>,
+    scopes: Vec<SemanticForm>,
+    typings: Vec<SemanticForm>,
+    trait_impls: Vec<TraitImplForm>,
+}
+
+impl Exports {
+    fn contains(&self, name: &str) -> bool {
+        self.templates.contains_key(name)
+            || self
+                .scopes
+                .iter()
+                .chain(&self.typings)
+                .any(|g| g.name == name)
+            || self.trait_impls.iter().any(|imp| imp.trait_name == name)
+    }
+}
 
 /// The hash input includes transitive sources in declaration order, independent of checkout path.
 pub fn link_grammar(
@@ -53,15 +72,49 @@ impl Linker {
             let all = import.items.is_empty() || import.items.iter().any(|s| s == "*");
             for item in &import.items {
                 if item != "*"
-                    && !exports.contains_key(item)
+                    && !exports.contains(item)
                     && !(path == "std/traits"
                         && crate::validate::KNOWN_UNIVERSAL_TRAITS.contains(&item.as_str()))
                 {
                     return Err(format!("module '{path}' does not export '{item}'"));
                 }
             }
-            for (name, mut t) in exports {
-                if !all && !import.items.contains(&name) {
+            let selected = |name: &String| all || import.items.contains(name);
+            // A scope and typing group often share a name. Select both, and
+            // retain the declared order of actions within each group.
+            for (kind, dest, groups) in [
+                ("scope", &mut ir.scopes, exports.scopes),
+                ("typing", &mut ir.typings, exports.typings),
+            ] {
+                for group in groups.into_iter().filter(|g| selected(&g.name)) {
+                    if dest.iter().any(|g| g.name == group.name) {
+                        return Err(format!(
+                            "duplicate {kind} import '{}' from '{path}'",
+                            group.name
+                        ));
+                    }
+                    dest.push(group);
+                }
+            }
+            for imp in exports
+                .trait_impls
+                .into_iter()
+                .filter(|i| selected(&i.trait_name))
+            {
+                if ir
+                    .trait_impls
+                    .iter()
+                    .any(|i| i.trait_name == imp.trait_name && i.target_node == imp.target_node)
+                {
+                    return Err(format!(
+                        "duplicate impl '{}' for '{}' from '{path}'",
+                        imp.trait_name, imp.target_node
+                    ));
+                }
+                ir.trait_impls.push(imp);
+            }
+            for (name, mut t) in exports.templates {
+                if !selected(&name) {
                     continue;
                 }
                 if !names.insert(name.clone()) {
@@ -121,13 +174,20 @@ impl Linker {
             .iter()
             .map(|t| t.name.as_str().to_owned())
             .collect();
-        let mut exports = Exports::new();
+        let mut exports = Exports {
+            templates: BTreeMap::new(),
+            scopes: dep.scopes,
+            typings: dep.typings,
+            trait_impls: dep.trait_impls,
+        };
         for template in &mut dep.templates {
             for item in &mut template.body {
                 qualify(item, &local, &prefix);
             }
             if template.is_pub {
-                exports.insert(template.name.clone(), template.clone());
+                exports
+                    .templates
+                    .insert(template.name.clone(), template.clone());
             }
             template.name.insert_str(0, &prefix);
             template.is_pub = false;

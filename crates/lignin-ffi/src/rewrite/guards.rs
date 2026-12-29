@@ -1,5 +1,5 @@
 use super::TargetFile;
-use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, RuleId, ScopeId, SymbolId};
+use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, ScopeId, SymbolId};
 use lignin_db::{DatalogSession, LigninDb, WorkspaceSnapshot, materialize_body_scope_graph};
 use lignin_ql::{FactValue, RewriteAction, RewritePlan, SlotRewriteMeta};
 use lignin_sem::{BodyScopeGraph, Namespace, ScopeTag};
@@ -32,7 +32,6 @@ pub fn parse_replacements(
     syntax: &dyn SyntaxDriver,
     plan: &mut RewritePlan,
 ) -> BTreeMap<LocalNodeIndex, u32> {
-    let rules = syntax.rewrite_syntax();
     let mut result = BTreeMap::new();
     let text = |kind| syntax.static_token_text(kind);
     for action in &mut plan.actions {
@@ -45,31 +44,9 @@ pub fn parse_replacements(
             continue;
         };
         let source = replacement.text(text);
-        if source.is_empty() || source.trim() != source {
-            continue;
-        }
-        for &rule in rules.expressions {
-            let Ok(parsed) =
-                syntax.parse_template_fragment(RuleId(rule), &source, Default::default())
-            else {
-                continue;
-            };
-            let root = parsed.root;
-            if root.header().has_error()
-                || root.header().is_incomplete()
-                || !parsed.meta_var_slots.is_empty()
-                || root.text(text) != source
-            {
-                continue;
-            }
-            let bp = rules
-                .operators
-                .iter()
-                .find(|(kind, _)| *kind == root.header().kind)
-                .map_or(u32::MAX, |&(_, bp)| bp);
+        if let Some((root, bp)) = lignin_ql::rewrite::parse_expression(syntax, &source) {
             result.insert(target.local, bp);
             *replacement = root;
-            break;
         }
     }
     result

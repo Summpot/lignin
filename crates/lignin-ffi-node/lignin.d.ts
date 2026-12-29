@@ -49,9 +49,111 @@ export class LigList {
     items(): LigSExpr[];
 }
 
+export class LigRuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    name(): string;
+    body(): LigRuleItem[];
+}
+
+export class LigTokenDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): LigTokenDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    name(): string;
+    pattern(): LigSExpr[];
+}
+
+export class LigTemplateDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): LigTemplateDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): LigTemplateParams;
+    body(): LigRuleItem[];
+}
+
+export class LigTemplateParams {
+    private constructor();
+    static cast(node: AstNodeHandle): LigTemplateParams;
+    node(): AstNodeHandle;
+    params(): LigTemplateParam[];
+}
+
+export class LigParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): LigParamName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class LigTypedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): LigTypedParam;
+    node(): AstNodeHandle;
+}
+
+export class LigRuleRef {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleRef;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class LigFieldRule {
+    private constructor();
+    static cast(node: AstNodeHandle): LigFieldRule;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): LigRuleItem[];
+}
+
+export class LigRuleDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleDirective;
+    node(): AstNodeHandle;
+    body(): LigRuleItem[];
+}
+
+export class LigRuleGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleGroup;
+    node(): AstNodeHandle;
+    body(): LigRuleItem[];
+}
+
+export class LigVirtualRule {
+    private constructor();
+    static cast(node: AstNodeHandle): LigVirtualRule;
+    node(): AstNodeHandle;
+}
+
+export class LigRuleCall {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleCall;
+    node(): AstNodeHandle;
+    callee(): LigRuleRef;
+    args(): LigRuleItem[];
+}
+
 export class LigSExpr {
     private constructor();
     static cast(node: AstNodeHandle): LigSExpr;
+    node(): AstNodeHandle;
+}
+
+export class LigTemplateParam {
+    private constructor();
+    static cast(node: AstNodeHandle): LigTemplateParam;
+    node(): AstNodeHandle;
+}
+
+export class LigRuleItem {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleItem;
     node(): AstNodeHandle;
 }
 
@@ -538,18 +640,22 @@ export class PythonNotInTail {
     private constructor();
     static cast(node: AstNodeHandle): PythonNotInTail;
     node(): AstNodeHandle;
+    rhs(): PythonExpr;
 }
 
 export class PythonIsTail {
     private constructor();
     static cast(node: AstNodeHandle): PythonIsTail;
     node(): AstNodeHandle;
+    rhs(): PythonExpr;
 }
 
 export class PythonTernaryTail {
     private constructor();
     static cast(node: AstNodeHandle): PythonTernaryTail;
     node(): AstNodeHandle;
+    cond(): PythonExpr;
+    other(): PythonExpr;
 }
 
 export class PythonCompFor {
@@ -1087,6 +1193,7 @@ export class GoSelectStmt {
     private constructor();
     static cast(node: AstNodeHandle): GoSelectStmt;
     node(): AstNodeHandle;
+    cases(): GoCommClause[];
 }
 
 export class GoCommClause {

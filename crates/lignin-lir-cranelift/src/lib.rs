@@ -133,8 +133,7 @@ pub struct JitExecState<'a> {
     checkpoints: Vec<ParseCheckpoint>,
     last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
-    reuse_table: Option<(&'a BoundaryTable, u32, isize)>,
-    reuse_cursor: usize,
+    reuse: Option<lignin_syntax::Tier2ReuseIndex<&'a BoundaryTable>>,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
     anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
 }
@@ -183,8 +182,8 @@ impl<'a> JitExecState<'a> {
             checkpoints: Vec::new(),
             last_popped_col: None,
             last_scan: ScanCacheEntry::EMPTY,
-            reuse_table,
-            reuse_cursor: 0,
+            reuse: reuse_table
+                .map(|(table, end, delta)| lignin_syntax::Tier2ReuseIndex::new(table, end, delta)),
             boundary_stack: Vec::new(),
             anchor_counts: BTreeMap::new(),
         }
@@ -582,72 +581,33 @@ impl<'a> JitExecState<'a> {
     }
 
     fn try_reuse_boundary(&mut self, rule_id: u16) -> bool {
-        let Some((table, edit_old_end, delta)) = self.reuse_table else {
+        let Some(reuse) = &mut self.reuse else {
             return false;
         };
-        let old_pos_signed = self.pos as isize - delta;
-        if old_pos_signed < edit_old_end as isize {
+        let Some(end) = reuse.try_skip(
+            &mut self.rt,
+            self.pos,
+            self.bytes.len(),
+            RuleId(rule_id),
+            &mut self.anchor_counts,
+            |events| {
+                let parent = self
+                    .boundary_stack
+                    .last()
+                    .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
+                let (owner, key) =
+                    lignin_syntax::abi::boundary_anchor(events, self.bytes, |kind| {
+                        self.anchor_slots.get(&kind).map(Vec::as_slice)
+                    });
+                (!self.non_erased_boundary_rules.contains(&owner)).then_some((parent, owner, key))
+            },
+        ) else {
             return false;
-        }
-        let old_pos = old_pos_signed as u32;
-        let entries = &table.entries;
-        while self.reuse_cursor < entries.len()
-            && entries[self.reuse_cursor].lex_range.start().0 < old_pos
-        {
-            self.reuse_cursor += 1;
-        }
-        let mut idx = self.reuse_cursor;
-        while idx < entries.len() && entries[idx].lex_range.start().0 == old_pos {
-            let e = &entries[idx];
-            if e.rule_id.0 == rule_id
-                && e.subtree.arena.externals.is_empty()
-                && e.entry_state.lex_mode.0 == self.rt.lex_mode
-                && e.entry_state.ctx_mask == self.rt.ctx_mask
-                && e.entry_state.prev_kind == self.rt.prev_kind
-                && e.entry_state.layout_stack.as_slice() == self.rt.layout_stack.as_slice()
-            {
-                let new_start = self.pos as u32;
-                let new_end = (e.lex_range.end().0 as isize + delta) as u32;
-                if (new_end as usize) <= self.bytes.len() && new_end >= new_start {
-                    let parent = self
-                        .boundary_stack
-                        .last()
-                        .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
-                    let (owner, key) =
-                        lignin_syntax::abi::boundary_anchor(&self.rt.events, self.bytes, |kind| {
-                            self.anchor_slots.get(&kind).map(Vec::as_slice)
-                        });
-                    let count = self
-                        .anchor_counts
-                        .entry((parent, owner, key.clone()))
-                        .or_default();
-                    if self.non_erased_boundary_rules.contains(&owner)
-                        || BoundaryId::compute(parent, owner, &key, *count) != e.id
-                    {
-                        return false;
-                    }
-                    *count += 1;
-                    self.rt.clear_scan_cache();
-                    let cloned = e.clone();
-                    self.pos = new_end as usize;
-                    self.prev_tok_end = new_end as usize;
-                    self.rt.lex_mode = cloned.exit_state.lex_mode.0;
-                    self.rt.ctx_mask = cloned.exit_state.ctx_mask;
-                    self.rt.prev_kind = cloned.exit_state.prev_kind;
-                    self.rt.layout_stack.clear();
-                    self.rt
-                        .layout_stack
-                        .extend_from_slice(&cloned.exit_state.layout_stack);
-                    self.last_scan = ScanCacheEntry::EMPTY;
-                    self.rt
-                        .push_reused_boundary(cloned, RuleId(rule_id), new_start, new_end);
-                    self.reuse_cursor = idx + 1;
-                    return true;
-                }
-            }
-            idx += 1;
-        }
-        false
+        };
+        self.pos = end;
+        self.prev_tok_end = end;
+        self.last_scan = ScanCacheEntry::EMPTY;
+        true
     }
 
     fn enter_boundary(&mut self, rule_id: u16) {
@@ -1609,9 +1569,6 @@ pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFac
                     CompiledScopeAction::NameJump { global } => {
                         OwnedScopeAction::NameJump { global: *global }
                     }
-                    CompiledScopeAction::Raw { desc } => {
-                        OwnedScopeAction::Raw { desc: desc.clone() }
-                    }
                 },
             })
             .collect(),
@@ -1656,9 +1613,6 @@ pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFac
                         attr_slot: *attr_slot,
                         rhs_slot: *rhs_slot,
                     },
-                    CompiledTypingAction::Raw { desc } => {
-                        OwnedTypingAction::Raw { desc: desc.clone() }
-                    }
                 },
             })
             .collect(),
@@ -2904,7 +2858,7 @@ impl CraneliftJitModule {
         &self,
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
         fuel: u64,
     ) -> Result<TemplateGreenArena, TemplateError> {
         lignin_std::ast::parse_template_with(
@@ -2967,6 +2921,7 @@ impl SyntaxDriver for DynamicLigLanguage {
             slots: &meta.slots,
             operators: &meta.operators,
             expressions: &meta.expressions,
+            statement: meta.statement,
             asi: meta.asi,
             layout: meta.layout,
         }
@@ -3034,7 +2989,7 @@ impl SyntaxDriver for DynamicLigLanguage {
         &self,
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
         let fuel = 1_000_000u64.saturating_add(128 * snippet.len() as u64);
         self.jit

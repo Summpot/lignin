@@ -492,12 +492,12 @@
       (infix   52 :assoc left BitAndExpr "&")
       (infix   51 :assoc left BitXorExpr "^")
       (infix   50 :assoc left BitOrExpr "|")
-      (postfix 40 (NotInExpr NotInTail))
-      (postfix 40 (IsExpr IsTail))
-      (infix   40 :assoc left CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
+      (postfix 40 :assoc chain (NotInExpr NotInTail))
+      (postfix 40 :assoc chain (IsExpr IsTail))
+      (infix   40 :assoc chain CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
       (infix   30 :assoc left AndExpr "and")
       (infix   20 :assoc left OrExpr "or")
-      (postfix 10 (TernaryExpr TernaryTail))
+      (postfix 10 :assoc right (TernaryExpr TernaryTail))
       (infix    8 :assoc right NamedExpr ":=")))
 
   (node StrAtom
@@ -562,19 +562,21 @@
     "." (field attr IDENT))
 
   (node NotInTail
-    "not" "in" (Expr :no-in false))
+    "not" "in" (field rhs (Expr :min-bp 41 :no-in false)))
 
   (node IsTail
-    "is" (? "not") (Expr :no-in false))
+    "is" (? "not") (field rhs (Expr :min-bp 41 :no-in false)))
 
   (node TernaryTail
-    "if" (Expr :no-in false :no-if false) "else" (Expr :no-in false :no-if false))
+    "if" (field cond (Expr :min-bp 11 :no-in false :no-if false))
+    "else" (field other (Expr :no-in false :no-if false)))
 
   (node CompFor
     (? "async") "for" (field target TargetList) "in" (field iter (Expr :no-in false :no-if true))
     (* (seq "if" (Expr :no-in false :no-if true))))
 
   (node YieldExpr
+    (@binding-power 1)
     "yield"
     (? (guard (or allow-nl (not (has-preceding-newline)))
          (alt
@@ -582,6 +584,7 @@
            ExprList))))
 
   (node LambdaExpr
+    (@binding-power 4)
     "lambda" (* LambdaParam) ":" (field body Expr))
 
   (node LambdaParam
@@ -653,11 +656,27 @@
     (fn condition () :ret Expr (. self test))
     (fn consequence () :ret Suite (. self body)))
 
+  (impl Branch :for ElifClause
+    (fn condition () :ret Expr (. self test))
+    (fn consequence () :ret Suite (. self body)))
+
+  (impl Branch :for MatchStmt
+    (fn condition () :ret ExprList (. self subject))
+    (fn consequence () :ret MatchSuite (. self body)))
+
   (impl Loop :for ForStmt
     (fn body () :ret Suite (. self body)))
 
+  (impl Loop :for WhileStmt
+    (fn body () :ret Suite (. self body)))
+
+  (impl Jump :for BreakStmt)
+  (impl Jump :for ContinueStmt)
+
   (impl ReturnLike :for ReturnStmt
     (fn value () :ret ExprList (. self value)))
+
+  (impl ReturnLike :for RaiseStmt)
 
   (impl CallExpr :for CallExpr
     (fn callee () :ret Expr (. self lhs))

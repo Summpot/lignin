@@ -19,12 +19,71 @@
     (field forms (* SExpr)))
 
   (choice SExpr
+    (guard (peek "(" "node" SYMBOL) RuleDecl)
+    (guard (peek "(" "choice" SYMBOL) RuleDecl)
+    (guard (peek "(" "pratt" SYMBOL) RuleDecl)
+    (guard (peek "(" "token" SYMBOL) TokenDecl)
+    (guard (peek "(" "virtual-token" SYMBOL) TokenDecl)
+    (guard (peek "(" "trivia" SYMBOL) TokenDecl)
+    (guard (peek "(" "template" SYMBOL "(") TemplateDecl)
     List
     Atom)
 
   (node List
     (@recover :until (RPAREN) :consume false)
     "(" (field items (* SExpr)) ")")
+
+  (node RuleDecl
+    "(" (field kind SYMBOL) (field name SYMBOL) (field body (* RuleItem)) ")")
+
+  (node TokenDecl
+    "(" (field kind SYMBOL) (field name SYMBOL) (field pattern (* SExpr)) ")")
+
+  (node TemplateDecl
+    "(" SYMBOL (field name SYMBOL) (field params TemplateParams) (field body (* RuleItem)) ")")
+
+  (node TemplateParams "(" (field params (* TemplateParam)) ")")
+  (choice TemplateParam
+    (guard (peek SYMBOL) ParamName)
+    (guard (peek "(" SYMBOL) TypedParam)
+    List Atom)
+  (node ParamName (field name SYMBOL))
+  (node TypedParam "(" ParamName (* SExpr) ")")
+
+  ;; Only rule positions introduce references. A field label, a string literal
+  ;; and the arguments of a lexer or recovery directive are not rule uses.
+  (choice RuleItem
+    (guard (peek SYMBOL) RuleRef)
+    (guard (peek "(" "field" SYMBOL) FieldRule)
+    (guard (peek "(" "guard") RuleDirective)
+    (guard (peek "(" "with-lex-mode") RuleDirective)
+    (guard (peek "(" "when-ct") RuleDirective)
+    (guard (peek "(" "seq") RuleGroup)
+    (guard (peek "(" "alt") RuleGroup)
+    (guard (peek "(" "?") RuleGroup)
+    (guard (peek "(" "*") RuleGroup)
+    (guard (peek "(" "+") RuleGroup)
+    (guard (peek "(" "tok") RuleGroup)
+    (guard (peek "(" "try") RuleGroup)
+    (guard (peek "(" "atom") RuleGroup)
+    (guard (peek "(" "virtual" SYMBOL) VirtualRule)
+    (guard (peek "(" "prec") List)
+    (guard (peek "(" "@boundary") List)
+    (guard (peek "(" "@binding-power") List)
+    (guard (peek "(" "@contributes-interface") List)
+    (guard (peek "(" "@recover") List)
+    (guard (peek "(" "@layout-block") List)
+    (guard (peek "(" "@cover") List)
+    (guard (peek "(" "@validate-lhs") List)
+    (guard (peek "(" SYMBOL) RuleCall)
+    List Atom)
+
+  (node RuleRef (field name SYMBOL))
+  (node FieldRule "(" SYMBOL (field name SYMBOL) (field body (* RuleItem)) ")")
+  (node RuleDirective "(" SYMBOL (? SExpr) (field body (* RuleItem)) ")")
+  (node RuleGroup "(" SYMBOL (field body (* RuleItem)) ")")
+  (node VirtualRule "(" SYMBOL RuleRef (* SExpr) ")")
+  (node RuleCall "(" (field callee RuleRef) (field args (* RuleItem)) ")")
 
   (choice Atom
     KEYWORD
@@ -36,7 +95,26 @@
     INT
     SYMBOL)
 
-  ;; A list is an S-expression container. Declaration names belong to
-  ;; individual grammar forms and are validated by the grammar frontend.
   (impl Block :for List
-    (fn items () :ret (List SExpr) (. self items))))
+    (fn items () :ret (List SExpr) (. self items)))
+
+  (impl SymbolDecl :for RuleDecl
+    (fn name () :ret Identifier (. self name)))
+  (impl SymbolDecl :for TokenDecl
+    (fn name () :ret Identifier (. self name)))
+  (impl SymbolDecl :for TemplateDecl
+    (fn name () :ret Identifier (. self name)))
+  (impl IdentifierRef :for RuleRef
+    (fn name () :ret Identifier (. self name)))
+
+  (scope lig
+    (declare RuleDecl name :kind type)
+    (declare TokenDecl name :kind type)
+    (declare TemplateDecl name)
+    (open-scope TemplateDecl function)
+    (declare ParamName name :vis private)
+    (reference RuleRef name))
+
+  (typing lig
+    (annotation RuleDecl name)
+    (call-return RuleCall callee)))

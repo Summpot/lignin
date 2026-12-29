@@ -4,6 +4,7 @@ use crate::engine::{
     AggOp, AggregateSpec, Atom, CompareOp, Comparison, CoreRule, FunctorCall, NegatedAtom, Term,
 };
 use crate::fact::{FactValue, trait_pred_name};
+use lignin_std::TemplateSigil;
 
 pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
 ;; Report resources that can reach an exit or a nonterminating loop while still open.
@@ -113,7 +114,7 @@ pub struct LigqQuery {
 pub enum TemplateSpec {
     Native {
         lang: String,
-        sigil: Option<(String, String)>,
+        sigil: TemplateSigil,
         body: String,
     },
     Var(String),
@@ -311,7 +312,7 @@ fn resolve_stdlib_module(name: &str) -> Option<&'static str> {
     }
 }
 
-fn collect_template_vars(tpl: &TemplateSpec, out: &mut Vec<String>) {
+fn collect_template_vars(tpl: &TemplateSpec, out: &mut Vec<String>) -> Result<(), String> {
     let mut push_var = |v: String| {
         let canonical = if v.starts_with('?') {
             v
@@ -328,44 +329,11 @@ fn collect_template_vars(tpl: &TemplateSpec, out: &mut Vec<String>) {
                 push_var(v.clone());
             }
         }
-        TemplateSpec::Native { sigil, body, .. } => match sigil {
-            Some((open, close)) => {
-                let mut rest = body.as_str();
-                while let Some(s) = rest.find(open.as_str()) {
-                    let after = &rest[s + open.len()..];
-                    if let Some(e) = after.find(close.as_str()) {
-                        let vn = after[..e].trim();
-                        if !vn.is_empty() {
-                            push_var(vn.to_string());
-                        }
-                        rest = &after[e + close.len()..];
-                    } else {
-                        break;
-                    }
-                }
+        TemplateSpec::Native { sigil, body, .. } => {
+            for hole in sigil.holes(body).map_err(|e| e.message.into_string())? {
+                push_var(hole.name.to_owned());
             }
-            None => {
-                let bytes = body.as_bytes();
-                let mut i = 0;
-                while i + 2 < bytes.len() {
-                    if bytes[i] == b'$' && bytes[i + 1] == b'?' {
-                        let start = i + 2;
-                        let mut end = start;
-                        while end < bytes.len()
-                            && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
-                        {
-                            end += 1;
-                        }
-                        if end > start {
-                            push_var(body[start..end].to_string());
-                        }
-                        i = end;
-                    } else {
-                        i += 1;
-                    }
-                }
-            }
-        },
+        }
         TemplateSpec::SExpr(src) => {
             for tok in src.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"')) {
                 if tok.starts_with('?') && tok.len() > 1 {
@@ -374,6 +342,7 @@ fn collect_template_vars(tpl: &TemplateSpec, out: &mut Vec<String>) {
             }
         }
     }
+    Ok(())
 }
 
 fn parse_ligq_inner(
@@ -531,7 +500,7 @@ fn parse_ligq_inner(
                         RewriteActionSpec::Replace { template, .. }
                         | RewriteActionSpec::InsertBefore { template, .. }
                         | RewriteActionSpec::InsertAfter { template, .. } => {
-                            collect_template_vars(template, &mut head_vars);
+                            collect_template_vars(template, &mut head_vars)?;
                         }
                         RewriteActionSpec::Delete { .. } => {}
                     }
@@ -1128,7 +1097,7 @@ fn parse_template(sx: &Sx) -> Result<TemplateSpec, String> {
         Sx::Atom(v) => Ok(TemplateSpec::Var(v.clone())),
         Sx::Str(s) => Ok(TemplateSpec::Native {
             lang: "raw".into(),
-            sigil: None,
+            sigil: TemplateSigil::default(),
             body: s.clone(),
         }),
         Sx::List(items) => {
@@ -1136,7 +1105,7 @@ fn parse_template(sx: &Sx) -> Result<TemplateSpec, String> {
                 && (head.ends_with("-expr") || head.ends_with("-stmt"))
             {
                 let mut idx = 1;
-                let mut sigil = None;
+                let mut sigil = TemplateSigil::default();
                 if matches!(items.get(idx), Some(Sx::Atom(s)) if s == ":sigil") {
                     if let Some(Sx::List(pair)) = items.get(idx + 1)
                         && let (Some(Sx::Str(open)), Some(Sx::Str(close))) =
@@ -1145,7 +1114,10 @@ fn parse_template(sx: &Sx) -> Result<TemplateSpec, String> {
                         if open.is_empty() || close.is_empty() {
                             return Err("template sigils must be nonempty".into());
                         }
-                        sigil = Some((open.clone(), close.clone()));
+                        sigil = TemplateSigil {
+                            open: open.as_str().into(),
+                            close: close.as_str().into(),
+                        };
                     } else {
                         return Err(":sigil requires (\"open\" \"close\")".into());
                     }
@@ -1331,9 +1303,9 @@ mod tests {
         assert!(matches!(
             &prog.rewrites[0].actions[0],
             RewriteActionSpec::Replace {
-                template: TemplateSpec::Native { sigil: Some(_), .. },
+                template: TemplateSpec::Native { sigil, .. },
                 ..
-            }
+            } if &*sigil.open == "@{" && &*sigil.close == "}"
         ));
         assert!(matches!(
             &prog.pipelines[0][1],

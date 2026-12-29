@@ -49,9 +49,6 @@ pub enum StaticScopeAction {
         cond_slot: u16,
         body_slot: u16,
     },
-    Raw {
-        desc: &'static str,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +66,6 @@ pub enum StaticTypingAction {
     MemberType { recv_slot: u16, member_slot: u16 },
     AssignFlow { lhs_slot: u16, rhs_slot: u16 },
     SelfAttrWrite { attr_slot: u16, rhs_slot: u16 },
-    Raw { desc: &'static str },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,9 +133,6 @@ pub enum OwnedScopeAction {
         cond_slot: u16,
         body_slot: u16,
     },
-    Raw {
-        desc: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +150,6 @@ pub enum OwnedTypingAction {
     MemberType { recv_slot: u16, member_slot: u16 },
     AssignFlow { lhs_slot: u16, rhs_slot: u16 },
     SelfAttrWrite { attr_slot: u16, rhs_slot: u16 },
-    Raw { desc: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,9 +242,6 @@ impl OwnedSemFactTables {
                         StaticScopeAction::NameJump { global } => {
                             OwnedScopeAction::NameJump { global }
                         }
-                        StaticScopeAction::Raw { desc } => OwnedScopeAction::Raw {
-                            desc: desc.to_string(),
-                        },
                     },
                 })
                 .collect(),
@@ -288,9 +277,6 @@ impl OwnedSemFactTables {
                         } => OwnedTypingAction::SelfAttrWrite {
                             attr_slot,
                             rhs_slot,
-                        },
-                        StaticTypingAction::Raw { desc } => OwnedTypingAction::Raw {
-                            desc: desc.to_string(),
                         },
                     },
                 })
@@ -387,10 +373,6 @@ impl OwnedSemFactTables {
                     out.push(8);
                     out.push(u8::from(*global));
                 }
-                OwnedScopeAction::Raw { desc } => {
-                    out.push(7);
-                    put_str(&mut out, desc);
-                }
             }
         }
 
@@ -431,10 +413,6 @@ impl OwnedSemFactTables {
                     out.push(5);
                     out.extend_from_slice(&attr_slot.to_le_bytes());
                     out.extend_from_slice(&rhs_slot.to_le_bytes());
-                }
-                OwnedTypingAction::Raw { desc } => {
-                    out.push(6);
-                    put_str(&mut out, desc);
                 }
             }
         }
@@ -554,9 +532,7 @@ impl OwnedSemFactTables {
                 8 => OwnedScopeAction::NameJump {
                     global: get_u8(&mut cur)? != 0,
                 },
-                _ => OwnedScopeAction::Raw {
-                    desc: get_str(&mut cur)?,
-                },
+                _ => return Err(format!("unknown LGSM scope action {tag}")),
             };
             scope_rules.push(OwnedScopeRule {
                 name,
@@ -593,9 +569,7 @@ impl OwnedSemFactTables {
                     attr_slot: get_u16(&mut cur)?,
                     rhs_slot: get_u16(&mut cur)?,
                 },
-                _ => OwnedTypingAction::Raw {
-                    desc: get_str(&mut cur)?,
-                },
+                _ => return Err(format!("unknown LGSM typing action {tag}")),
             };
             typing_rules.push(OwnedTypingRule {
                 name,

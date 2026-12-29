@@ -3,7 +3,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use lignin_base::{BoundaryId, Diagnostic, LocalNodeIndex, RuleId, TextSize};
+use lignin_base::{BoundaryId, Diagnostic, NodeId, RuleId, TextSize};
 use lignin_syntax::{DecodedSlot, GreenSubtree, LocalAstIdMap, SyntaxNode, TaggedSlot};
 
 use crate::driver::StaticSyntaxLanguage;
@@ -130,9 +130,54 @@ impl Default for TemplateSigil {
 }
 
 #[derive(Clone, Debug)]
+pub struct TemplateHole<'a> {
+    pub range: std::ops::Range<usize>,
+    pub name: &'a str,
+}
+
+impl TemplateSigil {
+    /// Byte ranges refer to the unmodified template, so repeated uses of one
+    /// variable can have different parent operators.
+    pub fn holes<'a>(&self, snippet: &'a str) -> Result<Vec<TemplateHole<'a>>, TemplateError> {
+        if self.open.is_empty() {
+            return Err(TemplateError {
+                message: "empty template sigil".into(),
+            });
+        }
+        let mut holes = Vec::new();
+        let mut offset = 0;
+        while let Some(idx) = snippet[offset..].find(self.open.as_ref()) {
+            let start = offset + idx;
+            let name_start = start + self.open.len();
+            let rest = &snippet[name_start..];
+            let len = if self.close.is_empty() {
+                rest.bytes()
+                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    .count()
+            } else {
+                rest.find(self.close.as_ref())
+                    .ok_or_else(|| TemplateError {
+                        message: format!("unclosed template sigil `{}`", self.close).into(),
+                    })?
+            };
+            offset = name_start + len + self.close.len();
+            let name = rest[..len].trim();
+            if !name.is_empty() {
+                holes.push(TemplateHole {
+                    range: start..offset,
+                    name,
+                });
+            }
+        }
+        Ok(holes)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct TemplateGreenArena {
     pub root: GreenSubtree,
-    pub meta_var_slots: Box<[(LocalNodeIndex, Box<str>)]>,
+    /// Start byte in the template and the node owning the placeholder token.
+    pub meta_var_slots: Box<[(usize, NodeId)]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,65 +213,54 @@ pub struct BoundaryParseOutput<S> {
 }
 
 /// Match template placeholders against whole tokens after parsing a rule fragment.
+/// Pass no sigil when parsing captured text or a complete expansion.
 pub fn parse_template_with<'s>(
     snippet: &str,
-    sigil: TemplateSigil,
+    sigil: Option<&TemplateSigil>,
     static_text: impl Fn(u16) -> Option<&'s str> + Copy,
     parse: impl FnOnce(&str) -> Result<GreenSubtree, TemplateError>,
 ) -> Result<TemplateGreenArena, TemplateError> {
-    let open = sigil.open.as_ref();
-    let close = sigil.close.as_ref();
-    if open.is_empty() {
-        return Err(TemplateError {
-            message: "empty template sigil".into(),
+    let holes = sigil
+        .map(|s| s.holes(snippet))
+        .transpose()?
+        .unwrap_or_default();
+    if holes.is_empty() {
+        return Ok(TemplateGreenArena {
+            root: parse(snippet)?,
+            meta_var_slots: Box::new([]),
         });
     }
-    let mut rewritten = String::with_capacity(snippet.len() + 32);
-    let mut placeholders: Vec<(String, String)> = Vec::new();
-    let mut rest = snippet;
-    while let Some(idx) = rest.find(open) {
-        rewritten.push_str(&rest[..idx]);
-        let after_open = &rest[idx + open.len()..];
-        let (var_name, consumed) = if close.is_empty() {
-            let end = after_open
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            (&after_open[..end], end)
-        } else if let Some(cend) = after_open.find(close) {
-            (&after_open[..cend], cend + close.len())
-        } else {
-            return Err(TemplateError {
-                message: format!("unclosed template sigil `{close}`").into(),
-            });
-        };
-        if var_name.is_empty() {
-            rewritten.push_str(open);
-            rest = after_open;
-            continue;
-        }
-        let ph = format!("__lignin_meta_{}__", placeholders.len());
-        placeholders.push((ph.clone(), var_name.to_string()));
-        rewritten.push_str(&ph);
-        rest = &after_open[consumed..];
+    let mut prefix = "__lignin_meta_".to_owned();
+    while snippet.contains(&prefix) {
+        prefix.push('_');
     }
-    rewritten.push_str(rest);
+    let mut rewritten = String::with_capacity(snippet.len());
+    let mut placeholders = std::collections::BTreeMap::new();
+    let mut offset = 0;
+    for hole in holes {
+        rewritten.push_str(&snippet[offset..hole.range.start]);
+        let ph = format!("{prefix}{}__", hole.range.start);
+        rewritten.push_str(&ph);
+        placeholders.insert(ph, hole.range.start);
+        offset = hole.range.end;
+    }
+    rewritten.push_str(&snippet[offset..]);
 
     let root = parse(&rewritten)?;
-    let ids = LocalAstIdMap::build(BoundaryId::ROOT, &root);
-    let mut slots: Vec<(LocalNodeIndex, Box<str>)> = Vec::new();
+    if root.text(static_text).trim() != rewritten.trim() {
+        return Err(TemplateError {
+            message: "template does not match the entire rule fragment".into(),
+        });
+    }
+    let mut slots = Vec::new();
     let arena = &root.arena;
     for ni in 0..arena.nodes.len() {
-        let nid = lignin_base::NodeId(ni as u32);
-        let Some(local) = ids.local_of(nid) else {
-            continue;
-        };
+        let nid = NodeId(ni as u32);
         for sl in arena.node_slots(nid) {
-            if let lignin_syntax::DecodedSlot::LocalToken(ti) = sl.decode() {
-                let txt = arena.token_str(ti, static_text);
-                if let Some((_, vname)) = placeholders.iter().find(|(ph, _)| ph == txt) {
-                    slots.push((local, vname.clone().into_boxed_str()));
-                }
+            if let DecodedSlot::LocalToken(ti) = sl.decode()
+                && let Some(&start) = placeholders.get(arena.token_str(ti, static_text))
+            {
+                slots.push((start, nid));
             }
         }
     }

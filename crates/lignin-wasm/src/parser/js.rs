@@ -102,13 +102,14 @@ impl ParserInstance {
         source: &str,
         rule: RuleId,
         initial: Option<&ParseBoundaryState>,
+        reuse: Option<&DynBoundaryReuseCtx>,
         finish: impl FnOnce(&mut WasmExecState) -> T,
     ) -> Result<T, JsValue> {
         let budget = 1_000_000 + 128 * source.len() as u64;
         {
             let mut slot = self.state.borrow_mut();
             let st = slot.as_mut().ok_or("reentrant parsing")?;
-            st.reset(source, budget);
+            st.reset(source, budget, reuse);
             if let Some(initial) = initial {
                 st.rt.prev_kind = initial.prev_kind;
                 st.rt.ctx_mask = initial.ctx_mask;
@@ -198,9 +199,13 @@ impl JsParser {
         })
     }
 
-    pub fn parse(&self, source: &str) -> Result<LigninFileTree, JsValue> {
+    pub fn parse(
+        &self,
+        source: &str,
+        reuse: Option<&DynBoundaryReuseCtx>,
+    ) -> Result<LigninFileTree, JsValue> {
         self.instance()?
-            .run(source, RuleId(0), None, WasmExecState::finish)
+            .run(source, RuleId(0), None, reuse, WasmExecState::finish)
     }
 
     pub fn text(&self, tree: &LigninFileTree) -> String {
@@ -234,6 +239,7 @@ impl SyntaxDriver for JsParser {
             slots: &meta.slots,
             operators: &meta.operators,
             expressions: &meta.expressions,
+            statement: meta.statement,
             asi: meta.asi,
             layout: meta.layout,
         }
@@ -249,7 +255,7 @@ impl SyntaxDriver for JsParser {
         let Some(st) = state.as_mut() else {
             return 0;
         };
-        st.reset(source, u64::MAX);
+        st.reset(source, u64::MAX, None);
         st.raw_scan_at(0, 0).1
     }
     fn language_id(&self) -> LanguageId {
@@ -261,8 +267,9 @@ impl SyntaxDriver for JsParser {
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.static_kinds.get(&kind).map(String::as_str)
     }
-    fn parse_file(&self, source: &str, _reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
-        self.parse(source).unwrap_or_else(|_| failed_parse(source))
+    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
+        self.parse(source, reuse)
+            .unwrap_or_else(|_| failed_parse(source))
     }
     fn parse_boundary(
         &self,
@@ -273,7 +280,7 @@ impl SyntaxDriver for JsParser {
     ) -> BoundaryParseOutput<EncodedBoundaryState> {
         let initial = ParseBoundaryState::decode(entry);
         let parsed = self.instance().and_then(|instance| {
-            instance.run(slice, rule_id, Some(&initial), |st| {
+            instance.run(slice, rule_id, Some(&initial), None, |st| {
                 let (has_self_attr_write, local_imports) =
                     lignin_syntax::abi::scan_boundary_meta(&slice[..st.pos], &st.rt.events);
                 let exit = st.rt.snapshot_boundary_state().encode();
@@ -325,7 +332,7 @@ impl SyntaxDriver for JsParser {
         &self,
         rule_id: RuleId,
         snippet: &str,
-        sigil: TemplateSigil,
+        sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
         lignin_std::ast::parse_template_with(
             snippet,
@@ -334,7 +341,9 @@ impl SyntaxDriver for JsParser {
             |source| {
                 let tree = self
                     .instance()
-                    .and_then(|instance| instance.run(source, rule_id, None, WasmExecState::finish))
+                    .and_then(|instance| {
+                        instance.run(source, rule_id, None, None, WasmExecState::finish)
+                    })
                     .map_err(|_| TemplateError {
                         message: "language pack rejected fragment".into(),
                     })?;
