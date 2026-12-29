@@ -25,8 +25,8 @@ use lignin_std::{
     visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, FlatEvent,
-    HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, BranchCheckpoint,
+    FlatEvent, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState,
     ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use sha2::{Digest, Sha256};
@@ -126,7 +126,7 @@ pub struct JitExecState<'a> {
     pub diags: Vec<Diagnostic>,
     pub tables: &'a [Vec<u32>],
     pub strings: &'a [String],
-    checkpoints: Vec<ParseCheckpoint>,
+    checkpoints: Vec<BranchCheckpoint>,
     last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
     reuse: Option<lignin_syntax::Tier2ReuseIndex<&'a BoundaryTable>>,
@@ -885,16 +885,29 @@ extern "C" fn jit_precede(ctx: *mut JitExecState<'_>, marker: u32, kind: u32) ->
 
 extern "C" fn jit_checkpoint(ctx: *mut JitExecState<'_>) -> u32 {
     let st = unsafe { &mut *ctx };
-    let cp = st.rt.checkpoint(st.pos);
+    let cp = BranchCheckpoint::new(&st.rt, st.pos, st.diags.len());
     let idx = st.checkpoints.len() as u32;
     st.checkpoints.push(cp);
     idx
 }
 
+extern "C" fn jit_try_commit(ctx: *mut JitExecState<'_>, cp_id: u32) -> u32 {
+    let st = unsafe { &mut *ctx };
+    let ok = st
+        .checkpoints
+        .get(cp_id as usize)
+        .is_some_and(|cp| cp.succeeded(&st.rt, st.pos, st.diags.len()));
+    if ok {
+        st.checkpoints.truncate(cp_id as usize);
+    }
+    ok as u32
+}
+
 extern "C" fn jit_rollback(ctx: *mut JitExecState<'_>, cp_id: u32) {
     let st = unsafe { &mut *ctx };
     if let Some(&cp) = st.checkpoints.get(cp_id as usize) {
-        st.pos = st.rt.rollback(cp);
+        st.pos = cp.rollback(&mut st.rt, &mut st.diags);
+        st.checkpoints.truncate(cp_id as usize);
         st.last_scan = ScanCacheEntry::EMPTY;
     }
 }
@@ -902,7 +915,7 @@ extern "C" fn jit_rollback(ctx: *mut JitExecState<'_>, cp_id: u32) {
 extern "C" fn jit_reshape_events(ctx: *mut JitExecState<'_>, start: u32, op_id: u32) {
     let st = unsafe { &mut *ctx };
     st.rt
-        .reshape_from_tables(start as usize, op_id as u16, st.tables);
+        .reshape_from_tables(start as usize, op_id as u16, st.tables, st.bytes);
 }
 
 extern "C" fn jit_src_byte(ctx: *const JitExecState<'_>, off: u32) -> u32 {
@@ -1246,6 +1259,7 @@ struct HostFuncs {
     finish_node: FuncId,
     precede: FuncId,
     checkpoint: FuncId,
+    try_commit: FuncId,
     rollback: FuncId,
     reshape_events: FuncId,
     src_byte: FuncId,
@@ -1316,6 +1330,7 @@ fn declare_host_funcs(
             Some(types::I32),
         )?,
         checkpoint: decl("jit_checkpoint", &[ptr_ty], Some(types::I32))?,
+        try_commit: decl("jit_try_commit", &[ptr_ty, types::I32], Some(types::I32))?,
         rollback: decl("jit_rollback", &[ptr_ty, types::I32], None)?,
         reshape_events: decl(
             "jit_reshape_events",
@@ -1499,6 +1514,7 @@ pub fn compile_with_tables(
     reg!(jit_finish_node);
     reg!(jit_precede);
     reg!(jit_checkpoint);
+    reg!(jit_try_commit);
     reg!(jit_rollback);
     reg!(jit_reshape_events);
     reg!(jit_src_byte);
@@ -1585,6 +1601,7 @@ pub fn compile_with_tables(
         imp!(finish_node);
         imp!(precede);
         imp!(checkpoint);
+        imp!(try_commit);
         imp!(rollback);
         imp!(reshape_events);
         imp!(src_byte);
@@ -2435,6 +2452,13 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                     .call(self.host["layout_check"], &[self.ctx_val, m, mp, ct]);
                 self.builder.inst_results(c)[0]
             }
+            LirExpr::Peek(PeekQuery::PreviousKind) => {
+                let call = self
+                    .builder
+                    .ins()
+                    .call(self.host["prev_kind"], &[self.ctx_val]);
+                self.builder.inst_results(call)[0]
+            }
             LirExpr::Peek(PeekQuery::Kind { lookahead }) => {
                 let lv = self.i32_const(*lookahead as i64);
                 let c = self
@@ -2462,6 +2486,15 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                     .builder
                     .ins()
                     .call(self.host["peek_flag"], &[self.ctx_val, lv, fv]);
+                self.builder.inst_results(c)[0]
+            }
+            LirExpr::TryCommit { checkpoint_local } => {
+                let cp = self.builder.use_var(self.vars[*checkpoint_local as usize]);
+                let cp32 = self.coerce_int(cp, types::I32);
+                let c = self
+                    .builder
+                    .ins()
+                    .call(self.host["try_commit"], &[self.ctx_val, cp32]);
                 self.builder.inst_results(c)[0]
             }
             LirExpr::Checkpoint => {

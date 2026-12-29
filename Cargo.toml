@@ -20,6 +20,9 @@ members = [
     "grammars/json",
     "grammars/javascript",
     "grammars/java",
+    "grammars/html",
+    "grammars/css",
+    "grammars/rust",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-bundled",
@@ -83,6 +86,9 @@ lignin-lang-go = { path = "grammars/go" }
 lignin-lang-json = { path = "grammars/json" }
 lignin-lang-javascript = { path = "grammars/javascript" }
 lignin-lang-java = { path = "grammars/java" }
+lignin-lang-html = { path = "grammars/html" }
+lignin-lang-css = { path = "grammars/css" }
+lignin-lang-rust = { path = "grammars/rust" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
 lignin-bundled = { path = "crates/lignin-bundled" }
@@ -116,6 +122,21 @@ opt-level = 2
 overflow-checks = false
 
 [profile.dev.package.lignin-lang-java]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-html]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-css]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-rust]
 debug = 0
 opt-level = 2
 overflow-checks = false

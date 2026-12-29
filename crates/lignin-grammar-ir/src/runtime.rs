@@ -4,7 +4,7 @@ mod semantics;
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const HOST_SECTION: &str = "lignin.host.v5";
+pub const HOST_SECTION: &str = "lignin.host.v6";
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct TokenMeta {

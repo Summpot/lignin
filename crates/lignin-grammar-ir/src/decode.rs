@@ -699,7 +699,16 @@ fn decode_peek_pat<V: SExprView>(p: &V) -> Result<PeekPat, DecodeError> {
     }
 }
 
-fn check_operator_predicate<V: SExprView>(expr: &V) -> Result<(), DecodeError> {
+fn check_operator_predicate<V: SExprView>(
+    expr: &V,
+    params: &[CtxParam],
+) -> Result<(), DecodeError> {
+    if expr
+        .as_symbol()
+        .is_some_and(|s| params.iter().any(|p| p.name == s))
+    {
+        return Ok(());
+    }
     let invalid = || DecodeError::new(expr.span(), "invalid operator :when predicate");
     let (head, args) = expr
         .as_list()
@@ -709,6 +718,7 @@ fn check_operator_predicate<V: SExprView>(expr: &V) -> Result<(), DecodeError> {
         Some("has-preceding-newline" | "is-joint-with-prev" | "at-eof") if args.is_empty() => {
             Ok(())
         }
+        Some("after") if args.len() == 1 && args[0].as_symbol().is_some() => Ok(()),
         Some("peek")
             if !args.is_empty()
                 && args.len() <= u8::MAX as usize
@@ -718,10 +728,10 @@ fn check_operator_predicate<V: SExprView>(expr: &V) -> Result<(), DecodeError> {
         {
             Ok(())
         }
-        Some("not") if args.len() == 1 => check_operator_predicate(&args[0]),
-        Some("and" | "or") if !args.is_empty() => {
-            args.iter().try_for_each(check_operator_predicate)
-        }
+        Some("not") if args.len() == 1 => check_operator_predicate(&args[0], params),
+        Some("and" | "or") if !args.is_empty() => args
+            .iter()
+            .try_for_each(|arg| check_operator_predicate(arg, params)),
         _ => Err(invalid()),
     }
 }
@@ -823,7 +833,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                                 "expected a predicate after :when",
                                             )
                                         })?;
-                                        check_operator_predicate(pred)?;
+                                        check_operator_predicate(pred, &ctx_params)?;
                                         when = Some(render_sexpr(pred));
                                     }
                                     ":unless" if unless.is_none() => {

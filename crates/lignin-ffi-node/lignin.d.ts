@@ -3622,3 +3622,1753 @@ export class JavaLambdaTailBody {
     static cast(node: AstNodeHandle): JavaLambdaTailBody;
     node(): AstNodeHandle;
 }
+
+export class HtmlDocument {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlDocument;
+    node(): AstNodeHandle;
+    children(): HtmlChild[];
+}
+
+export class HtmlText {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlText;
+    node(): AstNodeHandle;
+}
+
+export class HtmlLessThan {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlLessThan;
+    node(): AstNodeHandle;
+}
+
+export class HtmlEntity {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlEntity;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HtmlComment {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlComment;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HtmlDoctype {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlDoctype;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HtmlProcessingInstruction {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlProcessingInstruction;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HtmlStartTag {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlStartTag;
+    node(): AstNodeHandle;
+    name(): string;
+    attributes(): HtmlAttribute[];
+}
+
+export class HtmlEndTag {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlEndTag;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HtmlAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): string | null;
+}
+
+export class HtmlSelfClosingElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlSelfClosingElement;
+    node(): AstNodeHandle;
+    name(): string;
+    attributes(): HtmlAttribute[];
+}
+
+export class HtmlElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag;
+}
+
+export class HtmlVoidElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlVoidElement;
+    node(): AstNodeHandle;
+    open(): HtmlVoidTag;
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlVoidTag {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlVoidTag;
+    node(): AstNodeHandle;
+    name(): string;
+    attributes(): HtmlAttribute[];
+}
+
+export class HtmlScriptElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlScriptElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    content(): HtmlScriptContent;
+    close(): string;
+}
+
+export class HtmlScriptContent {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlScriptContent;
+    node(): AstNodeHandle;
+}
+
+export class HtmlStyleElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlStyleElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    content(): HtmlStyleContent;
+    close(): string;
+}
+
+export class HtmlStyleContent {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlStyleContent;
+    node(): AstNodeHandle;
+}
+
+export class HtmlTitleElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTitleElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    content(): HtmlTitleContent;
+    close(): string;
+}
+
+export class HtmlTitleContent {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTitleContent;
+    node(): AstNodeHandle;
+}
+
+export class HtmlTextareaElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTextareaElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    content(): HtmlTextareaContent;
+    close(): string;
+}
+
+export class HtmlTextareaContent {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTextareaContent;
+    node(): AstNodeHandle;
+}
+
+export class HtmlHtmlElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlHtmlElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlHeadElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlHeadElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlBodyElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlBodyElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlParagraphElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlParagraphElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlListItemElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlListItemElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlDefinitionItemElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlDefinitionItemElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlRubyItemElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlRubyItemElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlColumnGroupElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlColumnGroupElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlTableSectionElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTableSectionElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlTableRowElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTableRowElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlTableCellElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlTableCellElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlOptionElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlOptionElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlOptionGroupElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlOptionGroupElement;
+    node(): AstNodeHandle;
+    open(): HtmlStartTag;
+    children(): HtmlChild[];
+    close(): HtmlEndTag | null;
+}
+
+export class HtmlChild {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlChild;
+    node(): AstNodeHandle;
+}
+
+export class HtmlNormalElement {
+    private constructor();
+    static cast(node: AstNodeHandle): HtmlNormalElement;
+    node(): AstNodeHandle;
+}
+
+export class CssStylesheet {
+    private constructor();
+    static cast(node: AstNodeHandle): CssStylesheet;
+    node(): AstNodeHandle;
+    items(): CssItem[];
+}
+
+export class CssEmptyStatement {
+    private constructor();
+    static cast(node: AstNodeHandle): CssEmptyStatement;
+    node(): AstNodeHandle;
+}
+
+export class CssBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CssBlock;
+    node(): AstNodeHandle;
+    items(): CssItem[];
+}
+
+export class CssRuleSet {
+    private constructor();
+    static cast(node: AstNodeHandle): CssRuleSet;
+    node(): AstNodeHandle;
+    selectors(): CssSelectorList;
+    body(): CssBlock;
+}
+
+export class CssSelectorList {
+    private constructor();
+    static cast(node: AstNodeHandle): CssSelectorList;
+    node(): AstNodeHandle;
+    first(): CssSelector;
+    rest(): CssSelector[];
+}
+
+export class CssSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssSelector;
+    node(): AstNodeHandle;
+    parts(): CssSelectorPart[];
+}
+
+export class CssTypeSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssTypeSelector;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CssClassSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssClassSelector;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CssIdSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssIdSelector;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CssPseudoSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssPseudoSelector;
+    node(): AstNodeHandle;
+    element(): string | null;
+    name(): string;
+    arguments(): CssParenthesized | null;
+}
+
+export class CssAttributeSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssAttributeSelector;
+    node(): AstNodeHandle;
+    name(): string;
+    operator(): CssAttributeOperator | null;
+    value(): string | null;
+    modifier(): string | null;
+}
+
+export class CssAttributeOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): CssAttributeOperator;
+    node(): AstNodeHandle;
+}
+
+export class CssUniversalSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssUniversalSelector;
+    node(): AstNodeHandle;
+}
+
+export class CssNestingSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssNestingSelector;
+    node(): AstNodeHandle;
+}
+
+export class CssCombinator {
+    private constructor();
+    static cast(node: AstNodeHandle): CssCombinator;
+    node(): AstNodeHandle;
+    operator(): string;
+}
+
+export class CssKeyframeSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): CssKeyframeSelector;
+    node(): AstNodeHandle;
+    percentage(): string;
+}
+
+export class CssImportRule {
+    private constructor();
+    static cast(node: AstNodeHandle): CssImportRule;
+    node(): AstNodeHandle;
+    path(): CssImportPath;
+    media(): CssComponent[];
+}
+
+export class CssAtRule {
+    private constructor();
+    static cast(node: AstNodeHandle): CssAtRule;
+    node(): AstNodeHandle;
+    name(): string;
+    prelude(): CssComponent[];
+    body(): CssRuleEnd;
+}
+
+export class CssDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): CssDeclaration;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CssValue;
+    important(): CssImportant | null;
+}
+
+export class CssImportant {
+    private constructor();
+    static cast(node: AstNodeHandle): CssImportant;
+    node(): AstNodeHandle;
+}
+
+export class CssValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CssValue;
+    node(): AstNodeHandle;
+    parts(): CssValuePart[];
+}
+
+export class CssIdentifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CssIdentifier;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CssNumberValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CssNumberValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssStringValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CssStringValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssHashValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CssHashValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssUrlValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CssUrlValue;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssFunctionCall {
+    private constructor();
+    static cast(node: AstNodeHandle): CssFunctionCall;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CssParenthesized;
+}
+
+export class CssOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): CssOperator;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssSeparator {
+    private constructor();
+    static cast(node: AstNodeHandle): CssSeparator;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CssParenthesized {
+    private constructor();
+    static cast(node: AstNodeHandle): CssParenthesized;
+    node(): AstNodeHandle;
+    items(): CssComponent[];
+}
+
+export class CssBracketed {
+    private constructor();
+    static cast(node: AstNodeHandle): CssBracketed;
+    node(): AstNodeHandle;
+    items(): CssComponent[];
+}
+
+export class CssItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CssItem;
+    node(): AstNodeHandle;
+}
+
+export class CssSelectorPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CssSelectorPart;
+    node(): AstNodeHandle;
+}
+
+export class CssImportPath {
+    private constructor();
+    static cast(node: AstNodeHandle): CssImportPath;
+    node(): AstNodeHandle;
+}
+
+export class CssRuleEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): CssRuleEnd;
+    node(): AstNodeHandle;
+}
+
+export class CssValuePart {
+    private constructor();
+    static cast(node: AstNodeHandle): CssValuePart;
+    node(): AstNodeHandle;
+}
+
+export class CssComponent {
+    private constructor();
+    static cast(node: AstNodeHandle): CssComponent;
+    node(): AstNodeHandle;
+}
+
+export class RustSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): RustSourceFile;
+    node(): AstNodeHandle;
+    items(): RustStmt[];
+}
+
+export class RustAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAttribute;
+    node(): AstNodeHandle;
+    arguments(): RustBracketTokens;
+}
+
+export class RustParenTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): RustParenTokens;
+    node(): AstNodeHandle;
+    tokens(): RustMacroToken[];
+}
+
+export class RustBracketTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBracketTokens;
+    node(): AstNodeHandle;
+    tokens(): RustMacroToken[];
+}
+
+export class RustBraceTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBraceTokens;
+    node(): AstNodeHandle;
+    tokens(): RustMacroToken[];
+}
+
+export class RustTokenLeaf {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTokenLeaf;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RustMacroDefinition {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroDefinition;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): RustTokenTree;
+}
+
+export class RustEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class RustExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustExprStmt;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+}
+
+export class RustBlockStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBlockStmt;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+}
+
+export class RustMacroItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroItem;
+    node(): AstNodeHandle;
+    path(): RustSimplePath;
+    body(): RustBraceTokens;
+}
+
+export class RustMacroStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroStmt;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+}
+
+export class RustLetStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLetStmt;
+    node(): AstNodeHandle;
+    pattern(): RustPattern;
+    fieldType(): RustType | null;
+    value(): RustExpr | null;
+}
+
+export class RustBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBlock;
+    node(): AstNodeHandle;
+    stmts(): RustStmt[];
+}
+
+export class RustVisibleItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustVisibleItem;
+    node(): AstNodeHandle;
+    visibility(): RustVisibility;
+    item(): RustItem;
+}
+
+export class RustVisibility {
+    private constructor();
+    static cast(node: AstNodeHandle): RustVisibility;
+    node(): AstNodeHandle;
+}
+
+export class RustSimplePath {
+    private constructor();
+    static cast(node: AstNodeHandle): RustSimplePath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustModuleItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustModuleItem;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): RustItemBody;
+}
+
+export class RustSignatureEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): RustSignatureEnd;
+    node(): AstNodeHandle;
+}
+
+export class RustExternCrate {
+    private constructor();
+    static cast(node: AstNodeHandle): RustExternCrate;
+    node(): AstNodeHandle;
+    name(): string;
+    alias(): string | null;
+}
+
+export class RustExternBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustExternBlock;
+    node(): AstNodeHandle;
+    abi(): string | null;
+    body(): RustBlock;
+}
+
+export class RustUseItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUseItem;
+    node(): AstNodeHandle;
+    tree(): RustUseTree;
+}
+
+export class RustUseTree {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUseTree;
+    node(): AstNodeHandle;
+}
+
+export class RustUseGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUseGroup;
+    node(): AstNodeHandle;
+    items(): RustUseTree[];
+}
+
+export class RustFunctionItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustFunctionItem;
+    node(): AstNodeHandle;
+    name(): string;
+    generics(): RustGenericParams | null;
+    params(): RustParamList;
+    result(): RustType | null;
+    constraints(): RustWhereClause | null;
+    body(): RustItemBody;
+}
+
+export class RustParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): RustParamList;
+    node(): AstNodeHandle;
+    items(): RustParam[];
+}
+
+export class RustParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustParam;
+    node(): AstNodeHandle;
+    attributes(): RustAttribute[];
+    value(): RustParamKind;
+}
+
+export class RustNamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustNamedParam;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): RustParamType;
+}
+
+export class RustPatternParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPatternParam;
+    node(): AstNodeHandle;
+    pattern(): RustPattern;
+    fieldType(): RustParamType;
+}
+
+export class RustReceiverParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustReceiverParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustUnnamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUnnamedParam;
+    node(): AstNodeHandle;
+    fieldType(): RustType;
+}
+
+export class RustVariadicParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustVariadicParam;
+    node(): AstNodeHandle;
+}
+
+export class RustStructItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructItem;
+    node(): AstNodeHandle;
+    name(): string;
+    generics(): RustGenericParams | null;
+    fields(): RustTupleFields | null;
+    constraints(): RustWhereClause | null;
+    body(): RustStructBody;
+}
+
+export class RustNamedFields {
+    private constructor();
+    static cast(node: AstNodeHandle): RustNamedFields;
+    node(): AstNodeHandle;
+    fields(): RustStructField[];
+}
+
+export class RustStructField {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructField;
+    node(): AstNodeHandle;
+    attributes(): RustAttribute[];
+    visibility(): RustVisibility | null;
+    name(): string;
+    fieldType(): RustType;
+}
+
+export class RustTupleFields {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTupleFields;
+    node(): AstNodeHandle;
+    fields(): RustTupleField[];
+}
+
+export class RustTupleField {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTupleField;
+    node(): AstNodeHandle;
+    fieldType(): RustType;
+}
+
+export class RustEnumItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustEnumItem;
+    node(): AstNodeHandle;
+    name(): string;
+    generics(): RustGenericParams | null;
+    constraints(): RustWhereClause | null;
+    variants(): RustVariant[];
+}
+
+export class RustVariant {
+    private constructor();
+    static cast(node: AstNodeHandle): RustVariant;
+    node(): AstNodeHandle;
+    name(): string;
+    fields(): RustVariantFields | null;
+    value(): RustExpr | null;
+}
+
+export class RustTypeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeItem;
+    node(): AstNodeHandle;
+    name(): string;
+    generics(): RustGenericParams | null;
+    bounds(): RustType | null;
+    fieldType(): RustType | null;
+}
+
+export class RustStaticItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStaticItem;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): RustType;
+    value(): RustExpr | null;
+}
+
+export class RustConstItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustConstItem;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): RustType;
+    value(): RustExpr | null;
+}
+
+export class RustImplItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustImplItem;
+    node(): AstNodeHandle;
+    generics(): RustGenericParams | null;
+    fieldType(): RustType;
+    target(): RustType | null;
+    constraints(): RustWhereClause | null;
+    body(): RustItemBody;
+}
+
+export class RustTraitItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTraitItem;
+    node(): AstNodeHandle;
+    name(): string;
+    generics(): RustGenericParams | null;
+    bounds(): RustType | null;
+    constraints(): RustWhereClause | null;
+    body(): RustBlock;
+}
+
+export class RustGenericParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RustGenericParams;
+    node(): AstNodeHandle;
+    params(): RustGenericParam[];
+}
+
+export class RustGenericParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustGenericParam;
+    node(): AstNodeHandle;
+    name(): string;
+    bounds(): RustType | null;
+    default(): RustTypeArg | null;
+}
+
+export class RustTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeArgs;
+    node(): AstNodeHandle;
+    args(): RustTypeArg[];
+}
+
+export class RustConstArg {
+    private constructor();
+    static cast(node: AstNodeHandle): RustConstArg;
+    node(): AstNodeHandle;
+}
+
+export class RustTypeBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeBinding;
+    node(): AstNodeHandle;
+    fieldType(): RustType;
+    binding(): RustType | null;
+}
+
+export class RustWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RustWhereClause;
+    node(): AstNodeHandle;
+    first(): RustConstraint | null;
+    rest(): RustConstraint[];
+}
+
+export class RustConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): RustConstraint;
+    node(): AstNodeHandle;
+    subject(): RustTypeAtom;
+    bound(): RustType;
+}
+
+export class RustType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustType;
+    node(): AstNodeHandle;
+    first(): RustTypeAtom;
+    bounds(): RustTypeAtom[];
+}
+
+export class RustTraitObject {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTraitObject;
+    node(): AstNodeHandle;
+    keyword(): string;
+    bound(): RustTypeAtom;
+}
+
+export class RustOptionalBound {
+    private constructor();
+    static cast(node: AstNodeHandle): RustOptionalBound;
+    node(): AstNodeHandle;
+    fieldType(): RustTypeAtom;
+}
+
+export class RustCaptureBound {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCaptureBound;
+    node(): AstNodeHandle;
+    arguments(): RustTypeArgs;
+}
+
+export class RustLifetimeBound {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLifetimeBound;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustHigherRankedType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustHigherRankedType;
+    node(): AstNodeHandle;
+    lifetimes(): RustGenericParams;
+    fieldType(): RustTypeAtom;
+}
+
+export class RustQualifiedPath {
+    private constructor();
+    static cast(node: AstNodeHandle): RustQualifiedPath;
+    node(): AstNodeHandle;
+    fieldType(): RustType;
+    fieldTrait(): RustType | null;
+}
+
+export class RustNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustNamedType;
+    node(): AstNodeHandle;
+    first(): RustTypeSegment;
+    rest(): RustTypeSegment[];
+    fieldMacro(): RustMacroTail | null;
+}
+
+export class RustTypeSegment {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeSegment;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): RustTypeArgs | null;
+    params(): RustTypeList | null;
+}
+
+export class RustPointerType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPointerType;
+    node(): AstNodeHandle;
+    qualifier(): string;
+    fieldType(): RustTypeAtom;
+}
+
+export class RustReferenceType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustReferenceType;
+    node(): AstNodeHandle;
+    lifetime(): string | null;
+    fieldType(): RustTypeAtom;
+}
+
+export class RustArrayType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustArrayType;
+    node(): AstNodeHandle;
+    element(): RustType;
+    length(): RustExpr | null;
+}
+
+export class RustTupleType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTupleType;
+    node(): AstNodeHandle;
+    items(): RustTypeList;
+}
+
+export class RustTypeList {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeList;
+    node(): AstNodeHandle;
+    items(): RustType[];
+}
+
+export class RustFunctionType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustFunctionType;
+    node(): AstNodeHandle;
+    params(): RustParamList;
+    result(): RustType | null;
+}
+
+export class RustNeverType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustNeverType;
+    node(): AstNodeHandle;
+}
+
+export class RustPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPattern;
+    node(): AstNodeHandle;
+    first(): RustPatternTerm;
+    rest(): RustPatternTerm[];
+}
+
+export class RustPatternTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPatternTerm;
+    node(): AstNodeHandle;
+    pattern(): RustPatternAtom;
+    binding(): RustPatternTerm | null;
+    end(): RustPatternAtom | null;
+}
+
+export class RustBindingPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBindingPattern;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustLiteralPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLiteralPattern;
+    node(): AstNodeHandle;
+    value(): RustLiteralExpr;
+}
+
+export class RustPathPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPathPattern;
+    node(): AstNodeHandle;
+    path(): RustValuePath;
+    args(): RustPatternArguments | null;
+}
+
+export class RustValuePath {
+    private constructor();
+    static cast(node: AstNodeHandle): RustValuePath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustTuplePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTuplePattern;
+    node(): AstNodeHandle;
+    items(): RustPattern[];
+}
+
+export class RustSlicePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustSlicePattern;
+    node(): AstNodeHandle;
+    items(): RustPattern[];
+}
+
+export class RustStructPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructPattern;
+    node(): AstNodeHandle;
+    fields(): RustPatternField[];
+}
+
+export class RustPatternField {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPatternField;
+    node(): AstNodeHandle;
+}
+
+export class RustRefPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustRefPattern;
+    node(): AstNodeHandle;
+    pattern(): RustPatternTerm;
+}
+
+export class RustRestPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RustRestPattern;
+    node(): AstNodeHandle;
+    end(): RustPatternAtom | null;
+}
+
+export class RustIfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustIfExpr;
+    node(): AstNodeHandle;
+    condition(): RustExpr;
+    body(): RustBlock;
+    alternative(): RustElseBranch | null;
+}
+
+export class RustLetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLetExpr;
+    node(): AstNodeHandle;
+    pattern(): RustPattern;
+    value(): RustExpr;
+}
+
+export class RustMatchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMatchExpr;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+    arms(): RustMatchArm[];
+}
+
+export class RustMatchArm {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMatchArm;
+    node(): AstNodeHandle;
+    pattern(): RustPattern;
+    guard(): RustExpr | null;
+    value(): RustArmValue;
+}
+
+export class RustLoopExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLoopExpr;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustForExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustForExpr;
+    node(): AstNodeHandle;
+    pattern(): RustPattern;
+    iter(): RustExpr;
+    body(): RustBlock;
+}
+
+export class RustWhileExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustWhileExpr;
+    node(): AstNodeHandle;
+    condition(): RustExpr;
+    body(): RustBlock;
+}
+
+export class RustLabeledExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLabeledExpr;
+    node(): AstNodeHandle;
+    label(): string;
+    value(): RustLabelTarget;
+}
+
+export class RustBreakExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBreakExpr;
+    node(): AstNodeHandle;
+    label(): string | null;
+    value(): RustExpr | null;
+}
+
+export class RustContinueExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustContinueExpr;
+    node(): AstNodeHandle;
+    label(): string | null;
+}
+
+export class RustReturnExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustReturnExpr;
+    node(): AstNodeHandle;
+    keyword(): string;
+    value(): RustExpr | null;
+}
+
+export class RustConstBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustConstBlock;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustUnsafeBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUnsafeBlock;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustAsyncBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAsyncBlock;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustGenBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustGenBlock;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustTryBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTryBlock;
+    node(): AstNodeHandle;
+    body(): RustBlock;
+}
+
+export class RustClosureExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustClosureExpr;
+    node(): AstNodeHandle;
+    params(): RustClosureParams;
+    result(): RustType | null;
+    body(): RustExpr;
+}
+
+export class RustClosureParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RustClosureParams;
+    node(): AstNodeHandle;
+}
+
+export class RustClosureParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RustClosureParam;
+    node(): AstNodeHandle;
+    pattern(): RustPatternTerm;
+    fieldType(): RustType | null;
+}
+
+export class RustNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustAbsolutePathExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAbsolutePathExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RustBorrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBorrowExpr;
+    node(): AstNodeHandle;
+    operator(): string;
+    value(): RustExpr;
+}
+
+export class RustTupleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTupleExpr;
+    node(): AstNodeHandle;
+    items(): RustArgument[];
+}
+
+export class RustArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustArrayExpr;
+    node(): AstNodeHandle;
+    first(): RustArgument | null;
+}
+
+export class RustArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): RustArgument;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+}
+
+export class RustStructFields {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructFields;
+    node(): AstNodeHandle;
+    fields(): RustFieldValue[];
+}
+
+export class RustFieldValue {
+    private constructor();
+    static cast(node: AstNodeHandle): RustFieldValue;
+    node(): AstNodeHandle;
+}
+
+export class RustCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCallArgs;
+    node(): AstNodeHandle;
+    items(): RustArgument[];
+}
+
+export class RustIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustIndexTail;
+    node(): AstNodeHandle;
+    value(): RustExpr;
+}
+
+export class RustFieldTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustFieldTail;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RustPathTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPathTail;
+    node(): AstNodeHandle;
+}
+
+export class RustMacroTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroTail;
+    node(): AstNodeHandle;
+    arguments(): RustTokenTree;
+}
+
+export class RustCastTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCastTail;
+    node(): AstNodeHandle;
+    fieldType(): RustTypeAtom;
+}
+
+export class RustShiftLeft {
+    private constructor();
+    static cast(node: AstNodeHandle): RustShiftLeft;
+    node(): AstNodeHandle;
+    rhs(): RustExpr;
+}
+
+export class RustShiftRight {
+    private constructor();
+    static cast(node: AstNodeHandle): RustShiftRight;
+    node(): AstNodeHandle;
+    rhs(): RustExpr;
+}
+
+export class RustShiftRightAssignment {
+    private constructor();
+    static cast(node: AstNodeHandle): RustShiftRightAssignment;
+    node(): AstNodeHandle;
+    rhs(): RustExpr;
+}
+
+export class RustGreaterOrEqual {
+    private constructor();
+    static cast(node: AstNodeHandle): RustGreaterOrEqual;
+    node(): AstNodeHandle;
+    rhs(): RustExpr;
+}
+
+export class RustRangeTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RustRangeTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    end(): RustExpr | null;
+}
+
+export class RustTokenTree {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTokenTree;
+    node(): AstNodeHandle;
+}
+
+export class RustMacroToken {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroToken;
+    node(): AstNodeHandle;
+}
+
+export class RustStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStmt;
+    node(): AstNodeHandle;
+}
+
+export class RustPathStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPathStmt;
+    node(): AstNodeHandle;
+}
+
+export class RustItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RustItem;
+    node(): AstNodeHandle;
+}
+
+export class RustItemBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RustItemBody;
+    node(): AstNodeHandle;
+}
+
+export class RustParamKind {
+    private constructor();
+    static cast(node: AstNodeHandle): RustParamKind;
+    node(): AstNodeHandle;
+}
+
+export class RustParamType {
+    private constructor();
+    static cast(node: AstNodeHandle): RustParamType;
+    node(): AstNodeHandle;
+}
+
+export class RustStructBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructBody;
+    node(): AstNodeHandle;
+}
+
+export class RustVariantFields {
+    private constructor();
+    static cast(node: AstNodeHandle): RustVariantFields;
+    node(): AstNodeHandle;
+}
+
+export class RustTypeArg {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeArg;
+    node(): AstNodeHandle;
+}
+
+export class RustTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class RustPatternAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPatternAtom;
+    node(): AstNodeHandle;
+}
+
+export class RustPatternArguments {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPatternArguments;
+    node(): AstNodeHandle;
+}
+
+export class RustElseBranch {
+    private constructor();
+    static cast(node: AstNodeHandle): RustElseBranch;
+    node(): AstNodeHandle;
+}
+
+export class RustArmValue {
+    private constructor();
+    static cast(node: AstNodeHandle): RustArmValue;
+    node(): AstNodeHandle;
+}
+
+export class RustLabelTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLabelTarget;
+    node(): AstNodeHandle;
+}
+
+export class RustPathExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustPathExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustPathTail;
+}
+
+export class RustMacroCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMacroCall;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustMacroTail;
+}
+
+export class RustStructExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustStructExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustStructFields;
+}
+
+export class RustFieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustFieldExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustFieldTail;
+}
+
+export class RustCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCallExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustCallArgs;
+}
+
+export class RustIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustIndexTail;
+}
+
+export class RustTryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustTryExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+}
+
+export class RustUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCastExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustCastTail;
+}
+
+export class RustMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustMulExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAddExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustLeftShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustLeftShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustShiftLeft;
+}
+
+export class RustRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustShiftRight;
+}
+
+export class RustBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustGreaterOrEqualExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustGreaterOrEqualExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustGreaterOrEqual;
+}
+
+export class RustShiftAssignExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustShiftAssignExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustShiftRightAssignment;
+}
+
+export class RustCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAndExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustOrExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustRangeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustRangeExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): RustRangeTail;
+}
+
+export class RustAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): RustExpr;
+    op(): string;
+    rhs(): RustExpr;
+}
+
+export class RustExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RustExpr;
+    node(): AstNodeHandle;
+}

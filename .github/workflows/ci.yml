@@ -69,7 +69,7 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
       - run: target/bindgen/bin/wasm-bindgen.exe --target nodejs --out-dir target/bindings/wasm target/wasm32-unknown-unknown/debug/lignin_wasm.wasm
       - run: |
-          foreach ($language in "lig","go","python","json","javascript","java") {
+          foreach ($language in "lig","go","python","json","javascript","java","html","css","rust") {
             cargo run --locked -p lignin-cli -- compile --target wasm grammars/$language/$language.lig --out target/bindings/$language.wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -132,6 +132,27 @@ jobs:
           repository: tree-sitter/tree-sitter-java
           ref: e10607b45ff745f5f876bfa3e94fbcc6b44bdc11
           path: target/corpora/tree-sitter-java
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-html
+          ref: 73a3947324f6efddf9e17c0ea58d454843590cc0
+          path: target/corpora/tree-sitter-html
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-css
+          ref: dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f
+          path: target/corpora/tree-sitter-css
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-rust
+          ref: 77a3747266f4d621d0757825e6b11edcbf991ca5
+          path: target/corpora/tree-sitter-rust
           sparse-checkout: test/corpus
           persist-credentials: false
       - name: Check Tree-sitter corpora across all parser backends

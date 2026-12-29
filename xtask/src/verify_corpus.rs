@@ -2,6 +2,7 @@
 //!
 //! - All files accepted by `go/parser` under `GOROOT/src` must parse without diagnostics.
 //! - At least 99.95% of Python 3 library files accepted by `ast.parse` must parse cleanly.
+//! - Parse this workspace’s Rust sources, including the generated frontends.
 //! - Fuzz truncated and corrupted inputs to check that parsing terminates without panics and
 //!   preserves every byte.
 
@@ -263,6 +264,52 @@ fn verify_python_corpus(root: &Path) -> bool {
     lossless_fail.load(Ordering::Relaxed) == 0 && rate >= 99.95 && total > 1000
 }
 
+fn verify_rust_corpus(root: &Path) -> bool {
+    let mut pending = vec![
+        root.join("crates"),
+        root.join("grammars"),
+        root.join("xtask/src"),
+    ];
+    let mut files = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect_io(dir.display()) {
+            let entry = entry.expect_io(dir.display());
+            let kind = entry.file_type().expect_io(entry.path().display());
+            let path = entry.path();
+            if kind.is_dir() && entry.file_name() != "target" {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut passed = 0;
+    for path in &files {
+        let source = read_source(path);
+        let tree = lignin_lang_rust::parse_rust(&source);
+        let lossless = tree
+            .live_root
+            .text(lignin_lang_rust::ast::static_token_text)
+            == source;
+        if lossless && tree.diagnostics.is_empty() && !tree.is_incomplete() {
+            passed += 1;
+        } else {
+            eprintln!(
+                "{}: lossless={lossless}, incomplete={}, first diagnostic={:?}",
+                path.display(),
+                tree.is_incomplete(),
+                tree.diagnostics.first()
+            );
+        }
+    }
+    println!(
+        "[Gate 2: Rust] {passed}/{} workspace sources passed",
+        files.len()
+    );
+    !files.is_empty() && passed == files.len()
+}
+
 fn verify_fuzzing() -> bool {
     let seeds_go = [
         "package p\nimport \"os\"\nfunc f(a, b int) (int, error) {\n\tfor k, v := range xs {\n\t\tdefer func() { _ = os.ErrClosed }()\n\t\tswitch k {\n\t\tcase 1: return v, nil\n\t\t}\n\t}\n\treturn 0, nil\n}\n",
@@ -274,7 +321,7 @@ fn verify_fuzzing() -> bool {
     ];
     type Parser = fn(&str) -> lignin_syntax::LigninFileTree;
     type Lookup = fn(u16) -> Option<&'static str>;
-    let seeds: [(&str, &str, Parser, Lookup); 3] = [
+    let seeds: [(&str, &str, Parser, Lookup); 6] = [
         (
             "json",
             "[{\"id\": 1, \"text\": \"\u{1f34e}\"}, null, false]\n/* note */\n42",
@@ -292,6 +339,24 @@ fn verify_fuzzing() -> bool {
             "package org.demo; record Pair<T>(T a, T b) { int f(int n) { return n >>> 2; } }",
             lignin_lang_java::parse_java,
             lignin_lang_java::ast::static_token_text,
+        ),
+        (
+            "html",
+            "<!doctype html><main><p id=\"a\">Hi &amp; welcome<br></p></main>",
+            lignin_lang_html::parse_html,
+            lignin_lang_html::ast::static_token_text,
+        ),
+        (
+            "css",
+            "a:hover { color: var(--color, #123); margin: 0 1em }",
+            lignin_lang_css::parse_css,
+            lignin_lang_css::ast::static_token_text,
+        ),
+        (
+            "rust",
+            "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }",
+            lignin_lang_rust::parse_rust,
+            lignin_lang_rust::ast::static_token_text,
         ),
     ];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
@@ -399,10 +464,12 @@ pub fn run_verify_corpus(root: &Path, filter: Option<&str>) -> bool {
     match filter {
         Some("--go") => ok &= verify_go_corpus(root),
         Some("--python") => ok &= verify_python_corpus(root),
+        Some("--rust") => ok &= verify_rust_corpus(root),
         Some("--fuzz") => ok &= verify_fuzzing(),
         _ => {
             ok &= verify_go_corpus(root);
             ok &= verify_python_corpus(root);
+            ok &= verify_rust_corpus(root);
             ok &= verify_fuzzing();
         }
     }

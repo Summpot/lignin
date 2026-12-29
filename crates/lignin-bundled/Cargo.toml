@@ -13,6 +13,9 @@ lignin-lang-go = { workspace = true, features = ["workspace"] }
 lignin-lang-json = { workspace = true, features = ["workspace"] }
 lignin-lang-javascript = { workspace = true, features = ["workspace"] }
 lignin-lang-java = { workspace = true, features = ["workspace"] }
+lignin-lang-html = { workspace = true, features = ["workspace"] }
+lignin-lang-css = { workspace = true, features = ["workspace"] }
+lignin-lang-rust = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-std.workspace = true

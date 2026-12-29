@@ -111,12 +111,26 @@ fn generated_ast_traits_expose_real_parameters_members_and_arguments() {
             .trim(),
         "obj"
     );
+    use lignin_lang_rust::ast as rust;
+    let tree = lignin_lang_rust::parse_rust("fn run(a: A, b: B) { a.send(b, 42); }");
+    let all = nodes(tree.live_root, rust::static_token_text);
+    let function = all
+        .iter()
+        .cloned()
+        .find_map(rust::FunctionItem::cast)
+        .unwrap();
+    assert_eq!(function.param_nodes().len(), 2);
+    let call = all.iter().cloned().find_map(rust::CallExpr::cast).unwrap();
+    assert_eq!(call.arg_nodes().len(), 2);
+    let member = rust::FieldExpr::cast(call.callee_node().unwrap()).unwrap();
+    assert_eq!(member.member_name().unwrap(), "send");
 }
 
 #[test]
 fn interface_parsers_preserve_offsets_without_building_function_bodies() {
     use lignin_std::StaticSyntaxLanguage;
     let py = "class Class:\n    def foo(self):\n        unseen()\n    def bar(self):\n        return 2\n\ndef tail(): pass\n";
+    let rust = "pub fn f() { let s = r#\"}\"#; } fn g() -> i32 { 42 }";
     let go = "package api\nfunc F(){ if ok { g(\"}\") } }\nfunc G() { h() }\n";
     for (tree, src, lookup, count) in [
         (
@@ -124,6 +138,12 @@ fn interface_parsers_preserve_offsets_without_building_function_bodies() {
             py,
             lignin_lang_python::ast::static_token_text as fn(u16) -> Option<&'static str>,
             3,
+        ),
+        (
+            lignin_lang_rust::RustLanguage::parse_interface(rust),
+            rust,
+            lignin_lang_rust::ast::static_token_text as fn(u16) -> Option<&'static str>,
+            2,
         ),
         (
             GoLanguage::parse_interface(go),
@@ -148,6 +168,11 @@ fn body_edits_preserve_sibling_boundaries_and_match_a_fresh_parse() {
     use lignin_db::{RootKind, VfsPath};
     type Parse = fn(&str) -> lignin_syntax::LigninFileTree;
     for (path, source, parse) in [
+        (
+            "calc.rs",
+            "pub fn f(n: i32) -> i32 { n + 1 } fn g() -> i32 { 2 }",
+            lignin_lang_rust::parse_rust as Parse,
+        ),
         (
             "Calc.java",
             "class Calc { int f(int x) { return x + 1; } int g() { return 2; } }",

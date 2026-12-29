@@ -264,9 +264,14 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                         let _ = writeln!(out, "                i += 1;");
                         let _ = writeln!(out, "            }}");
                     }
+                    let minimum = if min_c == 0 {
+                        String::new()
+                    } else {
+                        format!("hashes >= {min_c} && ")
+                    };
                     let _ = writeln!(
                         out,
-                        "            if hashes >= {min_c} && i < bytes.len() && bytes[i] == {q} {{"
+                        "            if {minimum}i < bytes.len() && bytes[i] == {q} {{"
                     );
                     let _ = writeln!(out, "                i += 1;");
                     let _ = writeln!(out, "                while i < bytes.len() {{");
@@ -1115,7 +1120,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         if uses_cp {
             let _ = writeln!(
                 out,
-                "    let mut _cp_slots: Vec<Option<ParseCheckpoint>> = Vec::new();"
+                "    let mut _cp_slots: Vec<Option<lignin_syntax::BranchCheckpoint>> = Vec::new();"
             );
         }
         let ctx = EmitCtx {
@@ -1877,7 +1882,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             );
             let _ = writeln!(
                 out,
-                "{pad}_cp_slots[{idx}] = Some(st.rt.checkpoint(st.pos));"
+                "{pad}_cp_slots[{idx}] = Some(lignin_syntax::BranchCheckpoint::new(&st.rt, st.pos, st.diags.len()));"
             );
         }
         LirStmt::LocalSet(idx, expr) => {
@@ -1893,7 +1898,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
         LirStmt::Rollback { checkpoint_local } => {
             let _ = writeln!(
                 out,
-                "{pad}if let Some(Some(cp)) = _cp_slots.get({checkpoint_local}).copied() {{ st.pos = st.rt.rollback(cp); }}"
+                "{pad}if let Some(Some(cp)) = _cp_slots.get({checkpoint_local}).copied() {{ st.pos = cp.rollback(&mut st.rt, &mut st.diags); }}"
             );
         }
         LirStmt::RecoveryOp {
@@ -2000,7 +2005,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                 let table = op_id & !lignin_base::cover::TABLE;
                 let _ = writeln!(
                     out,
-                    "{pad}st.rt.apply_cover(_local_{start_local} as usize, LIR_TABLE_{table});"
+                    "{pad}st.rt.apply_cover(_local_{start_local} as usize, LIR_TABLE_{table}, st.bytes);"
                 );
             } else {
                 let _ = writeln!(
@@ -2014,6 +2019,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
 
 fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
     match expr {
+        LirExpr::Peek(PeekQuery::PreviousKind) => "(st.rt.prev_kind as u32)".to_string(),
         LirExpr::Peek(PeekQuery::Kind { lookahead }) => {
             format!("(st.peek_kind({lookahead}) as u32)")
         }
@@ -2162,6 +2168,9 @@ fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
         LirExpr::Widen(a) => format!("(({}) as u64)", emit_expr(a, ctx)),
         LirExpr::Trunc(a) => format!("(({}) as u32)", emit_expr(a, ctx)),
         LirExpr::LocalGet(idx) => format!("_local_{idx}"),
+        LirExpr::TryCommit { checkpoint_local } => format!(
+            "(_cp_slots.get({checkpoint_local}).copied().flatten().is_some_and(|cp| cp.succeeded(&st.rt, st.pos, st.diags.len())) as u32)"
+        ),
         LirExpr::Checkpoint => "0u32".to_string(),
     }
 }

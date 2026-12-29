@@ -190,6 +190,55 @@ impl ParseCheckpoint {
     }
 }
 
+/// Speculative parses also need to restore the host's public diagnostics
+/// and any boundary entries emitted by the abandoned alternative.
+#[derive(Clone, Copy, Debug)]
+pub struct BranchCheckpoint {
+    parser: ParseCheckpoint,
+    diagnostics: usize,
+    boundaries: usize,
+    reused: usize,
+}
+
+impl BranchCheckpoint {
+    pub fn new(rt: &HostRuntime, pos: usize, diagnostics: usize) -> Self {
+        Self {
+            parser: rt.checkpoint(pos),
+            diagnostics,
+            boundaries: rt.boundary_metas.len(),
+            reused: rt.reused_boundaries.len(),
+        }
+    }
+
+    pub fn succeeded(self, rt: &HostRuntime, pos: usize, diagnostics: usize) -> bool {
+        pos > self.parser.src_pos as usize
+            && diagnostics == self.diagnostics
+            && rt.diags.len() == self.parser.diags_len as usize
+            && rt.trap.is_none()
+            && rt
+                .events
+                .get(self.parser.events_len as usize..)
+                .is_some_and(|events| {
+                    !events.iter().any(|e| {
+                        matches!(e.tag(), EventTag::Missing | EventTag::Bogus)
+                            || (e.tag() == EventTag::Start
+                                && e.extra & FlatEvent::EXTRA_ERRORS != 0)
+                    })
+                })
+    }
+
+    pub fn rollback(
+        self,
+        rt: &mut HostRuntime,
+        diagnostics: &mut Vec<lignin_base::Diagnostic>,
+    ) -> usize {
+        diagnostics.truncate(self.diagnostics);
+        rt.boundary_metas.truncate(self.boundaries);
+        rt.reused_boundaries.truncate(self.reused);
+        rt.rollback(self.parser)
+    }
+}
+
 /// A fixed-size, 16-byte parser event.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +260,9 @@ impl FlatEvent {
     pub const EXTRA_BAD_LHS: u32 = 1 << 18;
     pub const EXTRA_BAD_GROUP: u32 = 1 << 19;
     pub const EXTRA_BAD_HEADER: u32 = 1 << 20;
+    pub const EXTRA_MISMATCH: u32 = 1 << 21;
+    pub const EXTRA_ERRORS: u32 =
+        Self::EXTRA_BAD_LHS | Self::EXTRA_BAD_GROUP | Self::EXTRA_BAD_HEADER | Self::EXTRA_MISMATCH;
     pub const EXTRA_IS_LIST: u32 = 1 << 1;
     pub const EXTRA_HAS_DYNAMIC_TEXT: u32 = 1 << 2;
     pub const EXTRA_CTX_HAZARD_SHIFT: u32 = 8;
@@ -867,6 +919,24 @@ impl HostRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_consuming_error_free_branch_can_commit() {
+        let mut rt = HostRuntime::new();
+        let mut diagnostics = Vec::new();
+        rt.missing_child(&mut diagnostics, 0);
+        let checkpoint = BranchCheckpoint::new(&rt, 3, diagnostics.len());
+        rt.start_node(7, false, 0);
+        assert!(!checkpoint.succeeded(&rt, 3, diagnostics.len()));
+        rt.push_token(1, 3, 1, false);
+        assert!(checkpoint.succeeded(&rt, 4, diagnostics.len()));
+        rt.events[1].extra |= FlatEvent::EXTRA_MISMATCH;
+        assert!(!checkpoint.succeeded(&rt, 4, diagnostics.len()));
+        rt.missing_child(&mut diagnostics, 4);
+        assert_eq!(checkpoint.rollback(&mut rt, &mut diagnostics), 3);
+        assert_eq!(rt.events.len(), 1);
+        assert_eq!(diagnostics.len(), 1);
+    }
 
     #[test]
     fn checkpoint_restores_layout_top_after_misaligned_converge() {

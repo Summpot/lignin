@@ -10,9 +10,9 @@ pub mod simd;
 pub mod sink;
 
 pub use abi::{
-    BoundaryEventMeta, EventTag, FlatDiag, FlatEvent, HostRuntime, LayoutFlags, LayoutFrame,
-    LirRuntimeCtx, MAX_LAYOUT_DEPTH, MAX_PARSE_DEPTH, ParseCheckpoint, SCAN_CACHE_SLOTS,
-    ScanCacheEntry, TrapCode, reshape_events_slice,
+    BoundaryEventMeta, BranchCheckpoint, EventTag, FlatDiag, FlatEvent, HostRuntime, LayoutFlags,
+    LayoutFrame, LirRuntimeCtx, MAX_LAYOUT_DEPTH, MAX_PARSE_DEPTH, ParseCheckpoint,
+    SCAN_CACHE_SLOTS, ScanCacheEntry, TrapCode, reshape_events_slice,
 };
 pub use ast_id::{
     BoundaryEntry, BoundaryTable, BoundaryTermination, LigninFileTree, LocalAstIdMap,

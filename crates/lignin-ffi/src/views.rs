@@ -4,12 +4,15 @@ pub use lignin_std::SyntaxError;
 use lignin_std::{AstNode, StaticSyntaxLanguage};
 use lignin_syntax::{SyntaxNode, SyntaxToken};
 
+pub use lignin_lang_css::{ast as css, lignin_css_schema};
 pub use lignin_lang_go::{ast as go, lignin_go_schema};
+pub use lignin_lang_html::{ast as html, lignin_html_schema};
 pub use lignin_lang_java::{ast as java, lignin_java_schema};
 pub use lignin_lang_javascript::{ast as javascript, lignin_javascript_schema};
 pub use lignin_lang_json::{ast as json, lignin_json_schema};
 pub use lignin_lang_lig::{ast as lig, lignin_lig_schema};
 pub use lignin_lang_python::{ast as python, lignin_python_schema};
+pub use lignin_lang_rust::{ast as rust, lignin_rust_schema};
 
 pub struct TypedNode<T: AstNode> {
     pub ast: T,
@@ -58,6 +61,9 @@ macro_rules! export_views{
         $crate::views::lignin_json_schema!($emit $options);
         $crate::views::lignin_javascript_schema!($emit $options);
         $crate::views::lignin_java_schema!($emit $options);
+        $crate::views::lignin_html_schema!($emit $options);
+        $crate::views::lignin_css_schema!($emit $options);
+        $crate::views::lignin_rust_schema!($emit $options);
         $crate::views::lignin_lig_schema!($emit $options);
     };
 }

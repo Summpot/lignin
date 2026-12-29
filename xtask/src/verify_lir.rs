@@ -556,6 +556,7 @@ pub(super) fn verify_grammar_3targets(
         }
         dummy!("loop_head", |_: i64| -> i64 { -1 });
         dummy!("trap", |_: i32| {});
+        dummy!("previous_kind", || -> i32 { 0 });
         dummy!("peek_kind", |_: i32| -> i32 { 0 });
         dummy!("peek_text_eq", |_: i32, _: i32| -> i32 { 0 });
         dummy!("peek_flag", |_: i32, _: i32| -> i32 { 0 });
@@ -570,6 +571,7 @@ pub(super) fn verify_grammar_3targets(
         dummy!("finish_node", || {});
         dummy!("precede", |_: i32, _: i32| -> i32 { 0 });
         dummy!("checkpoint", || -> i32 { 0 });
+        dummy!("try_commit", |_: i32| -> i32 { 0 });
         dummy!("rollback", |_: i32| {});
         dummy!("reshape_events", |_: i32, _: i32| {});
         dummy!("src_byte", |_: i32| -> i32 { 0 });
@@ -885,6 +887,65 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         ],
     );
 
+    ok &= verify_grammar_3targets(
+        "html",
+        &root.join("grammars/html/html.lig"),
+        lignin_lang_html::parse_html,
+        lignin_lang_html::generated::parser_lir::parse_events,
+        lignin_lang_html::ast::static_token_text,
+        &[
+            (
+                "syntax",
+                "<!doctype html><main><p id=\"a\">Hi &amp; welcome<br></p></main>",
+            ),
+            ("implicit", "<ul><li>one<li><b>two</b></ul>"),
+            ("raw", "<script>if (a < 6) x = \"</u>\";</SCRIPT>"),
+            ("mismatch", "<div>x</aside>"),
+            ("truncated", "<a href=\"x"),
+        ],
+    );
+    ok &= verify_grammar_3targets(
+        "css",
+        &root.join("grammars/css/css.lig"),
+        lignin_lang_css::parse_css,
+        lignin_lang_css::generated::parser_lir::parse_events,
+        lignin_lang_css::ast::static_token_text,
+        &[
+            (
+                "syntax",
+                "a:hover { color: var(--color, #123); margin: 0 1em }",
+            ),
+            (
+                "nesting",
+                "@media (width > 30em) { .a { & > b { margin: 1.5rem } } }",
+            ),
+            (
+                "selector",
+                "a:nth-child(2n + 1):hover { background: url(/bg.svg); }",
+            ),
+            ("truncated", "a { width: calc(3px + "),
+        ],
+    );
+    ok &= verify_grammar_3targets(
+        "rust",
+        &root.join("grammars/rust/rust.lig"),
+        lignin_lang_rust::parse_rust,
+        lignin_lang_rust::generated::parser_lir::parse_events,
+        lignin_lang_rust::ast::static_token_text,
+        &[
+            (
+                "syntax",
+                "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }",
+            ),
+            (
+                "generics",
+                "impl<T: Copy> Point<T> { fn get(&self) -> T { self.0 } }",
+            ),
+            ("macro", "fn go() { log!(r##\"x\"#\"##, [1, 2]); }"),
+            ("statement", "fn f() { if cond { log!() } (n + 1) as u16 }"),
+            ("truncated", "fn f() { let x = match "),
+        ],
+    );
     // 2. All 27 instructions + ALL 7 SIMD primitives + br_table + Precede/ReshapeEvents + try rollback
     let mut synthetic = crate::aot_cases::Cases::default();
     let raw = r#"(grammar raw (lexer (mode default (token BYTE #rx"."))) (node File (* BYTE)))"#;
@@ -1185,7 +1246,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
 
     if ok {
         println!(
-            "verify-lir PASSED (AOT == Cranelift == Wasmtime on all six bundled grammars, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
+            "verify-lir PASSED (AOT == Cranelift == Wasmtime on all bundled grammars, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
         );
     }
     ok

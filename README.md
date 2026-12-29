@@ -1,8 +1,8 @@
 # Lignin
 
 Lignin is a Rust frontend for parsing, querying and rewriting source code. It
-ships with grammars for Go, Python, JavaScript, Java, JSON and Lignin's own
-grammar language (`.lig`).
+ships with grammars for Go, Python, JavaScript, Java, JSON, HTML, CSS, Rust
+and Lignin's own grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
@@ -88,6 +88,9 @@ uses Lignin's parser generator and can be compiled to Rust or WebAssembly.
 | [JavaScript](grammars/javascript/) | `.js`, `.mjs`, `.cjs`, `.jsx` | Scripts, ECMAScript modules, JSX, lexical bindings and relative file imports |
 | [Java](grammars/java/) | `.java` | Declared packages, package imports, records, classes, fields and method signatures |
 | [JSON](grammars/json/) | `.json`, `.jsonc`, `.jsonl` | One file per unit, typed values, structural queries and rewrites |
+| [HTML](grammars/html/) | `.html`, `.htm` | Documents and fragments, attributes, entities, raw text elements and optional end tags |
+| [CSS](grammars/css/) | `.css` | Selectors, nested rules, declarations, at-rules and local `@import` dependencies |
+| [Rust](grammars/rust/) | `.rs` | Items, generics, patterns, token trees, local modules, signatures and incremental function bodies |
 | [Bootstrap](grammars/lig/) | `.lig` | Grammar modules and embedded standard library sources |
 
 The JSON grammar accepts comments and newline-separated top-level values.
@@ -97,6 +100,15 @@ enforce one value per physical line for `.jsonl`. JavaScript resolves local
 resolution and CommonJS `require` analysis are outside this adapter. Java
 groups files by package declaration and uses source signatures in the
 workspace. It does not read a classpath, Maven metadata or Gradle build files.
+
+HTML compares opening and closing names case-insensitively for ASCII letters.
+Script and style contents stay in the document as raw text. CSS follows
+local stylesheet imports, including quoted paths and `url(...)`.
+Rust recognizes `mod name;`, `name.rs` and `name/mod.rs`, plus simple, aliased,
+wildcard and grouped `use` imports from a single module. It reads signatures
+from local files without invoking Cargo. Macro expansion, dependency resolution
+outside the workspace and browser rendering are outside these frontends.
+
 The parsers accept editor fragments and provide recovery for incomplete
 input. Use a language compiler for full conformance checking.
 
@@ -222,6 +234,19 @@ arguments can close independently, then recognizes shifts in expressions.
 (infix   110 RelationalExpr ">")
 ```
 
+Use `(after RBRACE)` to test the last consumed token kind across trivia.
+Operator predicates can also use a boolean declared by `:ctx`. For example,
+Rust distinguishes a call from a new statement after a block with
+`:when (not (and statement (after RBRACE)))`.
+
+A `(try Rule)` alternative commits only after consuming input without
+recovery. Otherwise the parser restores the checkpoint and tries the next
+alternative. CSS uses this to distinguish `a:hover { … }` from a declaration.
+A node can compare two token fields with
+`(@cover matching open.name close.name ascii-insensitive)`. The paths may
+cross child nodes. Missing optional fields skip the comparison. Use `exact`
+to require byte-for-byte equality.
+
 Lexer regular expressions accept individual Unicode scalars, `\u{2028}`
 escapes, escaped ASCII range endpoints such as `[\x00-\x1f]`, and the
 `XID_Start` and `XID_Continue` properties. The parser backends share these
@@ -299,23 +324,27 @@ loader search path when running a binding.
 | `cargo test --locked --workspace --all-features` | Rust unit and integration tests, including the native bindings' shared implementation |
 | `cargo xtask verify-fixpoint` | Agreement between the bootstrap stages and checked-in generated files |
 | `cargo xtask verify-lir` | Parser behavior across Rust, Cranelift and WebAssembly |
-| `cargo xtask verify-corpus` | Go and Python standard libraries and truncated or malformed inputs for all six grammars |
-| `cargo xtask verify-tree-sitter <root> [--all-targets]` | Local Java, JavaScript and JSON Tree-sitter corpora |
+| `cargo xtask verify-corpus` | Go and Python standard libraries, workspace Rust files and malformed inputs for every bundled grammar |
+| `cargo xtask verify-tree-sitter <root> [--all-targets]` | Local JSON, JavaScript, Java, HTML, CSS and Rust Tree-sitter corpora |
 
-The corpus checks use `go` and `python` on `PATH`. With both installed, run
+Use `cargo xtask verify-corpus --rust` for the workspace source check alone.
+The full corpus checks use `go` and `python` on `PATH`. With both installed, run
 `cargo test --locked -p lignin-cli --test workspace_cli -- --ignored` to build
 and test rewritten sample projects.
 
 ### Check the Tree-sitter corpora
 
 The nightly CI job checks the following upstream revisions. To reproduce
-the check locally, place the three checkouts under a common directory.
+the check locally, place the six checkouts under a common directory.
 
 | Directory | Upstream revision | Cases | Expected errors |
 | --- | --- | ---: | ---: |
 | `tree-sitter-json` | [254c42a](https://github.com/tree-sitter/tree-sitter-json/tree/254c42a6476413b776221e03982ac8ae159eeb72/test/corpus) | 7 | 0 |
 | `tree-sitter-javascript` | [58404d8](https://github.com/tree-sitter/tree-sitter-javascript/tree/58404d8cf191d69f2674a8fd507bd5776f46cb11/test/corpus) | 116 | 1 |
 | `tree-sitter-java` | [e10607b](https://github.com/tree-sitter/tree-sitter-java/tree/e10607b45ff745f5f876bfa3e94fbcc6b44bdc11/test/corpus) | 108 | 0 |
+| `tree-sitter-html` | [73a3947](https://github.com/tree-sitter/tree-sitter-html/tree/73a3947324f6efddf9e17c0ea58d454843590cc0/test/corpus) | 20 | 0 |
+| `tree-sitter-css` | [dda5cfc](https://github.com/tree-sitter/tree-sitter-css/tree/dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f/test/corpus) | 40 | 0 |
+| `tree-sitter-rust` | [77a3747](https://github.com/tree-sitter/tree-sitter-rust/tree/77a3747266f4d621d0757825e6b11edcbf991ca5/test/corpus) | 151 | 3 |
 
 ```sh
 cargo xtask verify-tree-sitter target/corpora --all-targets

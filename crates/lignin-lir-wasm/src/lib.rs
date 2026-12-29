@@ -98,6 +98,7 @@ pub fn emit_wasm_module(
     let host_defs: &[(&str, &[ValType], &[ValType])] = &[
         ("loop_head", &[ValType::I64], &[ValType::I64]),
         ("trap", &[ValType::I32], &[]),
+        ("previous_kind", &[], &[ValType::I32]),
         ("peek_kind", &[ValType::I32], &[ValType::I32]),
         (
             "peek_text_eq",
@@ -115,6 +116,7 @@ pub fn emit_wasm_module(
         ("finish_node", &[], &[]),
         ("precede", &[ValType::I32, ValType::I32], &[ValType::I32]),
         ("checkpoint", &[], &[ValType::I32]),
+        ("try_commit", &[ValType::I32], &[ValType::I32]),
         ("rollback", &[ValType::I32], &[]),
         ("reshape_events", &[ValType::I32, ValType::I32], &[]),
         ("src_byte", &[ValType::I32], &[ValType::I32]),
@@ -1496,6 +1498,11 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::Call(self.host["layout_check"]));
                 LirType::U32
             }
+            LirExpr::Peek(PeekQuery::PreviousKind) => {
+                self.func
+                    .instruction(&Instruction::Call(self.host["previous_kind"]));
+                LirType::U32
+            }
             LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }) => {
                 self.func
                     .instruction(&Instruction::GlobalGet(LOOKAHEAD_KIND));
@@ -1548,6 +1555,13 @@ impl<'a> WasmEmitter<'a> {
             LirExpr::EventMark => {
                 self.func
                     .instruction(&Instruction::Call(self.host["event_mark"]));
+                LirType::U32
+            }
+            LirExpr::TryCommit { checkpoint_local } => {
+                self.func
+                    .instruction(&Instruction::LocalGet(*checkpoint_local as u32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["try_commit"]));
                 LirType::U32
             }
             LirExpr::Checkpoint => {

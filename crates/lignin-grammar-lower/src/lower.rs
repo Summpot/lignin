@@ -2191,6 +2191,19 @@ impl<'a> LirEmitCtx<'a> {
                 &mut self.strings,
             );
         }
+        if let Some(name) = trimmed
+            .strip_prefix("(after ")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let Some(&kind) = self.compiled.token_kind_by_name.get(name.trim()) else {
+                return LirExpr::Const32(0);
+            };
+            return LirExpr::Cmp(
+                CmpOp::Eq,
+                Box::new(LirExpr::Peek(PeekQuery::PreviousKind)),
+                Box::new(LirExpr::Const32(kind as u32)),
+            );
+        }
         if trimmed.contains("has-preceding-newline") {
             return LirExpr::Peek(PeekQuery::LayoutFlag {
                 lookahead: 0,
@@ -2343,6 +2356,38 @@ fn lower_covers(
                         token(sep)?,
                         target,
                     ]);
+                }
+                ["matching", left, right, mode] => {
+                    let fold = match *mode {
+                        "exact" => false,
+                        "ascii-insensitive" => true,
+                        _ => return Err(invalid("expected exact or ascii-insensitive")),
+                    };
+                    let mut op = vec![MATCHING, u32::from(fold)];
+                    for path in [left, right] {
+                        let mut owner = node.name.as_str();
+                        let mut slots = Vec::new();
+                        let mut parts = path.split('.').peekable();
+                        while let Some(part) = parts.next() {
+                            let field = schemas
+                                .iter()
+                                .find(|s| s.name == owner)
+                                .and_then(|s| s.fields.iter().find(|f| f.name == part))
+                                .filter(|f| {
+                                    f.cardinality != FieldCardinality::List
+                                        && f.is_token == parts.peek().is_none()
+                                })
+                                .ok_or_else(|| invalid(&format!("expected token path {path}")))?;
+                            slots.push(field.slot_index as u32);
+                            if let Some(sub) = field.sub_slot_index {
+                                slots.push(sub as u32);
+                            }
+                            owner = &field.type_name;
+                        }
+                        op.push(slots.len() as u32);
+                        op.extend(slots);
+                    }
+                    r.cover_tables.push(op);
                 }
                 ["header", init, sep, cond, mode, exceptions @ ..] => {
                     let schema = schemas
@@ -3044,30 +3089,19 @@ fn emit_choice_branches(
         default: default_arm.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
     }];
 
-    // Roll back a failed `(try ...)` branch to its 24-byte `ParseCheckpoint`.
+    // A recovering branch can emit an entire node without matching its
+    // input. Only commit when the rule consumed input without recovery.
     for (first_set, try_body) in try_branches.into_iter().rev() {
-        let cp_local = locals.len() as u16;
+        let checkpoint_local = locals.len() as u16;
         locals.push(LirType::U32);
-        let start_mark = locals.len() as u16;
-        locals.push(LirType::U32);
-        let mut attempt = vec![
-            LirStmt::LocalSet(cp_local, LirExpr::Checkpoint),
-            LirStmt::LocalSet(start_mark, LirExpr::EventMark),
-        ];
+        let mut attempt = vec![LirStmt::LocalSet(checkpoint_local, LirExpr::Checkpoint)];
         attempt.extend(try_body);
-        // If nothing was consumed (event count didn't grow), rollback and run fallback
-        let mut rollback_then = vec![LirStmt::Rollback {
-            checkpoint_local: cp_local,
-        }];
-        rollback_then.extend(fallback.clone());
+        let mut retry = vec![LirStmt::Rollback { checkpoint_local }];
+        retry.extend(fallback.clone());
         attempt.push(LirStmt::If {
-            cond: LirExpr::Cmp(
-                CmpOp::Eq,
-                Box::new(LirExpr::EventMark),
-                Box::new(LirExpr::LocalGet(start_mark)),
-            ),
-            then_body: rollback_then,
-            else_body: vec![],
+            cond: LirExpr::TryCommit { checkpoint_local },
+            then_body: vec![],
+            else_body: retry,
         });
         if first_set.is_empty() {
             fallback = attempt;

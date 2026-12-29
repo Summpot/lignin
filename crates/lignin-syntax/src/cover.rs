@@ -288,16 +288,47 @@ fn header(
     }
 }
 
+/// Follow a validated field path. An absent optional field (for instance,
+/// an implicit closing delimiter) has no text to compare.
+fn field_token<'a>(
+    events: &[FlatEvent],
+    source: &'a [u8],
+    path: &[u32],
+) -> Option<(usize, &'a [u8])> {
+    let mut at = 0;
+    for &slot in path {
+        if events.get(at)?.tag() != EventTag::Start {
+            return None;
+        }
+        at += children(&events[at..]).nth(slot as usize)?;
+    }
+    let event = events.get(at)?;
+    if event.tag() != EventTag::Token {
+        return None;
+    }
+    let start = event.payload_a as usize;
+    Some((
+        at,
+        source.get(start..start.checked_add(event.payload_b as usize)?)?,
+    ))
+}
+
 impl HostRuntime {
-    pub fn reshape_from_tables(&mut self, start: usize, op: u16, tables: &[Vec<u32>]) {
+    pub fn reshape_from_tables(
+        &mut self,
+        start: usize,
+        op: u16,
+        tables: &[Vec<u32>],
+        source: &[u8],
+    ) {
         if op & TABLE == 0 {
             self.reshape_events(start, op);
         } else if let Some(t) = tables.get((op & !TABLE) as usize) {
-            self.apply_cover(start, t);
+            self.apply_cover(start, t, source);
         }
     }
 
-    pub fn apply_cover(&mut self, start: usize, table: &[u32]) {
+    pub fn apply_cover(&mut self, start: usize, table: &[u32], source: &[u8]) {
         if self
             .events
             .get(start)
@@ -307,6 +338,21 @@ impl HostRuntime {
         }
         let (before, events) = self.events.split_at_mut(start);
         match *table {
+            [MATCHING, fold, n, ref rest @ ..] if (n as usize) < rest.len() => {
+                let (left, tail) = rest.split_at(n as usize);
+                let right = &tail[1..];
+                if right.len() == tail[0] as usize
+                    && let Some((_, a)) = field_token(events, source, left)
+                    && let Some((at, b)) = field_token(events, source, right)
+                    && !(if fold != 0 {
+                        a.eq_ignore_ascii_case(b)
+                    } else {
+                        a == b
+                    })
+                {
+                    mark_error(events, at, FlatEvent::EXTRA_MISMATCH);
+                }
+            }
             [HEADER, slot, sep, required, post, ref exceptions @ ..] => header(
                 events,
                 slot as usize,

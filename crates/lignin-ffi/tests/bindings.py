@@ -22,6 +22,9 @@ for path, text, view in [
     ("config.json", '{"message": "ok", "items": [true, null]}', lignin.JsonDocument),
     ("app.mjs", "export function f(x) { return x?.name; }", lignin.JavascriptProgram),
     ("Demo.java", "class Demo { int half(int n) { return n >> 1; } }", lignin.JavaCompilationUnit),
+    ("home.html", '<!doctype html><main><p id="a">Hi &amp; welcome<br></p></main>', lignin.HtmlDocument),
+    ("site.css", 'a:hover { color: var(--color, #123); margin: 0 1em }', lignin.CssStylesheet),
+    ("main.rs", 'pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }', lignin.RustSourceFile),
 ]:
     ident = mixed.add_file(path, text)
     root = view.cast(mixed.snapshot().root(ident))
@@ -29,6 +32,8 @@ for path, text, view in [
     if view == lignin.JsonDocument:
         obj = lignin.JsonObject.cast(root.value().node())
         assert obj.members().rest()[0].key() == '"items"'
+    elif view == lignin.HtmlDocument:
+        assert len(root.children()) == 2
     elif view == lignin.JavascriptProgram:
         assert len(root.statements()) == 1
     else:

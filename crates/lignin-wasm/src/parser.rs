@@ -9,7 +9,7 @@ use lignin_std::{
     check_layout_next, visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryReuseCtx, BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ParseCheckpoint,
+    BoundaryReuseCtx, BoundaryTable, BranchCheckpoint, HostRuntime, LayoutFlags, LigninFileTree,
     ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use std::collections::BTreeMap;
@@ -47,7 +47,7 @@ pub struct WasmExecState {
     pub diags: Vec<Diagnostic>,
     tables: Vec<Vec<u32>>,
     strings: Vec<String>,
-    checkpoints: Vec<ParseCheckpoint>,
+    checkpoints: Vec<BranchCheckpoint>,
     pub static_kinds: BTreeMap<u16, String>,
     last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
@@ -192,6 +192,9 @@ impl WasmExecState {
             _ => TrapCode::DepthExceeded,
         });
     }
+    fn previous_kind(&mut self) -> i32 {
+        self.rt.prev_kind as i32
+    }
     fn peek_kind(&mut self, la: i32) -> i32 {
         self.peek_token_kind(la as usize) as i32
     }
@@ -244,21 +247,32 @@ impl WasmExecState {
     }
     fn checkpoint(&mut self) -> i32 {
         let st = self;
-        let cp = st.rt.checkpoint(st.pos);
+        let cp = BranchCheckpoint::new(&st.rt, st.pos, st.diags.len());
         let idx = st.checkpoints.len() as i32;
         st.checkpoints.push(cp);
         idx
     }
+    fn try_commit(&mut self, id: i32) -> i32 {
+        let ok = self
+            .checkpoints
+            .get(id as usize)
+            .is_some_and(|cp| cp.succeeded(&self.rt, self.pos, self.diags.len()));
+        if ok {
+            self.checkpoints.truncate(id as usize);
+        }
+        ok as i32
+    }
     fn rollback(&mut self, id: i32) {
         let st = self;
         if let Some(&cp) = st.checkpoints.get(id as usize) {
-            st.pos = st.rt.rollback(cp);
+            st.pos = cp.rollback(&mut st.rt, &mut st.diags);
+            st.checkpoints.truncate(id as usize);
             st.last_scan = ScanCacheEntry::EMPTY;
         }
     }
     fn reshape_events(&mut self, s: i32, op: i32) {
         self.rt
-            .reshape_from_tables(s as usize, op as u16, &self.tables);
+            .reshape_from_tables(s as usize, op as u16, &self.tables, &self.bytes);
     }
     fn src_byte(&mut self, off: i32) -> i32 {
         self.bytes
@@ -1015,6 +1029,7 @@ macro_rules! host_imports {
     ($link:ident)=>{
         $link!(loop_head(previous: i64) -> i64);
         $link!(trap(code: i32));
+        $link!(previous_kind() -> i32);
         $link!(peek_kind(la: i32) -> i32);
         $link!(peek_text_eq(la: i32, sid: i32) -> i32);
         $link!(peek_flag(la: i32, mask: i32) -> i32);
@@ -1029,6 +1044,7 @@ macro_rules! host_imports {
         $link!(finish_node());
         $link!(precede(m: i32, k: i32) -> i32);
         $link!(checkpoint() -> i32);
+        $link!(try_commit(id: i32) -> i32);
         $link!(rollback(id: i32));
         $link!(reshape_events(s: i32, op: i32));
         $link!(src_byte(off: i32) -> i32);

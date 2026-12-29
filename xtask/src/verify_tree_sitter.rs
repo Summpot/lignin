@@ -150,6 +150,24 @@ pub fn run(root: &Path, all_targets: bool) -> bool {
         lignin_lang_java::generated::parser_lir::parse_events,
         all_targets,
     );
+    ok &= verify::<lignin_lang_html::HtmlLanguage>(
+        root,
+        "html",
+        lignin_lang_html::generated::parser_lir::parse_events,
+        all_targets,
+    );
+    ok &= verify::<lignin_lang_css::CssLanguage>(
+        root,
+        "css",
+        lignin_lang_css::generated::parser_lir::parse_events,
+        all_targets,
+    );
+    ok &= verify::<lignin_lang_rust::RustLanguage>(
+        root,
+        "rust",
+        lignin_lang_rust::generated::parser_lir::parse_events,
+        all_targets,
+    );
     ok
 }
 

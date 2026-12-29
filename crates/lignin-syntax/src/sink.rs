@@ -282,15 +282,12 @@ impl<'a> TreeSink<'a> {
                         } else {
                             0
                         };
-                        if ev.extra
-                            & (FlatEvent::EXTRA_BAD_LHS
-                                | FlatEvent::EXTRA_BAD_GROUP
-                                | FlatEvent::EXTRA_BAD_HEADER)
-                            != 0
-                        {
+                        if ev.extra & FlatEvent::EXTRA_ERRORS != 0 {
                             low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
                             let msg = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
                                 "invalid assignment left-hand side"
+                            } else if ev.extra & FlatEvent::EXTRA_MISMATCH != 0 {
+                                "closing name does not match opening name"
                             } else if ev.extra & FlatEvent::EXTRA_BAD_HEADER != 0 {
                                 "invalid control-flow header"
                             } else {

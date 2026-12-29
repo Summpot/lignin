@@ -177,13 +177,18 @@ fn erased_field_identity() {
 
 #[test]
 fn builtins_satisfy_contracts() {
-    for source in [
-        include_str!("../../../grammars/lig/lig.lig"),
-        include_str!("../../../grammars/go/go.lig"),
-        include_str!("../../../grammars/python/python.lig"),
-    ] {
-        compile_codegen(source).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../grammars");
+    let mut grammars = 0;
+    for entry in std::fs::read_dir(root).unwrap() {
+        let dir = entry.unwrap().path();
+        if dir.join("Cargo.toml").is_file() {
+            let path = dir.join(dir.file_name().unwrap()).with_extension("lig");
+            let source = std::fs::read_to_string(&path).unwrap();
+            compile_codegen(&source).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            grammars += 1;
+        }
     }
+    assert!(grammars > 0);
 }
 
 #[test]
@@ -435,7 +440,21 @@ fn pratt_operators_can_share_a_trigger_with_a_conditional_suffix() {
              (infix 10 Binary B)))"#,
         None,
     );
-    for predicate in ["(typo)", "(peek)", "(not)", "(and (at-eof) (unknown))"] {
+    check(
+        "(node File Expr) (pratt Expr (:ctx (flag bool false)) (atom A)
+            (prec (postfix 10 :when (and flag (after A)) Op B)))",
+        None,
+    );
+    for predicate in [
+        "(typo)",
+        "(peek)",
+        "(not)",
+        "(and (at-eof) (unknown))",
+        "(after)",
+        "(after A B)",
+        "(after \"a\")",
+        "undeclared",
+    ] {
         check(
             &format!(
                 "(node File Expr) (pratt Expr (atom A) (prec (postfix 10 :when {predicate} Op B)))"
@@ -463,4 +482,36 @@ fn list_type_and_accessor_name_are_independent_of_surface_tokens() {
     assert_eq!(fields[0].rust_name, "field_type");
     assert_eq!(fields[1].type_name, "Item");
     assert!(!fields[1].is_token);
+}
+
+#[test]
+fn matching_names_require_token_paths_and_explicit_comparison_rules() {
+    for mode in ["ascii-insensitive", "exact"] {
+        check(
+            &format!(
+                "(node File (@cover matching open.name close.name {mode})
+                (field open Tag) (field close (? Tag))) (node Tag (field name A))"
+            ),
+            None,
+        );
+    }
+    for (path, mode, reason) in [
+        ("open.missing", "exact", "expected token path"),
+        ("open", "exact", "expected token path"),
+        ("items.name", "exact", "expected token path"),
+        (
+            "open.name",
+            "unicode",
+            "expected exact or ascii-insensitive",
+        ),
+    ] {
+        check(
+            &format!(
+                "(node File (@cover matching {path} closing {mode})
+                (field open Tag) (field items (* Tag)) (field closing B))
+                (node Tag (field name A))"
+            ),
+            Some(reason),
+        );
+    }
 }

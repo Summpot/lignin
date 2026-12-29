@@ -22,8 +22,8 @@ Usage: cargo xtask [COMMAND]
 
 Commands:
   verify-fixpoint  Check bootstrap and generated source consistency (default)
-  verify-corpus    Check standard library sources and malformed inputs
-                   Limit the run with --go, --python or --fuzz
+  verify-corpus    Check standard libraries, workspace Rust sources and malformed inputs
+                   Limit the run with --go, --python, --rust or --fuzz
   verify-tree-sitter <root> [--all-targets]  Check local Tree-sitter corpora
   verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
   bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0

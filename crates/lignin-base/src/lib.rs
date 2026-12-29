@@ -68,4 +68,5 @@ pub mod cover {
     pub const ASSIGNMENT: u32 = 3;
     pub const LHS: u32 = 4;
     pub const HEADER: u32 = 5;
+    pub const MATCHING: u32 = 6;
 }

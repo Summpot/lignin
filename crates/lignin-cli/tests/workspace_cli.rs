@@ -1788,3 +1788,91 @@ fn plugins_with_the_same_grammar_use_their_own_keys_and_extensions() {
         assert!(err.contains(message), "{err}");
     }
 }
+
+#[test]
+fn rust_html_and_css_use_their_own_query_and_rewrite_entry_points() {
+    let p = Project::new();
+    p.put("index.html", "<main><span class='tag'>hello</span></main>");
+    p.put("style.css", "a:hover { color: red; width: 10px; }");
+    p.put("main.rs", "fn demo(x: i32) -> i32 { twice(x + 1) }");
+    p.ok(&["check", "."]);
+    for (file, pattern) in [
+        ("index.html", r#"(html::StartTag name: "span")"#),
+        ("style.css", r#"(css::Declaration name: "color")"#),
+        ("main.rs", r#"(FunctionDecl name: "demo")"#),
+    ] {
+        p.put(
+            "q.ligq",
+            format!(r#"(query (match ?n {pattern}) (emit-diagnostic :kind "item" :node ?n))"#),
+        );
+        let out = p.ok(&["query", "q.ligq", "."]);
+        assert!(out.contains(file) && out.contains("1 hit)"), "{out}");
+    }
+    for (path, rule, expected) in [
+        (
+            "index.html",
+            r#"(rewrite link (when (match ?n (html::Text))) (replace ?n "welcome"))"#,
+            "<span class='tag'>welcome</span>",
+        ),
+        (
+            "style.css",
+            r#"(rewrite recolor (when (match ?n (css::Declaration name: "color"))) (replace ?n "color: blue;"))"#,
+            "color: blue; width: 10px;",
+        ),
+        (
+            "main.rs",
+            r#"(rewrite inline (when (match ?n (CallExpr callee: "twice" args: (?arg)))) (replace ?n "$?arg * 2"))"#,
+            "(x + 1) * 2",
+        ),
+    ] {
+        p.put("r.ligq", rule);
+        let out = p.ok(&["rewrite", "r.ligq", path]);
+        assert!(out.contains(expected), "{path}: {out}");
+    }
+}
+
+#[test]
+fn rust_imports_aliases_and_method_receivers_use_source_signatures() {
+    let p = Project::new();
+    p.put(
+        "model.rs",
+        "pub struct User; impl User { pub fn save(&self) {} }",
+    );
+    p.put("main.rs", "mod model;\nuse crate::model::User as Account;\nfn run(a: &Account, b: &str) { a.save(); b.save(); }");
+    for predicate in [
+        "(call_target ?n ?d)",
+        "(match ?n (MemberAccess)) (resolves_to ?n ?d)",
+    ] {
+        p.put(
+            "q.ligq",
+            format!(
+                r#"(import "std/flow-type")
+            (query {predicate} (match ?d (FunctionDecl name: "save"))
+                (emit-diagnostic :kind "target" :node ?n))"#
+            ),
+        );
+        let out = p.ok(&["query", "q.ligq", "."]);
+        assert!(
+            out.contains("main.rs:3:") && out.contains("1 hit)"),
+            "{predicate}: {out}"
+        );
+    }
+}
+
+#[test]
+fn rust_html_and_css_check_errors_include_the_source_path() {
+    let p = Project::new();
+    for (file, source) in [
+        ("broken.rs", "fn broken() { let x = ; }"),
+        ("broken.css", ".bad { color: ; }"),
+        ("broken.htm", "<div>text</span>"),
+    ] {
+        p.put(file, source);
+        let out = p.run(&["check", file]);
+        let diagnostics = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && diagnostics.contains(file),
+            "{diagnostics}"
+        );
+    }
+}

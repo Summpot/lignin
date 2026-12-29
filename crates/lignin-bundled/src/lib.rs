@@ -27,6 +27,9 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_json::JsonLanguage>(),
     Language::of::<lignin_lang_javascript::JavascriptLanguage>(),
     Language::of::<lignin_lang_java::JavaLanguage>(),
+    Language::of::<lignin_lang_html::HtmlLanguage>(),
+    Language::of::<lignin_lang_css::CssLanguage>(),
+    Language::of::<lignin_lang_rust::RustLanguage>(),
 ];
 
 pub fn embedded_source(language: &str, path: &str) -> Option<&'static str> {

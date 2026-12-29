@@ -2047,7 +2047,7 @@ fn parse_param_list(st: &mut ParseState<'_>) {
     st.rt.finish_node();
     st.bump(Some(61), true);
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_0);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_0, st.bytes);
     st.rt.recovery_pop();
     st.rt.exit_call();
 }
@@ -2629,7 +2629,7 @@ fn parse_if_stmt(st: &mut ParseState<'_>) {
         }
     }
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_1);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_1, st.bytes);
     st.rt.exit_call();
 }
 
@@ -2681,7 +2681,7 @@ fn parse_for_stmt(st: &mut ParseState<'_>) {
     }
     parse_block(st);
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_2);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_2, st.bytes);
     st.rt.exit_call();
 }
 
@@ -2755,7 +2755,7 @@ fn parse_switch_stmt(st: &mut ParseState<'_>) {
         }
     }
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_3);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_3, st.bytes);
     st.rt.exit_call();
 }
 
@@ -3005,7 +3005,7 @@ fn parse_simple_or_expr(st: &mut ParseState<'_>) {
         }
     }
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_4);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_4, st.bytes);
     st.rt.exit_call();
 }
 
@@ -3127,7 +3127,7 @@ fn parse_header_simple_or_expr(st: &mut ParseState<'_>) {
         }
     }
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_5);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_5, st.bytes);
     st.rt.exit_call();
 }
 
@@ -3351,7 +3351,7 @@ fn parse_index_or_type_args(st: &mut ParseState<'_>) {
     st.rt.finish_node();
     st.bump(Some(63), true);
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_6);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_6, st.bytes);
     st.rt.exit_call();
 }
 

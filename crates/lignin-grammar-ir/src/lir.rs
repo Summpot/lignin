@@ -101,6 +101,8 @@ pub enum LirMisalignPolicy {
 #[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PeekQuery {
+    /// Kind of the last consumed token, excluding intervening trivia.
+    PreviousKind,
     Kind {
         lookahead: u8,
     },
@@ -206,6 +208,11 @@ pub enum LirExpr {
     // 5. Lookahead and checkpoints
     Peek(PeekQuery),
     Checkpoint,
+    /// Commit a consuming, error-free branch. On failure the checkpoint
+    /// stays live for Rollback and the next alternative.
+    TryCommit {
+        checkpoint_local: u16,
+    },
     // 6. Recovery queries
     RecoveryContains {
         kind_expr: Box<LirExpr>,
@@ -673,6 +680,23 @@ fn verify_expr(
     match expr {
         LirExpr::Const32(_) => Some(LirType::U32),
         LirExpr::Const64(_) => Some(LirType::U64),
+        LirExpr::TryCommit { checkpoint_local } => {
+            if let Some(&ty) = local_types.get(*checkpoint_local as usize) {
+                if ty != LirType::U32 {
+                    errors.push(LirVerifyError::TypeMismatch {
+                        func: fname.to_string(),
+                        expected: LirType::U32,
+                        found: ty,
+                    });
+                }
+            } else {
+                errors.push(LirVerifyError::InvalidLocal {
+                    func: fname.to_string(),
+                    index: *checkpoint_local,
+                });
+            }
+            Some(LirType::U32)
+        }
         LirExpr::LocalGet(idx) => {
             if let Some(&ty) = local_types.get(*idx as usize) {
                 Some(ty)

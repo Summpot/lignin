@@ -18,6 +18,9 @@ const examples = [
     ["json", "config.json", '{"message": "ok", "items": [true, null]}', api.JsonDocument],
     ["javascript", "app.jsx", "export function render(x) { return <p>{x?.title}</p>; }", api.JavascriptProgram],
     ["java", "Demo.java", "class Demo { int half(int n) { return n >> 1; } }", api.JavaCompilationUnit],
+    ["html", "home.html", "<!doctype html><main><p id=\"a\">Hi &amp; welcome<br></p></main>", api.HtmlDocument],
+    ["css", "site.css", "a:hover { color: var(--color, #123); margin: 0 1em }", api.CssStylesheet],
+    ["rust", "main.rs", "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }", api.RustSourceFile],
 ];
 const mixed = new api.Workspace();
 for (const [, fileName, text, view] of examples) {
@@ -27,6 +30,8 @@ for (const [, fileName, text, view] of examples) {
     if (view === api.JsonDocument) {
         const obj = api.JsonObject.cast(root.value().node());
         assert.equal(obj.members().rest()[0].key(), '"items"');
+    } else if (view === api.HtmlDocument) {
+        assert.equal(root.children().length, 2);
     } else if (view === api.JavascriptProgram) {
         assert.equal(root.statements().length, 1);
     } else {
@@ -82,6 +87,15 @@ if (wasm) {
         assert.equal(host.load_language_pack(language,bytes),language);
         assert.deepEqual(host.parse(language,src), api.parse_summary(language,src));
         assert.equal(host.round_trip(language,src), src);
+    }
+    for (const [language, src] of [
+        ["rust", "fn missing() { let x = ; }"],
+        ["rust", "fn f() { if cond { log!() } (n + 1) as u16 }"],
+        ["css", "article:hover { color: ; }"],
+        ["html", "<article>oops</aside>"],
+    ]) {
+        assert.deepEqual(host.parse(language, src), api.parse_summary(language, src));
+        assert.equal(host.round_trip(language, src), src);
     }
     // A pack's identity survives different host slots and local aliases.
     const extra = new api.LanguageHost();

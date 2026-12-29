@@ -1199,12 +1199,15 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-db",
+ "lignin-lang-css",
  "lignin-lang-go",
+ "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
  "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
+ "lignin-lang-rust",
  "lignin-std",
  "lignin-syntax",
 ]
@@ -1284,12 +1287,15 @@ dependencies = [
  "lignin-base",
  "lignin-bundled",
  "lignin-db",
+ "lignin-lang-css",
  "lignin-lang-go",
+ "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
  "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
+ "lignin-lang-rust",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
@@ -1347,6 +1353,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-css"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-go"
 version = "0.1.0"
 dependencies = [
@@ -1358,6 +1376,18 @@ dependencies = [
  "lignin-std",
  "lignin-syntax",
  "serde",
+]
+
+[[package]]
+name = "lignin-lang-html"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
 ]
 
 [[package]]
@@ -1422,6 +1452,18 @@ dependencies = [
  "lignin-syntax",
  "serde",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "lignin-lang-rust"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
 ]
 
 [[package]]
@@ -3277,12 +3319,15 @@ dependencies = [
  "lignin-db",
  "lignin-grammar-ir",
  "lignin-grammar-lower",
+ "lignin-lang-css",
  "lignin-lang-go",
+ "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
  "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
+ "lignin-lang-rust",
  "lignin-lir-cranelift",
  "lignin-lir-rust",
  "lignin-lir-wasm",

@@ -9916,23 +9916,23 @@ fn parse_simple_or_assign_stmt(st: &mut ParseState<'_>) {
     if !st.rt.enter_call() { return ; }
     let mut _local_1: u32 = 0;
     let mut _local_2: u32 = 0;
-    let mut _cp_slots: Vec<Option<ParseCheckpoint>> = Vec::new();
+    let mut _cp_slots: Vec<Option<lignin_syntax::BranchCheckpoint>> = Vec::new();
     _local_1 = ((st.rt.events.len() as u32)) as u32;
     _local_2 = ((st.peek_text_eq(0, "match") as u32)) as u32;
     if (_local_2) != 0 {
         if _cp_slots.len() <= 3 { _cp_slots.resize(3 + 1, None); }
-        _cp_slots[3] = Some(st.rt.checkpoint(st.pos));
+        _cp_slots[3] = Some(lignin_syntax::BranchCheckpoint::new(&st.rt, st.pos, st.diags.len()));
     }
     st.rt.start_node(559, false, 0);
     parse_expr_list(st);
     if ((((_local_2) as u32) & ((((((st.peek_text_eq(0, ":") as u32)) as u32) & ((st.peek_flag(1, 1)) as u32))) as u32))) != 0 {
-        if let Some(Some(cp)) = _cp_slots.get(3).copied() { st.pos = st.rt.rollback(cp); }
+        if let Some(Some(cp)) = _cp_slots.get(3).copied() { st.pos = cp.rollback(&mut st.rt, &mut st.diags); }
         parse_match_stmt(st);
         st.rt.exit_call(); return;
     }
     parse_simple_or_assign_stmt_tail(st);
     st.rt.finish_node();
-    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_0);
+    st.rt.apply_cover(_local_1 as usize, LIR_TABLE_0, st.bytes);
     st.rt.exit_call();
 }
 

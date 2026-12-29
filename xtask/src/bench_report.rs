@@ -498,10 +498,10 @@ const noop = () => {{}};
 const zero = () => 0;
 const imports = {{
   lignin_host: {{
-    loop_head: () => -1n, trap: noop, peek_kind: zero, peek_text_eq: zero,
+    loop_head: () => -1n, trap: noop, previous_kind: zero, peek_kind: zero, peek_text_eq: zero,
     bump: noop, emit_missing: noop, emit_empty: noop,
     start_node: zero, finish_node: noop, precede: zero,
-    checkpoint: zero, rollback: noop, reshape_events: noop,
+    checkpoint: zero, try_commit: zero, rollback: noop, reshape_events: noop,
     src_byte: zero, src_slice_eq: zero, table_load: zero, scan_simd: zero,
     lex_mode_get: zero, lex_mode_set: noop, ctx_mask_get: zero, ctx_mask_set: noop,
     event_mark: zero, scan_cache_lookup: zero,

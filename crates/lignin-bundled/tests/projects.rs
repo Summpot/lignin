@@ -217,3 +217,65 @@ fn packages_relative_paths_and_data_files_coexist() {
         );
     }
 }
+
+#[test]
+fn rust_module_files_and_css_import_paths_are_relative_to_their_own_origins() {
+    let mut ws = workspace();
+    let rust = ws.language::<lignin_lang_rust::RustLanguage>().unwrap();
+    let css = ws.language::<lignin_lang_css::CssLanguage>().unwrap();
+    let html = ws.language::<lignin_lang_html::HtmlLanguage>().unwrap();
+    for (extension, language) in [("html", html), ("htm", html), ("rs", rust), ("css", css)] {
+        assert_eq!(ws.languages().by_extension(extension), Some(language));
+    }
+    let files = ws.transaction(|tx| {
+        for (path, lang, src) in [
+            ("src/lib.rs", rust, "pub mod model; mod local { fn f() {} }"),
+            ("src/model/mod.rs", rust, "mod util; pub struct User;"),
+            ("src/model/util.rs", rust, "use super::User;"),
+            ("src/app.rs", rust, "use crate::model::{User as Client};"),
+            ("styles/base.css", css, ":root { --ink: blue; }"),
+            ("styles/main.css", css, "@import 'base.css' print;"),
+            (
+                "styles/nested/page.css",
+                css,
+                "@import url('../base.css?rev=1'); @import 'https://example.org/a.css';",
+            ),
+            ("home.htm", html, "<main><p>OK</main>"),
+            ("src/feature.rs", rust, "use helpers::load;"),
+            ("src/feature/helpers.rs", rust, "pub fn load() {}"),
+            ("example.rs", rust, "mod support;"),
+            ("support.rs", rust, "pub struct Config;"),
+            ("styles/colors.css", css, "@IMPORT Url('base.css');"),
+            ("styles/fonts.css", css, "@import URL(base.css);"),
+        ] {
+            tx.set_file(VfsPath::new(path), RootKind::Workspace, lang, src);
+        }
+    });
+    ws.discover_virtual_project();
+    let snap = ws.snapshot();
+    let layout = snap.layout().unwrap();
+    let target = |lang, name| layout.module(lang, name).unwrap().implementation.unwrap();
+    let model = target(rust, "src/model");
+    let util = target(rust, "src/model/util");
+    let base = target(css, "styles/base.css");
+    for (index, unit) in [
+        (0, model),
+        (1, util),
+        (2, model),
+        (3, model),
+        (5, base),
+        (6, base),
+        (8, target(rust, "src/feature/helpers")),
+        (10, target(rust, "support")),
+        (12, base),
+        (13, base),
+    ] {
+        assert_eq!(
+            edges(&ws, &snap, files[index]),
+            [ImportResolution::Unit(unit)],
+            "file {index}"
+        );
+    }
+    assert!(edges(&ws, &snap, files[7]).is_empty());
+    assert!(layout.module(html, "home.htm").is_some());
+}
