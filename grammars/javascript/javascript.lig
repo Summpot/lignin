@@ -142,16 +142,21 @@
   (node PropertyKey (field key (alt PropertyName NUMBER STRING ComputedKey)))
   (node ComputedKey "[" (field value Expr) "]")
 
+  ;; Object methods and computed keys may contain arbitrarily nested groups.
+  (predicate GroupHead (:param opener scalar)
+    (alt "(" "[" "{")
+    (* (alt (GroupHead (kind)) (seq (not (alt "(" "[" "{" ")" "]" "}")) _)))
+    (alt (seq (eq opener LPAREN) ")")
+         (seq (eq opener LBRACK) "]")
+         (seq (eq opener LBRACE) "}")))
+  (predicate ObjectHead "{"
+    (alt "..."
+         (seq (alt IDENT STRING NUMBER "finally" (seq (ahead "[") (GroupHead (kind))))
+              (alt ":" (seq (ahead "(") (GroupHead (kind)) "{")))))
+
   (choice Stmt
-    (guard (peek "{" IDENT ":") ExprStmt)
-    (guard (peek "{" STRING ":") ExprStmt)
-    (guard (peek "{" IDENT "(" ")" "{") ExprStmt)
-    (guard (peek "{" "finally" "(") ExprStmt)
-    (guard (peek "{" IDENT "(" IDENT ")" "{") ExprStmt)
-    (guard (peek "{" "[" _ "]" ":") ExprStmt)
-    (guard (peek "{" "[" _ "]" "(") ExprStmt)
+    (guard (and (peek "{") (matches ObjectHead)) ExprStmt)
     (guard (peek "{" IDENT IDENT) ExprStmt)
-    (guard (peek "{" "...") ExprStmt)
     (guard (peek "{") Block)
     (guard (peek "async" "function") FuncDecl)
     (guard (peek "function" "(") ExprStmt)
@@ -298,7 +303,10 @@
   (node ExprList (field first Expr) (field rest (* (seq "," Expr))))
   (node NameExpr (field name (alt IDENT PRIVATE_IDENT "let")))
   (node LiteralExpr (field value (alt NUMBER STRING "true" "false" "null")))
-  (node ParenExpr "("
+  (node ParenCover
+    (@cover followed-by "=>" ArrowParameters ParenExpr same-line
+      bindings NameExpr ArrayExpr ObjectExpr AssignmentExpr SpreadExpr)
+    "("
     (alt (guard (peek ")" "=>") ")")
          (seq Expr (* (guard (not (peek "," ")")) (seq "," Expr)))
               (? (guard (peek "," ")" "=>") ",")) ")")))
@@ -329,7 +337,7 @@
       (guard (peek "async" "function") FunctionExpr)
       (guard (peek "async" IDENT "=>") AsyncParam)
       (guard (peek "function") FunctionExpr)
-      NameExpr LiteralExpr ParenExpr ArrayExpr ObjectExpr ClassExpr RegExpLiteral
+      NameExpr LiteralExpr ParenCover ArrayExpr ObjectExpr ClassExpr RegExpLiteral
       TemplateLiteral JsxElement YieldExpr "this" "super" "import")
     (prec
       (postfix 180 (CallExpr CallArgs))

@@ -129,3 +129,67 @@ fn parses_its_own_adapter_and_syntax_tests() {
         assert_eq!(tree.live_root.text(ast::static_token_text), source);
     }
 }
+
+#[test]
+fn receiver_heads_do_not_capture_qualified_type_paths() {
+    use ast::SyntaxKind::*;
+    let source =
+        "type F = fn(self::T, &self::T, &'a mut self::T); impl T { fn f(&'a mut self) {} }";
+    let tree = parse_rust(source);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    assert_eq!(tree.live_root.text(ast::static_token_text), source);
+    let count = |kind| {
+        tree.live_root
+            .arena
+            .nodes
+            .iter()
+            .filter(|n| n.kind == kind as u16)
+            .count()
+    };
+    assert_eq!(count(ReceiverParam), 1);
+    assert_eq!(count(UnnamedParam), 3);
+}
+
+#[test]
+fn item_heads_distinguish_qualifiers_from_constants_and_extern_blocks() {
+    use ast::SyntaxKind::*;
+    for (source, kind) in [
+        (
+            "pub const default unsafe extern \"C\" fn f() {}",
+            FunctionItem,
+        ),
+        ("pub const unsafe extern \"C\" fn f() {}", FunctionItem),
+        ("const default: T = x;", ConstItem),
+        ("unsafe extern \"C\" { safe fn f(); }", ExternBlock),
+    ] {
+        let tree = parse_rust(source);
+        assert!(
+            tree.diagnostics.is_empty(),
+            "{source}: {:?}",
+            tree.diagnostics
+        );
+        assert_eq!(tree.live_root.text(ast::static_token_text), source);
+        assert!(
+            tree.live_root
+                .arena
+                .nodes
+                .iter()
+                .any(|n| n.kind == kind as u16)
+        );
+    }
+}
+
+#[test]
+fn a_colon_commits_a_destructured_parameter_before_a_missing_type() {
+    let source = "fn f((a,b): ) {}";
+    let tree = parse_rust(source);
+    assert_eq!(tree.diagnostics.len(), 1);
+    assert_eq!(tree.live_root.text(ast::static_token_text), source);
+    assert!(
+        tree.live_root
+            .arena
+            .nodes
+            .iter()
+            .any(|n| n.kind == ast::SyntaxKind::PatternParam as u16)
+    );
+}

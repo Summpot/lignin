@@ -156,11 +156,16 @@
 
   (node ParamName (field name IDENT))
 
+  ;; In x[N]T the bracketed expression belongs to the array type. In
+  ;; Box[T] the same brackets belong to an unnamed instantiated type.
+  (predicate Brackets "[" (* (alt Brackets (seq (not (alt "[" "]")) _))) "]")
+  (predicate ParamTypeStart (alt IDENT "(" "*" "map" "chan" "interface" "func" "struct" "<-"))
+  (predicate NamedParamHead IDENT
+    (alt ParamTypeStart "..." (seq Brackets (alt "[" ParamTypeStart))))
+
   (node ParamItem
     (alt
-      (guard (or (peek IDENT IDENT) (peek IDENT "[" "]") (peek IDENT "[" INT) (peek IDENT "[" "...")
-                 (and (peek IDENT "[" IDENT "]") (not (or (peek _ _ _ _ ",") (peek _ _ _ _ ")"))))
-                 (peek IDENT "(") (peek IDENT "*") (peek IDENT "...") (peek IDENT "map") (peek IDENT "chan") (peek IDENT "interface") (peek IDENT "func") (peek IDENT "struct") (peek IDENT "<-"))
+      (guard (matches NamedParamHead)
         (seq ParamName (? "...") TypeExpr))
       (seq "..." TypeExpr)
       (seq TypeExpr (? (alt (seq "..." TypeExpr) TypeExpr)))))

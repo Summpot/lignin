@@ -338,6 +338,18 @@ impl HostRuntime {
         }
         let (before, events) = self.events.split_at_mut(start);
         match *table {
+            [RETAG, kind, ref allowed @ ..] => {
+                retag(&mut events[0], kind);
+                if !allowed.is_empty()
+                    && let Some(at) = (Targets {
+                        allowed,
+                        nested: &[],
+                    })
+                    .invalid(events, true)
+                {
+                    mark_error(events, at, FlatEvent::EXTRA_BAD_BINDING);
+                }
+            }
             [MATCHING, fold, n, ref rest @ ..] if (n as usize) < rest.len() => {
                 let (left, tail) = rest.split_at(n as usize);
                 let right = &tail[1..];

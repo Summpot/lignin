@@ -16,6 +16,7 @@ pub struct CompiledGrammarIr {
     pub modes: Vec<CompiledMode>,
     pub mode_id_by_name: BTreeMap<String, u16>,
     pub asi: Option<CompiledAsi>,
+    pub predicates: CompiledPredicates,
     pub rules: Vec<CompiledRule>,
     pub node_schemas: Vec<CompiledNodeSchema>,
     pub root_rule: Option<String>,
@@ -26,6 +27,14 @@ pub struct CompiledGrammarIr {
     pub nullable_rules: BTreeSet<String>,
     pub first_sets: BTreeMap<String, BTreeSet<u16>>,
     pub follow_sets: BTreeMap<String, BTreeSet<u16>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledPredicates {
+    pub ops: Vec<lignin_base::peg::Op>,
+    pub entries: BTreeMap<String, (u32, Option<crate::ParamType>)>,
+    /// Prefix of the LIR string table used by exact token-text comparisons.
+    pub strings: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +210,9 @@ pub struct CompiledLayoutBlock {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledRule {
+    pub param: Option<crate::RuleParam>,
+    pub cut_after: Option<usize>,
+    pub symbol_scope: bool,
     pub name: String,
     pub binding_power: Option<u32>,
     pub kind: CompiledRuleKind,
@@ -234,6 +246,10 @@ pub enum CompiledRuleBody {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledSeqItem {
+    Bind {
+        kind: u16,
+        class: u32,
+    },
     Token {
         kind: u16,
         required: bool,
@@ -248,6 +264,7 @@ pub enum CompiledSeqItem {
         required: bool,
     },
     CallWithCtx {
+        argument: Option<lignin_base::peg::Arg>,
         name: String,
         syntax_kind: u16,
         ctx_overrides: Vec<(u8, bool)>,
@@ -302,6 +319,7 @@ impl VirtualWhenFlags {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledBranch {
+    pub argument: Option<lignin_base::peg::Arg>,
     pub peek: Vec<PeekPat>,
     pub ctx_cond: Option<String>,
     pub target_rule: String,
@@ -486,7 +504,9 @@ impl CompiledGrammarIr {
                 info.operators.push((rule.syntax_kind, bp));
             }
             if let CompiledRuleBody::Pratt { precs, .. } = &rule.body {
-                info.expressions.push(rule.syntax_kind);
+                if rule.param.is_none() {
+                    info.expressions.push(rule.syntax_kind);
+                }
                 info.operators
                     .extend(precs.iter().map(|op| (op.op_kind, op.bp)));
             }

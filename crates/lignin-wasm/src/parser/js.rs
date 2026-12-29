@@ -291,7 +291,7 @@ impl SyntaxDriver for JsParser {
                     &st.rt.events,
                     &st.boundary_rules,
                 );
-                let exit = st.rt.snapshot_boundary_state();
+                let exit = st.rt.snapshot_boundary_state(st.pos as u32);
                 let popped = st.last_popped_col;
                 (
                     st.finish_tree(false),

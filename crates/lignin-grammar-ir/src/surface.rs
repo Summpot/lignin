@@ -9,6 +9,7 @@ pub struct SurfaceGrammarIr {
     pub imports: Vec<ImportForm>,
     pub lexers: Vec<LexerForm>,
     pub asi: Option<AsiForm>,
+    pub predicates: Vec<PredicateForm>,
     pub nodes: Vec<NodeForm>,
     pub choices: Vec<ChoiceForm>,
     pub pratts: Vec<PrattForm>,
@@ -146,7 +147,30 @@ pub struct ValidateLhsAnnotation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PredicateForm {
+    pub name: String,
+    pub param: Option<RuleParam>,
+    pub body: RuleItem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleParam {
+    pub name: String,
+    pub ty: ParamType,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamType {
+    Scalar,
+    Text,
+    Symbols,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeForm {
+    pub param: Option<RuleParam>,
+    pub cut_after: Option<usize>,
+    pub symbol_scope: bool,
     pub name: String,
     /// Binding power of a non-operator expression such as a lambda.
     pub binding_power: Option<u32>,
@@ -164,6 +188,7 @@ pub struct NodeForm {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChoiceForm {
+    pub param: Option<RuleParam>,
     pub name: String,
     pub ctx_params: Vec<CtxParam>,
     pub boundary: Option<BoundaryAnnotation>,
@@ -197,6 +222,7 @@ pub enum PeekPat {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrattForm {
+    pub param: Option<RuleParam>,
     pub name: String,
     pub ctx_params: Vec<CtxParam>,
     /// Boolean context permitting Pratt operators across a line break.
@@ -235,6 +261,7 @@ pub struct TemplateParam {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuleItem {
+    Number(u32),
     Literal(String),
     TokenOrRule(String),
     TokText {

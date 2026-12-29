@@ -1,7 +1,7 @@
 //! Gate 3 (`cargo xtask verify-lir`) checks the Rust AOT, Cranelift JIT and Wasmtime backends.
 //!
 //! For each bundled grammar, all three must preserve the source and agree on structural
-//! digests, erased skeletons, canonical AST IDs and diagnostics. The suite covers all 27
+//! digests, erased skeletons, canonical AST IDs and diagnostics. The suite covers predicates, actions,
 //! `ParserLir` instructions in six groups, seven SIMD scans, Wasm SIMD128 and `LGSM` v3 decoding.
 //!
 //! Adversarial cases exercise parser recovery and runtime limits.
@@ -29,6 +29,45 @@ use std::path::Path;
 use wasmtime::{Engine, Linker, Module, Store};
 
 #[test]
+fn peg_verifier_checks_calls_text_indices_and_match_entries() {
+    use lignin_base::peg::{Arg, Op};
+    use lignin_grammar_ir::runtime::ParserTables;
+    let mut lir = build_all_27_ops_module();
+    lir.predicates = vec![
+        Op::Rule {
+            body: 1,
+            memo: false,
+        },
+        Op::Any,
+        Op::Call(0, Arg::Empty),
+    ];
+    lir.functions[0]
+        .body
+        .insert(0, LirStmt::LocalSet(0, LirExpr::Matches(2)));
+    assert_lir_well_formed(&lir).unwrap();
+    let tables = ParserTables::from_lir(&lir, None);
+    assert_eq!(
+        ParserTables::decode(&tables.encode().unwrap())
+            .unwrap()
+            .predicates,
+        lir.predicates
+    );
+    for invalid in [
+        Op::Call(1, Arg::Empty),
+        Op::TokText(0, u32::MAX),
+        Op::Seq(0, 3),
+    ] {
+        lir.predicates[1] = invalid;
+        assert!(assert_lir_well_formed(&lir).is_err());
+        let tables = ParserTables::from_lir(&lir, None);
+        assert!(ParserTables::decode(&tables.encode().unwrap()).is_err());
+    }
+    lir.predicates[1] = Op::Any;
+    lir.functions[0].body[0] = LirStmt::LocalSet(0, LirExpr::Matches(1));
+    assert!(assert_lir_well_formed(&lir).is_err());
+}
+
+#[test]
 fn short_circuit_verifier_checks_skipped_operands() {
     for expr in [
         LirExpr::AndThen(Box::new(LirExpr::Const32(0)), Box::new(LirExpr::Const64(1))),
@@ -45,6 +84,7 @@ fn short_circuit_verifier_checks_skipped_operands() {
 
 fn build_all_27_ops_module() -> LirModule {
     LirModule {
+        predicates: Vec::new(),
         language_name: "verify27".into(),
         root_func: "main_fn".into(),
         mode_count: 3,
@@ -381,6 +421,7 @@ fn build_layout_overflow_compiled() -> CompiledGrammarIr {
 
 fn build_layout_overflow_module() -> LirModule {
     LirModule {
+        predicates: Vec::new(),
         language_name: "layout_ovf".into(),
         root_func: "f".into(),
         mode_count: 1,
@@ -436,6 +477,7 @@ fn build_layout_overflow_module() -> LirModule {
 
 fn build_misaligned_rollback_module() -> LirModule {
     LirModule {
+        predicates: Vec::new(),
         language_name: "misalign_rb".into(),
         root_func: "f".into(),
         mode_count: 1,
@@ -580,6 +622,47 @@ fn all_backends_reuse_only_matching_suffix_blocks() {
     }
 }
 
+#[test]
+fn editing_a_typedef_reclassifies_an_unchanged_function_body() {
+    use lignin_base::{TextRange, TextSize};
+    use lignin_syntax::BoundaryReuseCtx;
+    let grammar = r#"(grammar declarations
+        (lexer (mode default (trivia WS #rx" +") (token ID #rx"[A-Za-z]+")
+            (token LC "{") (token RC "}") (token STAR "*") (token SEMI ";")))
+        (predicate Known (:param env symbols) (has env 1))
+        (node File (bind ID 1) Function)
+        (node Function (@boundary :mode erased :target body :anchor name)
+            (field name ID) (field body Body))
+        (node Body "{" Statement "}")
+        (choice Statement (guard (matches Known (symbols)) Pointer) Product)
+        (node Pointer ID "*" ID ";")
+        (node Product ID "*" ID ";"))"#;
+    let lower = lignin_codegen::lower_source(grammar, None).unwrap();
+    let jit = compile_lir_jit(&lower.lir, Some(&lower.compiled)).unwrap();
+    let wasm = emit_wasm_module(&lower.lir, Some(&lower.compiled)).unwrap();
+    let (_, old) = run_wasm_module(&wasm, "T f { T*x; }", 100_000, None).unwrap();
+    assert!(old.diagnostics.is_empty());
+    assert!(old.boundaries.entries[0].entry_state.requires_full_parse);
+    let source = "U f { T*x; }";
+    let reuse = BoundaryReuseCtx::new(&old, TextRange::new(TextSize(0), TextSize(1)), 0).unwrap();
+    let (host, tree) = run_wasm_module(&wasm, source, 100_000, Some(&reuse)).unwrap();
+    assert!(host.rt.reused_boundaries.is_empty());
+    let incremental = jit.run_with_reuse(source, Some((&old.boundaries, 1, 0)), 100_000);
+    let fresh = jit.run(source, 100_000);
+    assert_ne!(
+        old.boundaries.entries[0].subtree.arena.structural_digest,
+        fresh.tree.boundaries.entries[0]
+            .subtree
+            .arena
+            .structural_digest
+    );
+    for parsed in [&tree, &incremental.tree] {
+        assert!(parsed.diagnostics.is_empty());
+        assert!(same_identities(parsed, &fresh.tree));
+        assert_eq!(parsed.live_root.text(|k| jit.static_text(k)), source);
+    }
+}
+
 pub(super) fn verify_grammar_3targets(
     lang_label: &str,
     grammar_path: &Path,
@@ -624,6 +707,8 @@ pub(super) fn verify_grammar_3targets(
         dummy!("start_node", |_: i32, _: i32, _: i32| -> i32 { 0 });
         dummy!("finish_node", || {});
         dummy!("precede", |_: i32, _: i32| -> i32 { 0 });
+        dummy!("peg_matches", |_: i32| -> i32 { 0 });
+        dummy!("parse_action", |_: i32, _: i32| {});
         dummy!("checkpoint", || -> i32 { 0 });
         dummy!("try_commit", |_: i32| -> i32 { 0 });
         dummy!("rollback", |_: i32| {});
@@ -790,6 +875,181 @@ pub(super) fn verify_grammar_3targets(
     ok
 }
 
+fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
+    // Check the selected kinds as well as equality of all three event streams.
+    // The failed candidate must undo its binding before the next guard. The
+    // consumed '=' commits the second candidate even though its RHS is missing.
+    let transaction = r#"(grammar transaction
+        (lexer (mode default (trivia WS #rx" +") (token ID #rx"[a-z]+")
+            (token ASSIGN "=") (token SEMI ";")))
+        (predicate Known (:param env symbols) (has env 1))
+        (predicate PlainHead (alt (seq (bind ID 1) "=" (cut) ID)
+                                  (seq (not (Known (symbols))) ID ";")))
+        (node File (* Entry))
+        (choice Entry (try Candidate) (guard (matches PlainHead) Plain) Leaked)
+        (node Candidate (bind ID 1) "=" (cut) ID ";")
+        (node Plain ID ";")
+        (node Leaked ID ";"))"#;
+    let mut check = |label: &str,
+                     grammar: &str,
+                     input: &str,
+                     expected: &[(&str, usize)],
+                     diagnostics: usize| {
+        let lower = lignin_codegen::lower_source(grammar, None).expect("lower PEG case");
+        let jit = compile_lir_jit(&lower.lir, Some(&lower.compiled)).expect("compile PEG JIT");
+        let wasm = emit_wasm_module(&lower.lir, Some(&lower.compiled)).expect("emit PEG Wasm");
+        let fuel = 100_000;
+        let j = jit.run(input, fuel);
+        let (w, _) = run_wasm_module(&wasm, input, fuel, None).expect("run PEG Wasm");
+        assert_eq!(
+            j.tree.live_root.text(|k| jit.static_text(k)),
+            input,
+            "{label}"
+        );
+        assert_eq!(
+            j.tree.diagnostics.len(),
+            diagnostics,
+            "{label}: {:?}",
+            j.tree.diagnostics
+        );
+        for &(name, count) in expected {
+            let kind = lower
+                .compiled
+                .node_schemas
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .syntax_kind;
+            let found = j
+                .tree
+                .live_root
+                .arena
+                .nodes
+                .iter()
+                .filter(|n| n.kind == kind)
+                .count();
+            assert_eq!(found, count, "{label}: {name}");
+        }
+        cases.push(
+            label,
+            &lower.lir,
+            &lower.compiled,
+            input,
+            fuel,
+            &j,
+            &w.rt,
+            &w.diags,
+        );
+    };
+    check(
+        "peg_transaction",
+        transaction,
+        "a; b=; c;",
+        &[("Candidate", 1), ("Plain", 2), ("Leaked", 0)],
+        1,
+    );
+    check(
+        "peg_typedef",
+        include_str!("../../examples/peg/typedef.lig"),
+        "typedef int T; T *p; { int T; T *x; } T *y; t *z;",
+        &[("Pointer", 2), ("Product", 2)],
+        0,
+    );
+    check(
+        "peg_generics",
+        include_str!("../../examples/peg/generic-call.lig"),
+        "f<A.B<C.D<E>,F>>(x); a < b > c;",
+        &[("GenericCall", 1), ("Comparison", 1)],
+        0,
+    );
+    // The failed B arm and the C arm visit the same recursive suffix.
+    // Recomputing it at every level would exhaust this case's fuel. The
+    // input is deep enough to wrap the memo ring more than once.
+    let shared = r#"(grammar shared
+        (lexer (mode default (token A "a") (token B "b") (token C "c") (token D "d")))
+        (predicate Nested (alt D (seq A Nested B) (seq A Nested C)))
+        (node File Value)
+        (choice Value (guard (matches Nested) Balanced) Other)
+        (node Balanced (+ A) D (+ C))
+        (node Other (+ A) D (+ C)))"#;
+    check(
+        "peg_shared_recursion",
+        shared,
+        &format!("{}d{}", "a".repeat(600), "c".repeat(600)),
+        &[("Balanced", 1), ("Other", 0)],
+        0,
+    );
+    let params = r#"(grammar params
+        (lexer (mode default (token ID #rx"[A-Za-z]+") (token EQ "=")
+           (token OPEN "(") (token CLOSE ")") (token SEMI ";")))
+        (predicate Same (:param original text) (same original))
+        (predicate Enabled (:param mode scalar) (eq mode 1))
+        (node File (+ (Group (text))))
+        (node Group (:param outer text) ID "(" (? (Group (text))) ")" (Result outer) ";")
+        (choice Result (:param expected text)
+            (guard (matches Same expected) (Equal 1)) (Different 0))
+        (node Equal (:param mode scalar) (E mode))
+        (node Different (:param mode scalar) (E mode))
+        (pratt E (:param mode scalar)
+            (atom ID) (prec (infix 10 :when (matches Enabled mode) Join "="))))"#;
+    check(
+        "peg_rule_params",
+        params,
+        "A(B()b;)A=x;",
+        &[("Equal", 1), ("Different", 1), ("Join", 1)],
+        0,
+    );
+    let prefix = r#"(grammar prefix
+        (lexer (mode default (token IDENT #rx"[a-z]+") (token LT "<") (token GT ">")))
+        (predicate Tag "<" IDENT ">")
+        (node File E)
+        (node TagExpr "<" IDENT ">")
+        (pratt E (atom (guard (matches Tag) TagExpr) IDENT)
+            (prec (prefix 20 PrefixExpr "<"))))"#;
+    check(
+        "peg_guard_before_prefix",
+        prefix,
+        "<t>",
+        &[("TagExpr", 1), ("PrefixExpr", 0)],
+        0,
+    );
+    check(
+        "peg_prefix_fallback",
+        prefix,
+        "<t",
+        &[("TagExpr", 0), ("PrefixExpr", 1)],
+        0,
+    );
+    let mandatory = r#"(grammar required
+        (lexer (mode default (token A "a") (token B "b")))
+        (predicate Head A B)
+        (node File (+ (guard (matches Head) Pair)) A)
+        (node Pair A B))"#;
+    check("peg_required_guard", mandatory, "a", &[("Pair", 0)], 1);
+    let tsx = include_str!("../../examples/peg/tsx.lig");
+    check(
+        "peg_jsx",
+        tsx,
+        "<Box><Row>value</Row></Box>",
+        &[("Element", 2)],
+        0,
+    );
+    check(
+        "peg_tsx_arrow",
+        tsx,
+        "<T,>(arg: T) => arg",
+        &[("GenericArrow", 1)],
+        0,
+    );
+    check(
+        "peg_jsx_mismatch",
+        tsx,
+        "<Box></box>",
+        &[("Element", 1), ("GenericArrow", 0)],
+        1,
+    );
+}
+
 pub fn run_verify_lir(grammar_path: &Path) -> bool {
     let mut ok = true;
     let root = grammar_path
@@ -844,6 +1104,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 "def f(self):\n    import os, sys as runtime\n    from ..pkg.sub import x\n    self.attr = x\n",
             ),
             (
+                "soft_keyword_boundaries",
+                "match\nvalue = 1\ntype Name = str\nmatch not in xs\nmatch not flag:\n    case _:\n        pass\n",
+            ),
+            (
                 "class_and_soft_kw",
                 "class User:\n    def __init__(self, name):\n        self.name = name\nmatch = 1\ncase = 2\n",
             ),
@@ -857,6 +1121,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         lignin_lang_go::generated::parser_lir::parse_events,
         lignin_lang_go::ast::static_token_text,
         &[
+            (
+                "array_bounds_and_generics",
+                "package p\nfunc f(x [sizes[indices[i]]]T) {}\nfunc g(Map[K, Box[T]]) {}\n",
+            ),
             (
                 "go_cover",
                 "package p\nfunc f(a, b int, c [N]byte) { g[A, B](); a[b] = b; 1 + 2 = 3 }\n",
@@ -914,6 +1182,9 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 "jsx_and_regexp",
                 "const f = s => <p>{/ab+/.test(s) ? s : s / 2}</p>;",
             ),
+            ("object_head", "{ [key(a,b)](x,y,z) { return x; } };"),
+            ("arrow_cover", "const fn = (x, y,) => (x + y);"),
+            ("bad_arrow_binding", "let f = (a, f()) => b;"),
             ("truncated", "const bad = {a: [1, 2"),
         ],
     );
@@ -926,6 +1197,14 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         lignin_lang_java::ast::static_token_text,
         &[
             (
+                "qualified_case",
+                "switch (x) { case pkg.Pair<A, B> p -> f(p); default -> g(); }",
+            ),
+            (
+                "yield_operand",
+                "yield(x.y(z, 1), value); yield(new Pair<A, B>(a, b));",
+            ),
+            (
                 "class",
                 "package org.demo; class C<T> { int f(int a) { return a >>> 2; } }",
             ),
@@ -937,6 +1216,11 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 "switch",
                 "int f(int x) { return switch(x) { case 0 -> 1; default -> x >> 2; }; }",
             ),
+            (
+                "qualified_cast",
+                "a.b.c.d.e.F<G<H<I>>>[] x = (a.b.c.d.e.F<G<H<I>>>[]) y;",
+            ),
+            ("relational", "for (x < y; a.b < c; x++) f(x);"),
             ("truncated", "class C { String f(int x) { return "),
         ],
     );
@@ -988,6 +1272,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         lignin_lang_rust::ast::static_token_text,
         &[
             (
+                "receiver_or_path",
+                "type F = fn(self::T, &self::T, &'a mut self::T); fn f(&'a mut self) {}",
+            ),
+            (
                 "syntax",
                 "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }",
             ),
@@ -997,11 +1285,13 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             ),
             ("macro", "fn go() { log!(r##\"x\"#\"##, [1, 2]); }"),
             ("statement", "fn f() { if cond { log!() } (n + 1) as u16 }"),
+            ("cut", "fn f((a, b): ) {}"),
             ("truncated", "fn f() { let x = match "),
         ],
     );
     // 2. All 27 instructions + ALL 7 SIMD primitives + br_table + Precede/ReshapeEvents + try rollback
     let mut synthetic = crate::aot_cases::Cases::default();
+    verify_predicates(&mut synthetic);
     let raw = r#"(grammar raw (lexer (mode default (token BYTE #rx"."))) (node File (* BYTE)))"#;
     let byte_grammar = lower_grammar(
         raw.as_bytes(),
@@ -1115,6 +1405,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         let regex_kind = mlow.compiled.token_kind_by_name["REGEX"];
         let regex_mode = mlow.compiled.mode_id_by_name["regex"];
         let rescan_mod = LirModule {
+            predicates: Vec::new(),
             language_name: "rescan".into(),
             root_func: "f".into(),
             mode_count: 2,
@@ -1245,6 +1536,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
 
     // FuelExhausted deterministic trap across Cranelift == Wasmtime
     let fuel_loop = LirModule {
+        predicates: Vec::new(),
         language_name: "fuel_trap".into(),
         root_func: "f".into(),
         mode_count: 1,
@@ -1300,7 +1592,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
 
     if ok {
         println!(
-            "verify-lir PASSED (AOT == Cranelift == Wasmtime on all bundled grammars, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
+            "verify-lir PASSED (AOT == Cranelift == Wasmtime on all bundled grammars, PEG + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
         );
     }
     ok

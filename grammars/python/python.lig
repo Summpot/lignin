@@ -148,6 +148,16 @@
     (field body (* Stmt)))
 
   (rewrite-entry Stmt)
+  ;; Calls, subscripts and operators can continue the identifier "match".
+  ;; SimpleOrAssignStmt resolves those cases after reading the expression.
+  (predicate AliasHead (tok IDENT "type") (not (has-preceding-newline))
+    IDENT (not (has-preceding-newline)) (alt "=" "["))
+  (predicate MatchHead (tok IDENT "match") (not (has-preceding-newline))
+    (alt IDENT "{" NUMBER TSTRING TSSTRING STRING SSTRING
+         FSTR_TD_OPEN FSTR_TS_OPEN FSTR_D_OPEN FSTR_S_OPEN
+         "..." "None" "True" "False" "await" "~" "lambda"
+         (seq "not" (not "in"))))
+
   (choice Stmt
     FuncDef
     ClassDef
@@ -169,26 +179,8 @@
     DelStmt
     AssertStmt
     AsyncStmt
-    (guard (peek "type" IDENT "=") TypeAliasStmt)
-    (guard (peek "type" IDENT "[") TypeAliasStmt)
-    (guard (peek "match" IDENT) MatchStmt)
-    (guard (peek "match" "{") MatchStmt)
-    (guard (peek "match" NUMBER) MatchStmt)
-    (guard (peek "match" TSTRING) MatchStmt)
-    (guard (peek "match" TSSTRING) MatchStmt)
-    (guard (peek "match" STRING) MatchStmt)
-    (guard (peek "match" SSTRING) MatchStmt)
-    (guard (peek "match" FSTR_TD_OPEN) MatchStmt)
-    (guard (peek "match" FSTR_TS_OPEN) MatchStmt)
-    (guard (peek "match" FSTR_D_OPEN) MatchStmt)
-    (guard (peek "match" FSTR_S_OPEN) MatchStmt)
-    (guard (peek "match" "...") MatchStmt)
-    (guard (peek "match" "None") MatchStmt)
-    (guard (peek "match" "True") MatchStmt)
-    (guard (peek "match" "False") MatchStmt)
-    (guard (peek "match" "not") MatchStmt)
-    (guard (peek "match" "await") MatchStmt)
-    (guard (peek "match" "~") MatchStmt)
+    (guard (matches AliasHead) TypeAliasStmt)
+    (guard (matches MatchHead) MatchStmt)
     SimpleOrAssignStmt)
 
   (node AsyncStmt

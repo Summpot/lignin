@@ -107,3 +107,117 @@ fn closing_type_arguments_do_not_merge_into_shifts() {
     assert_eq!(count(SyntaxKind::UnsignedShiftExpr), 1);
     assert_eq!(count(SyntaxKind::RelationalExpr), 1);
 }
+
+#[test]
+fn recursive_type_prefixes_follow_the_whole_type() {
+    use ast::SyntaxKind::*;
+    let path = format!("{}Outer", "segment.".repeat(140));
+    let ty = format!("{path}<Map<A, List<? extends B.C<D[]>>>>.Inner<E>[][]");
+    for (source, expected) in [
+        (format!("{ty} value;"), FieldDecl),
+        ("int[][][].class.getName();".into(), ClassLiteral),
+        (format!("Object v = ({ty}) other;"), CastExpr),
+        (format!("for ({ty} v : values) visit(v);"), LocalDecl),
+        (format!("Function f = ({ty} v) -> v;"), Param),
+        (format!("Object f = {ty}::new;"), MethodReferenceType),
+        (
+            "class C { <A extends X<Y>, B> C(A a, B b) {} }".into(),
+            GenericConstructor,
+        ),
+    ] {
+        let tree = parse_java(&source);
+        assert!(
+            tree.diagnostics.is_empty(),
+            "{expected:?}: {:?}",
+            tree.diagnostics
+        );
+        assert_eq!(tree.live_root.text(ast::static_token_text), source);
+        assert!(
+            tree.live_root
+                .arena
+                .nodes
+                .iter()
+                .any(|n| n.kind == expected as u16),
+            "{expected:?}"
+        );
+    }
+}
+
+#[test]
+fn incomplete_type_probes_leave_expressions_alone() {
+    use ast::SyntaxKind::*;
+    for source in [
+        "a.b.c < x + y;",
+        "x = (name) + y;",
+        "x = (a.b) - b;",
+        "for (x < y; i < j; i++) g();",
+        "f((a < b) && c);",
+    ] {
+        let tree = parse_java(source);
+        assert!(
+            tree.diagnostics.is_empty(),
+            "{source}: {:?}",
+            tree.diagnostics
+        );
+        assert_eq!(tree.live_root.text(ast::static_token_text), source);
+        for kind in [CastExpr, LocalDecl, FieldDecl] {
+            assert!(
+                !tree
+                    .live_root
+                    .arena
+                    .nodes
+                    .iter()
+                    .any(|n| n.kind == kind as u16),
+                "{source}: {kind:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn case_patterns_and_yield_calls_follow_complete_subexpressions() {
+    use ast::SyntaxKind::*;
+    for (source, expected, excluded) in [
+        (
+            "switch (x) { case pkg.Outer<A<B>>.Inner<C> value -> f(value); default -> g(); }",
+            Pattern,
+            CaseExpr,
+        ),
+        (
+            "switch (x) { case pkg.Pair<String, Integer>(String s, Integer i) -> f(s); default -> g(); }",
+            Pattern,
+            CaseExpr,
+        ),
+        (
+            "switch (x) { case pkg.Kind.A when check() -> f(); default -> g(); }",
+            CaseExpr,
+            Pattern,
+        ),
+        (
+            "switch (x) { case a < b -> f(); default -> g(); }",
+            CaseExpr,
+            Pattern,
+        ),
+        ("yield(x.y(z, 1), value);", ExprStmt, YieldStmt),
+        ("yield(a.b(c, d));", YieldStmt, ExprStmt),
+        ("yield(new Pair<A, B>(a, b));", YieldStmt, ExprStmt),
+        ("yield(new int[] { a, b });", YieldStmt, ExprStmt),
+    ] {
+        let tree = parse_java(source);
+        assert!(
+            tree.diagnostics.is_empty(),
+            "{source}: {:?}",
+            tree.diagnostics
+        );
+        assert_eq!(tree.live_root.text(ast::static_token_text), source);
+        let has = |kind| {
+            tree.live_root
+                .arena
+                .nodes
+                .iter()
+                .any(|n| n.kind == kind as u16)
+        };
+        assert!(has(expected), "{source}: missing {expected:?}");
+        assert!(!has(excluded), "{source}: unexpected {excluded:?}");
+    }
+}

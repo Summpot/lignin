@@ -57,6 +57,7 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         "lexer" => {
             ir.lexers.push(decode_lexer(rest)?);
         }
+        "predicate" => ir.predicates.push(decode_predicate(form, rest)?),
         "node" => {
             ir.nodes.push(decode_node(form, rest)?);
         }
@@ -465,12 +466,72 @@ fn decode_binding_power<V: SExprView>(value: &V) -> Result<u32, DecodeError> {
         .ok_or_else(|| DecodeError::new(value.span(), "expected a nonnegative binding power"))
 }
 
+fn decode_param<V: SExprView>(mut body: &[V]) -> Result<(Option<RuleParam>, &[V]), DecodeError> {
+    let mut param = None;
+    if let Some(list) = body.first().and_then(SExprView::as_list)
+        && list.first().and_then(SExprView::as_keyword) == Some(":param")
+    {
+        let invalid =
+            || DecodeError::new(body[0].span(), "expected (:param name scalar|text|symbols)");
+        let [_, id, ty] = list else {
+            return Err(invalid());
+        };
+        let ty = match ty.as_symbol() {
+            Some("scalar") => ParamType::Scalar,
+            Some("text") => ParamType::Text,
+            Some("symbols") => ParamType::Symbols,
+            _ => return Err(invalid()),
+        };
+        param = Some(RuleParam {
+            name: id.as_symbol().ok_or_else(invalid)?.to_owned(),
+            ty,
+        });
+        body = &body[1..];
+    }
+    for expr in body {
+        if expr
+            .as_list()
+            .and_then(|l| l.first())
+            .and_then(V::as_keyword)
+            == Some(":param")
+        {
+            return Err(DecodeError::new(
+                expr.span(),
+                "expected at most one :param immediately after the rule name",
+            ));
+        }
+    }
+    Ok((param, body))
+}
+
+fn decode_predicate<V: SExprView>(form: &V, rest: &[V]) -> Result<PredicateForm, DecodeError> {
+    let name = rest
+        .first()
+        .and_then(SExprView::as_symbol)
+        .ok_or_else(|| DecodeError::new(form.span(), "predicate requires a name"))?
+        .to_owned();
+    let (param, body) = decode_param(&rest[1..])?;
+    if body.is_empty() {
+        return Err(DecodeError::new(form.span(), "empty predicate body"));
+    }
+    Ok(PredicateForm {
+        name,
+        param,
+        body: RuleItem::Seq(
+            body.iter()
+                .map(decode_rule_item)
+                .collect::<Result<_, _>>()?,
+        ),
+    })
+}
+
 fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeError> {
     let name = rest
         .first()
         .and_then(|v| v.as_symbol())
         .ok_or_else(|| DecodeError::new(form.span(), "node requires name"))?
         .to_string();
+    let (param, body) = decode_param(&rest[1..])?;
     let mut ctx_params = Vec::new();
     let mut boundary = None;
     let mut binding_power = None;
@@ -480,28 +541,49 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
     let mut recover = None;
     let mut validate_lhs = None;
     let mut covers = Vec::new();
+    let mut symbol_scope = false;
+    let mut cut_after = None;
     let mut items = Vec::new();
 
-    for expr in &rest[1..] {
+    for expr in body {
         if let Some(list) = expr.as_list() {
-            match list.first().and_then(|v| v.as_keyword()) {
-                Some(":ctx") => {
-                    for p in &list[1..] {
-                        if let Some(pl) = p.as_list()
-                            && pl.len() >= 3
-                        {
-                            ctx_params.push(CtxParam {
-                                name: pl[0].as_symbol().unwrap_or("").to_string(),
-                                ty: render_sexpr(&pl[1]),
-                                default: render_sexpr(&pl[2]),
-                            });
-                        }
+            if list.first().and_then(V::as_keyword) == Some(":ctx") {
+                for p in &list[1..] {
+                    if let Some(pl) = p.as_list()
+                        && pl.len() >= 3
+                    {
+                        ctx_params.push(CtxParam {
+                            name: pl[0].as_symbol().unwrap_or("").to_string(),
+                            ty: render_sexpr(&pl[1]),
+                            default: render_sexpr(&pl[2]),
+                        });
+                    }
+                }
+                continue;
+            }
+            match list.first().and_then(|v| v.as_symbol()) {
+                Some("@symbol-scope") => {
+                    if list.len() != 1 || symbol_scope {
+                        return Err(DecodeError::new(
+                            expr.span(),
+                            "expected one (@symbol-scope)",
+                        ));
+                    }
+                    symbol_scope = true;
+                    continue;
+                }
+                Some("cut") => {
+                    if list.len() != 1
+                        || items.is_empty()
+                        || cut_after.replace(items.len()).is_some()
+                    {
+                        return Err(DecodeError::new(
+                            expr.span(),
+                            "expected one (cut) after a node prefix",
+                        ));
                     }
                     continue;
                 }
-                _ => {}
-            }
-            match list.first().and_then(|v| v.as_symbol()) {
                 Some("@binding-power") => {
                     let [_, value] = list else {
                         return Err(DecodeError::new(
@@ -572,6 +654,9 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
     }
 
     Ok(NodeForm {
+        param,
+        symbol_scope,
+        cut_after,
         name,
         binding_power,
         ctx_params,
@@ -592,12 +677,13 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
         .and_then(|v| v.as_symbol())
         .ok_or_else(|| DecodeError::new(form.span(), "choice requires name"))?
         .to_string();
+    let (param, body) = decode_param(&rest[1..])?;
     let mut ctx_params = Vec::new();
     let mut boundary = None;
     let mut recover = None;
     let mut branches = Vec::new();
 
-    for expr in &rest[1..] {
+    for expr in body {
         if let Some(list) = expr.as_list() {
             if list.first().and_then(|v| v.as_keyword()) == Some(":ctx") {
                 for p in &list[1..] {
@@ -668,6 +754,7 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
     }
 
     Ok(ChoiceForm {
+        param,
         name,
         ctx_params,
         boundary,
@@ -682,6 +769,12 @@ fn decode_guard_pred<V: SExprView>(
     if let Some(list) = pred.as_list()
         && list.first().and_then(|v| v.as_symbol()) == Some("peek")
     {
+        if !(1..=256).contains(&(list.len() - 1)) {
+            return Err(DecodeError::new(
+                pred.span(),
+                "peek requires 1 to 256 tokens, use (matches Predicate) for longer lookahead",
+            ));
+        }
         let mut pats = Vec::new();
         for p in &list[1..] {
             pats.push(decode_peek_pat(p)?);
@@ -735,6 +828,7 @@ fn check_operator_predicate<V: SExprView>(
         Some("has-preceding-newline" | "is-joint-with-prev" | "at-eof") if args.is_empty() => {
             Ok(())
         }
+        Some("matches") if !args.is_empty() => Ok(()),
         Some("after") if args.len() == 1 && args[0].as_symbol().is_some() => Ok(()),
         Some("peek")
             if !args.is_empty()
@@ -759,12 +853,13 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
         .and_then(|v| v.as_symbol())
         .ok_or_else(|| DecodeError::new(form.span(), "pratt requires name"))?
         .to_string();
+    let (param, body) = decode_param(&rest[1..])?;
     let mut ctx_params = Vec::new();
     let mut atoms = Vec::new();
     let mut precs = Vec::new();
     let mut line_continuation = None;
 
-    for expr in &rest[1..] {
+    for expr in body {
         if let Some(list) = expr.as_list() {
             if list.first().and_then(|v| v.as_keyword()) == Some(":ctx") {
                 for p in &list[1..] {
@@ -965,6 +1060,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
     }
 
     Ok(PrattForm {
+        param,
         name,
         line_continuation,
         ctx_params,
@@ -1258,6 +1354,11 @@ fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {
 }
 
 fn decode_rule_item<V: SExprView>(expr: &V) -> Result<RuleItem, DecodeError> {
+    if let Some(n) = expr.as_int() {
+        return u32::try_from(n)
+            .map(RuleItem::Number)
+            .map_err(|_| DecodeError::new(expr.span(), "expected unsigned 32-bit value"));
+    }
     if let Some(s) = expr.as_string() {
         return Ok(RuleItem::Literal(s.to_string()));
     }

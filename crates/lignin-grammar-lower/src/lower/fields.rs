@@ -141,6 +141,9 @@ pub(super) fn normalize(
                     collect_schema_fields(child, i, tokens, &mut fields);
                 }
                 groups.push(CompiledRule {
+                    param: rule.param.clone(),
+                    cut_after: None,
+                    symbol_scope: false,
                     binding_power: None,
                     name: name.clone(),
                     kind: CompiledRuleKind::Node,

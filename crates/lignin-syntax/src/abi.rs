@@ -198,6 +198,11 @@ pub struct BranchCheckpoint {
     diagnostics: usize,
     boundaries: usize,
     reused: usize,
+    data: crate::peg::DataMark,
+    anchors: usize,
+    recovery_depth: usize,
+    ctx_mask: u8,
+    pub(crate) cut: bool,
 }
 
 impl BranchCheckpoint {
@@ -207,6 +212,11 @@ impl BranchCheckpoint {
             diagnostics,
             boundaries: rt.boundary_metas.len(),
             reused: rt.reused_boundaries.len(),
+            data: rt.data_mark(),
+            anchors: rt.pending_anchors.len(),
+            recovery_depth: rt.recovery_stack.len(),
+            ctx_mask: rt.ctx_mask,
+            cut: false,
         }
     }
 
@@ -235,6 +245,10 @@ impl BranchCheckpoint {
         diagnostics.truncate(self.diagnostics);
         rt.boundary_metas.truncate(self.boundaries);
         rt.reused_boundaries.truncate(self.reused);
+        rt.ctx_mask = self.ctx_mask;
+        rt.rewind_data(self.data);
+        rt.recovery_stack.truncate(self.recovery_depth);
+        rt.rewind_anchors(self.anchors);
         rt.rollback(self.parser)
     }
 }
@@ -261,8 +275,12 @@ impl FlatEvent {
     pub const EXTRA_BAD_GROUP: u32 = 1 << 19;
     pub const EXTRA_BAD_HEADER: u32 = 1 << 20;
     pub const EXTRA_MISMATCH: u32 = 1 << 21;
-    pub const EXTRA_ERRORS: u32 =
-        Self::EXTRA_BAD_LHS | Self::EXTRA_BAD_GROUP | Self::EXTRA_BAD_HEADER | Self::EXTRA_MISMATCH;
+    pub const EXTRA_BAD_BINDING: u32 = 1 << 22;
+    pub const EXTRA_ERRORS: u32 = Self::EXTRA_BAD_LHS
+        | Self::EXTRA_BAD_GROUP
+        | Self::EXTRA_BAD_HEADER
+        | Self::EXTRA_MISMATCH
+        | Self::EXTRA_BAD_BINDING;
     pub const EXTRA_IS_LIST: u32 = 1 << 1;
     pub const EXTRA_HAS_DYNAMIC_TEXT: u32 = 1 << 2;
     pub const EXTRA_CTX_HAZARD_SHIFT: u32 = 8;
@@ -466,10 +484,16 @@ impl RecoveryBitmap {
     }
 }
 
+type Anchor = (lignin_base::BoundaryId, u16, Vec<u8>);
+
 /// Safe Rust host runtime that owns the event and diagnostic buffers, layout and recovery stacks,
 /// scan cache, boundary metadata and fuel counter.
 #[derive(Debug, Default)]
 pub struct HostRuntime {
+    pub(crate) branches: Vec<BranchCheckpoint>,
+    pub(crate) anchor_counts: std::collections::BTreeMap<Anchor, u32>,
+    pending_anchors: Vec<Anchor>,
+    pub(crate) peg: Option<Box<crate::peg::State>>,
     pub events: Vec<FlatEvent>,
     pub diags: Vec<FlatDiag>,
     pub layout_stack: Vec<LayoutFrame>,
@@ -488,6 +512,10 @@ pub struct HostRuntime {
 impl HostRuntime {
     pub fn new() -> Self {
         Self {
+            branches: Vec::new(),
+            anchor_counts: std::collections::BTreeMap::new(),
+            pending_anchors: Vec::new(),
+            peg: None,
             events: Vec::with_capacity(256),
             diags: Vec::new(),
             layout_stack: Vec::new(),
@@ -502,6 +530,85 @@ impl HostRuntime {
             fuel_rem: u64::MAX,
             trap: None,
         }
+    }
+
+    /// Only speculative occurrences need undo records. Otherwise the key
+    /// moves directly into the map without cloning the declaration bytes.
+    pub fn next_boundary_id(
+        &mut self,
+        parent: lignin_base::BoundaryId,
+        owner: u16,
+        key: Vec<u8>,
+    ) -> lignin_base::BoundaryId {
+        let entry = self.anchor_counts.entry((parent, owner, key));
+        if !self.branches.is_empty() {
+            self.pending_anchors.push(entry.key().clone());
+        }
+        let occurrence = match &entry {
+            std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+            std::collections::btree_map::Entry::Vacant(_) => 0,
+        };
+        let id = lignin_base::BoundaryId::compute(parent, owner, &entry.key().2, occurrence);
+        *entry.or_default() += 1;
+        id
+    }
+
+    fn rewind_anchors(&mut self, mark: usize) {
+        while self.pending_anchors.len() > mark {
+            let key = self.pending_anchors.pop().unwrap();
+            let count = self.anchor_counts.get_mut(&key).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                self.anchor_counts.remove(&key);
+            }
+        }
+    }
+
+    /// The list splicer can preserve unnamed containers only if no child
+    /// uses one as its parent.
+    pub fn independent_anchors(&self, erased: impl Fn(u16) -> bool) -> bool {
+        self.anchor_counts
+            .iter()
+            .all(|((parent, owner, _), &count)| {
+                *parent == lignin_base::BoundaryId::ROOT && (count == 1 || !erased(*owner))
+            })
+    }
+
+    pub(crate) fn release_branch(&mut self, id: usize) {
+        self.branches.truncate(id);
+        if self.branches.is_empty() {
+            self.pending_anchors.clear();
+        }
+    }
+
+    pub fn begin_branch(&mut self, pos: usize, diagnostics: usize) -> u32 {
+        let id = self.branches.len() as u32;
+        self.branches
+            .push(BranchCheckpoint::new(self, pos, diagnostics));
+        id
+    }
+
+    pub fn try_commit(&mut self, id: u32, pos: usize, diagnostics: usize) -> bool {
+        if self
+            .branches
+            .get(id as usize)
+            .is_some_and(|cp| cp.cut || cp.succeeded(self, pos, diagnostics))
+        {
+            self.release_branch(id as usize);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn rollback_branch(
+        &mut self,
+        id: u32,
+        diagnostics: &mut Vec<lignin_base::Diagnostic>,
+    ) -> Option<usize> {
+        let cp = *self.branches.get(id as usize)?;
+        self.branches.truncate(id as usize);
+        Some(cp.rollback(self, diagnostics))
     }
 
     pub fn with_fuel(mut self, fuel: u64) -> Self {
@@ -549,8 +656,9 @@ impl HostRuntime {
     }
 
     #[inline]
-    pub fn snapshot_boundary_state(&self) -> crate::ast_id::ParseBoundaryState {
+    pub fn snapshot_boundary_state(&self, pos: u32) -> crate::ast_id::ParseBoundaryState {
         crate::ast_id::ParseBoundaryState {
+            requires_full_parse: self.has_local_state() || self.probed_past(pos),
             lex_mode: lignin_base::LexModeId(self.lex_mode),
             ctx_mask: self.ctx_mask,
             prev_kind: self.prev_kind,
@@ -919,6 +1027,29 @@ impl HostRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_outer_trial_rewinds_committed_inner_anchors() {
+        let mut rt = HostRuntime::new();
+        let id = |rt: &mut HostRuntime| {
+            rt.next_boundary_id(lignin_base::BoundaryId::ROOT, 1, b"f".to_vec())
+        };
+        let first = id(&mut rt);
+        let outer = rt.begin_branch(1, 0);
+        let second = id(&mut rt);
+        assert_ne!(first, second);
+        let inner = rt.begin_branch(2, 0);
+        let third = id(&mut rt);
+        assert!(rt.try_commit(inner, 3, 0));
+        assert_eq!(rt.rollback_branch(outer, &mut vec![]), Some(1));
+        assert!(rt.independent_anchors(|_| true));
+        assert_eq!(id(&mut rt), second);
+        assert_eq!(id(&mut rt), third);
+        let outer = rt.begin_branch(1, 0);
+        id(&mut rt);
+        assert!(rt.try_commit(outer, 2, 0));
+        assert!(rt.pending_anchors.is_empty());
+    }
 
     #[test]
     fn only_a_consuming_error_free_branch_can_commit() {

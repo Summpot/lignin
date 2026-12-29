@@ -20,6 +20,8 @@
 
   (choice SExpr
     (guard (peek "(" "rewrite-entry" SYMBOL) RuleGroup)
+    (guard (peek "(" "matches" SYMBOL) RuleGroup)
+    (guard (peek "(" "predicate" SYMBOL) RuleDecl)
     (guard (peek "(" "node" SYMBOL) RuleDecl)
     (guard (peek "(" "choice" SYMBOL) RuleDecl)
     (guard (peek "(" "pratt" SYMBOL) RuleDecl)
@@ -49,12 +51,14 @@
     (guard (peek "(" SYMBOL) TypedParam)
     List Atom)
   (node ParamName (field name SYMBOL))
+  (node RuleParam "(" KEYWORD ParamName SYMBOL ")")
   (node TypedParam "(" ParamName (* SExpr) ")")
 
   ;; Only rule positions introduce references. A field label, a string literal
   ;; and the arguments of a lexer or recovery directive are not rule uses.
   (choice RuleItem
     (guard (peek SYMBOL) RuleRef)
+    (guard (peek "(" ":param" SYMBOL) RuleParam)
     (guard (peek "(" "field" SYMBOL) FieldRule)
     (guard (peek "(" "guard") RuleDirective)
     (guard (peek "(" "with-lex-mode") RuleDirective)
@@ -66,6 +70,21 @@
     (guard (peek "(" "+") RuleGroup)
     (guard (peek "(" "tok") RuleGroup)
     (guard (peek "(" "try") RuleGroup)
+    (guard (peek "(" "ahead") RuleGroup)
+    (guard (peek "(" "not") RuleGroup)
+    (guard (peek "(" "symbol-scope") RuleGroup)
+    (guard (peek "(" "bind") RuleGroup)
+    (guard (peek "(" "cut") List)
+    (guard (peek "(" "@symbol-scope") List)
+    (guard (peek "(" "at-eof") List)
+    (guard (peek "(" "has-preceding-newline") List)
+    (guard (peek "(" "is-joint-with-prev") List)
+    (guard (peek "(" "symbols") List)
+    (guard (peek "(" "kind") List)
+    (guard (peek "(" "text") List)
+    (guard (peek "(" "has") RuleGroup)
+    (guard (peek "(" "same") RuleGroup)
+    (guard (peek "(" "eq") RuleGroup)
     (guard (peek "(" "atom") RuleGroup)
     (guard (peek "(" "virtual" SYMBOL) VirtualRule)
     (guard (peek "(" "prec") List)
@@ -114,6 +133,7 @@
     (declare TokenDecl name :kind type)
     (declare TemplateDecl name)
     (open-scope TemplateDecl function)
+    (open-scope RuleDecl function)
     (declare ParamName name :vis private)
     (reference RuleRef name))
 

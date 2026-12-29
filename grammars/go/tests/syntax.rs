@@ -43,6 +43,24 @@ fn go_cover_shapes_and_nested_commas() {
 }
 
 #[test]
+fn parameter_lookahead_balances_array_bounds_and_type_arguments() {
+    let source = concat!(
+        "package p\n",
+        "func f(x [N+1]byte, y [sizes[indices[i]]]T, z [n][m]pkg.Tensor[T]) {}\n",
+        "func g(Box[T], Map[K, Box[T]], pkg.Tensor[Vec[T]]) {}\n",
+    );
+    let tree = parse_go(source);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    assert_eq!(
+        tree.live_root.text(lignin_lang_go::ast::static_token_text),
+        source
+    );
+    assert_eq!(count(&tree.live_root, Go::ParamName as u16), 3);
+    assert_eq!(count(&tree.live_root, Go::NamedParamList as u16), 1);
+    assert_eq!(count(&tree.live_root, Go::UnnamedTypeParamList as u16), 1);
+}
+
+#[test]
 fn only_assignment_targets_are_checked() {
     for src in [
         "1 + 2 = 3",

@@ -4,7 +4,7 @@ mod semantics;
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const HOST_SECTION: &str = "lignin.host.v6";
+pub const HOST_SECTION: &str = "lignin.host.v7";
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct TokenMeta {
@@ -20,6 +20,7 @@ pub struct TokenMeta {
 
 #[derive(Archive, Serialize, Deserialize)]
 pub struct ParserTables {
+    pub predicates: Vec<lignin_base::peg::Op>,
     pub rewrite: crate::compiled::CompiledRewrite,
     pub contexts: Vec<(u16, u8, bool)>,
     pub dfa: CompiledDfa,
@@ -104,6 +105,7 @@ impl ParserTables {
             }
         }
         Self {
+            predicates: lir.predicates.clone(),
             contexts: compiled
                 .map(CompiledGrammarIr::context_rules)
                 .unwrap_or_default(),
@@ -181,6 +183,13 @@ impl ParserTables {
             {
                 return Err("invalid lexer transition table".into());
             }
+        }
+        if host
+            .predicates
+            .iter()
+            .any(|op| !op.valid(&host.predicates, host.strings.len()))
+        {
+            return Err("invalid PEG instruction".into());
         }
         Ok(host)
     }

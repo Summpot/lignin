@@ -9,10 +9,10 @@ pub mod surface;
 pub use compiled::{
     CompiledAsi, CompiledBranch, CompiledCtxParam, CompiledDelimited, CompiledDfa,
     CompiledGrammarIr, CompiledLayoutBlock, CompiledMode, CompiledNodeField, CompiledNodeSchema,
-    CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledScopeAction,
-    CompiledScopeRule, CompiledSemTables, CompiledSeqItem, CompiledToken, CompiledTraitImpl,
-    CompiledTypingAction, CompiledTypingRule, CompiledValidateLhs, FieldCardinality, PrattFixity,
-    SimdScanHint, VirtualWhenFlags,
+    CompiledPrattPrec, CompiledPredicates, CompiledRule, CompiledRuleBody, CompiledRuleKind,
+    CompiledScopeAction, CompiledScopeRule, CompiledSemTables, CompiledSeqItem, CompiledToken,
+    CompiledTraitImpl, CompiledTypingAction, CompiledTypingRule, CompiledValidateLhs,
+    FieldCardinality, PrattFixity, SimdScanHint, VirtualWhenFlags,
 };
 pub use decode::decode_grammar;
 pub use lir::{

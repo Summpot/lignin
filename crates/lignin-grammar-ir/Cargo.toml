@@ -13,5 +13,5 @@ rkyv = {workspace=true,optional=true}
 serde = {workspace=true,optional=true,features=["derive"]}
 
 [features]
-parser-cache = ["dep:serde", "runtime-tables"]
-runtime-tables = ["dep:rkyv", "dep:lignin-std"]
+parser-cache = ["dep:serde", "lignin-base/serde", "runtime-tables"]
+runtime-tables = ["dep:rkyv", "lignin-base/rkyv", "dep:lignin-std"]

@@ -90,6 +90,12 @@ export class LigParamName {
     name(): string;
 }
 
+export class LigRuleParam {
+    private constructor();
+    static cast(node: AstNodeHandle): LigRuleParam;
+    node(): AstNodeHandle;
+}
+
 export class LigTypedParam {
     private constructor();
     static cast(node: AstNodeHandle): LigTypedParam;
@@ -2196,9 +2202,9 @@ export class JavascriptLiteralExpr {
     value(): string;
 }
 
-export class JavascriptParenExpr {
+export class JavascriptParenCover {
     private constructor();
-    static cast(node: AstNodeHandle): JavascriptParenExpr;
+    static cast(node: AstNodeHandle): JavascriptParenCover;
     node(): AstNodeHandle;
 }
 
@@ -2667,6 +2673,18 @@ export class JavascriptImportNameAlias {
 export class JavascriptArrowTailBody {
     private constructor();
     static cast(node: AstNodeHandle): JavascriptArrowTailBody;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptArrowParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptArrowParameters;
+    node(): AstNodeHandle;
+}
+
+export class JavascriptParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptParenExpr;
     node(): AstNodeHandle;
 }
 

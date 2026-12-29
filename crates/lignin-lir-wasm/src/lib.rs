@@ -116,6 +116,8 @@ pub fn emit_wasm_module(
         ("finish_node", &[], &[]),
         ("precede", &[ValType::I32, ValType::I32], &[ValType::I32]),
         ("checkpoint", &[], &[ValType::I32]),
+        ("peg_matches", &[ValType::I32], &[ValType::I32]),
+        ("parse_action", &[ValType::I32, ValType::I32], &[]),
         ("try_commit", &[ValType::I32], &[ValType::I32]),
         ("rollback", &[ValType::I32], &[]),
         ("reshape_events", &[ValType::I32, ValType::I32], &[]),
@@ -1174,6 +1176,13 @@ impl<'a> WasmEmitter<'a> {
                 self.func
                     .instruction(&Instruction::LocalSet(*marker_local as u32));
             }
+            LirStmt::Action(action) => {
+                let (op, class) = action.encode();
+                self.func.instruction(&Instruction::I32Const(op as i32));
+                self.func.instruction(&Instruction::I32Const(class as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["parse_action"]));
+            }
             LirStmt::Rollback { checkpoint_local } => {
                 self.func
                     .instruction(&Instruction::LocalGet(*checkpoint_local as u32));
@@ -1574,6 +1583,12 @@ impl<'a> WasmEmitter<'a> {
                     .instruction(&Instruction::Call(self.host["event_mark"]));
                 LirType::U32
             }
+            LirExpr::Matches(pc) => {
+                self.func.instruction(&Instruction::I32Const(*pc as i32));
+                self.func
+                    .instruction(&Instruction::Call(self.host["peg_matches"]));
+                LirType::U32
+            }
             LirExpr::TryCommit { checkpoint_local } => {
                 self.func
                     .instruction(&Instruction::LocalGet(*checkpoint_local as u32));
@@ -1625,6 +1640,7 @@ mod tests {
     #[test]
     fn emits_valid_wasm_header_simd128_and_lgsm_v3_segment() {
         let lir = LirModule {
+            predicates: Vec::new(),
             language_name: "demo".into(),
             root_func: "parse_root".into(),
             mode_count: 1,

@@ -5,6 +5,7 @@ mod cover;
 pub mod green;
 pub mod incremental;
 pub mod overlay;
+pub mod peg;
 pub mod red;
 pub mod simd;
 pub mod sink;

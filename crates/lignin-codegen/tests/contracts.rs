@@ -515,3 +515,185 @@ fn matching_names_require_token_paths_and_explicit_comparison_rules() {
         );
     }
 }
+
+#[test]
+fn predicates_check_parameters_termination_and_operators() {
+    for (body, error) in [
+        ("(predicate P P)", "left recursion"),
+        (
+            "(predicate P (ahead Q)) (predicate Q (? B) P)",
+            "left recursion",
+        ),
+        ("(predicate P (* (not A)))", "nullable repetition"),
+        (
+            "(predicate P (+ Q)) (predicate Q (? A))",
+            "nullable repetition",
+        ),
+        ("(predicate P A) (predicate P B)", "duplicate rule"),
+        ("(predicate P Missing)", "unknown predicate"),
+        ("(predicate P (cut) A)", "enclosing alt"),
+        ("(predicate P (:param x int) A)", "expected (:param"),
+        ("(predicate P (:param x scalar) (same x))", "expected Text"),
+        (
+            "(predicate P (:param x text) (has x 1))",
+            "expected Symbols",
+        ),
+        (
+            "(predicate P (:param x text) (same x)) (predicate Q P)",
+            "wrong argument",
+        ),
+        (
+            "(predicate P (:param x scalar) A) (predicate Q (P (text)))",
+            "wrong argument",
+        ),
+        ("(predicate P A) (predicate Q (P 1 2))", "zero or one"),
+        (
+            "(predicate P A) (node N (guard (matches P 3) B))",
+            "wrong argument",
+        ),
+        ("(node N (guard (not (matches Z)) A))", "unknown predicate"),
+        ("(node N (bind A))", "expected (bind"),
+        ("(node N (cut) A)", "after a node prefix"),
+        (
+            r#"(node N (@cover followed-by B X Y bad) A)"#,
+            "same-line or any-line",
+        ),
+        (
+            "(node N (@cover followed-by B X Y same-line bindings) A)",
+            "allowed node kinds",
+        ),
+        (
+            "(node N (@cover followed-by B X Y any-line bindings Unknown) A)",
+            "unknown rule Unknown",
+        ),
+        (
+            "(predicate P (* (is-joint-with-prev)))",
+            "nullable repetition",
+        ),
+        (
+            "(predicate P (+ (has-preceding-newline)))",
+            "nullable repetition",
+        ),
+    ] {
+        check(&format!("(node Root A) {body}"), Some(error));
+    }
+}
+
+#[test]
+fn tree_rule_parameters_and_guard_lengths_are_checked() {
+    for (body, error) in [
+        (
+            "(node Root (:param v scalar) A)",
+            "entry Root requires an argument",
+        ),
+        (
+            "(node Root N) (node N (:param v scalar) A)",
+            "expected scalar, found no argument",
+        ),
+        (
+            "(node Root (N 42)) (node N A)",
+            "expected no argument, found scalar",
+        ),
+        (
+            "(node Root (N (symbols))) (choice N (:param x text) A B)",
+            "expected text, found symbols",
+        ),
+        (
+            "(node Root (N (kind))) (node N (:param x scalar) (X x)) (pratt X (:param y text) (atom A))",
+            "expected text, found scalar",
+        ),
+        (
+            "(node Root (N 0 1)) (node N (:param x scalar) A)",
+            "zero or one",
+        ),
+        (
+            "(node Root A) (pratt N (:param x text) (:param y scalar) (atom A))",
+            "at most one :param",
+        ),
+        ("(node Root A (:param x symbols))", "after the rule name"),
+        (
+            "(node Root A) (predicate P A) (choice X (guard (matchesX P) A) B)",
+            "unknown guard",
+        ),
+        ("(node Root (guard (matches) A))", "unknown guard"),
+    ] {
+        check(body, Some(error));
+    }
+    let long = "A ".repeat(257);
+    check(
+        &format!("(node Root (guard (peek {long}) A))"),
+        Some("1 to 256 tokens"),
+    );
+    check(
+        &format!("(node Root X) (choice X (guard (peek {long}) A) B)"),
+        Some("1 to 256 tokens"),
+    );
+    check(
+        &format!("(predicate P {long}) (node Root (guard (matches P) A))"),
+        None,
+    );
+}
+
+#[test]
+fn only_recursive_read_only_predicates_need_cursor_memoization() {
+    use lignin_base::peg::Op;
+    let src = r#"(grammar demo
+        (lexer (mode default (token A "a") (token B "b")))
+        (predicate Leaf A)
+        (predicate Parent (:param x scalar) (eq x 1) A (? (Parent x)))
+        (predicate First A (? Second))
+        (predicate Second B (? First))
+        (predicate Mutation (bind A 0))
+        (predicate Writer Mutation (? Writer))
+        (node Root (guard (matches Parent 1) A)))"#;
+    let out = lignin_codegen::lower_source(src, None).unwrap();
+    let memo = |name: &str| {
+        let id = out.compiled.predicates.entries[name].0;
+        matches!(out.lir.predicates[id as usize], Op::Rule { memo: true, .. })
+    };
+    assert!(memo("Parent") && memo("First") && memo("Second"));
+    assert!(!memo("Leaf") && !memo("Writer"));
+}
+
+#[test]
+fn pratt_predicate_entries_and_binding_slots_are_checked() {
+    check(
+        "(node Root E) (pratt E (atom A) (prec (infix 10 :when (matches Missing) Join B)))",
+        Some("unknown predicate"),
+    );
+    check(
+        "(predicate Next B) (node Root E) (pratt E (atom A) (prec (infix 10 :when (matches Next) Join B)))",
+        None,
+    );
+    let src = r#"(grammar demo
+        (lexer (mode default (token A "a") (token B "b")))
+        (node Root (@symbol-scope) (field a (bind A 7)) (cut) (field b B)))"#;
+    let out = lignin_codegen::lower_source(src, None).unwrap();
+    let fields = &out.compiled.node_schemas[0].fields;
+    assert!(fields[0].is_token && fields[1].slot_index == 1);
+}
+
+#[test]
+fn covered_fields_keep_their_declared_type_and_choices_expose_concrete_variants() {
+    let source = r#"(grammar demo
+        (lexer (mode default (token A "a") (token B "b") (token C "c")))
+        (node File (field item Covered) (? B) (field other Item) (? B))
+        (choice Item Covered Other)
+        (node Covered (@cover followed-by B Selected Ordinary any-line) (field name A))
+        (node Other C))"#;
+    let out = lignin_codegen::lower_source(source, None).unwrap();
+    let schema = |name: &str| {
+        out.compiled
+            .node_schemas
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap()
+    };
+    assert_eq!(schema("File").fields[0].type_name, "Covered");
+    assert_eq!(schema("Covered").variants, ["Selected", "Ordinary"]);
+    assert_eq!(schema("Item").variants, ["Other", "Selected", "Ordinary"]);
+    for name in ["Selected", "Ordinary"] {
+        assert_eq!(schema(name).fields[0].name, "name");
+        assert_eq!(schema(name).fields[0].slot_index, 0);
+    }
+}

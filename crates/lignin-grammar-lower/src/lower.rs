@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod fields;
+mod peg;
+use lignin_base::peg::Action;
 mod semantics;
 
 use crate::regex_dfa::{DfaBuilder, detect_simd_hint, lower_delimited};
@@ -22,6 +24,8 @@ use crate::validate::{ValidationError, validate_surface_grammar};
 
 #[derive(Clone, Debug, Error)]
 pub enum LowerError {
+    #[error("invalid PEG predicate: {0}")]
+    Predicate(String),
     #[error("validation failed: {}", lignin_base::diag::format_errors(.0))]
     Validation(Vec<ValidationError>),
     #[error("invalid semantic rule: {0}")]
@@ -311,6 +315,27 @@ pub fn lower_grammar(
         }
     }
     let mut next_aux_kind = next_rule_kind;
+    let params: peg::Params<'_> = ir
+        .nodes
+        .iter()
+        .map(|n| (&n.name, &n.param))
+        .chain(ir.choices.iter().map(|c| (&c.name, &c.param)))
+        .chain(ir.pratts.iter().map(|p| (&p.name, &p.param)))
+        .filter_map(|(name, param)| Some((name.as_str(), param.as_ref()?)))
+        .collect();
+    for entry in ir
+        .nodes
+        .first()
+        .map(|n| &n.name)
+        .into_iter()
+        .chain(&ir.rewrite_entries)
+    {
+        if params.contains_key(entry.as_str()) {
+            return Err(LowerError::Predicate(format!(
+                "entry {entry} requires an argument"
+            )));
+        }
+    }
 
     // Nodes guarded by `(not <ctx_flag>)` contribute that bit to `NodeHeader::ctx_hazard_mask`.
     let mut node_ctx_hazards: BTreeMap<String, u8> = BTreeMap::new();
@@ -358,6 +383,7 @@ pub fn lower_grammar(
                 &token_kind_by_name,
                 &literal_to_kind,
                 &rule_kind_by_name,
+                &params,
                 &mode_id_by_name,
                 &ctx_bit_by_name,
                 &template_map,
@@ -479,6 +505,9 @@ pub fn lower_grammar(
         let ctx_hazard_mask = node_ctx_hazards.get(&n.name).copied().unwrap_or(0);
 
         rules.push(CompiledRule {
+            param: n.param.clone(),
+            cut_after: n.cut_after,
+            symbol_scope: n.symbol_scope,
             name: n.name.clone(),
             kind: CompiledRuleKind::Node,
             syntax_kind: sk,
@@ -535,6 +564,7 @@ pub fn lower_grammar(
                 variants.push(target_rule.clone());
             }
             branches.push(CompiledBranch {
+                argument: peg::parser_argument(&params, &c.name, &target_rule, &b.item)?,
                 peek,
                 ctx_cond,
                 target_rule,
@@ -558,6 +588,9 @@ pub fn lower_grammar(
         let ctx_params = lower_ctx_params(&c.ctx_params, &ctx_bit_by_name);
 
         rules.push(CompiledRule {
+            param: c.param.clone(),
+            cut_after: None,
+            symbol_scope: false,
             name: c.name.clone(),
             kind: CompiledRuleKind::Choice,
             syntax_kind: sk,
@@ -616,6 +649,7 @@ pub fn lower_grammar(
                 variants.push(target_rule.clone());
             }
             atoms.push(CompiledBranch {
+                argument: peg::parser_argument(&params, &p.name, &target_rule, &a.item)?,
                 peek,
                 ctx_cond,
                 target_rule,
@@ -669,6 +703,13 @@ pub fn lower_grammar(
                 None
             };
 
+            if let Some(name) = &postfix_rule
+                && params.contains_key(name.as_str())
+            {
+                return Err(LowerError::Predicate(format!(
+                    "postfix rule {name} requires an argument"
+                )));
+            }
             if !pr.op_name.is_empty() && !variants.contains(&pr.op_name) {
                 variants.push(pr.op_name.clone());
             }
@@ -793,6 +834,9 @@ pub fn lower_grammar(
 
         let ctx_params = lower_ctx_params(&p.ctx_params, &ctx_bit_by_name);
         rules.push(CompiledRule {
+            param: p.param.clone(),
+            cut_after: None,
+            symbol_scope: false,
             name: p.name.clone(),
             kind: CompiledRuleKind::Pratt,
             syntax_kind: sk,
@@ -844,6 +888,15 @@ pub fn lower_grammar(
         &mut rule_kind_by_name,
         &tokens,
     )?;
+    for r in &rules {
+        if let Some((_, _, name)) = &r.soft_keyword
+            && params.contains_key(name.as_str())
+        {
+            return Err(LowerError::Predicate(format!(
+                "soft keyword rule {name} requires an argument"
+            )));
+        }
+    }
     let mut nullable_rules = BTreeSet::new();
     loop {
         let before = nullable_rules.len();
@@ -1014,7 +1067,14 @@ pub fn lower_grammar(
 
     let root_rule = ir.nodes.first().map(|n| n.name.clone());
 
+    let predicates = peg::compile(
+        &ir.predicates,
+        &token_kind_by_name,
+        &literal_to_kind,
+        &rule_kind_by_name,
+    )?;
     let compiled = CompiledGrammarIr {
+        predicates,
         language_name: language_name.clone(),
         grammar_hash_hex,
         tokens,
@@ -1040,7 +1100,7 @@ pub fn lower_grammar(
     };
 
     // Lower to parser LIR and verify the result, including `U32` and `U64` type consistency.
-    let lir = build_parser_lir(&compiled, &ctx_bit_by_name);
+    let lir = build_parser_lir(&compiled, &ctx_bit_by_name)?;
     assert_lir_well_formed(&lir).map_err(LowerError::LirVerify)?;
 
     Ok(LowerOutput { compiled, lir })
@@ -1181,6 +1241,11 @@ fn resolve_branch_target(
     tokens: &[CompiledToken],
 ) -> Result<(String, u16, bool), LowerError> {
     match item {
+        RuleItem::Call { name, named, .. }
+            if named.is_empty() && rule_kind_by_name.contains_key(name) =>
+        {
+            Ok((name.clone(), rule_kind_by_name[name], false))
+        }
         RuleItem::TokenOrRule(name) => {
             if let Some(&tk) = token_kind_by_name.get(name) {
                 Ok((name.clone(), tk, true))
@@ -1423,6 +1488,7 @@ fn lower_rule_item(
     token_kinds: &BTreeMap<String, u16>,
     literal_kinds: &BTreeMap<String, u16>,
     rule_kinds: &BTreeMap<String, u16>,
+    params: &peg::Params<'_>,
     mode_ids: &BTreeMap<String, u16>,
     ctx_bits: &BTreeMap<String, u8>,
     templates: &BTreeMap<&str, &TemplateForm>,
@@ -1465,6 +1531,7 @@ fn lower_rule_item(
             if let Some(&tk) = token_kinds.get(name) {
                 Ok(CompiledSeqItem::Token { kind: tk, required })
             } else if let Some(&rk) = rule_kinds.get(name) {
+                peg::parser_argument(params, rule_name, name, item)?;
                 Ok(CompiledSeqItem::Rule {
                     name: name.clone(),
                     syntax_kind: rk,
@@ -1484,6 +1551,7 @@ fn lower_rule_item(
                 token_kinds,
                 literal_kinds,
                 rule_kinds,
+                params,
                 mode_ids,
                 ctx_bits,
                 templates,
@@ -1503,6 +1571,7 @@ fn lower_rule_item(
                 token_kinds,
                 literal_kinds,
                 rule_kinds,
+                params,
                 mode_ids,
                 ctx_bits,
                 templates,
@@ -1534,6 +1603,7 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    params,
                     mode_ids,
                     ctx_bits,
                     templates,
@@ -1554,6 +1624,7 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    params,
                     mode_ids,
                     ctx_bits,
                     templates,
@@ -1573,6 +1644,7 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    params,
                     mode_ids,
                     ctx_bits,
                     templates,
@@ -1592,6 +1664,7 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    params,
                     mode_ids,
                     ctx_bits,
                     templates,
@@ -1612,6 +1685,7 @@ fn lower_rule_item(
                     token_kinds,
                     literal_kinds,
                     rule_kinds,
+                    params,
                     mode_ids,
                     ctx_bits,
                     templates,
@@ -1653,6 +1727,7 @@ fn lower_rule_item(
                 token_kinds,
                 literal_kinds,
                 rule_kinds,
+                params,
                 mode_ids,
                 ctx_bits,
                 templates,
@@ -1664,6 +1739,24 @@ fn lower_rule_item(
                 pred: pred.clone(),
                 item: Box::new(inner),
             })
+        }
+        RuleItem::Number(_) => Err(LowerError::Predicate(
+            "numeric value outside a predicate or binding".into(),
+        )),
+        RuleItem::Call { name, args, named } if name == "bind" => {
+            if let [RuleItem::TokenOrRule(token), RuleItem::Number(class)] = args.as_slice()
+                && named.is_empty()
+                && let Some(&kind) = token_kinds.get(token)
+            {
+                Ok(CompiledSeqItem::Bind {
+                    kind,
+                    class: *class,
+                })
+            } else {
+                Err(LowerError::Predicate(format!(
+                    "{rule_name}: expected (bind TOKEN class-number)"
+                )))
+            }
         }
         RuleItem::Call { name, args, named } => {
             if let Some(&tmpl) = templates.get(name.as_str()) {
@@ -1696,6 +1789,7 @@ fn lower_rule_item(
                         token_kinds,
                         literal_kinds,
                         rule_kinds,
+                        params,
                         mode_ids,
                         ctx_bits,
                         templates,
@@ -1712,6 +1806,7 @@ fn lower_rule_item(
                             token_kinds,
                             literal_kinds,
                             rule_kinds,
+                            params,
                             mode_ids,
                             ctx_bits,
                             templates,
@@ -1738,7 +1833,8 @@ fn lower_rule_item(
                         ctx_overrides.push((bit, v == "true"));
                     }
                 }
-                if ctx_overrides.is_empty() && min_bp.is_none() {
+                let argument = peg::parser_argument(params, rule_name, name, item)?;
+                if ctx_overrides.is_empty() && min_bp.is_none() && argument.is_none() {
                     Ok(CompiledSeqItem::Rule {
                         name: name.clone(),
                         syntax_kind: rk,
@@ -1746,6 +1842,7 @@ fn lower_rule_item(
                     })
                 } else {
                     Ok(CompiledSeqItem::CallWithCtx {
+                        argument,
                         name: name.clone(),
                         syntax_kind: rk,
                         ctx_overrides,
@@ -1943,7 +2040,9 @@ fn collect_compiled_first(
     out: &mut BTreeSet<u16>,
 ) {
     match item {
-        CompiledSeqItem::Token { kind, .. } | CompiledSeqItem::TokText { kind, .. } => {
+        CompiledSeqItem::Bind { kind, .. }
+        | CompiledSeqItem::Token { kind, .. }
+        | CompiledSeqItem::TokText { kind, .. } => {
             out.insert(*kind);
         }
         CompiledSeqItem::Virtual { .. } => {}
@@ -1999,7 +2098,7 @@ fn describe_field(
                 0,
             )
         }
-        CompiledSeqItem::TokText { .. } => (
+        CompiledSeqItem::Bind { .. } | CompiledSeqItem::TokText { .. } => (
             "SyntaxToken".to_string(),
             true,
             FieldCardinality::Required,
@@ -2141,25 +2240,29 @@ struct LirEmitCtx<'a> {
     strings: Vec<String>,
     tables: Vec<Vec<u32>>,
     next_label: u32,
+    predicates: Vec<lignin_base::peg::Op>,
+    predicate_error: Option<String>,
+    param: Option<&'a lignin_grammar_ir::RuleParam>,
+}
+
+fn read_only_guard(expr: &LirExpr) -> bool {
+    match expr {
+        LirExpr::Const32(_) | LirExpr::CtxMaskGet | LirExpr::Peek(_) | LirExpr::Matches(_) => true,
+        LirExpr::Cmp(_, a, b)
+        | LirExpr::Alu(_, a, b)
+        | LirExpr::AndThen(a, b)
+        | LirExpr::OrElse(a, b) => read_only_guard(a) && read_only_guard(b),
+        _ => false,
+    }
 }
 
 /// Context guards can also check layout, which can emit diagnostics.
 /// Only skip a right operand made of read-only tests.
 fn combine_guard(op: AluOp, left: LirExpr, right: LirExpr) -> LirExpr {
-    fn read_only(expr: &LirExpr) -> bool {
-        match expr {
-            LirExpr::Const32(_) | LirExpr::CtxMaskGet | LirExpr::Peek(_) => true,
-            LirExpr::Cmp(_, a, b)
-            | LirExpr::Alu(_, a, b)
-            | LirExpr::AndThen(a, b)
-            | LirExpr::OrElse(a, b) => read_only(a) && read_only(b),
-            _ => false,
-        }
-    }
     let (a, b) = (Box::new(left), Box::new(right));
     match op {
-        AluOp::And if read_only(&b) => LirExpr::AndThen(a, b),
-        AluOp::Or if read_only(&b) => LirExpr::OrElse(a, b),
+        AluOp::And if read_only_guard(&b) => LirExpr::AndThen(a, b),
+        AluOp::Or if read_only_guard(&b) => LirExpr::OrElse(a, b),
         _ => LirExpr::Alu(op, a, b),
     }
 }
@@ -2182,6 +2285,22 @@ impl<'a> LirEmitCtx<'a> {
 
     fn lower_ctx_cond(&mut self, cond: &str) -> LirExpr {
         let trimmed = cond.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix("(matches ")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            return match peg::entry(&self.compiled.predicates.entries, inner.trim(), self.param) {
+                Ok(op) => {
+                    let i = self.predicates.len();
+                    self.predicates.push(op);
+                    LirExpr::Matches(i as u32)
+                }
+                Err(message) => {
+                    self.predicate_error = Some(message);
+                    LirExpr::Const32(0)
+                }
+            };
+        }
         if let Some(inner) = trimmed
             .strip_prefix("(not ")
             .and_then(|s| s.strip_suffix(')'))
@@ -2210,6 +2329,13 @@ impl<'a> LirEmitCtx<'a> {
             .and_then(|s| s.strip_suffix(')'))
         {
             let parts = split_top_sexpr_args(inner);
+            if !(1..=256).contains(&parts.len()) {
+                self.predicate_error = Some(
+                    "peek requires 1 to 256 tokens, use (matches Predicate) for longer lookahead"
+                        .into(),
+                );
+                return LirExpr::Const32(0);
+            }
             let mut pats = Vec::with_capacity(parts.len());
             for p in parts {
                 let p = p.trim();
@@ -2245,25 +2371,25 @@ impl<'a> LirEmitCtx<'a> {
                 Box::new(LirExpr::Const32(kind as u32)),
             );
         }
-        if trimmed.contains("has-preceding-newline") {
+        if trimmed == "(has-preceding-newline)" {
             return LirExpr::Peek(PeekQuery::LayoutFlag {
                 lookahead: 0,
                 flag_mask: 1 << 0,
             });
         }
-        if trimmed.contains("is-joint-with-prev") {
+        if trimmed == "(is-joint-with-prev)" {
             return LirExpr::Peek(PeekQuery::LayoutFlag {
                 lookahead: 0,
                 flag_mask: 1 << 1,
             });
         }
-        if trimmed.contains("at-eof") {
+        if trimmed == "(at-eof)" {
             return LirExpr::Peek(PeekQuery::LayoutFlag {
                 lookahead: 0,
                 flag_mask: 1 << 3,
             });
         }
-        if trimmed.contains("at-layout-close") {
+        if trimmed == "(at-layout-close)" {
             return LirExpr::Cmp(
                 CmpOp::Eq,
                 Box::new(LirExpr::LayoutCheck {
@@ -2287,7 +2413,8 @@ impl<'a> LirEmitCtx<'a> {
                 );
             }
         }
-        LirExpr::Const32(1)
+        self.predicate_error = Some(format!("unknown guard {trimmed}"));
+        LirExpr::Const32(0)
     }
 }
 
@@ -2331,6 +2458,7 @@ fn lower_covers(
 ) -> Result<(), LowerError> {
     use lignin_base::cover::*;
     let source_kinds = kinds.clone();
+    let mut replaced = BTreeSet::new();
     for (node, r) in ir.nodes.iter().zip(rules) {
         let invalid = |msg: &str| LowerError::Cover(format!("{}: {msg}", node.name));
         let mut assign = false;
@@ -2354,6 +2482,7 @@ fn lower_covers(
                 concrete.variants.clear();
                 schemas.push(concrete);
                 if replace {
+                    replaced.insert(base.to_owned());
                     schemas[original].is_choice = true;
                     schemas[original].variants.push(name.to_owned());
                 }
@@ -2397,6 +2526,34 @@ fn lower_covers(
                         token(sep)?,
                         target,
                     ]);
+                }
+                ["followed-by", delimiter, yes, no, line, validation @ ..] => {
+                    let same_line = match *line {
+                        "same-line" => true,
+                        "any-line" => false,
+                        _ => return Err(invalid("expected same-line or any-line")),
+                    };
+                    let mut op = vec![
+                        RETAG,
+                        token(delimiter)?,
+                        u32::from(same_line),
+                        variant(&node.name, yes, true)?,
+                        variant(&node.name, no, true)?,
+                    ];
+                    match validation {
+                        [] => {}
+                        ["bindings", allowed @ ..] if !allowed.is_empty() => {
+                            for name in allowed {
+                                op.push(rule(name)?);
+                            }
+                        }
+                        _ => {
+                            return Err(invalid(
+                                "expected bindings followed by allowed node kinds",
+                            ));
+                        }
+                    }
+                    r.cover_tables.push(op);
                 }
                 ["matching", left, right, mode] => {
                     let fold = match *mode {
@@ -2525,6 +2682,12 @@ fn lower_covers(
             r.cover_tables.push(op);
         }
     }
+    // A field declared as the cover type still uses its sum type. Enclosing
+    // choices already include every concrete kind. Leaving the sum there too
+    // would let its cast absorb those kinds before their own match arms.
+    for schema in schemas {
+        schema.variants.retain(|name| !replaced.contains(name));
+    }
     Ok(())
 }
 
@@ -2553,7 +2716,21 @@ fn insert_operator_arm(
     }
 }
 
-fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8>) -> LirModule {
+// Keep generated rule functions distinct from public parser entry points.
+fn parser_name(rule: &str) -> String {
+    let name = to_snake_case(rule);
+    match name.as_str() {
+        "file" | "file_with_reuse" | "boundary" | "template_fragment" | "events" | "interface" => {
+            format!("rule_{name}")
+        }
+        _ => format!("parse_{name}"),
+    }
+}
+
+fn build_parser_lir(
+    compiled: &CompiledGrammarIr,
+    ctx_bits: &BTreeMap<String, u8>,
+) -> Result<LirModule, LowerError> {
     // Guards and virtual tokens can query layout outside the rule that
     // opens a block. Use the grammar's declared metric for these queries.
     let guard_metric = compiled
@@ -2565,19 +2742,23 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
         compiled,
         guard_metric: guard_metric.into(),
         ctx_bits,
-        strings: Vec::new(),
+        strings: compiled.predicates.strings.clone(),
         tables: Vec::new(),
         next_label: 0,
+        predicates: compiled.predicates.ops.clone(),
+        predicate_error: None,
+        param: None,
     };
     let mut functions = Vec::new();
     let root_name = compiled
         .root_rule
         .clone()
         .unwrap_or_else(|| "Root".to_string());
-    let root_func = format!("parse_{}", to_snake_case(&root_name));
+    let root_func = parser_name(&root_name);
 
     for r in &compiled.rules {
-        let fname = format!("parse_{}", to_snake_case(&r.name));
+        ctx.param = r.param.as_ref();
+        let fname = parser_name(&r.name);
         let mut body = Vec::new();
         let mut locals = vec![LirType::U32]; // local 0 reserved for scratch
 
@@ -2593,6 +2774,18 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
             }
         }
 
+        let mut cleanup = Vec::new();
+        if r.symbol_scope {
+            body.push(LirStmt::Action(Action::OpenScope));
+            cleanup.push(LirStmt::Action(Action::CloseScope));
+        }
+        for _ in &r.recover_until {
+            cleanup.push(LirStmt::RecoveryOp {
+                op: RecoveryAction::Pop,
+                arg: None,
+                layout_guard: r.layout_block.is_some(),
+            });
+        }
         match &r.body {
             CompiledRuleBody::Sequence(items) => {
                 let mark = locals.len() as u16;
@@ -2630,17 +2823,23 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                                 })),
                             )),
                         ),
-                        then_body: vec![
-                            LirStmt::Rollback {
+                        then_body: {
+                            let mut retry = vec![LirStmt::Rollback {
                                 checkpoint_local: cp,
-                            },
-                            LirStmt::Call {
-                                func_name: format!("parse_{}", to_snake_case(target)),
+                            }];
+                            retry.extend_from_slice(&cleanup);
+                            retry.push(LirStmt::Call {
+                                func_name: parser_name(target),
                                 args: vec![],
-                            },
-                            LirStmt::Return(None),
-                        ],
-                        else_body: vec![],
+                            });
+                            retry.push(LirStmt::Return(None));
+                            retry
+                        },
+                        else_body: vec![LirStmt::If {
+                            cond: LirExpr::LocalGet(matched),
+                            then_body: vec![LirStmt::Action(Action::Release)],
+                            else_body: vec![],
+                        }],
                     }
                 });
                 body.push(LirStmt::StartNode {
@@ -2668,7 +2867,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         Some(tid)
                     };
                     let mut inner_body = Vec::new();
-                    for it in items {
+                    for (idx, it) in items.iter().enumerate() {
                         let btarget_kind =
                             find_boundary_target_kind(it, btarget, compiled, r.syntax_kind);
                         if let Some(tk) = btarget_kind {
@@ -2686,6 +2885,9 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             &mut locals,
                             &mut ctx,
                         );
+                        if r.cut_after == Some(idx + 1) {
+                            inner_body.push(LirStmt::Action(Action::Cut));
+                        }
                         if let Some(tk) = btarget_kind {
                             inner_body.push(LirStmt::BoundaryHook {
                                 op: lignin_grammar_ir::BoundaryHookOp::Exit,
@@ -2716,6 +2918,9 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             });
                         }
                         emit_seq_item_lir(it, &mut body, &mut locals, &mut ctx);
+                        if r.cut_after == Some(idx + 1) {
+                            body.push(LirStmt::Action(Action::Cut));
+                        }
                         if idx == 0
                             && let Some(dispatch) = &soft
                         {
@@ -2731,16 +2936,55 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 }
                 body.push(LirStmt::FinishNode);
                 for op in &r.cover_tables {
-                    let op_id = lignin_base::cover::TABLE | ctx.tables.len() as u16;
-                    ctx.tables.push(op.clone());
-                    body.push(LirStmt::ReshapeEvents {
-                        start_local: mark,
-                        op_id,
-                    });
+                    use lignin_base::cover::{RETAG, TABLE};
+                    let mut reshape = |table| {
+                        let op_id = TABLE | ctx.tables.len() as u16;
+                        ctx.tables.push(table);
+                        LirStmt::ReshapeEvents {
+                            start_local: mark,
+                            op_id,
+                        }
+                    };
+                    if let [RETAG, token, same_line, yes, no, ref allowed @ ..] = **op {
+                        let mut cond = LirExpr::Cmp(
+                            CmpOp::Eq,
+                            Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
+                            Box::new(LirExpr::Const32(token)),
+                        );
+                        if same_line != 0 {
+                            cond = LirExpr::AndThen(
+                                Box::new(cond),
+                                Box::new(LirExpr::Cmp(
+                                    CmpOp::Eq,
+                                    Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
+                                        lookahead: 0,
+                                        flag_mask: 1,
+                                    })),
+                                    Box::new(LirExpr::Const32(0)),
+                                )),
+                            );
+                        }
+                        let mut matched = vec![RETAG, yes];
+                        matched.extend_from_slice(allowed);
+                        body.push(LirStmt::If {
+                            cond,
+                            then_body: vec![reshape(matched)],
+                            else_body: vec![reshape(vec![RETAG, no])],
+                        });
+                    } else {
+                        body.push(reshape(op.clone()));
+                    }
                 }
             }
             CompiledRuleBody::Choice(branches) => {
-                emit_choice_branches(branches, r.syntax_kind, &mut body, &mut locals, &mut ctx);
+                emit_choice_branches(
+                    branches,
+                    r.syntax_kind,
+                    &mut body,
+                    &mut locals,
+                    &mut ctx,
+                    None,
+                );
             }
             CompiledRuleBody::Pratt {
                 atoms,
@@ -2759,14 +3003,12 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 let mut bp_body = Vec::new();
                 bp_body.push(LirStmt::LocalSet(marker_local, LirExpr::EventMark));
 
-                // 1. Guarded multi-token atoms -> Prefix operators -> Remaining atoms
-                let guarded_atoms: Vec<_> = atoms
+                // Resolve explicit guards before prefix operators. This permits e.g.
+                // a generic arrow and a prefix expression to share the same token.
+                let (guarded_atoms, plain_atoms): (Vec<_>, Vec<_>) = atoms
                     .iter()
-                    .filter(|b| b.peek.len() >= 2)
                     .cloned()
-                    .collect();
-                let plain_atoms: Vec<_> =
-                    atoms.iter().filter(|b| b.peek.len() < 2).cloned().collect();
+                    .partition(|b| !b.peek.is_empty() || b.ctx_cond.is_some());
                 let mut atom_body = Vec::new();
                 emit_choice_branches(
                     &plain_atoms,
@@ -2774,6 +3016,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     &mut atom_body,
                     &mut bp_locals,
                     &mut ctx,
+                    None,
                 );
                 let mut prefix_arms = Vec::new();
                 for pr in precs
@@ -2832,34 +3075,14 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         default: atom_body,
                     });
                 }
-                if guarded_atoms.is_empty() {
-                    bp_body.extend(prefix_or_atom);
-                } else {
-                    let mut fallback = prefix_or_atom;
-                    for gb in guarded_atoms.iter().rev() {
-                        let cond = build_peek_cond_from(
-                            &gb.peek,
-                            0,
-                            &ctx.compiled.token_kind_by_name,
-                            &ctx.compiled.tokens,
-                            &mut ctx.strings,
-                        );
-                        let mut then_b = Vec::new();
-                        emit_choice_branches(
-                            std::slice::from_ref(gb),
-                            r.syntax_kind,
-                            &mut then_b,
-                            &mut bp_locals,
-                            &mut ctx,
-                        );
-                        fallback = vec![LirStmt::If {
-                            cond,
-                            then_body: then_b,
-                            else_body: fallback,
-                        }];
-                    }
-                    bp_body.extend(fallback);
-                }
+                emit_choice_branches(
+                    &guarded_atoms,
+                    r.syntax_kind,
+                    &mut bp_body,
+                    &mut bp_locals,
+                    &mut ctx,
+                    Some(prefix_or_atom),
+                );
 
                 // 2. Pratt Postfix / Infix precedence loop with Precede & Layer 4 incomplete-RHS recovery
                 let loop_lbl = ctx.alloc_label();
@@ -2908,7 +3131,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                     }];
                     if let Some(pf_rule) = &pr.postfix_rule {
                         op_then.push(LirStmt::Call {
-                            func_name: format!("parse_{}", to_snake_case(pf_rule)),
+                            func_name: parser_name(pf_rule),
                             args: vec![],
                         });
                     } else if pr.fixity == PrattFixity::Postfix {
@@ -3004,16 +3227,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
             }
         }
 
-        if has_recover {
-            for _ in &r.recover_until {
-                body.push(LirStmt::RecoveryOp {
-                    op: RecoveryAction::Pop,
-                    arg: None,
-                    layout_guard: r.layout_block.is_some(),
-                });
-            }
-        }
-
+        body.extend(cleanup);
         functions.push(LirFunction {
             name: fname,
             rule_kind: r.syntax_kind,
@@ -3030,7 +3244,11 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
         (false, 0, Vec::new())
     };
 
-    LirModule {
+    if let Some(message) = ctx.predicate_error {
+        return Err(LowerError::Predicate(message));
+    }
+    Ok(LirModule {
+        predicates: ctx.predicates,
         language_name: compiled.language_name.clone(),
         root_func,
         mode_count: compiled.modes.len().max(1) as u16,
@@ -3040,7 +3258,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
         functions,
         tables: ctx.tables,
         strings: ctx.strings,
-    }
+    })
 }
 
 fn find_boundary_target_kind(
@@ -3064,203 +3282,165 @@ fn find_boundary_target_kind(
     }
 }
 
+fn branch_body(b: &CompiledBranch, choice_kind: u16, ctx: &LirEmitCtx<'_>) -> Vec<LirStmt> {
+    let target_fn = parser_name(&b.target_rule);
+    let is_tok = ctx.compiled.tokens.iter().any(|t| t.name == b.target_rule);
+    if is_tok {
+        // A bare token needs an owning node for typed lists and Pratt's Precede marker.
+        vec![
+            LirStmt::StartNode {
+                kind: choice_kind,
+                is_list: false,
+                ctx_hazard: 0,
+            },
+            LirStmt::Bump {
+                expected_kind: Some(b.target_kind),
+                required: true,
+            },
+            LirStmt::FinishNode,
+        ]
+    } else {
+        let call = LirStmt::Call {
+            func_name: target_fn,
+            args: vec![],
+        };
+        match b.argument {
+            Some(arg) => vec![
+                LirStmt::Action(Action::Push(arg)),
+                call,
+                LirStmt::Action(Action::Pop),
+            ],
+            None => vec![call],
+        }
+    }
+}
+
 fn emit_choice_branches(
     branches: &[CompiledBranch],
     choice_kind: u16,
     body: &mut Vec<LirStmt>,
     locals: &mut Vec<LirType>,
     ctx: &mut LirEmitCtx<'_>,
+    prefix_or_atom: Option<Vec<LirStmt>>,
 ) {
-    let mut guarded = Vec::new();
-    let mut ctx_guarded = Vec::new();
-    let mut try_branches = Vec::new();
+    // Explicit alternatives are ordered. Each successful arm leaves this block.
+    // In particular a failed try falls through without duplicating all later arms.
+    let mut tests = Vec::new();
     let mut arms = Vec::new();
-    let mut default_arm: Option<Vec<LirStmt>> = None;
-
+    let mut default_arm = None;
     for b in branches {
-        let target_fn = format!("parse_{}", to_snake_case(&b.target_rule));
-        let is_tok = ctx.compiled.tokens.iter().any(|t| t.name == b.target_rule);
-        let arm_body = if is_tok {
-            // A bare token needs an owning node for typed lists and Pratt's Precede marker.
-            vec![
-                LirStmt::StartNode {
-                    kind: choice_kind,
-                    is_list: false,
-                    ctx_hazard: 0,
-                },
-                LirStmt::Bump {
-                    expected_kind: Some(b.target_kind),
-                    required: true,
-                },
-                LirStmt::FinishNode,
-            ]
+        if b.is_try || !b.peek.is_empty() || b.ctx_cond.is_some() {
+            tests.push(b);
         } else {
-            vec![LirStmt::Call {
-                func_name: target_fn,
-                args: vec![],
-            }]
-        };
-        if b.is_try {
-            try_branches.push((b.first_tokens.clone(), arm_body));
-        } else if !b.peek.is_empty() {
-            guarded.push((b.peek.clone(), b.ctx_cond.clone(), arm_body));
-        } else if let Some(ctx_cond) = &b.ctx_cond {
-            ctx_guarded.push((ctx_cond.clone(), b.first_tokens.clone(), arm_body));
-        } else {
+            let arm = branch_body(b, choice_kind, ctx);
             if default_arm.is_none() && ctx.compiled.nullable_rules.contains(&b.target_rule) {
-                default_arm = Some(arm_body.clone());
+                default_arm = Some(arm.clone());
             }
-            for &tk in &b.first_tokens {
-                if !arms
-                    .iter()
-                    .any(|(k, _): &(u32, Vec<LirStmt>)| *k == tk as u32)
-                {
-                    arms.push((tk as u32, arm_body.clone()));
-                }
-            }
+            arms.extend(b.first_tokens.iter().map(|&tk| (tk as u32, arm.clone())));
         }
     }
-
-    let mut fallback = vec![LirStmt::Switch {
-        scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
-        arms,
-        default: default_arm.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
-    }];
-
-    // A recovering branch can emit an entire node without matching its
-    // input. Only commit when the rule consumed input without recovery.
-    for (first_set, try_body) in try_branches.into_iter().rev() {
-        let checkpoint_local = locals.len() as u16;
-        locals.push(LirType::U32);
-        let mut attempt = vec![LirStmt::LocalSet(checkpoint_local, LirExpr::Checkpoint)];
-        attempt.extend(try_body);
-        let mut retry = vec![LirStmt::Rollback { checkpoint_local }];
-        retry.extend(fallback.clone());
-        attempt.push(LirStmt::If {
-            cond: LirExpr::TryCommit { checkpoint_local },
-            then_body: vec![],
-            else_body: retry,
-        });
-        if first_set.is_empty() {
-            fallback = attempt;
-        } else {
-            let try_arms = first_set
-                .into_iter()
-                .map(|tk| (tk as u32, attempt.clone()))
-                .collect();
-            fallback = vec![LirStmt::Switch {
-                scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
-                arms: try_arms,
-                default: fallback,
-            }];
-        }
+    let kind = || LirExpr::Peek(PeekQuery::Kind { lookahead: 0 });
+    let fallback = prefix_or_atom.unwrap_or_else(|| {
+        vec![LirStmt::Switch {
+            scrutinee: kind(),
+            arms,
+            default: default_arm.unwrap_or_else(|| vec![LirStmt::EmitMissing]),
+        }]
+    });
+    if tests.is_empty() {
+        body.extend(fallback);
+        return;
     }
-
-    // Require both the `:ctx` guard and a token in the target's FIRST set.
-    for (ctx_cond, first_set, then_body) in ctx_guarded.into_iter().rev() {
-        let cond = ctx.lower_ctx_cond(&ctx_cond);
-        let guarded_then = if first_set.is_empty() {
-            then_body
-        } else {
-            let arms = first_set
-                .into_iter()
-                .map(|tk| (tk as u32, then_body.clone()))
-                .collect();
-            vec![LirStmt::Switch {
-                scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
-                arms,
-                default: fallback.clone(),
-            }]
-        };
-        fallback = vec![LirStmt::If {
-            cond,
-            then_body: guarded_then,
-            else_body: fallback,
-        }];
-    }
-
-    // Group consecutive `guard (peek p0 p1 ...)` branches by first token, then dispatch on the
-    // remaining lookahead.
-    let mut i = guarded.len();
-    while i > 0 {
-        // Find contiguous run ending at i sharing a non-wildcard first token kind
-        let first_tk_of = |pats: &[PeekPat]| -> Option<u16> {
-            match pats.first()? {
-                PeekPat::Literal(lit) => ctx
-                    .compiled
-                    .tokens
-                    .iter()
-                    .find(|t| t.static_text.as_deref() == Some(lit.as_str()))
-                    .map(|t| t.kind),
-                PeekPat::TokenKind(name) => ctx.compiled.token_kind_by_name.get(name).copied(),
-                _ => None,
+    let label = ctx.alloc_label();
+    let mut dispatch = Vec::new();
+    for run in tests.chunk_by(|a, b| a.peek.len() > 1 && b.peek.len() > 1 && a.peek[0] == b.peek[0])
+    {
+        let skip = usize::from(run.len() > 1);
+        let mut group = Vec::new();
+        for b in run {
+            let mut arm = branch_body(b, choice_kind, ctx);
+            if b.is_try {
+                let checkpoint_local = locals.len() as u16;
+                locals.push(LirType::U32);
+                arm.insert(0, LirStmt::LocalSet(checkpoint_local, LirExpr::Checkpoint));
+                arm.push(LirStmt::BrIf {
+                    label,
+                    cond: LirExpr::TryCommit { checkpoint_local },
+                });
+                arm.push(LirStmt::Rollback { checkpoint_local });
+            } else {
+                arm.push(LirStmt::Br(label));
             }
-        };
-        let cur_tk = first_tk_of(&guarded[i - 1].0);
-        let mut run_start = i - 1;
-        if let Some(tk) = cur_tk
-            && guarded[i - 1].0.len() >= 2
-        {
-            while run_start > 0
-                && guarded[run_start - 1].0.len() >= 2
-                && first_tk_of(&guarded[run_start - 1].0) == Some(tk)
-            {
-                run_start -= 1;
-            }
-        }
-        if i - run_start >= 2
-            && let Some(shared_tk) = cur_tk
-        {
-            // Merged outer check: peek(0) == shared_tk, then inner checks on peek(1..)
-            let mut inner = fallback.clone();
-            for (pats, ctx_c, arm_body) in guarded[run_start..i].iter().rev() {
+            if !b.peek.is_empty() {
                 let mut cond = build_peek_cond_from(
-                    &pats[1..],
-                    1,
+                    &b.peek[skip..],
+                    skip as u8,
                     &ctx.compiled.token_kind_by_name,
                     &ctx.compiled.tokens,
                     &mut ctx.strings,
                 );
-                if let Some(cc) = ctx_c {
+                if let Some(cc) = &b.ctx_cond {
                     cond = combine_guard(AluOp::And, cond, ctx.lower_ctx_cond(cc));
                 }
-                inner = vec![LirStmt::If {
+                group.push(LirStmt::If {
                     cond,
-                    then_body: arm_body.clone(),
-                    else_body: inner,
-                }];
+                    then_body: arm,
+                    else_body: vec![],
+                });
+            } else {
+                // A context guard also requires the target FIRST set. Keep
+                // diagnostic-producing layout checks outside the dispatch.
+                let mut cond = b.ctx_cond.as_deref().map(|p| ctx.lower_ctx_cond(p));
+                if let Some(cond) = cond.take_if(|expr| read_only_guard(expr)) {
+                    arm = vec![LirStmt::If {
+                        cond,
+                        then_body: arm,
+                        else_body: vec![],
+                    }];
+                }
+                if !b.first_tokens.is_empty() {
+                    arm = vec![LirStmt::Switch {
+                        scrutinee: kind(),
+                        arms: b
+                            .first_tokens
+                            .iter()
+                            .map(|&tk| (tk as u32, arm.clone()))
+                            .collect(),
+                        default: vec![],
+                    }];
+                }
+                if let Some(cond) = cond {
+                    arm = vec![LirStmt::If {
+                        cond,
+                        then_body: arm,
+                        else_body: vec![],
+                    }];
+                }
+                group.extend(arm);
             }
-            fallback = vec![LirStmt::If {
-                cond: LirExpr::Cmp(
-                    CmpOp::Eq,
-                    Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
-                    Box::new(LirExpr::Const32(shared_tk as u32)),
-                ),
-                then_body: inner,
-                else_body: fallback,
-            }];
-        } else {
-            let (peek_pats, ctx_c, then_body) = &guarded[i - 1];
-            let mut cond = build_peek_cond_from(
-                peek_pats,
+        }
+        if skip != 0 {
+            let cond = build_peek_cond_from(
+                &run[0].peek[..1],
                 0,
                 &ctx.compiled.token_kind_by_name,
                 &ctx.compiled.tokens,
                 &mut ctx.strings,
             );
-            if let Some(cc) = ctx_c {
-                cond = combine_guard(AluOp::And, cond, ctx.lower_ctx_cond(cc));
-            }
-            fallback = vec![LirStmt::If {
+            dispatch.push(LirStmt::If {
                 cond,
-                then_body: then_body.clone(),
-                else_body: fallback,
-            }];
+                then_body: group,
+                else_body: vec![],
+            });
+        } else {
+            dispatch.extend(group);
         }
-        i = run_start;
     }
-
-    body.extend(fallback);
+    dispatch.extend(fallback);
+    body.push(LirStmt::Block {
+        label,
+        body: dispatch,
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3312,6 +3492,16 @@ fn emit_seq_item_lir(
     ctx: &mut LirEmitCtx<'_>,
 ) {
     match item {
+        CompiledSeqItem::Bind { kind, class } => {
+            body.push(LirStmt::Action(Action::Bind {
+                kind: *kind,
+                class: *class,
+            }));
+            body.push(LirStmt::Bump {
+                expected_kind: Some(*kind),
+                required: true,
+            });
+        }
         CompiledSeqItem::Token { kind, .. } => {
             // FIRST sets already decide whether an optional, repeated or
             // alternative sequence is entered. Once selected, the sequence
@@ -3337,7 +3527,7 @@ fn emit_seq_item_lir(
         }
         CompiledSeqItem::Rule { name, .. } => {
             body.push(LirStmt::Call {
-                func_name: format!("parse_{}", to_snake_case(name)),
+                func_name: parser_name(name),
                 args: vec![],
             });
         }
@@ -3345,44 +3535,56 @@ fn emit_seq_item_lir(
             name,
             ctx_overrides,
             min_bp,
+            argument,
             ..
         } => {
-            let saved_local = locals.len() as u16;
-            locals.push(LirType::U32);
-            body.push(LirStmt::LocalSet(saved_local, LirExpr::CtxMaskGet));
-            let mut set_mask = 0u32;
-            let mut clear_mask = 0u32;
-            for &(bit, val) in ctx_overrides {
-                if val {
-                    set_mask |= 1u32 << bit;
-                } else {
-                    clear_mask |= 1u32 << bit;
+            let saved_local = (!ctx_overrides.is_empty()).then(|| {
+                let saved_local = locals.len() as u16;
+                locals.push(LirType::U32);
+                body.push(LirStmt::LocalSet(saved_local, LirExpr::CtxMaskGet));
+                let mut set_mask = 0u32;
+                let mut clear_mask = 0u32;
+                for &(bit, val) in ctx_overrides {
+                    if val {
+                        set_mask |= 1u32 << bit;
+                    } else {
+                        clear_mask |= 1u32 << bit;
+                    }
                 }
-            }
-            let mut new_ctx = LirExpr::LocalGet(saved_local);
-            if clear_mask != 0 {
-                new_ctx = LirExpr::Alu(
-                    AluOp::And,
-                    Box::new(new_ctx),
-                    Box::new(LirExpr::Const32(!clear_mask & 0xFF)),
-                );
-            }
-            if set_mask != 0 {
-                new_ctx = LirExpr::Alu(
-                    AluOp::Or,
-                    Box::new(new_ctx),
-                    Box::new(LirExpr::Const32(set_mask)),
-                );
-            }
-            body.push(LirStmt::CtxMaskSet(new_ctx));
-            let mut func_name = format!("parse_{}", to_snake_case(name));
+                let mut new_ctx = LirExpr::LocalGet(saved_local);
+                if clear_mask != 0 {
+                    new_ctx = LirExpr::Alu(
+                        AluOp::And,
+                        Box::new(new_ctx),
+                        Box::new(LirExpr::Const32(!clear_mask & 0xFF)),
+                    );
+                }
+                if set_mask != 0 {
+                    new_ctx = LirExpr::Alu(
+                        AluOp::Or,
+                        Box::new(new_ctx),
+                        Box::new(LirExpr::Const32(set_mask)),
+                    );
+                }
+                body.push(LirStmt::CtxMaskSet(new_ctx));
+                saved_local
+            });
+            let mut func_name = parser_name(name);
             let mut args = Vec::new();
             if let Some(bp) = min_bp {
                 func_name.push_str("_bp");
                 args.push(LirExpr::Const32(*bp));
             }
+            if let Some(arg) = argument {
+                body.push(LirStmt::Action(Action::Push(*arg)));
+            }
             body.push(LirStmt::Call { func_name, args });
-            body.push(LirStmt::CtxMaskSet(LirExpr::LocalGet(saved_local)));
+            if argument.is_some() {
+                body.push(LirStmt::Action(Action::Pop));
+            }
+            if let Some(saved_local) = saved_local {
+                body.push(LirStmt::CtxMaskSet(LirExpr::LocalGet(saved_local)));
+            }
         }
         CompiledSeqItem::Field { item, .. } => {
             emit_seq_item_lir(item, body, locals, ctx);
@@ -3537,7 +3739,8 @@ fn emit_seq_item_lir(
                 default: vec![LirStmt::EmitEmpty],
             });
         }
-        CompiledSeqItem::RepeatZero { item, list_kind } => {
+        repetition @ (CompiledSeqItem::RepeatZero { item, list_kind }
+        | CompiledSeqItem::RepeatOne { item, list_kind }) => {
             let mut f = BTreeSet::new();
             collect_compiled_first(
                 item,
@@ -3551,63 +3754,29 @@ fn emit_seq_item_lir(
                 is_list: true,
                 ctx_hazard: 0,
             });
+            let required = matches!(repetition, CompiledSeqItem::RepeatOne { .. });
             let mut inner_body = Vec::new();
             if let CompiledSeqItem::Guard { pred, item } = item.as_ref() {
                 let mut then_body = Vec::new();
                 emit_seq_item_lir(item, &mut then_body, locals, ctx);
+                let cond = ctx.lower_ctx_cond(pred);
+                if required {
+                    body.push(LirStmt::If {
+                        cond: cond.clone(),
+                        then_body: then_body.clone(),
+                        else_body: vec![LirStmt::EmitMissing],
+                    });
+                }
                 inner_body.push(LirStmt::If {
-                    cond: ctx.lower_ctx_cond(pred),
+                    cond,
                     then_body,
                     else_body: vec![LirStmt::Br(lbl)],
                 });
             } else {
                 emit_seq_item_lir(item, &mut inner_body, locals, ctx);
-            }
-            let arms: Vec<(u32, Vec<LirStmt>)> = f
-                .into_iter()
-                .map(|tk| (tk as u32, inner_body.clone()))
-                .collect();
-            body.push(LirStmt::Loop {
-                label: lbl,
-                body: vec![LirStmt::Switch {
-                    scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
-                    arms,
-                    default: vec![LirStmt::Br(lbl)],
-                }],
-            });
-            body.push(LirStmt::FinishNode);
-        }
-        CompiledSeqItem::RepeatOne { item, list_kind } => {
-            let mut f = BTreeSet::new();
-            collect_compiled_first(
-                item,
-                &ctx.compiled.first_sets,
-                &ctx.compiled.nullable_rules,
-                &mut f,
-            );
-            let lbl = ctx.alloc_label();
-            body.push(LirStmt::StartNode {
-                kind: *list_kind,
-                is_list: true,
-                ctx_hazard: 0,
-            });
-            let initial = if let CompiledSeqItem::Guard { item, .. } = item.as_ref() {
-                item.as_ref()
-            } else {
-                item.as_ref()
-            };
-            emit_seq_item_lir(initial, body, locals, ctx);
-            let mut inner_body = Vec::new();
-            if let CompiledSeqItem::Guard { pred, item } = item.as_ref() {
-                let mut then_body = Vec::new();
-                emit_seq_item_lir(item, &mut then_body, locals, ctx);
-                inner_body.push(LirStmt::If {
-                    cond: ctx.lower_ctx_cond(pred),
-                    then_body,
-                    else_body: vec![LirStmt::Br(lbl)],
-                });
-            } else {
-                emit_seq_item_lir(item, &mut inner_body, locals, ctx);
+                if required {
+                    body.extend_from_slice(&inner_body);
+                }
             }
             let arms: Vec<(u32, Vec<LirStmt>)> = f
                 .into_iter()

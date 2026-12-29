@@ -62,6 +62,9 @@ impl LocalAstIdMap {
 /// `layout_stack` empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParseBoundaryState {
+    /// A live speculative choice, a parse-local binding or an earlier probe
+    /// into this body prevents restarting it independently.
+    pub requires_full_parse: bool,
     pub lex_mode: LexModeId,
     pub ctx_mask: u8,
     pub prev_kind: u16,

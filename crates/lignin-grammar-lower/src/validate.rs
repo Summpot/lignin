@@ -218,6 +218,11 @@ fn collect_item_first_transitive(
                 out.extend(sub.iter().cloned());
             }
         }
+        RuleItem::Call { name, args, .. } if name == "bind" => {
+            if let Some(token) = args.first() {
+                collect_item_first_transitive(token, token_names, rule_firsts, out);
+            }
+        }
         RuleItem::Call { name, .. } => {
             if let Some(sub) = rule_firsts.get(name.as_str()) {
                 out.extend(sub.iter().cloned());
@@ -289,7 +294,7 @@ fn check_left_recursion(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>
 
 fn collect_leading_rule_refs<'a>(item: &'a RuleItem, out: &mut BTreeSet<&'a str>) {
     match item {
-        RuleItem::TokenOrRule(s) => {
+        RuleItem::TokenOrRule(s) | RuleItem::Call { name: s, .. } => {
             out.insert(s.as_str());
         }
         RuleItem::Field { rule, .. }
@@ -806,6 +811,7 @@ fn projection_matches(ir: &SurfaceGrammarIr, item: &RuleItem, ret: &str) -> bool
             .first()
             .is_some_and(|it| projection_matches(ir, it, ret)),
         RuleItem::Alt(items) => items.iter().any(|it| projection_matches(ir, it, ret)),
+        RuleItem::Call { name, .. } if name == "bind" => token,
         RuleItem::TokenOrRule(name) | RuleItem::Call { name, .. } => {
             if let Some(ty) = list {
                 return name.strip_suffix("List") == Some(ty)
@@ -835,6 +841,7 @@ fn projection_matches(ir: &SurfaceGrammarIr, item: &RuleItem, ret: &str) -> bool
             }
             false
         }
+        RuleItem::Number(_) => false,
         RuleItem::Literal(_) | RuleItem::TokText { .. } | RuleItem::Virtual { .. } => token,
     }
 }
@@ -1066,6 +1073,9 @@ mod tests {
     fn detects_left_recursion_and_recursive_template() {
         let mut ir = SurfaceGrammarIr::default();
         ir.nodes.push(NodeForm {
+            param: None,
+            symbol_scope: false,
+            cut_after: None,
             binding_power: None,
             name: "A".into(),
             ctx_params: vec![],
@@ -1079,6 +1089,9 @@ mod tests {
             items: vec![RuleItem::TokenOrRule("B".into())],
         });
         ir.nodes.push(NodeForm {
+            param: None,
+            symbol_scope: false,
+            cut_after: None,
             binding_power: None,
             name: "B".into(),
             ctx_params: vec![],
@@ -1147,6 +1160,7 @@ mod tests {
 
         // Check 1: LL(1) conflict in choice
         ir.choices.push(ChoiceForm {
+            param: None,
             name: "BadChoice".into(),
             ctx_params: vec![],
             boundary: None,
@@ -1165,6 +1179,9 @@ mod tests {
 
         // Check 4: undeclared @layout-block virtual tokens & bare virtual in loop
         ir.nodes.push(NodeForm {
+            param: None,
+            symbol_scope: false,
+            cut_after: None,
             binding_power: None,
             name: "BadLayout".into(),
             ctx_params: vec![],
@@ -1197,6 +1214,9 @@ mod tests {
 
         // Check 6: trait impl missing field; Check 7: unbounded ctx
         ir.nodes.push(NodeForm {
+            param: None,
+            symbol_scope: false,
+            cut_after: None,
             binding_power: None,
             name: "FuncDef".into(),
             ctx_params: vec![CtxParam {

@@ -3,6 +3,7 @@ pub mod id;
 pub mod interner;
 pub mod language;
 pub mod parallel;
+pub mod peg;
 pub mod text;
 
 pub use diag::{Diagnostic, DiagnosticCode, Severity};
@@ -69,4 +70,5 @@ pub mod cover {
     pub const LHS: u32 = 4;
     pub const HEADER: u32 = 5;
     pub const MATCHING: u32 = 6;
+    pub const RETAG: u32 = 7;
 }

@@ -1,4 +1,4 @@
-//! Parser LIR and its verifier. The 27 structured instructions fall into six groups.
+//! Parser LIR and its verifier. The structured instructions fall into six groups.
 //!
 //! Groups 4 through 6 let the parser control on-demand lexing, scoped layout, lookahead and
 //! virtual tokens. A 24-byte `ParseCheckpoint` supports rollback. Layout guards keep recovery
@@ -138,6 +138,7 @@ pub enum BoundaryHookOp {
 #[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LirModule {
+    pub predicates: Vec<lignin_base::peg::Op>,
     pub language_name: String,
     pub root_func: String,
     pub mode_count: u16,
@@ -211,6 +212,7 @@ pub enum LirExpr {
     },
     // 5. Lookahead and checkpoints
     Peek(PeekQuery),
+    Matches(u32),
     Checkpoint,
     /// Commit a consuming, error-free branch. On failure the checkpoint
     /// stays live for Rollback and the next alternative.
@@ -294,6 +296,7 @@ pub enum LirStmt {
         marker_local: u16,
         kind: u16,
     },
+    Action(lignin_base::peg::Action),
     Rollback {
         checkpoint_local: u16,
     },
@@ -319,6 +322,8 @@ pub enum LirStmt {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LirVerifyError {
+    #[error("invalid PEG instruction or entry at {0}")]
+    InvalidPredicate(u32),
     #[error("function `{func}` references out-of-bounds local {index}")]
     InvalidLocal { func: String, index: u16 },
     #[error("function `{func}` references unknown callee `{callee}`")]
@@ -372,6 +377,11 @@ pub fn group_switch_arms(arms: &[(u32, Vec<LirStmt>)]) -> Vec<(Vec<u32>, &[LirSt
 /// Checks index bounds, structured control flow and consistent `U32` and `U64` register types.
 pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyError>> {
     let mut errors = Vec::new();
+    for (i, op) in module.predicates.iter().enumerate() {
+        if !op.valid(&module.predicates, module.strings.len()) {
+            errors.push(LirVerifyError::InvalidPredicate(i as u32));
+        }
+    }
     let func_sigs: std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)> = module
         .functions
         .iter()
@@ -682,6 +692,15 @@ fn verify_expr(
     errors: &mut Vec<LirVerifyError>,
 ) -> Option<LirType> {
     match expr {
+        LirExpr::Matches(id) => {
+            if !matches!(
+                module.predicates.get(*id as usize),
+                Some(lignin_base::peg::Op::Call(..))
+            ) {
+                errors.push(LirVerifyError::InvalidPredicate(*id));
+            }
+            Some(LirType::U32)
+        }
         LirExpr::Const32(_) => Some(LirType::U32),
         LirExpr::Const64(_) => Some(LirType::U64),
         LirExpr::TryCommit { checkpoint_local } => {

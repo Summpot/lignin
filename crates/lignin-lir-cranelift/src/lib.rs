@@ -25,9 +25,9 @@ use lignin_std::{
     visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BranchCheckpoint, FlatEvent,
-    HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ScanCacheEntry,
-    TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, FlatEvent, HostRuntime, LayoutFlags,
+    LayoutFrame, LigninFileTree, ParseBoundaryState, ScanCacheEntry, TrapCode, TreeSink,
+    TreeSinkConfig, TriviaKind, simd,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -124,14 +124,31 @@ pub struct JitExecState<'a> {
     pub pos: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
+    predicates: &'a [lignin_base::peg::Op],
     pub tables: &'a [Vec<u32>],
     pub strings: &'a [String],
-    checkpoints: Vec<BranchCheckpoint>,
     last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
     reuse: Option<lignin_syntax::Tier2ReuseIndex<&'a BoundaryTable>>,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
-    anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
+}
+
+impl lignin_syntax::peg::Input for JitExecState<'_> {
+    fn op(&self, pc: u32) -> Option<lignin_base::peg::Op> {
+        self.predicates.get(pc as usize).copied()
+    }
+    fn literal(&self, id: u32) -> Option<&str> {
+        self.strings.get(id as usize).map(String::as_str)
+    }
+    fn scan(&mut self, pos: usize, mode: u16, previous: u16) -> ScanCacheEntry {
+        self.scan_next_cached(pos, mode, previous)
+    }
+    fn source_bytes(&self) -> &[u8] {
+        self.bytes
+    }
+    fn runtime(&mut self) -> &mut HostRuntime {
+        &mut self.rt
+    }
 }
 
 impl<'a> JitExecState<'a> {
@@ -177,15 +194,14 @@ impl<'a> JitExecState<'a> {
             pos: 0,
             rt,
             diags: Vec::new(),
+            predicates: &module.predicates,
             tables: &module.tables,
             strings: &module.strings,
-            checkpoints: Vec::new(),
             last_popped_col: None,
             last_scan: ScanCacheEntry::EMPTY,
             reuse: reuse_table
                 .map(|(table, end, delta)| lignin_syntax::Tier2ReuseIndex::new(table, end, delta)),
             boundary_stack: Vec::new(),
-            anchor_counts: BTreeMap::new(),
         }
     }
 
@@ -565,7 +581,6 @@ impl<'a> JitExecState<'a> {
             self.pos,
             self.bytes.len(),
             RuleId(rule_id),
-            &mut self.anchor_counts,
             |events| {
                 let parent = self
                     .boundary_stack
@@ -591,17 +606,11 @@ impl<'a> JitExecState<'a> {
             .last()
             .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
         let (owner, anchor_key) =
-            lignin_syntax::abi::boundary_anchor(&self.rt.events, &self.bytes, |kind| {
+            lignin_syntax::abi::boundary_anchor(&self.rt.events, self.bytes, |kind| {
                 self.anchor_slots.get(&kind).map(Vec::as_slice)
             });
-        let occ_entry = self
-            .anchor_counts
-            .entry((parent_bid, owner, anchor_key.clone()))
-            .or_insert(0);
-        let occ = *occ_entry;
-        *occ_entry += 1;
-        let bid = BoundaryId::compute(parent_bid, owner, &anchor_key, occ);
-        let es = self.rt.snapshot_boundary_state();
+        let bid = self.rt.next_boundary_id(parent_bid, owner, anchor_key);
+        let es = self.rt.snapshot_boundary_state(self.pos as u32);
         let prev_pop = self.last_popped_col.take();
         let is_erased = !self.non_erased_boundary_rules.contains(&owner);
         let mid =
@@ -612,7 +621,7 @@ impl<'a> JitExecState<'a> {
 
     fn exit_boundary(&mut self) {
         if let Some((mid, _bid, prev_pop, _start_pos)) = self.boundary_stack.pop() {
-            let xs = self.rt.snapshot_boundary_state();
+            let xs = self.rt.snapshot_boundary_state(self.pos as u32);
             let popped = self.last_popped_col;
             self.rt.collect_boundary_metadata(
                 mid,
@@ -887,31 +896,43 @@ extern "C" fn jit_precede(ctx: *mut JitExecState<'_>, marker: u32, kind: u32) ->
     st.rt.precede(marker as usize, kind as u16) as u32
 }
 
+extern "C" fn jit_peg_matches(ctx: *mut JitExecState<'_>, pc: u32) -> u32 {
+    let st = unsafe { &mut *ctx };
+    lignin_syntax::peg::matches(st, pc, st.pos) as u32
+}
+
+extern "C" fn jit_parse_action(ctx: *mut JitExecState<'_>, op: u32, class: u32) {
+    let st = unsafe { &mut *ctx };
+    if let Some(action) = lignin_base::peg::Action::decode(op, class) {
+        let token = action.reads_token().then(|| st.peek_entry(0));
+        st.rt.action(
+            action,
+            st.pos,
+            st.diags.len(),
+            token.map(|t| {
+                (
+                    t.token_kind,
+                    &st.bytes[t.token_start as usize..t.token_end as usize],
+                )
+            }),
+        );
+    }
+}
+
 extern "C" fn jit_checkpoint(ctx: *mut JitExecState<'_>) -> u32 {
     let st = unsafe { &mut *ctx };
-    let cp = BranchCheckpoint::new(&st.rt, st.pos, st.diags.len());
-    let idx = st.checkpoints.len() as u32;
-    st.checkpoints.push(cp);
-    idx
+    st.rt.begin_branch(st.pos, st.diags.len())
 }
 
 extern "C" fn jit_try_commit(ctx: *mut JitExecState<'_>, cp_id: u32) -> u32 {
     let st = unsafe { &mut *ctx };
-    let ok = st
-        .checkpoints
-        .get(cp_id as usize)
-        .is_some_and(|cp| cp.succeeded(&st.rt, st.pos, st.diags.len()));
-    if ok {
-        st.checkpoints.truncate(cp_id as usize);
-    }
-    ok as u32
+    st.rt.try_commit(cp_id, st.pos, st.diags.len()) as u32
 }
 
 extern "C" fn jit_rollback(ctx: *mut JitExecState<'_>, cp_id: u32) {
     let st = unsafe { &mut *ctx };
-    if let Some(&cp) = st.checkpoints.get(cp_id as usize) {
-        st.pos = cp.rollback(&mut st.rt, &mut st.diags);
-        st.checkpoints.truncate(cp_id as usize);
+    if let Some(pos) = st.rt.rollback_branch(cp_id, &mut st.diags) {
+        st.pos = pos;
         st.last_scan = ScanCacheEntry::EMPTY;
     }
 }
@@ -1262,6 +1283,8 @@ struct HostFuncs {
     start_node: FuncId,
     finish_node: FuncId,
     precede: FuncId,
+    peg_matches: FuncId,
+    parse_action: FuncId,
     checkpoint: FuncId,
     try_commit: FuncId,
     rollback: FuncId,
@@ -1333,6 +1356,8 @@ fn declare_host_funcs(
             &[ptr_ty, types::I32, types::I32],
             Some(types::I32),
         )?,
+        peg_matches: decl("jit_peg_matches", &[ptr_ty, types::I32], Some(types::I32))?,
+        parse_action: decl("jit_parse_action", &[ptr_ty, types::I32, types::I32], None)?,
         checkpoint: decl("jit_checkpoint", &[ptr_ty], Some(types::I32))?,
         try_commit: decl("jit_try_commit", &[ptr_ty, types::I32], Some(types::I32))?,
         rollback: decl("jit_rollback", &[ptr_ty, types::I32], None)?,
@@ -1450,6 +1475,7 @@ pub struct CraneliftJitModule {
     non_erased_boundary_rules: Vec<u16>,
     delim_open_kinds: Vec<u16>,
     delim_close_kinds: Vec<u16>,
+    predicates: Vec<lignin_base::peg::Op>,
     tables: Vec<Vec<u32>>,
     strings: Vec<String>,
     pub sem_fact_tables: Arc<OwnedSemFactTables>,
@@ -1517,6 +1543,8 @@ pub fn compile_with_tables(
     reg!(jit_start_node);
     reg!(jit_finish_node);
     reg!(jit_precede);
+    reg!(jit_peg_matches);
+    reg!(jit_parse_action);
     reg!(jit_checkpoint);
     reg!(jit_try_commit);
     reg!(jit_rollback);
@@ -1604,6 +1632,8 @@ pub fn compile_with_tables(
         imp!(start_node);
         imp!(finish_node);
         imp!(precede);
+        imp!(peg_matches);
+        imp!(parse_action);
         imp!(checkpoint);
         imp!(try_commit);
         imp!(rollback);
@@ -1773,6 +1803,7 @@ pub fn compile_with_tables(
         non_erased_boundary_rules,
         delim_open_kinds,
         delim_close_kinds,
+        predicates: lir.predicates.clone(),
         tables: lir.tables.clone(),
         strings: lir.strings.clone(),
         sem_fact_tables,
@@ -2230,6 +2261,14 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                 self.builder
                     .def_var(self.vars[*marker_local as usize], coerced);
             }
+            LirStmt::Action(action) => {
+                let (op, class) = action.encode();
+                let op = self.i32_const(op as i64);
+                let class = self.i32_const(class as i64);
+                self.builder
+                    .ins()
+                    .call(self.host["parse_action"], &[self.ctx_val, op, class]);
+            }
             LirStmt::Rollback { checkpoint_local } => {
                 let cp = self.builder.use_var(self.vars[*checkpoint_local as usize]);
                 let cp32 = self.coerce_int(cp, types::I32);
@@ -2516,6 +2555,14 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                     .call(self.host["peek_flag"], &[self.ctx_val, lv, fv]);
                 self.builder.inst_results(c)[0]
             }
+            LirExpr::Matches(pc) => {
+                let pc = self.i32_const(*pc as i64);
+                let c = self
+                    .builder
+                    .ins()
+                    .call(self.host["peg_matches"], &[self.ctx_val, pc]);
+                self.builder.inst_results(c)[0]
+            }
             LirExpr::TryCommit { checkpoint_local } => {
                 let cp = self.builder.use_var(self.vars[*checkpoint_local as usize]);
                 let cp32 = self.coerce_int(cp, types::I32);
@@ -2700,12 +2747,7 @@ impl CraneliftJitModule {
         } else {
             TextSize(0)
         };
-        let exit_state = ParseBoundaryState {
-            lex_mode: lignin_base::LexModeId(st.rt.lex_mode),
-            ctx_mask: st.rt.ctx_mask,
-            prev_kind: st.rt.prev_kind,
-            layout_stack: st.rt.layout_stack.iter().copied().collect(),
-        };
+        let exit_state = st.rt.snapshot_boundary_state(st.pos as u32);
         let popped_col = st.last_popped_col;
         let consumed = slice.get(..st.pos).unwrap_or(slice);
         let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(
@@ -2853,6 +2895,7 @@ mod tests {
     #[test]
     fn jit_depth_trap_and_fuel_exhaustion() {
         let rec = LirModule {
+            predicates: Vec::new(),
             language_name: "trap_rec".into(),
             root_func: "f".into(),
             mode_count: 1,
@@ -2878,6 +2921,7 @@ mod tests {
         assert_eq!(out.trap, Some(TrapCode::DepthExceeded));
 
         let layout_mod = LirModule {
+            predicates: Vec::new(),
             language_name: "trap_layout".into(),
             root_func: "f".into(),
             mode_count: 1,

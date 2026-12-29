@@ -9,8 +9,8 @@ use lignin_std::{
     check_layout_next, visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryReuseCtx, BoundaryTable, BranchCheckpoint, HostRuntime, LayoutFlags, LigninFileTree,
-    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
+    BoundaryReuseCtx, BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ScanCacheEntry,
+    TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -45,15 +45,32 @@ pub struct WasmExecState {
     pos: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
+    predicates: Vec<lignin_base::peg::Op>,
     tables: Vec<Vec<u32>>,
     strings: Vec<String>,
-    checkpoints: Vec<BranchCheckpoint>,
     pub static_kinds: BTreeMap<u16, String>,
     last_popped_col: Option<u32>,
     last_scan: ScanCacheEntry,
     boundary_stack: Vec<(u32, BoundaryId, Option<u32>, usize)>,
-    anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
     reuse: Option<lignin_syntax::Tier2ReuseIndex<Arc<BoundaryTable>>>,
+}
+
+impl lignin_syntax::peg::Input for WasmExecState {
+    fn op(&self, pc: u32) -> Option<lignin_base::peg::Op> {
+        self.predicates.get(pc as usize).copied()
+    }
+    fn literal(&self, id: u32) -> Option<&str> {
+        self.strings.get(id as usize).map(String::as_str)
+    }
+    fn scan(&mut self, pos: usize, mode: u16, previous: u16) -> ScanCacheEntry {
+        self.scan_next_cached(pos, mode, previous)
+    }
+    fn source_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    fn runtime(&mut self) -> &mut HostRuntime {
+        &mut self.rt
+    }
 }
 
 impl WasmExecState {
@@ -89,17 +106,16 @@ impl WasmExecState {
             non_erased_boundary_rules: tables.non_erased_boundary_rules,
             delim_open_kinds: tables.delim_open_kinds,
             delim_close_kinds: tables.delim_close_kinds,
+            predicates: tables.predicates,
             tables: tables.tables,
             strings: tables.strings,
             static_kinds: tables.static_kinds,
             pos: 0,
             rt: HostRuntime::new(),
             diags: vec![],
-            checkpoints: vec![],
             last_popped_col: None,
             last_scan: ScanCacheEntry::EMPTY,
             boundary_stack: vec![],
-            anchor_counts: BTreeMap::new(),
             reuse: None,
         }
     }
@@ -111,11 +127,9 @@ impl WasmExecState {
         self.pos = 0;
         self.rt = HostRuntime::new().with_fuel(fuel);
         self.diags.clear();
-        self.checkpoints.clear();
         self.last_popped_col = None;
         self.last_scan = ScanCacheEntry::EMPTY;
         self.boundary_stack.clear();
-        self.anchor_counts.clear();
         self.reuse = reuse.map(|ctx| {
             lignin_syntax::Tier2ReuseIndex::new(
                 ctx.previous.boundaries.clone(),
@@ -249,29 +263,35 @@ impl WasmExecState {
         }
         self.rt.precede(m as usize, k as u16) as i32
     }
+    fn peg_matches(&mut self, pc: i32) -> i32 {
+        lignin_syntax::peg::matches(self, pc as u32, self.pos) as i32
+    }
+    fn parse_action(&mut self, op: i32, class: i32) {
+        if let Some(action) = lignin_base::peg::Action::decode(op as u32, class as u32) {
+            let token = action.reads_token().then(|| self.peek_entry(0));
+            self.rt.action(
+                action,
+                self.pos,
+                self.diags.len(),
+                token.map(|t| {
+                    (
+                        t.token_kind,
+                        &self.bytes[t.token_start as usize..t.token_end as usize],
+                    )
+                }),
+            );
+        }
+    }
     fn checkpoint(&mut self) -> i32 {
-        let st = self;
-        let cp = BranchCheckpoint::new(&st.rt, st.pos, st.diags.len());
-        let idx = st.checkpoints.len() as i32;
-        st.checkpoints.push(cp);
-        idx
+        self.rt.begin_branch(self.pos, self.diags.len()) as i32
     }
     fn try_commit(&mut self, id: i32) -> i32 {
-        let ok = self
-            .checkpoints
-            .get(id as usize)
-            .is_some_and(|cp| cp.succeeded(&self.rt, self.pos, self.diags.len()));
-        if ok {
-            self.checkpoints.truncate(id as usize);
-        }
-        ok as i32
+        self.rt.try_commit(id as u32, self.pos, self.diags.len()) as i32
     }
     fn rollback(&mut self, id: i32) {
-        let st = self;
-        if let Some(&cp) = st.checkpoints.get(id as usize) {
-            st.pos = cp.rollback(&mut st.rt, &mut st.diags);
-            st.checkpoints.truncate(id as usize);
-            st.last_scan = ScanCacheEntry::EMPTY;
+        if let Some(pos) = self.rt.rollback_branch(id as u32, &mut self.diags) {
+            self.pos = pos;
+            self.last_scan = ScanCacheEntry::EMPTY;
         }
     }
     fn reshape_events(&mut self, s: i32, op: i32) {
@@ -464,7 +484,6 @@ impl WasmExecState {
             self.pos,
             self.bytes.len(),
             RuleId(rule),
-            &mut self.anchor_counts,
             |events| {
                 let parent = self
                     .boundary_stack
@@ -808,14 +827,8 @@ impl WasmExecState {
             lignin_syntax::abi::boundary_anchor(&self.rt.events, &self.bytes, |kind| {
                 self.anchor_slots.get(&kind).map(Vec::as_slice)
             });
-        let occ_entry = self
-            .anchor_counts
-            .entry((parent_bid, owner, anchor_key.clone()))
-            .or_insert(0);
-        let occ = *occ_entry;
-        *occ_entry += 1;
-        let bid = BoundaryId::compute(parent_bid, owner, &anchor_key, occ);
-        let es = self.rt.snapshot_boundary_state();
+        let bid = self.rt.next_boundary_id(parent_bid, owner, anchor_key);
+        let es = self.rt.snapshot_boundary_state(self.pos as u32);
         let prev_pop = self.last_popped_col.take();
         let is_erased = !self.non_erased_boundary_rules.contains(&owner);
         let mid =
@@ -826,7 +839,7 @@ impl WasmExecState {
 
     fn exit_boundary(&mut self) {
         if let Some((mid, _bid, prev_pop, _start_pos)) = self.boundary_stack.pop() {
-            let xs = self.rt.snapshot_boundary_state();
+            let xs = self.rt.snapshot_boundary_state(self.pos as u32);
             let popped = self.last_popped_col;
             self.rt.collect_boundary_metadata(
                 mid,
@@ -1047,6 +1060,8 @@ macro_rules! host_imports {
         $link!(start_node(k: i32, il: i32, ch: i32) -> i32);
         $link!(finish_node());
         $link!(precede(m: i32, k: i32) -> i32);
+        $link!(peg_matches(pc: i32) -> i32);
+        $link!(parse_action(op: i32, class: i32));
         $link!(checkpoint() -> i32);
         $link!(try_commit(id: i32) -> i32);
         $link!(rollback(id: i32));

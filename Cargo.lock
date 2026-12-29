@@ -1179,6 +1179,8 @@ dependencies = [
  "dashmap",
  "parking_lot 0.12.5",
  "rayon",
+ "rkyv",
+ "serde",
  "unicode-ident",
 ]
 

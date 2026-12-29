@@ -103,6 +103,10 @@ where
     let mut last_reason = "span invariant violated";
 
     for target in covering {
+        if target.entry_state.requires_full_parse || target.exit_state.requires_full_parse {
+            last_reason = "boundary depends on a surrounding parse";
+            continue;
+        }
         let expected_end = (target.lex_range.end().0 as isize + delta) as isize;
         if expected_end < target.lex_range.start().0 as isize
             || expected_end as usize > new_source.len()
@@ -373,6 +377,8 @@ impl<T: std::borrow::Borrow<BoundaryTable>> Tier2ReuseIndex<T> {
             .take_while(|e| e.lex_range.start().0 == old_pos)
             .find(|e| {
                 e.rule_id == rule_id
+                    && !e.entry_state.requires_full_parse
+                    && !e.exit_state.requires_full_parse
                     && (!prefix || e.lex_range.end().0 <= self.prefix_end)
                     && &e.entry_state == current_state
                     && e.subtree.arena.externals.is_empty()
@@ -407,21 +413,20 @@ impl<T: std::borrow::Borrow<BoundaryTable>> Tier2ReuseIndex<T> {
         pos: usize,
         source_len: usize,
         rule_id: RuleId,
-        counts: &mut std::collections::BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,
         erased_anchor: impl FnOnce(&[crate::FlatEvent]) -> Option<(BoundaryId, u16, Vec<u8>)>,
     ) -> Option<usize> {
         let start = TextSize(u32::try_from(pos).ok()?);
-        let entry = self.try_reuse(start, rule_id, &rt.snapshot_boundary_state())?;
+        let entry = self.try_reuse(start, rule_id, &rt.snapshot_boundary_state(start.0))?;
         let end = start.0.checked_add(entry.lex_range.len().0)?;
         if end as usize > source_len || end <= start.0 {
             return None;
         }
         let anchor = erased_anchor(&rt.events)?;
-        let occurrence = counts.get(&anchor).copied().unwrap_or_default();
+        let occurrence = rt.anchor_counts.get(&anchor).copied().unwrap_or_default();
         if BoundaryId::compute(anchor.0, anchor.1, &anchor.2, occurrence) != entry.id {
             return None;
         }
-        counts.insert(anchor, occurrence + 1);
+        rt.anchor_counts.insert(anchor, occurrence + 1);
         rt.clear_scan_cache();
         rt.lex_mode = entry.exit_state.lex_mode.0;
         rt.ctx_mask = entry.exit_state.ctx_mask;
@@ -569,6 +574,31 @@ mod tests {
             }
         });
         assert!(matches!(outcome, Tier1Outcome::Escalate { .. }));
+    }
+
+    #[test]
+    fn parse_local_dependencies_block_standalone_reparse_and_reuse() {
+        let src = "{aaa}{bbb}";
+        let edit = TextEdit {
+            range: TextRange::new(TextSize(6), TextSize(7)),
+            replacement: "c".into(),
+        };
+        for entry_dependency in [true, false] {
+            let mut item = make_entry(2, 5, 10, src, BoundaryTermination::ExplicitDelimiter);
+            item.entry_state.requires_full_parse = entry_dependency;
+            item.exit_state.requires_full_parse = !entry_dependency;
+            let table = BoundaryTable {
+                list: None,
+                entries: Box::new([item]),
+            };
+            let outcome = reparse_tier1(&edit.apply(src), &table, &edit, |_, _, _| {
+                panic!("cannot reconstruct parse-local state in a standalone parse")
+            });
+            assert!(matches!(outcome, Tier1Outcome::Escalate { .. }));
+            let mut reuse = Tier2ReuseIndex::new(&table, 1, 0);
+            let current = &table.entries[0].entry_state;
+            assert!(reuse.try_reuse(TextSize(5), RuleId(1), current).is_none());
+        }
     }
 
     #[test]

@@ -239,9 +239,13 @@ Operator predicates can also use a boolean declared by `:ctx`. For example,
 Rust distinguishes a call from a new statement after a block with
 `:when (not (and statement (after RBRACE)))`.
 
-A `(try Rule)` alternative commits only after consuming input without
+A `(try Rule)` alternative normally commits after consuming input without
 recovery. Otherwise the parser restores the checkpoint and tries the next
 alternative. CSS uses this to distinguish `a:hover { … }` from a declaration.
+A node can place `(cut)` after a distinguishing prefix. Once that prefix
+succeeds without recovery, later errors stay in the innermost active trial.
+For example, Rust commits to a pattern parameter at its colon.
+
 A node can compare two token fields with
 `(@cover matching open.name close.name ascii-insensitive)`. The paths may
 cross child nodes. Missing optional fields skip the comparison. Use `exact`
@@ -252,7 +256,7 @@ escapes, escaped ASCII range endpoints such as `[\x00-\x1f]`, and the
 `XID_Start` and `XID_Continue` properties. The parser backends share these
 transitions, including the behavior of negated character classes.
 
-Pratt rules and the root rule are template parser entry points. Add a
+Parameterless Pratt rules and the root rule are template parser entry points. Add a
 `(rewrite-entry Stmt)` declaration to try a statement rule after expressions
 and before the root. Node patterns in `.ligq` use the declared grammar
 name, for example `python::ReturnStmt`.
@@ -265,6 +269,39 @@ The grammar can use up to eight distinct context names. The parser and
 rewrite guards use the same context masks and binding powers. Rewrites
 use the active lexer's token ranges and semicolon insertion triggers to
 check token boundaries and preserve indentation inside multiline tokens.
+
+### Data-dependent lookahead and cover grammars
+
+Use `(peek ...)` for a short token sequence. A `predicate` can follow nested
+syntax to a delimiter and inspect data captured by the caller. A guard
+such as `(matches CallHead)` runs the predicate without consuming parser
+input, producing syntax events or recovering from mismatches.
+
+```lisp
+(predicate TypeHead IDENT (? "<" TypeHead (* "," TypeHead) ">"))
+(predicate CallHead IDENT "<" TypeHead (* "," TypeHead) ">" "(")
+(choice Expr (guard (matches CallHead) GenericCall) Comparison)
+```
+
+A `node`, `choice`, `pratt` or `predicate` rule can take one positional
+argument of type `scalar`, `text` or `symbols`. The [predicate guide](examples/peg/README.md)
+explains the operators, symbol scopes, rollback and cache limits. It includes
+executable fragments for [C typedefs](examples/peg/typedef.lig),
+[generic calls](examples/peg/generic-call.lig) and [TSX](examples/peg/tsx.lig).
+
+When two forms share a prefix, a cover grammar can parse it once and choose
+the node kind at the end. JavaScript uses this rule on parenthesized forms.
+
+```lisp
+(@cover followed-by "=>" ArrowParameters ParenExpr same-line
+  bindings NameExpr ArrayExpr ObjectExpr AssignmentExpr SpreadExpr)
+```
+
+Both variants retain the fields of the cover node. The following token
+stays available to the Pratt loop. The optional `bindings` list restricts
+the top-level expressions in the first variant. For example, `(x + y)`
+is an expression, and `(x + y) => z` reports a binding error. Use
+`any-line` if the delimiter can follow a line break.
 
 ### Incremental syntax
 
@@ -296,7 +333,10 @@ Edits near the ends of the list, ambiguous declaration identities, nested
 boundaries and failed checks use the file parser, which can still skip
 unchanged bodies. The Cranelift and Wasm backends use this file-level
 reuse path. All three backends short-circuit read-only lookahead guards
-and preserve layout checks that can report diagnostics.
+and preserve layout checks that can report diagnostics. A boundary that
+depends on parse-local parameters, symbols, a pending trial or a predicate
+that crosses the boundary requires the enclosing parse. Rebuild Wasm
+language packs for the `lignin.host.v7` host tables.
 
 ### Incremental summaries
 

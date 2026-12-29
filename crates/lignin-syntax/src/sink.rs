@@ -266,57 +266,11 @@ impl<'a> TreeSink<'a> {
                             }
                         }
                         // Open the outermost ancestor first.
-                        for ancestor in forward_parents.iter().rev() {
-                            let low_flags = if ancestor.is_list() {
-                                NodeFlags::IS_LIST as u8
-                            } else {
-                                0
-                            };
-                            let slots_start = sink.frame_slots.len();
-                            sink.frames.push(OpenFrame {
-                                kind: ancestor.kind() as u16,
-                                low_flags,
-                                ctx_hazard: ancestor.ctx_hazard_mask(),
-                                text_len: 0,
-                                slots_start,
-                            });
+                        for &ancestor in forward_parents.iter().rev() {
+                            sink.open_node(ancestor);
                         }
                     } else {
-                        let mut low_flags = if ev.is_list() {
-                            NodeFlags::IS_LIST as u8
-                        } else {
-                            0
-                        };
-                        if ev.extra & FlatEvent::EXTRA_ERRORS != 0 {
-                            low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
-                            let msg = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
-                                "invalid assignment left-hand side"
-                            } else if ev.extra & FlatEvent::EXTRA_MISMATCH != 0 {
-                                "closing name does not match opening name"
-                            } else if ev.extra & FlatEvent::EXTRA_BAD_HEADER != 0 {
-                                "invalid control-flow header"
-                            } else {
-                                "mixed named and unnamed parameters"
-                            };
-                            let code = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
-                                lignin_base::DiagnosticCode::INVALID_LHS
-                            } else {
-                                lignin_base::DiagnosticCode::PARSE_ERROR
-                            };
-                            sink.sink_diagnostics.push(lignin_base::Diagnostic::error(
-                                code,
-                                msg,
-                                lignin_base::TextRange::empty(lignin_base::TextSize(ev.payload_b)),
-                            ));
-                        }
-                        let slots_start = sink.frame_slots.len();
-                        sink.frames.push(OpenFrame {
-                            kind: ev.kind() as u16,
-                            low_flags,
-                            ctx_hazard: ev.ctx_hazard_mask(),
-                            text_len: 0,
-                            slots_start,
-                        });
+                        sink.open_node(ev);
                     }
                 }
                 EventTag::Finish => {
@@ -917,6 +871,54 @@ impl<'a> TreeSink<'a> {
             }),
             diagnostics,
         }
+    }
+
+    // A Pratt parent link can wrap a cover node after it has already
+    // recorded a diagnostic. Both paths must retain the original flags.
+    #[inline(always)]
+    fn open_node(&mut self, ev: FlatEvent) {
+        let mut low_flags = if ev.is_list() {
+            NodeFlags::IS_LIST as u8
+        } else {
+            0
+        };
+        if ev.extra & FlatEvent::EXTRA_ERRORS != 0 {
+            low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
+            self.report_cover_error(ev);
+        }
+        let slots_start = self.frame_slots.len();
+        self.frames.push(OpenFrame {
+            kind: ev.kind() as u16,
+            low_flags,
+            ctx_hazard: ev.ctx_hazard_mask(),
+            text_len: 0,
+            slots_start,
+        });
+    }
+
+    #[cold]
+    fn report_cover_error(&mut self, ev: FlatEvent) {
+        let msg = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
+            "invalid assignment left-hand side"
+        } else if ev.extra & FlatEvent::EXTRA_BAD_BINDING != 0 {
+            "expected a binding pattern"
+        } else if ev.extra & FlatEvent::EXTRA_MISMATCH != 0 {
+            "closing name does not match opening name"
+        } else if ev.extra & FlatEvent::EXTRA_BAD_HEADER != 0 {
+            "invalid control-flow header"
+        } else {
+            "mixed named and unnamed parameters"
+        };
+        let code = if ev.extra & FlatEvent::EXTRA_BAD_LHS != 0 {
+            lignin_base::DiagnosticCode::INVALID_LHS
+        } else {
+            lignin_base::DiagnosticCode::PARSE_ERROR
+        };
+        self.sink_diagnostics.push(lignin_base::Diagnostic::error(
+            code,
+            msg,
+            lignin_base::TextRange::empty(lignin_base::TextSize(ev.payload_b)),
+        ));
     }
 
     fn finish_node(&mut self) -> NodeId {

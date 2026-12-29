@@ -142,3 +142,111 @@ fn conditional_optional_and_regex_division_have_distinct_nodes() {
         );
     }
 }
+
+#[test]
+fn covers_classify_only_the_immediate_parentheses() {
+    use ast::SyntaxKind::*;
+    let source = "let f = (a, b,) /*ok*/ => (a + b); let g = () => ((x) => x);";
+    let tree = parse_javascript(source);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    assert_eq!(tree.live_root.text(ast::static_token_text), source);
+    let count = |k| {
+        tree.live_root
+            .arena
+            .nodes
+            .iter()
+            .filter(|n| n.kind == k as u16)
+            .count()
+    };
+    assert_eq!(count(ArrowParameters), 3);
+    assert_eq!(count(ParenExpr), 2);
+    assert_eq!(count(ParenCover), 0);
+    let split = parse_javascript("const f = (x)\n=> x;");
+    assert!(!split.diagnostics.is_empty());
+    assert!(
+        !split
+            .live_root
+            .arena
+            .nodes
+            .iter()
+            .any(|n| n.kind == ArrowParameters as u16)
+    );
+}
+
+#[test]
+fn only_the_arrow_variant_requires_binding_patterns() {
+    for s in ["(a+b) => c;", "(a, f()) => c;", "(1) => c;"] {
+        let t = parse_javascript(s);
+        assert_eq!(t.live_root.text(ast::static_token_text), s);
+        assert!(
+            t.diagnostics
+                .iter()
+                .any(|d| d.message.contains("binding pattern")),
+            "{s}: {:?}",
+            t.diagnostics
+        );
+    }
+    for s in [
+        "(a+b);",
+        "(a, f());",
+        "(1);",
+        "let f = ({x}, [y], z = x + y, ...rest) => z;",
+    ] {
+        let t = parse_javascript(s);
+        assert_eq!(t.live_root.text(ast::static_token_text), s);
+        assert!(t.diagnostics.is_empty(), "{s}: {:?}", t.diagnostics);
+    }
+}
+
+#[test]
+fn object_heads_balance_nested_keys_and_parameter_lists() {
+    use ast::SyntaxKind::*;
+    for source in [
+        "{ method(x,y,z) { return x; } };",
+        "{ [key(a,b)](x = f(1,2), y) { return x; } };",
+        "{ [keys[index(1)]]: 1 };",
+    ] {
+        let tree = parse_javascript(source);
+        assert_eq!(tree.live_root.text(ast::static_token_text), source);
+        assert!(
+            tree.diagnostics.is_empty(),
+            "{source}: {:?}",
+            tree.diagnostics
+        );
+        assert!(
+            tree.live_root
+                .arena
+                .nodes
+                .iter()
+                .any(|n| n.kind == ObjectExpr as u16)
+        );
+    }
+    let tree = parse_javascript("{ method(x,y,z); }");
+    assert!(tree.diagnostics.is_empty());
+    assert!(
+        !tree
+            .live_root
+            .arena
+            .nodes
+            .iter()
+            .any(|n| n.kind == ObjectExpr as u16)
+    );
+}
+
+#[test]
+fn typed_expressions_expose_the_selected_cover_variant() {
+    use ast::{Expr, Stmt};
+    let root = lignin_lang_javascript::parse_javascript_root("(x, y) => x; (a + b);").unwrap();
+    let mut statements = root.statements();
+    let mut next = || {
+        let Stmt::ExprStmt(statement) = statements.next().unwrap().unwrap() else {
+            panic!("expected an expression statement")
+        };
+        statement.expr().unwrap().first().unwrap()
+    };
+    let Expr::ArrowExpr(arrow) = next() else {
+        panic!("expected an arrow")
+    };
+    assert!(matches!(arrow.lhs(), Ok(Expr::ArrowParameters(_))));
+    assert!(matches!(next(), Expr::ParenExpr(_)));
+}

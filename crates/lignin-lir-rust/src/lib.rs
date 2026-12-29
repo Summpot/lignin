@@ -20,7 +20,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(out, "#![allow(warnings)]");
     let _ = writeln!(out);
-    let _ = writeln!(out, "use std::collections::BTreeMap;");
     let _ = writeln!(out, "use std::sync::Arc;");
     let _ = writeln!(
         out,
@@ -399,10 +398,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "    reuse: Option<lignin_syntax::Tier2ReuseIndex<&'a BoundaryTable>>,"
     );
-    let _ = writeln!(
-        out,
-        "    anchor_counts: BTreeMap<(BoundaryId, u16, Vec<u8>), u32>,"
-    );
     let _ = writeln!(out, "    is_boundary_slice: bool,");
     let _ = writeln!(out, "    last_popped_col: Option<u32>,");
     let _ = writeln!(out, "    last_scan: ScanCacheEntry,");
@@ -446,7 +441,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            boundary_stack: Vec::new(),");
     let _ = writeln!(out, "            reuse: None,");
     let _ = writeln!(out, "            interface: None,");
-    let _ = writeln!(out, "            anchor_counts: BTreeMap::new(),");
     let _ = writeln!(out, "            is_boundary_slice,");
     let _ = writeln!(out, "            last_popped_col: None,");
     let _ = writeln!(out, "            last_scan: ScanCacheEntry::EMPTY,");
@@ -693,9 +687,20 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    let _ = writeln!(
-        out,
-        "    fn peek_entry(&mut self, offset: usize) -> ScanCacheEntry {{"
+    // Guards often ask for the same current token. Keep the hit path small
+    // enough for a kind or layout test to read only the fields it needs.
+    out.push_str(
+        r#"    #[inline(always)]
+    fn peek_entry(&mut self, offset: usize) -> ScanCacheEntry {
+        if offset == 0 && self.last_scan.matches(self.pos as u32, self.rt.lex_mode, self.rt.prev_kind) {
+            self.last_scan
+        } else {
+            self.lookahead(offset)
+        }
+    }
+
+    fn lookahead(&mut self, offset: usize) -> ScanCacheEntry {
+"#,
     );
     let _ = writeln!(out, "        let mode = self.rt.lex_mode;");
     let _ = writeln!(out, "        let mut p = self.pos;");
@@ -954,7 +959,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         "        if let Some(mode)=self.interface {{ return self.skip_implementation(rule_id,mode); }}"
     );
     out.push_str(r#"        let Some(reuse) = &mut self.reuse else { return false; };
-        let Some(end) = reuse.try_skip(&mut self.rt, self.pos, self.bytes.len(), RuleId(rule_id), &mut self.anchor_counts, |events| {
+        let Some(end) = reuse.try_skip(&mut self.rt, self.pos, self.bytes.len(), RuleId(rule_id), |events| {
             let parent = self.boundary_stack.last().map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
             let (owner, key) = lignin_syntax::abi::boundary_anchor(events, self.bytes, anchor_slots);
             boundary_is_erased(owner).then_some((parent, owner, key))
@@ -967,18 +972,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
 "#);
     let _ = writeln!(out);
 
-    // Hash the parent, declaration anchor and occurrence with domain-separated BLAKE3-64.
-    out.push_str(
-        r#"    fn independent_anchors(&self) -> bool {
-        // Unnamed interface containers need no ID in the finished tree.
-        // Their occurrence only matters if a child uses one as its parent.
-        self.anchor_counts.iter().all(|((parent, owner, _), &count)| {
-            *parent == BoundaryId::ROOT && (count == 1 || !boundary_is_erased(*owner))
-        })
-    }
-
-"#,
-    );
     // Inserting a function with a different anchor leaves later boundary IDs unchanged.
     let _ = writeln!(out, "    fn enter_boundary(&mut self, rule_id: u16) {{");
     let _ = writeln!(
@@ -991,15 +984,12 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "        let occ_entry = self.anchor_counts.entry((parent_bid, owner, anchor_key.clone())).or_insert(0);"
+        "        let bid = self.rt.next_boundary_id(parent_bid, owner, anchor_key);"
     );
-    let _ = writeln!(out, "        let occ = *occ_entry;");
-    let _ = writeln!(out, "        *occ_entry += 1;");
     let _ = writeln!(
         out,
-        "        let bid = BoundaryId::compute(parent_bid, owner, &anchor_key, occ);"
+        "        let es = self.rt.snapshot_boundary_state(self.pos as u32);"
     );
-    let _ = writeln!(out, "        let es = self.rt.snapshot_boundary_state();");
     let _ = writeln!(out, "        let prev_pop = self.last_popped_col.take();");
     let _ = writeln!(out, "        let is_erased = boundary_is_erased(owner);");
     let _ = writeln!(
@@ -1020,7 +1010,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "            let xs = self.rt.snapshot_boundary_state();"
+        "            let xs = self.rt.snapshot_boundary_state(self.pos as u32);"
     );
     let _ = writeln!(out, "            let popped = self.last_popped_col;");
     let _ = writeln!(
@@ -1107,6 +1097,31 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
+    if !lir.predicates.is_empty() {
+        let _ = writeln!(
+            out,
+            "static PREDICATE_STRINGS: &[&str] = &{:?};",
+            lir.strings
+        );
+        out.push_str("static PREDICATES: &[lignin_base::peg::Op] = { use lignin_base::peg::{Op::*, Arg::*}; &[\n");
+        for op in &lir.predicates {
+            let _ = writeln!(out, "    {op:?},");
+        }
+        out.push_str(
+            r#"] };
+impl lignin_syntax::peg::Input for ParseState<'_> {
+    fn op(&self, pc: u32) -> Option<lignin_base::peg::Op> { PREDICATES.get(pc as usize).copied() }
+    fn literal(&self, id: u32) -> Option<&str> { PREDICATE_STRINGS.get(id as usize).copied() }
+    fn scan(&mut self, pos: usize, mode: u16, previous: u16) -> ScanCacheEntry {
+        self.scan_next_cached(pos, mode, previous)
+    }
+    fn source_bytes(&self) -> &[u8] { self.bytes }
+    fn runtime(&mut self) -> &mut HostRuntime { &mut self.rt }
+}
+"#,
+        );
+    }
+
     // Collect function return types & parameter types for exact typed emission
     let func_sigs: std::collections::BTreeMap<&str, (&[LirType], Option<LirType>)> = lir
         .functions
@@ -1117,7 +1132,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let mut list_kinds = std::collections::BTreeSet::new();
     // Emit each LIR function with its parameters, return type, checkpoint slots and fuel checks.
     for f in &lir.functions {
-        let uses_cp = stmt_list_uses_cp(&f.body);
         let used_locals = stmt_list_used_locals(&f.body);
         let mut var_tys: Vec<LirType> = Vec::with_capacity(f.params.len() + f.locals.len());
         var_tys.extend_from_slice(&f.params);
@@ -1154,12 +1168,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                 let rty = rust_ty_str(lt);
                 let _ = writeln!(out, "    let mut _local_{idx}: {rty} = 0;");
             }
-        }
-        if uses_cp {
-            let _ = writeln!(
-                out,
-                "    let mut _cp_slots: Vec<Option<lignin_syntax::BranchCheckpoint>> = Vec::new();"
-            );
         }
         let ctx = EmitCtx {
             lists: &compiled.reparse_lists,
@@ -1278,7 +1286,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         };
         if let Some(trace) = trace
             && st.diags.is_empty()
-            && st.independent_anchors()
+            && st.rt.independent_anchors(boundary_is_erased)
             && let Some(tree) = window.finish(source, trace, &st.rt, make_sink_config(BoundaryId::ROOT))
         {
             return tree;
@@ -1323,18 +1331,10 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "    let consumed_end = if st.rt.boundary_metas.is_empty() {{ TextSize(st.pos as u32) }} else {{ TextSize(0) }};"
     );
-    let _ = writeln!(out, "    let exit_state = ParseBoundaryState {{");
     let _ = writeln!(
         out,
-        "        lex_mode: lignin_base::LexModeId(st.rt.lex_mode),"
+        "    let exit_state = st.rt.snapshot_boundary_state(st.pos as u32);"
     );
-    let _ = writeln!(out, "        ctx_mask: st.rt.ctx_mask,");
-    let _ = writeln!(out, "        prev_kind: st.rt.prev_kind,");
-    let _ = writeln!(
-        out,
-        "        layout_stack: st.rt.layout_stack.iter().copied().collect(),"
-    );
-    let _ = writeln!(out, "    }};");
     let _ = writeln!(out, "    let popped = st.last_popped_col;");
     let _ = writeln!(
         out,
@@ -1583,7 +1583,7 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
 fn emit_finalize(out: &mut String, st: &str, source: &str) {
     let _ = writeln!(
         out,
-        "    let trace = {st}.list.take().filter(|_| {st}.interface.is_none() && {st}.independent_anchors());"
+        "    let trace = {st}.list.take().filter(|_| {st}.interface.is_none() && {st}.rt.independent_anchors(boundary_is_erased));"
     );
     let _ = writeln!(out, "    let mut tree = finalize_tree({st}, {source});");
     let _ = writeln!(
@@ -2002,15 +2002,25 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
         LirStmt::LayoutExit { close_kind } => {
             let _ = writeln!(out, "{pad}st.layout_exit({close_kind});");
         }
-        LirStmt::LocalSet(idx, LirExpr::Checkpoint) => {
-            let _ = writeln!(
-                out,
-                "{pad}if _cp_slots.len() <= {idx} {{ _cp_slots.resize({idx} + 1, None); }}"
-            );
-            let _ = writeln!(
-                out,
-                "{pad}_cp_slots[{idx}] = Some(lignin_syntax::BranchCheckpoint::new(&st.rt, st.pos, st.diags.len()));"
-            );
+        LirStmt::Action(action) => {
+            let expr = match action {
+                lignin_base::peg::Action::Push(arg) => {
+                    format!("lignin_base::peg::Action::Push(lignin_base::peg::Arg::{arg:?})")
+                }
+                _ => format!("lignin_base::peg::Action::{action:?}"),
+            };
+            if action.reads_token() {
+                let _ = writeln!(out, "{pad}let token = st.peek_entry(0);");
+                let _ = writeln!(
+                    out,
+                    "{pad}st.rt.action({expr}, st.pos, st.diags.len(), Some((token.token_kind, &st.bytes[token.token_start as usize..token.token_end as usize])));"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{pad}st.rt.action({expr}, st.pos, st.diags.len(), None);"
+                );
+            }
         }
         LirStmt::LocalSet(idx, expr) => {
             let ex = emit_expr(expr, ctx);
@@ -2025,7 +2035,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
         LirStmt::Rollback { checkpoint_local } => {
             let _ = writeln!(
                 out,
-                "{pad}if let Some(Some(cp)) = _cp_slots.get({checkpoint_local}).copied() {{ st.pos = cp.rollback(&mut st.rt, &mut st.diags); st.list.take_if(|t| t.rolled_back(&st.rt)); }}"
+                "{pad}if let Some(pos) = st.rt.rollback_branch(_local_{checkpoint_local}, &mut st.diags) {{ st.pos = pos; st.list.take_if(|t| t.rolled_back(&st.rt)); }}"
             );
         }
         LirStmt::RecoveryOp {
@@ -2305,27 +2315,14 @@ fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
         LirExpr::Widen(a) => format!("(({}) as u64)", emit_expr(a, ctx)),
         LirExpr::Trunc(a) => format!("(({}) as u32)", emit_expr(a, ctx)),
         LirExpr::LocalGet(idx) => format!("_local_{idx}"),
-        LirExpr::TryCommit { checkpoint_local } => format!(
-            "(_cp_slots.get({checkpoint_local}).copied().flatten().is_some_and(|cp| cp.succeeded(&st.rt, st.pos, st.diags.len())) as u32)"
-        ),
-        LirExpr::Checkpoint => "0u32".to_string(),
-    }
-}
-
-fn stmt_list_uses_cp(stmts: &[LirStmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        LirStmt::LocalSet(_, LirExpr::Checkpoint) | LirStmt::Rollback { .. } => true,
-        LirStmt::Block { body, .. } | LirStmt::Loop { body, .. } => stmt_list_uses_cp(body),
-        LirStmt::If {
-            then_body,
-            else_body,
-            ..
-        } => stmt_list_uses_cp(then_body) || stmt_list_uses_cp(else_body),
-        LirStmt::Switch { arms, default, .. } => {
-            arms.iter().any(|(_, b)| stmt_list_uses_cp(b)) || stmt_list_uses_cp(default)
+        LirExpr::TryCommit { checkpoint_local } => {
+            format!("(st.rt.try_commit(_local_{checkpoint_local}, st.pos, st.diags.len()) as u32)")
         }
-        _ => false,
-    })
+        LirExpr::Checkpoint => "st.rt.begin_branch(st.pos, st.diags.len())".to_string(),
+        LirExpr::Matches(id) => {
+            format!("{{ let pos = st.pos; lignin_syntax::peg::matches(st, {id}, pos) as u32 }}")
+        }
+    }
 }
 
 fn stmt_list_used_locals(stmts: &[LirStmt]) -> std::collections::BTreeSet<u16> {
@@ -2360,9 +2357,6 @@ fn stmt_list_used_locals(stmts: &[LirStmt]) -> std::collections::BTreeSet<u16> {
     fn visit_stmts(stmts: &[LirStmt], set: &mut std::collections::BTreeSet<u16>) {
         for s in stmts {
             match s {
-                LirStmt::LocalSet(i, LirExpr::Checkpoint) => {
-                    let _ = i;
-                }
                 LirStmt::LocalSet(i, e) => {
                     set.insert(*i);
                     visit_expr(e, set);

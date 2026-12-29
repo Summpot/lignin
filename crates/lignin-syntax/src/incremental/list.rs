@@ -93,7 +93,8 @@ impl ListTrace {
         if !self.valid {
             return;
         }
-        if !rt.layout_stack.is_empty()
+        if rt.has_local_state()
+            || !rt.layout_stack.is_empty()
             || rt.lex_mode != 0
             || rt.ctx_mask != 0
             || self.points.last().is_some_and(|p| p.pos as usize >= pos)

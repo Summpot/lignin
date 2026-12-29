@@ -23,6 +23,19 @@ fn distinguishes_keyword_from_expression_and_stops_inline_suite() {
             0,
         ),
         ("match(x)\nmatch[x]\nmatch + 1\n", 0, 1, 0),
+        (
+            "match not in xs\nmatch not flag:\n    case _:\n        pass\n",
+            1,
+            0,
+            0,
+        ),
+        ("match\nvalue = 1\ntype\nName = int\n", 0, 0, 0),
+        (
+            "match # a name\nother()\ntype # also a name\nName = str\n",
+            0,
+            1,
+            0,
+        ),
         ("def f(): ...\n\ntype Alias = int\n", 0, 0, 1),
         ("def f(): print(1); print(2)\nprint(3)\n", 0, 3, 0),
     ] {

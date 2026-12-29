@@ -344,7 +344,11 @@ fn grammar_rule_references_resolve_to_declarations_and_template_parameters() {
   (template mark (ID) (field Name ID))
   (node Marked (mark Name))
   (node seq ID)
-  (template typed ((arg Rule)) (seq (field seq arg) (? Name))))"#,
+  (template typed ((arg Rule)) (seq (field seq arg) (? Name)))
+  (predicate Same (:param original text) (same original))
+  (node Pair (:param left text)
+    (guard (matches Same left) ID))
+  (node Capture (Pair (text))))"#,
     );
     p.put(
         "refs.ligq",
@@ -361,9 +365,9 @@ fn grammar_rule_references_resolve_to_declarations_and_template_parameters() {
     );
     let hits = p.ok(&["query", "refs.ligq", "tiny.lig"]);
     for (kind, lines) in [
-        ("rule", &[3, 6, 8][..]),
-        ("token", &[4, 7]),
-        ("param", &[5, 8]),
+        ("rule", &[3, 6, 8, 11, 12][..]),
+        ("token", &[4, 7, 11]),
+        ("param", &[5, 8, 9, 11]),
         ("template", &[6]),
     ] {
         let matches = hits
