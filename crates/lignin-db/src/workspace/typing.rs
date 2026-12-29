@@ -276,7 +276,7 @@ impl TypeIndex {
                             {
                                 continue;
                             }
-                            if unit.language == LanguageId(2)
+                            if unit.language == LanguageId::GO
                                 && !item.name.starts_with(char::is_uppercase)
                             {
                                 continue;

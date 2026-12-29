@@ -1179,7 +1179,6 @@ dependencies = [
  "dashmap",
  "parking_lot 0.12.5",
  "rayon",
- "smallvec",
 ]
 
 [[package]]
@@ -1194,15 +1193,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-bundled"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-lang-go",
+ "lignin-lang-lig",
+ "lignin-lang-python",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "criterion",
  "lignin-base",
+ "lignin-bundled",
  "lignin-codegen",
  "lignin-db",
- "lignin-ffi",
  "lignin-lang-go",
  "lignin-lang-lig",
  "lignin-lang-python",
@@ -1266,6 +1280,7 @@ name = "lignin-ffi"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
+ "lignin-bundled",
  "lignin-db",
  "lignin-lang-go",
  "lignin-lang-lig",
@@ -1310,6 +1325,7 @@ name = "lignin-grammar-ir"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
+ "lignin-std",
  "rkyv",
  "serde",
  "thiserror",
@@ -1411,6 +1427,7 @@ dependencies = [
 name = "lignin-schema-emit"
 version = "0.1.0"
 dependencies = [
+ "lignin-base",
  "lignin-grammar-ir",
 ]
 
@@ -1453,6 +1470,7 @@ version = "0.1.0"
 dependencies = [
  "js-sys",
  "lignin-base",
+ "lignin-bundled",
  "lignin-ffi",
  "lignin-grammar-ir",
  "lignin-lang-python",
@@ -3206,9 +3224,9 @@ dependencies = [
  "blake3",
  "lignin-base",
  "lignin-bootstrap-stage0",
+ "lignin-bundled",
  "lignin-codegen",
  "lignin-db",
- "lignin-ffi",
  "lignin-grammar-ir",
  "lignin-grammar-lower",
  "lignin-lang-go",
@@ -3218,6 +3236,7 @@ dependencies = [
  "lignin-lir-rust",
  "lignin-lir-wasm",
  "lignin-ql",
+ "lignin-schema-emit",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",

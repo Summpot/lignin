@@ -1,10 +1,9 @@
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::marker::PhantomData;
-use std::sync::Arc;
 
-use lignin_base::{BoundaryId, Diagnostic, NodeId, RuleId, TextSize};
-use lignin_syntax::{DecodedSlot, GreenSubtree, LocalAstIdMap, SyntaxNode, TaggedSlot};
+use lignin_base::NodeId;
+use lignin_syntax::{DecodedSlot, GreenSubtree, SyntaxNode, TaggedSlot};
 
 use crate::driver::StaticSyntaxLanguage;
 use crate::error::{SyntaxError, SyntaxResult};
@@ -14,11 +13,6 @@ pub trait RawSyntaxKind: Copy + Eq + Hash + Debug + Send + Sync + 'static {
     fn to_raw(self) -> u16;
     fn static_text(self) -> Option<&'static str>;
 }
-
-pub trait ParseBoundaryStateTrait: Clone + Eq + Hash + Debug + Send + Sync + 'static {}
-
-impl ParseBoundaryStateTrait for lignin_base::EncodedBoundaryState {}
-impl ParseBoundaryStateTrait for lignin_syntax::ParseBoundaryState {}
 
 pub trait AstNode: Clone + Eq + Hash + Send + Sync + 'static {
     type Lang: StaticSyntaxLanguage;
@@ -183,33 +177,6 @@ pub struct TemplateGreenArena {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TemplateError {
     pub message: Box<str>,
-}
-
-pub struct BoundaryReuseCtx<L: StaticSyntaxLanguage> {
-    pub prev_tree: Arc<lignin_syntax::LigninFileTree>,
-    pub edit_old_end: u32,
-    pub delta: isize,
-    pub _marker: PhantomData<L>,
-}
-
-pub struct DynBoundaryReuseCtx {
-    pub prev_tree: Arc<lignin_syntax::LigninFileTree>,
-    pub edit_old_end: u32,
-    pub delta: isize,
-}
-
-pub struct BoundaryParseOutput<S> {
-    pub subtree: GreenSubtree,
-    pub ast_ids: Arc<LocalAstIdMap>,
-    pub new_end: TextSize,
-    pub exit_state: S,
-    pub termination: lignin_syntax::BoundaryTermination,
-    pub popped_col: Option<u32>,
-    pub has_self_attr_write: bool,
-    pub local_imports: Box<[lignin_syntax::RawImportSpec]>,
-    pub diagnostics: Box<[Diagnostic]>,
-    pub boundary_id: BoundaryId,
-    pub rule_id: RuleId,
 }
 
 /// Match template placeholders against whole tokens after parsing a rule fragment.

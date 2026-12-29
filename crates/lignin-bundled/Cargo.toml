@@ -1,0 +1,18 @@
+[package]
+name = "lignin-bundled"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lignin-base.workspace = true
+lignin-std.workspace = true
+lignin-sem.workspace = true
+lignin-ql.workspace = true
+lignin-db.workspace = true
+lignin-lang-lig.workspace = true
+lignin-lang-python.workspace = true
+lignin-lang-go.workspace = true
+
+[dev-dependencies]
+lignin-syntax.workspace = true

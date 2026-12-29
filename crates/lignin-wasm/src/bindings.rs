@@ -50,12 +50,12 @@ impl LanguageHost {
     pub fn load_language_pack(&mut self, name: &str, bytes: &[u8]) -> Result<String, JsValue> {
         let metadata =
             crate::inspect_wasm_language_pack(bytes).map_err(|e| JsValue::from(e.to_string()))?;
-        let language = metadata
+        let semantics = metadata
             .sem_tables
             .as_ref()
-            .map(|s| s.language_name.clone())
             .ok_or_else(|| JsValue::from("invalid semantic tables"))?;
-        let parser = crate::parser::js::JsParser::new(bytes)?;
+        let language = semantics.language_name.clone();
+        let parser = crate::parser::js::JsParser::new(bytes, semantics)?;
         self.session
             .language_packs
             .insert(name.to_owned(), metadata);
@@ -322,13 +322,7 @@ fn load_plugin(
 /// Full builtin parse with the live byte length, body count, diagnostic count and root digest.
 #[wasm_bindgen]
 pub fn parse_summary(language: &str, source: &str) -> Result<Vec<u32>, JsValue> {
-    use lignin_base::LanguageId;
-    let lang = match language {
-        "lig" => LanguageId(0),
-        "python" => LanguageId(1),
-        "go" => LanguageId(2),
-        _ => return Err("unknown language".into()),
-    };
+    let lang = lignin_bundled::by_name(language).ok_or("unknown language")?;
     thread_local! {static FRONTENDS:lignin_ffi::WorkspaceHandle=lignin_ffi::WorkspaceHandle::default();}
     FRONTENDS.with(|ws| ws.parse_summary(lang, source).map_err(JsValue::from))
 }

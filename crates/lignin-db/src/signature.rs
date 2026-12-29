@@ -1,7 +1,7 @@
 //! Syntax-only signature extraction. The snapshot resolves names against
 //! its own module layout, so these rows are independent of session interners.
 use crate::LanguageBundle;
-use lignin_base::NodeId;
+use lignin_base::{LanguageId, NodeId};
 use lignin_syntax::{DecodedSlot, GreenArena, LocalAstIdMap};
 use rkyv::{Archive, Deserialize, Serialize};
 
@@ -187,8 +187,8 @@ impl<'a> Tree<'a> {
     }
 
     pub fn signatures(&self, root: NodeId) -> Vec<Signature> {
-        let python = self.lang.language_id.0 == 1;
-        if !python && self.lang.language_id.0 != 2 {
+        let python = self.lang.language_id == LanguageId::PYTHON;
+        if !python && self.lang.language_id != LanguageId::GO {
             return Vec::new();
         }
         let mut rows = Vec::new();

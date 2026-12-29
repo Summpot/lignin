@@ -483,7 +483,7 @@ impl Workspace {
     }
 
     fn mount_stdlib(&mut self) {
-        if self.languages.contains_key(&LanguageId(0)) {
+        if self.languages.contains_key(&LanguageId::LIG) {
             for &(module, source) in lignin_base::LIG_STD_MODULES {
                 if self.project.builtins.contains_key(module) {
                     continue;
@@ -580,7 +580,7 @@ impl Workspace {
                             _ => return,
                         }
                     };
-                    if unit.language == LanguageId(1) {
+                    if unit.language == LanguageId::PYTHON {
                         for (end, _) in name.match_indices('.') {
                             let package = name[..end].to_owned();
                             if seen.insert((unit.language, package.clone())) {
@@ -699,9 +699,9 @@ impl Workspace {
                     .is_some_and(|id| layout.units[id].language == lang);
                 let found = if !native {
                     vec![]
-                } else if lang == LanguageId(1) {
+                } else if lang == LanguageId::PYTHON {
                     search.python(&module)
-                } else if lang == LanguageId(2) && !workspace_hit {
+                } else if lang == LanguageId::GO && !workspace_hit {
                     search.go(&module, profile)
                 } else {
                     vec![]
@@ -723,7 +723,7 @@ impl Workspace {
                         continue;
                     }
                     let Ok(bytes) = fs::read(&path) else { continue };
-                    if lang == LanguageId(2)
+                    if lang == LanguageId::GO
                         && !crate::parse_go_build_directives(
                             &String::from_utf8_lossy(&bytes),
                             profile,
@@ -750,7 +750,7 @@ impl Workspace {
                 if matches!(lang, LanguageId(0 | 1))
                     && let Some(&file) = self.project.builtins.get(&module)
                     && !self.file_langs.contains_key(&file)
-                    && (lang == LanguageId(0)) == module.starts_with("std/")
+                    && (lang == LanguageId::LIG) == module.starts_with("std/")
                     && !layout.stub_by_name.contains_key(&key)
                     && !layout.third_party_stubs.contains_key(&key)
                 {
@@ -762,7 +762,7 @@ impl Workspace {
                 for unit in layout
                     .units
                     .values_mut()
-                    .filter(|u| u.language == LanguageId(1))
+                    .filter(|u| u.language == LanguageId::PYTHON)
                 {
                     unit.unit_layout_hash ^= search.py_hash;
                 }

@@ -5,12 +5,12 @@ use lignin_grammar_ir::{
     runtime::{HOST_SECTION, ParserTables, TokenMeta},
 };
 use lignin_std::{
-    DynBoundaryReuseCtx, LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy,
-    check_layout_enter, check_layout_next, visual_cols_dual,
+    LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
+    check_layout_next, visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ParseCheckpoint, ScanCacheEntry,
-    TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
+    BoundaryReuseCtx, BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ParseCheckpoint,
+    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ pub struct WasmExecState {
     asi_token: u16,
     asi_triggers: Vec<u16>,
     anchor_slots: BTreeMap<u16, Vec<usize>>,
+    boundary_rules: Vec<lignin_base::BoundaryRule<String>>,
     non_erased_boundary_rules: Vec<u16>,
     delim_open_kinds: Vec<u16>,
     delim_close_kinds: Vec<u16>,
@@ -57,7 +58,10 @@ pub struct WasmExecState {
 }
 
 impl WasmExecState {
-    pub fn new(tables: ParserTables) -> Self {
+    pub fn new(
+        tables: ParserTables,
+        boundary_rules: Vec<lignin_base::BoundaryRule<String>>,
+    ) -> Self {
         Self {
             source: String::new(),
             bytes: Vec::new(),
@@ -82,6 +86,7 @@ impl WasmExecState {
             asi_token: tables.asi_token,
             asi_triggers: tables.asi_triggers,
             anchor_slots: tables.anchor_slots,
+            boundary_rules,
             non_erased_boundary_rules: tables.non_erased_boundary_rules,
             delim_open_kinds: tables.delim_open_kinds,
             delim_close_kinds: tables.delim_close_kinds,
@@ -100,7 +105,7 @@ impl WasmExecState {
             reuse: None,
         }
     }
-    pub fn reset(&mut self, source: &str, fuel: u64, reuse: Option<&DynBoundaryReuseCtx>) {
+    pub fn reset(&mut self, source: &str, fuel: u64, reuse: Option<&BoundaryReuseCtx>) {
         self.source.clear();
         self.source.push_str(source);
         self.bytes.clear();
@@ -114,15 +119,9 @@ impl WasmExecState {
         self.last_scan = ScanCacheEntry::EMPTY;
         self.boundary_stack.clear();
         self.anchor_counts.clear();
-        self.reuse = reuse
-            .filter(|ctx| ctx.prev_tree.diagnostics.is_empty())
-            .map(|ctx| {
-                lignin_syntax::Tier2ReuseIndex::new(
-                    ctx.prev_tree.boundaries.clone(),
-                    ctx.edit_old_end,
-                    ctx.delta,
-                )
-            });
+        self.reuse = reuse.map(|ctx| {
+            lignin_syntax::Tier2ReuseIndex::new(ctx.boundaries.clone(), ctx.edit_old_end, ctx.delta)
+        });
     }
     pub fn finish(&mut self) -> LigninFileTree {
         self.finish_tree(true)
@@ -836,8 +835,13 @@ impl WasmExecState {
         if let Some((mid, _bid, prev_pop, _start_pos)) = self.boundary_stack.pop() {
             let xs = self.rt.snapshot_boundary_state();
             let popped = self.last_popped_col;
-            self.rt
-                .collect_boundary_metadata(mid, &self.source, self.pos, popped);
+            self.rt.collect_boundary_metadata(
+                mid,
+                &self.source,
+                self.pos,
+                popped,
+                &self.boundary_rules,
+            );
             self.rt.exit_boundary(mid, self.pos as u32, xs, popped);
             self.last_popped_col = prev_pop;
         }
@@ -1077,7 +1081,7 @@ pub fn run_wasm_module(
     wasm_bytes: &[u8],
     source: &str,
     fuel: u64,
-    reuse: Option<&DynBoundaryReuseCtx>,
+    reuse: Option<&BoundaryReuseCtx>,
 ) -> Result<(WasmExecState, LigninFileTree), String> {
     use wasmtime::{Caller, Engine, Linker, Module, Store};
     let mut cfg = wasmtime::Config::new();
@@ -1093,7 +1097,11 @@ pub fn run_wasm_module(
         }
     }
     host_imports!(link);
-    let mut state = WasmExecState::new(read_tables(wasm_bytes)?);
+    let semantics = crate::inspect_wasm_language_pack(wasm_bytes)
+        .map_err(|e| e.to_string())?
+        .sem_tables
+        .ok_or("missing semantic tables")?;
+    let mut state = WasmExecState::new(read_tables(wasm_bytes)?, semantics.boundary_rules);
     state.reset(source, fuel, reuse);
     let mut store = Store::new(&engine, state);
     store

@@ -96,26 +96,42 @@ pub struct CfgSyntaxKinds {
 impl CfgSyntaxKinds {
     /// Infers CFG node kinds from the language's Layer 3 universal trait implementations.
     pub fn from_sem_tables(tables: &StaticSemFactTables) -> Self {
-        Self::from_owned(&lignin_std::OwnedSemFactTables::from_static(tables, ""))
+        Self::from_traits(tables.trait_impls.iter().map(|ti| {
+            let cleanup = ti
+                .methods
+                .iter()
+                .find(|m| m.name == "cleanup-kind")
+                .map(|m| m.expr);
+            (ti.trait_name, ti.node_kind, cleanup)
+        }))
     }
     pub fn from_owned(tables: &lignin_std::OwnedSemFactTables) -> Self {
+        Self::from_traits(tables.trait_impls.iter().map(|ti| {
+            let cleanup = ti
+                .methods
+                .iter()
+                .find(|m| m.name == "cleanup-kind")
+                .map(|m| m.expr.as_str());
+            (ti.trait_name.as_str(), ti.node_kind, cleanup)
+        }))
+    }
+    fn from_traits<'a>(traits: impl Iterator<Item = (&'a str, u16, Option<&'a str>)>) -> Self {
         let mut kinds = Self::default();
-        for ti in &tables.trait_impls {
-            match ti.trait_name.as_str() {
-                "Block" => kinds.block_kinds.push(ti.node_kind),
-                "Branch" => kinds.branch_kinds.push(ti.node_kind),
-                "Loop" => kinds.loop_kinds.push(ti.node_kind),
-                "ReturnLike" => kinds.return_kinds.push(ti.node_kind),
-                "Jump" => kinds.jump_kinds.push(ti.node_kind),
-                "CleanupScope" => {
-                    if ti.node_name.contains("With") {
-                        kinds.scoped_cleanup_kinds.push(ti.node_kind);
-                    } else {
-                        kinds.unconditional_cleanup_kinds.push(ti.node_kind);
-                    }
-                }
-                "ExceptionEdge" => kinds.exception_kinds.push(ti.node_kind),
-                "CallExpr" | "VarDecl" | "AssignExpr" => kinds.stmt_kinds.push(ti.node_kind),
+        for (name, kind, cleanup) in traits {
+            match name {
+                "Block" => kinds.block_kinds.push(kind),
+                "Branch" => kinds.branch_kinds.push(kind),
+                "Loop" => kinds.loop_kinds.push(kind),
+                "ReturnLike" => kinds.return_kinds.push(kind),
+                "Jump" => kinds.jump_kinds.push(kind),
+                "CleanupScope" => match cleanup {
+                    Some("ContextManagerExit") => kinds.scoped_cleanup_kinds.push(kind),
+                    Some("DeferLifo") => kinds.unconditional_cleanup_kinds.push(kind),
+                    Some("FinallyBlock") => kinds.finally_kinds.push(kind),
+                    _ => {}
+                },
+                "ExceptionEdge" => kinds.exception_kinds.push(kind),
+                "CallExpr" | "VarDecl" | "AssignExpr" => kinds.stmt_kinds.push(kind),
                 _ => {}
             }
         }

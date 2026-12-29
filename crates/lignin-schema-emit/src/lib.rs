@@ -563,22 +563,13 @@ fn emit_universal_trait_impl(
             let _ = writeln!(out);
         }
         "CleanupScope" => {
-            let kind_expr = ti
+            let kind = ti
                 .methods
                 .iter()
-                .find(|(m, _)| m == "cleanup-kind" || m == "cleanup_kind")
-                .map(|(_, b)| b.as_str())
-                .unwrap_or("");
-            let variant = if node == "DeferStmt"
-                || kind_expr.contains("Defer")
-                || kind_expr.contains("defer")
-            {
-                "utraits::CleanupKind::DeferLifo"
-            } else if kind_expr.contains("Finally") || kind_expr.contains("finally") {
-                "utraits::CleanupKind::FinallyBlock"
-            } else {
-                "utraits::CleanupKind::ContextManagerExit"
-            };
+                .find(|(method, _)| method == "cleanup-kind")
+                .map(|(_, kind)| kind.as_str())
+                .expect("validated CleanupScope kind");
+            let variant = format!("utraits::CleanupKind::{kind}");
             let body_f = find_method_field(ti, schema, "cleanup")
                 .or_else(|| find_method_field(ti, schema, "call"))
                 .or_else(|| find_method_field(ti, schema, "items"))
@@ -598,7 +589,7 @@ fn emit_universal_trait_impl(
                 .map(|s| s.syntax_kind.to_string())
                 .collect::<Vec<_>>()
                 .join(" | ");
-            if variant.ends_with("DeferLifo") && !conditional.is_empty() {
+            if kind == "DeferLifo" && !conditional.is_empty() {
                 let _ = writeln!(
                     out,
                     "    fn is_unconditional_in_scope(&self) -> bool {{ let mut cur=self.0.parent(); while let Some(node)=cur {{ if matches!(node.kind(),{conditional}) {{return false;}} cur=node.parent(); }} true }}"
@@ -1071,11 +1062,41 @@ pub fn emit_sem_tables(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out, "];");
     let _ = writeln!(out);
 
+    out.push_str(
+        "use lignin_base::BoundaryRule;\nstatic BOUNDARY_RULES: &[BoundaryRule<&str>] = &[\n",
+    );
+    for rule in &compiled.sem_tables.boundary_rules {
+        match rule {
+            lignin_base::BoundaryRule::MemberWrite {
+                kind,
+                slot,
+                receiver,
+                separator,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    BoundaryRule::MemberWrite {{ kind: {kind}, slot: {slot}, receiver: {receiver:?}, separator: {separator:?} }},"
+                );
+            }
+            lignin_base::BoundaryRule::LocalImport {
+                kind,
+                slot,
+                relative,
+            } => {
+                let _ = writeln!(
+                    out,
+                    "    BoundaryRule::LocalImport {{ kind: {kind}, slot: {slot}, relative: {relative:?} }},"
+                );
+            }
+        }
+    }
+    out.push_str("];\n");
     let _ = writeln!(
         out,
         "pub static SEM_FACT_TABLES: StaticSemFactTables = StaticSemFactTables {{"
     );
     let _ = writeln!(out, "    language_name: {:?},", compiled.language_name);
+    let _ = writeln!(out, "    boundary_rules: BOUNDARY_RULES,");
     let _ = writeln!(out, "    trait_impls: TRAIT_IMPLS,");
     let _ = writeln!(out, "    scope_rules: SCOPE_RULES,");
     let _ = writeln!(out, "    typing_rules: TYPING_RULES,");

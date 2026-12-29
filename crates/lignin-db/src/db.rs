@@ -19,7 +19,7 @@ use lignin_sem::{
     ResolvedBody, ScopeGraph, SemanticBuildCtx, SemanticDriver, TypeReductionHook,
 };
 use lignin_std::SyntaxDriver;
-use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap};
+use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap, RawImportSpec};
 
 use crate::cache::{DiskCache, HydratedPackCache};
 use crate::handle::{
@@ -34,14 +34,8 @@ use crate::vfs::VfsSnapshot;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SkeletonBoundaryMeta {
     pub boundary_id: BoundaryId,
-    /// True when an interface-contributing block contains an assignment to `self.*`.
-    pub has_self_attr_write: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RawImportSpec {
-    pub specifier: Box<str>,
-    pub relative_level: u8,
+    /// True when the grammar flags a member write that may change the interface.
+    pub has_member_write: bool,
 }
 
 #[derive(Clone)]
@@ -572,7 +566,7 @@ pub fn file_import_edges_query(
         };
         out.push(wl.resolve_import(&req));
     }
-    if *skel.language(db) == LanguageId(1) {
+    if *skel.language(db) == LanguageId::PYTHON {
         for import in skel
             .signatures(db)
             .iter()
@@ -860,7 +854,11 @@ pub fn package_scope_graph_query(
     skels: Arc<[FileSkeletonInput]>,
 ) -> Arc<ScopeGraph> {
     let mut merged = ScopeGraph::new();
-    let uni = merged.populate_go_universe(&db.shared().interner);
+    let builtins = skels.first().and_then(|sk| {
+        let languages = db.shared().languages.read();
+        let sem = languages.get(sk.language(db))?.semantic.as_ref()?;
+        merged.populate_builtins(&db.shared().interner, sem.scope_config())
+    });
     let mut file_roots = Vec::with_capacity(skels.len());
     for &sk in skels.iter() {
         let iface = module_interface_query(db, sk);
@@ -886,7 +884,7 @@ pub fn package_scope_graph_query(
         }
         file_roots.push(froot);
     }
-    let _pkg = merged.merge_go_package_files(&file_roots, Some(uni));
+    let _pkg = merged.merge_package_files(&file_roots, builtins);
     Arc::new(merged)
 }
 

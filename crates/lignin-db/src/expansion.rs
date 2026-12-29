@@ -100,8 +100,9 @@ pub(crate) fn expand(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<Expand
     if overlay.replacements.is_empty() {
         return Arc::new(result);
     }
-    let (green, local, origins) =
-        compact_with_origin_map(&tree, &ids, &overlay, lang.syntax.static_token_text_fn());
+    let (green, local, origins) = compact_with_origin_map(&tree, &ids, &overlay, |kind| {
+        lang.syntax.static_token_text(kind)
+    });
     let mut current = None;
     for (i, origin) in origins.origins.iter().enumerate() {
         let id = CanonicalAstId::new(file, boundary, LocalNodeIndex(i as u32));

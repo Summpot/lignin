@@ -55,7 +55,10 @@ impl Cases {
                 let _ = writeln!(self.modules, "{} => Some({text:?}),", token.kind);
             }
         }
-        self.modules.push_str("_=>None}}}\n    pub mod parser {\n");
+        self.modules.push_str("_=>None}}}\n    mod sem_tables {\n");
+        self.modules
+            .push_str(&lignin_schema_emit::emit_sem_tables(grammar));
+        self.modules.push_str("\n}\n    pub mod parser {\n");
         self.modules
             .push_str(&lignin_lir_rust::emit_verification_module(lir, grammar));
         self.modules.push_str("\n}}\n");

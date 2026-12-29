@@ -24,7 +24,7 @@ pub fn build(
     grammar: &Path,
 ) -> io::Result<()> {
     let work = root.join(format!("target/bootstrap/compiler{stage}"));
-    let generated = work.join("crates/lignin-lang-lig/src/generated");
+    let generated = work.join("grammars/lig/src/generated");
     fs::create_dir_all(&generated)?;
     fs::create_dir_all(work.join("src"))?;
     fs::create_dir_all(work.join("crates/lignin-codegen/src"))?;
@@ -34,9 +34,9 @@ pub fn build(
     for file in [
         "crates/lignin-codegen/Cargo.toml",
         "crates/lignin-codegen/src/lib.rs",
-        "crates/lignin-lang-lig/Cargo.toml",
-        "crates/lignin-lang-lig/src/lib.rs",
-        "crates/lignin-lang-lig/src/generated/mod.rs",
+        "grammars/lig/Cargo.toml",
+        "grammars/lig/src/lib.rs",
+        "grammars/lig/src/generated/mod.rs",
         "Cargo.lock",
     ] {
         fs::copy(root.join(file), work.join(file))?;
@@ -45,7 +45,7 @@ pub fn build(
     let mut manifest = format!(
         r#"[workspace]
 resolver = "3"
-members = ["crates/lignin-codegen", "crates/lignin-lang-lig"]
+members = ["crates/lignin-codegen", "grammars/lig"]
 [package]
 name = "lig-stage-{stage}"
 version.workspace = true
@@ -59,7 +59,7 @@ debug = 0
     );
     let packages = [
         fs::read_to_string(work.join("crates/lignin-codegen/Cargo.toml"))?,
-        fs::read_to_string(work.join("crates/lignin-lang-lig/Cargo.toml"))?,
+        fs::read_to_string(work.join("grammars/lig/Cargo.toml"))?,
     ];
     let mut dependencies = false;
     for line in source
@@ -133,7 +133,7 @@ pub fn check_static_default(root: &Path) -> io::Result<()> {
     {
         if matches!(
             name,
-            "mimalloc" | "libmimalloc-sys" | "lignin-wasm" | "lignin-lir-cranelift"
+            "mimalloc" | "libmimalloc-sys" | "lignin-wasm" | "lignin-lir-cranelift" | "lignin-ffi"
         ) || name.starts_with("wasmtime")
             || name.starts_with("cranelift-")
         {

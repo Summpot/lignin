@@ -14,11 +14,12 @@ members = [
     "crates/lignin-lir-cranelift",
     "crates/lignin-lir-wasm",
     "crates/lignin-bootstrap-stage0",
-    "crates/lignin-lang-lig",
-    "crates/lignin-lang-python",
-    "crates/lignin-lang-go",
+    "grammars/lig",
+    "grammars/python",
+    "grammars/go",
     "crates/lignin-codegen",
     "crates/lignin-db",
+    "crates/lignin-bundled",
     "crates/lignin-cli",
     "crates/lignin-wasm",
     "crates/lignin-ffi",
@@ -72,11 +73,12 @@ lignin-lir-rust = { path = "crates/lignin-lir-rust" }
 lignin-lir-cranelift = { path = "crates/lignin-lir-cranelift" }
 lignin-lir-wasm = { path = "crates/lignin-lir-wasm" }
 lignin-bootstrap-stage0 = { path = "crates/lignin-bootstrap-stage0" }
-lignin-lang-lig = { path = "crates/lignin-lang-lig" }
-lignin-lang-python = { path = "crates/lignin-lang-python" }
-lignin-lang-go = { path = "crates/lignin-lang-go" }
+lignin-lang-lig = { path = "grammars/lig" }
+lignin-lang-python = { path = "grammars/python" }
+lignin-lang-go = { path = "grammars/go" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
+lignin-bundled = { path = "crates/lignin-bundled" }
 lignin-wasm = { path = "crates/lignin-wasm" }
 lignin-ffi = { path = "crates/lignin-ffi" }
 serde_json = "1"

@@ -545,7 +545,7 @@ impl<'a> TreeSink<'a> {
                             boundary_id: BoundaryId(ev.payload_a as u64),
                             rule_id: RuleId(ev.payload_b as u16),
                             is_erased: ev.kind() != 0,
-                            has_self_attr_write: false,
+                            has_member_write: false,
                             is_single_line: false,
                             start_pos: 0,
                             end_pos: 0,
@@ -718,7 +718,7 @@ impl<'a> TreeSink<'a> {
                         exit_state: meta.exit_state.clone(),
                         subtree: child_subtree,
                         ast_ids: Arc::new(child_ast_ids),
-                        has_self_attr_write: meta.has_self_attr_write,
+                        has_member_write: meta.has_member_write,
                         local_imports: meta.local_imports.clone(),
                     });
                     // Share the child subtree in the live root through an external slot.
@@ -1569,7 +1569,7 @@ mod tests {
         assert_eq!(dv.erased_skeleton.arena.boundary_stubs.len(), 1);
         assert_eq!(dv.boundaries.entries.len(), 1);
         assert_eq!(dv.boundaries.entries[0].id, BoundaryId(77));
-        assert!(dv.boundaries.entries[0].has_self_attr_write);
+        assert!(dv.boundaries.entries[0].has_member_write);
         // The live root keeps the erased boundary as an external subtree.
         assert_eq!(dv.live_root.arena.externals.len(), 1);
     }

@@ -17,7 +17,7 @@ mimalloc = ["dep:mimalloc"]
 [dependencies]
 mimalloc = { workspace = true, optional = true }
 sha2.workspace = true
-lignin-ffi.workspace = true
+lignin-bundled.workspace = true
 lignin-base.workspace = true
 lignin-codegen.workspace = true
 lignin-db.workspace = true

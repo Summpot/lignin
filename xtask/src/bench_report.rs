@@ -7,12 +7,11 @@ use std::time::Instant;
 
 use crate::{ExpectIo, read_source};
 use lignin_base::{LanguageId, TextRange, TextSize};
-use lignin_db::{DatalogSession, DiskCache, LanguageBundle, RootKind, VfsPath, Workspace};
+use lignin_db::{DatalogSession, DiskCache, RootKind, VfsPath, Workspace};
 use lignin_lang_go::{GoLanguage, parse_go};
 use lignin_lang_python::{PythonLanguage, parse_python};
 use lignin_ql::{CanonicalPredicateSet, STDLIB_MAY_LEAK_LIGQ, active_predicate_names, parse_ligq};
-use lignin_sem::{CfgSyntaxKinds, StaticSemanticLanguage, TableDrivenSemanticDriver};
-use lignin_std::StaticSyntaxAdapter;
+use lignin_sem::StaticSemanticLanguage;
 use lignin_syntax::GreenArena;
 use lignin_wasm::{
     FuelInstrumentConfig, SandboxConfig, WasmtimeSandbox, instrument_wasm_fuel,
@@ -284,17 +283,11 @@ pub fn run_bench_report() {
     let full_ms = full_t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut ws = Workspace::new();
-    ws.register_language(LanguageBundle {
-        language_id: LanguageId(2),
-        syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-        semantic: None,
-        facts: None,
-        cfg_kinds: CfgSyntaxKinds::default(),
-    });
+    ws.register_language(lignin_bundled::syntax_only::<GoLanguage>());
     let fid = ws.add_file(
         VfsPath::new("bench.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         &big_go,
     );
 
@@ -362,17 +355,11 @@ pub fn run_bench_report() {
     let _ = parse_go(black_box(&big_go_50l));
     let f50_ms = f50_t0.elapsed().as_secs_f64() * 1000.0;
     let mut ws50 = Workspace::new();
-    ws50.register_language(LanguageBundle {
-        language_id: LanguageId(2),
-        syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-        semantic: None,
-        facts: None,
-        cfg_kinds: CfgSyntaxKinds::default(),
-    });
+    ws50.register_language(lignin_bundled::syntax_only::<GoLanguage>());
     let fid50 = ws50.add_file(
         VfsPath::new("bench50.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         &big_go_50l,
     );
     let ins50 = big_go_50l.find("func HandleBatch_0").unwrap();
@@ -632,17 +619,11 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
     // 5. Tier 1 sanity check for Python
     let big_py = build_python_realistic_corpus(800);
     let mut ws_py = Workspace::new();
-    ws_py.register_language(LanguageBundle {
-        language_id: LanguageId(1),
-        syntax: Arc::new(StaticSyntaxAdapter::<PythonLanguage>::default()),
-        semantic: None,
-        facts: None,
-        cfg_kinds: CfgSyntaxKinds::default(),
-    });
+    ws_py.register_language(lignin_bundled::syntax_only::<PythonLanguage>());
     let pfid = ws_py.add_file(
         VfsPath::new("bench.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         &big_py,
     );
     let pmarker = "retry_limit > 5";
@@ -676,7 +657,7 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
     .unwrap();
     let hook = sandbox.load_member_hook("inf", component).unwrap();
     let sg = lignin_sem::ScopeGraph::new();
-    let cfg = lignin_sem::ScopeLanguageConfig::go();
+    let cfg = GoLanguage::SCOPE;
     let view = lignin_sem::LocalSemanticView {
         control: &lignin_sem::HookControl::default(),
         graph: &sg,
@@ -743,26 +724,14 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
     // 9. Salsa + Datalog incremental single-function local edit P99 (target <= 15 ms)
     {
         let mut ws_inc = Workspace::new();
-        ws_inc.register_language(LanguageBundle {
-            language_id: LanguageId(2),
-            syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-            semantic: Some(Arc::new(
-                TableDrivenSemanticDriver::new(
-                    *GoLanguage::sem_fact_tables(),
-                    GoLanguage::scope_config().clone(),
-                )
-                .with_static_token_text(lignin_lang_go::ast::static_token_text),
-            )),
-            facts: Some(Arc::new(lignin_lang_go::fact_projector())),
-            cfg_kinds: CfgSyntaxKinds::from_sem_tables(GoLanguage::sem_fact_tables()),
-        });
+        ws_inc.register_language(lignin_bundled::bundle::<GoLanguage>());
         let mut fids = Vec::new();
         for i in 0..40 {
             let src = build_go_realistic_corpus(10);
             fids.push(ws_inc.add_file(
                 VfsPath::new(format!("pkg/f{i}.go")),
                 RootKind::Workspace,
-                LanguageId(2),
+                LanguageId::GO,
                 &src,
             ));
         }
@@ -892,44 +861,20 @@ fn bench_workspace() {
 }
 
 pub fn bench_scan(dir: &Path) {
-    let mut ws = Workspace::new();
+    let mut ws = lignin_bundled::workspace();
     let mut paths = Vec::new();
     for file in std::fs::read_dir(dir).expect_io(dir.display()) {
         let path = file.expect_io(dir.display()).path();
-        let lang = match path.extension().and_then(|e| e.to_str()) {
-            Some("go") => LanguageId(2),
-            Some("py") => LanguageId(1),
-            _ => continue,
+        let Some(lang) = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .and_then(lignin_bundled::by_extension)
+        else {
+            continue;
         };
         paths.push((path, lang));
     }
     paths.sort();
-    ws.register_language(LanguageBundle {
-        language_id: LanguageId(2),
-        syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-        semantic: Some(Arc::new(
-            TableDrivenSemanticDriver::new(
-                *GoLanguage::sem_fact_tables(),
-                GoLanguage::scope_config().clone(),
-            )
-            .with_static_token_text(lignin_lang_go::ast::static_token_text),
-        )),
-        facts: Some(Arc::new(lignin_lang_go::fact_projector())),
-        cfg_kinds: CfgSyntaxKinds::from_sem_tables(GoLanguage::sem_fact_tables()),
-    });
-    ws.register_language(LanguageBundle {
-        language_id: LanguageId(1),
-        syntax: Arc::new(StaticSyntaxAdapter::<PythonLanguage>::default()),
-        semantic: Some(Arc::new(
-            TableDrivenSemanticDriver::new(
-                *PythonLanguage::sem_fact_tables(),
-                PythonLanguage::scope_config().clone(),
-            )
-            .with_static_token_text(lignin_lang_python::ast::static_token_text),
-        )),
-        facts: Some(Arc::new(lignin_lang_python::fact_projector())),
-        cfg_kinds: CfgSyntaxKinds::from_sem_tables(PythonLanguage::sem_fact_tables()),
-    });
     let cache = dir.join("cache.redb");
     ws.attach_disk_cache(DiskCache::open_shared(&cache).expect_io(cache.display()));
     ws.add_disk_files(&paths, RootKind::Workspace)

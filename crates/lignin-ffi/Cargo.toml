@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 lignin-base.workspace = true
 lignin-db.workspace = true
+lignin-bundled.workspace = true
 lignin-lang-go.workspace = true
 lignin-lang-python.workspace = true
 lignin-lang-lig.workspace = true

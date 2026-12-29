@@ -2,15 +2,14 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::{Parser, Subcommand};
 use lignin_base::diag::io_error;
-use lignin_base::{LanguageId, LineIndex, TextSize};
+use lignin_base::{LineIndex, TextSize};
+use lignin_db::rewrite::TargetFile;
 use lignin_db::{DatalogSession, DiskCache, LigninConfig, RootKind, Vfs, Workspace};
-use lignin_ffi::TargetFile;
 use lignin_ql::FactValue;
 mod plugins;
 
@@ -71,7 +70,7 @@ enum Commands {
 }
 
 fn make_workspace(cache_dir: Option<&Path>) -> Workspace {
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     if let Some(dir) = cache_dir {
         let db_path = dir.join("cache.redb");
         let cache = DiskCache::open_shared(&db_path)
@@ -123,12 +122,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => LigninConfig::default(),
         Err(e) => fail(io_error(config_file.display(), e)),
     };
-    let mut extensions = BTreeMap::from([
-        ("lig".to_string(), LanguageId(0)),
-        ("py".to_string(), LanguageId(1)),
-        ("pyi".to_string(), LanguageId(1)),
-        ("go".to_string(), LanguageId(2)),
-    ]);
+    let mut extensions = lignin_bundled::extensions();
     plugins::register(ws, root, &config.plugins, &mut extensions).unwrap_or_else(|e| fail(e));
     let mut paths = Vec::new();
     if target.is_dir() {
@@ -394,7 +388,7 @@ fn main() {
             let files = load_target_files(&mut ws, &target);
             let before = ws.snapshot().vfs;
             let changes =
-                lignin_ffi::rewrite::plan(&mut ws, &files, &prog).unwrap_or_else(|e| fail(e));
+                lignin_db::rewrite::plan(&mut ws, &files, &prog).unwrap_or_else(|e| fail(e));
             if apply {
                 for change in &changes {
                     let path = &change.path;

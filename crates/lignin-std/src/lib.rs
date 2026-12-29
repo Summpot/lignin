@@ -5,11 +5,11 @@ pub mod layout;
 pub mod sem_table;
 pub mod traits;
 
-pub use ast::{
-    AstList, AstNode, BoundaryParseOutput, BoundaryReuseCtx, DynBoundaryReuseCtx,
-    ParseBoundaryStateTrait, RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil,
+pub use ast::{AstList, AstNode, RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil};
+pub use driver::{
+    GeneratedParser, RewriteSyntax, StaticSyntaxAdapter, StaticSyntaxLanguage, SyntaxDriver,
+    TokenText,
 };
-pub use driver::{StaticSyntaxAdapter, StaticSyntaxLanguage, SyntaxDriver};
 pub use error::{SyntaxError, SyntaxResult};
 pub use layout::{
     LayoutCheckOutcome, LayoutFacts, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,

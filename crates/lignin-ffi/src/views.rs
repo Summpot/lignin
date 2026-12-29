@@ -15,7 +15,7 @@ pub struct TypedNode<T: AstNode> {
 
 impl<T: AstNode> TypedNode<T> {
     pub fn cast(root: &AstNodeHandle) -> Result<Self, String> {
-        if root.syntax.digest() != T::Lang::grammar_digest() {
+        if root.syntax.digest() != T::Lang::PARSER.digest {
             return Err("node belongs to a different grammar".into());
         }
         let ast = T::cast(SyntaxNode::new_root(root.green.clone()))

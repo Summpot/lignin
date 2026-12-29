@@ -170,7 +170,7 @@ impl WorkspaceSnapshot {
                 for meta in sk
                     .boundary_metas(&self.db)
                     .iter()
-                    .filter(|m| m.has_self_attr_write)
+                    .filter(|m| m.has_member_write)
                 {
                     if let Some(block) = self.boundary_block_input(file, meta.boundary_id) {
                         let summary = crate::boundary_interface_summary(&self.db, block);
@@ -354,7 +354,7 @@ impl WorkspaceSnapshot {
                                 sk,
                                 sk.boundary_metas(&self.db)
                                     .iter()
-                                    .filter(|meta| meta.has_self_attr_write)
+                                    .filter(|meta| meta.has_member_write)
                                     .filter_map(|m| self.boundary_block_input(file, m.boundary_id))
                                     .collect(),
                             )
@@ -537,7 +537,7 @@ impl Interfaces {
                 return None;
             }
         }
-        if unit.language == LanguageId(2)
+        if unit.language == LanguageId::GO
             && !snap
                 .db
                 .shared()
@@ -617,7 +617,7 @@ impl Interfaces {
             snap.module_interface(file)
         };
         let mut package = BTreeMap::<_, BTreeSet<_>>::new();
-        if *block.language(db) == LanguageId(2)
+        if *block.language(db) == LanguageId::GO
             && let Some(unit) = self
                 .files
                 .get(&file)
@@ -711,7 +711,7 @@ impl Interfaces {
             }
             if target.is_none()
                 && !nonlocal
-                && sem.scope_config().language_name == "python"
+                && sem.scope_config().allows(lignin_sem::EdgeLabel::StarImp)
                 && let Some(body) = root_graph()
             {
                 let stars = body

@@ -55,11 +55,7 @@ pub fn register(
                         ws.attach_disk_cache(cache);
                     }
                 }
-                let id = LanguageId(
-                    (index + 3)
-                        .try_into()
-                        .map_err(|_| "too many language plugins")?,
-                );
+                let id = lignin_bundled::plugin_id(index).ok_or("too many language plugins")?;
                 let source =
                     std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
                 ws.register_dynamic_lig_source(id, source, Some(&path))

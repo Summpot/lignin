@@ -4,7 +4,7 @@
 //! delimiters. The shared decoder and lowering pass handle grammar forms, DFA construction and
 //! template expansion.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lignin_base::diag::{format_errors, io_error};
 use lignin_base::{TextRange, TextSize};
@@ -276,6 +276,33 @@ impl<'a> Reader<'a> {
         }
         Err(format!("unclosed regex at byte {start}"))
     }
+}
+
+/// Discover source packages without loading any generated parser, even on a clean bootstrap.
+pub fn grammar_packages(root: &Path) -> std::io::Result<Vec<String>> {
+    let dir = root.join("grammars");
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.path().join("Cargo.toml").is_file() {
+            names.push(
+                entry
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| std::io::Error::other("non-UTF-8 grammar package name"))?,
+            );
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+pub fn grammar_paths(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+    let package = root.join("grammars").join(name);
+    (
+        package.join(format!("{name}.lig")),
+        package.join("src/generated"),
+    )
 }
 
 pub fn decode_stage0(src: &str) -> Result<SurfaceGrammarIr, String> {

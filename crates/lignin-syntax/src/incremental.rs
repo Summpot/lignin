@@ -33,6 +33,23 @@ impl TextEdit {
     }
 }
 
+/// Reuse is only valid for a previous tree without diagnostics.
+pub struct BoundaryReuseCtx {
+    pub boundaries: Arc<BoundaryTable>,
+    pub edit_old_end: u32,
+    pub delta: isize,
+}
+
+impl BoundaryReuseCtx {
+    pub fn new(previous: &crate::LigninFileTree, edit_old_end: u32, delta: isize) -> Option<Self> {
+        previous.diagnostics.is_empty().then(|| Self {
+            boundaries: previous.boundaries.clone(),
+            edit_old_end,
+            delta,
+        })
+    }
+}
+
 /// Result of reparsing one block.
 #[derive(Clone, Debug)]
 pub struct BoundaryReparseResult {
@@ -42,8 +59,9 @@ pub struct BoundaryReparseResult {
     pub exit_state: ParseBoundaryState,
     pub termination: BoundaryTermination,
     pub popped_col: Option<u32>,
-    pub has_self_attr_write: bool,
+    pub has_member_write: bool,
     pub local_imports: Box<[RawImportSpec]>,
+    pub diagnostics: Box<[lignin_base::Diagnostic]>,
 }
 
 /// Outcome of a Tier 1 reparse.
@@ -108,6 +126,13 @@ where
             target.termination,
         );
 
+        if !res.diagnostics.is_empty()
+            || res.subtree.header().has_error()
+            || !res.subtree.arena.externals.is_empty()
+        {
+            last_reason = "invalid or nested boundary";
+            continue;
+        }
         // The parse must consume exactly the edited span.
         let actual_abs_end = TextSize(slice_start as u32 + res.new_end.0);
         if actual_abs_end != TextSize(slice_end as u32) {
@@ -131,7 +156,7 @@ where
             continue;
         }
 
-        let skeleton_dirty = res.has_self_attr_write != target.has_self_attr_write;
+        let skeleton_dirty = res.has_member_write != target.has_member_write;
 
         let mut updated_entry = target.clone();
         updated_entry.lex_range = TextRange::new(target.lex_range.start(), actual_abs_end);
@@ -142,7 +167,7 @@ where
         updated_entry.subtree = res.subtree;
         updated_entry.ast_ids = res.ast_ids;
         Arc::make_mut(&mut updated_entry.ast_ids).boundary = target.id;
-        updated_entry.has_self_attr_write = res.has_self_attr_write;
+        updated_entry.has_member_write = res.has_member_write;
         updated_entry.local_imports = res.local_imports;
         return Tier1Outcome::Applied {
             boundary_id: target.id,
@@ -381,7 +406,7 @@ mod tests {
             exit_state: ParseBoundaryState::default(),
             subtree: out.subtree,
             ast_ids: Arc::new(out.ast_ids),
-            has_self_attr_write: false,
+            has_member_write: false,
             local_imports: Box::new([]),
         }
     }
@@ -415,8 +440,9 @@ mod tests {
                 exit_state: exit.clone(),
                 termination: term,
                 popped_col: None,
-                has_self_attr_write: false,
+                has_member_write: false,
                 local_imports: Box::new([]),
+                diagnostics: Box::new([]),
             }
         });
 
@@ -473,8 +499,9 @@ mod tests {
                 exit_state: exit.clone(),
                 termination: term,
                 popped_col: Some(2), // mismatched indentation col!
-                has_self_attr_write: false,
+                has_member_write: false,
                 local_imports: Box::new([]),
+                diagnostics: Box::new([]),
             }
         });
         assert!(matches!(outcome, Tier1Outcome::Escalate { .. }));

@@ -111,74 +111,53 @@ pub enum Resolution {
     PluginFault(Box<str>),
 }
 
-/// Language-specific rules for legal scope paths and shadowing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Synthetic declarations reachable from the root of a file or package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuiltinScope {
+    pub file: FileId,
+    pub edge: EdgeLabel,
+    pub types: &'static [(&'static str, &'static [&'static str])],
+    pub values: &'static [&'static str],
+}
+
+/// Language policy for the common scope graph. Lookup starts in state zero.
+#[derive(Clone, Copy, Debug)]
 pub struct ScopeLanguageConfig {
     pub language_name: &'static str,
+    pub root_tag: ScopeTag,
     pub skip_class_lex_for_nested_fn: bool,
-    pub auto_deref_wrappers: Vec<crate::types::WrapperKind>,
-    pub allow_labels: Vec<EdgeLabel>,
+    pub binds_assignments: bool,
+    pub auto_deref_wrappers: &'static [crate::types::WrapperKind],
+    /// Allowed (state, edge, next state) triples. Missing transitions reject the path.
+    pub transitions: &'static [(u8, EdgeLabel, u8)],
+    /// States that may be traversed but cannot supply declarations.
+    pub transit_states: &'static [u8],
+    pub builtins: Option<&'static BuiltinScope>,
+    pub parse_import: fn(crate::ImportSite<'_>) -> Option<crate::ParsedImport>,
+    pub parse_guard: fn(&str) -> Option<crate::NarrowingGuard<'_>>,
 }
 
 impl ScopeLanguageConfig {
-    /// Go lexical lookup can continue through the package to the universe scope.
-    pub fn go() -> Self {
-        Self {
-            language_name: "go",
-            skip_class_lex_for_nested_fn: false,
-            auto_deref_wrappers: vec![crate::types::WrapperKind::Ptr],
-            allow_labels: vec![
-                EdgeLabel::Lex,
-                EdgeLabel::Pkg,
-                EdgeLabel::Imp,
-                EdgeLabel::Exp,
-                EdgeLabel::Inherit,
-                EdgeLabel::Embed,
-                EdgeLabel::Field,
-                EdgeLabel::Method,
-                EdgeLabel::Static,
-                EdgeLabel::Universe,
-            ],
-        }
-    }
+    pub const DEFAULT: Self = Self {
+        language_name: "",
+        root_tag: ScopeTag::Module,
+        skip_class_lex_for_nested_fn: false,
+        binds_assignments: false,
+        auto_deref_wrappers: &[],
+        transitions: &[
+            (0, EdgeLabel::Lex, 0),
+            (0, EdgeLabel::Imp, 0),
+            (0, EdgeLabel::Exp, 0),
+            (0, EdgeLabel::Field, 0),
+        ],
+        transit_states: &[],
+        builtins: None,
+        parse_import: |site| site.path_import(),
+        parse_guard: |_| None,
+    };
 
-    /// Python lookup accounts for `global`, `nonlocal`, wildcard imports and built-ins. Nested
-    /// functions skip the enclosing class body.
-    pub fn python() -> Self {
-        Self {
-            language_name: "python",
-            skip_class_lex_for_nested_fn: true,
-            auto_deref_wrappers: vec![],
-            allow_labels: vec![
-                EdgeLabel::Lex,
-                EdgeLabel::ClassLex,
-                EdgeLabel::TargetHost,
-                EdgeLabel::GlobalJmp,
-                EdgeLabel::NonlocalJmp,
-                EdgeLabel::Imp,
-                EdgeLabel::StarImp,
-                EdgeLabel::Exp,
-                EdgeLabel::Inherit,
-                EdgeLabel::Field,
-                EdgeLabel::Method,
-                EdgeLabel::Static,
-                EdgeLabel::Builtin,
-            ],
-        }
-    }
-
-    pub fn lig() -> Self {
-        Self {
-            language_name: "lig",
-            skip_class_lex_for_nested_fn: false,
-            auto_deref_wrappers: vec![],
-            allow_labels: vec![
-                EdgeLabel::Lex,
-                EdgeLabel::Imp,
-                EdgeLabel::Exp,
-                EdgeLabel::Field,
-            ],
-        }
+    pub fn allows(&self, label: EdgeLabel) -> bool {
+        self.transitions.iter().any(|&(_, edge, _)| edge == label)
     }
 
     /// Lower ranks take precedence. For example, an explicit import shadows a wildcard import at
@@ -305,145 +284,21 @@ impl ScopeGraph {
         cur
     }
 
-    /// Populates Go's `UNIVERSE` scope with predefined types, constants and functions.
-    pub fn populate_go_universe(&mut self, interner: &ConcurrentInterner) -> ScopeId {
-        let uni = self.new_tagged_scope(ScopeTag::Package);
-        let synthetic_file = GO_UNIVERSE_FILE;
+    pub fn populate_builtins(
+        &mut self,
+        interner: &ConcurrentInterner,
+        config: &ScopeLanguageConfig,
+    ) -> Option<(EdgeLabel, ScopeId)> {
+        let spec = config.builtins?;
+        let scope = self.new_tagged_scope(config.root_tag);
+        let synthetic_file = spec.file;
         let mut idx = 0u32;
-        let builtin_types = [
-            "bool",
-            "byte",
-            "complex64",
-            "complex128",
-            "error",
-            "float32",
-            "float64",
-            "int",
-            "int8",
-            "int16",
-            "int32",
-            "int64",
-            "rune",
-            "string",
-            "uint",
-            "uint8",
-            "uint16",
-            "uint32",
-            "uint64",
-            "uintptr",
-            "any",
-            "comparable",
-        ];
-        for name in builtin_types {
-            let sym = interner.intern(name);
-            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
-            idx += 1;
-            let member_sc = self.new_tagged_scope(ScopeTag::MemberScope);
-            let meta = DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Type,
-                assoc_scope: Some(member_sc),
-                type_term: None,
-            };
-            self.add_decl(uni, Namespace::Type, sym, cid, meta.clone());
-            self.add_decl(uni, Namespace::Value, sym, cid, meta);
-        }
-        let builtin_values = [
-            "true", "false", "iota", "nil", "append", "cap", "clear", "close", "complex", "copy",
-            "delete", "imag", "len", "make", "max", "min", "new", "panic", "print", "println",
-            "real", "recover",
-        ];
-        for name in builtin_values {
-            let sym = interner.intern(name);
-            let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
-            idx += 1;
-            self.add_decl(
-                uni,
-                Namespace::Value,
-                sym,
-                cid,
-                DeclMeta {
-                    visibility: Visibility::Public,
-                    entity_kind: EntityKind::Value,
-                    assoc_scope: None,
-                    type_term: None,
-                },
-            );
-        }
-        uni
-    }
-
-    /// Populates Python's `BUILTIN` scope with core types, methods and functions.
-    pub fn populate_python_builtins(&mut self, interner: &ConcurrentInterner) -> ScopeId {
-        let bi = self.new_tagged_scope(ScopeTag::Module);
-        let synthetic_file = PYTHON_BUILTINS_FILE;
-        let mut idx = 0u32;
-        let builtin_types: &[(&str, &[&str])] = &[
-            (
-                "object",
-                &["__init__", "__str__", "__repr__", "__eq__", "__hash__"],
-            ),
-            ("int", &["bit_length", "to_bytes", "from_bytes"]),
-            ("float", &["is_integer", "hex"]),
-            ("bool", &[]),
-            (
-                "str",
-                &[
-                    "strip",
-                    "split",
-                    "join",
-                    "replace",
-                    "startswith",
-                    "endswith",
-                    "lower",
-                    "upper",
-                    "format",
-                    "encode",
-                ],
-            ),
-            (
-                "bytes",
-                &["decode", "split", "strip", "startswith", "endswith"],
-            ),
-            (
-                "list",
-                &[
-                    "append", "extend", "pop", "insert", "remove", "clear", "sort", "copy",
-                ],
-            ),
-            (
-                "dict",
-                &[
-                    "get",
-                    "keys",
-                    "values",
-                    "items",
-                    "pop",
-                    "update",
-                    "setdefault",
-                    "clear",
-                ],
-            ),
-            (
-                "set",
-                &["add", "remove", "discard", "union", "intersection", "clear"],
-            ),
-            ("tuple", &["count", "index"]),
-            ("BaseException", &["args", "add_note"]),
-            ("Exception", &["args", "add_note"]),
-            ("ValueError", &[]),
-            ("TypeError", &[]),
-            ("KeyError", &[]),
-            ("RuntimeError", &[]),
-            ("OSError", &[]),
-            ("FileNotFoundError", &[]),
-        ];
-        for (name, methods) in builtin_types {
+        for &(name, methods) in spec.types {
             let sym = interner.intern(name);
             let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
             idx += 1;
             let assoc = self.new_tagged_scope(ScopeTag::MemberScope);
-            for m in *methods {
+            for m in methods {
                 let mcid =
                     CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
                 idx += 1;
@@ -467,61 +322,15 @@ impl ScopeGraph {
                 assoc_scope: Some(assoc),
                 type_term: None,
             };
-            self.add_decl(bi, Namespace::Type, sym, cid, meta.clone());
-            self.add_decl(bi, Namespace::Value, sym, cid, meta);
+            self.add_decl(scope, Namespace::Type, sym, cid, meta.clone());
+            self.add_decl(scope, Namespace::Value, sym, cid, meta);
         }
-        let builtin_fns = [
-            "None",
-            "True",
-            "False",
-            "len",
-            "print",
-            "open",
-            "range",
-            "enumerate",
-            "zip",
-            "isinstance",
-            "issubclass",
-            "getattr",
-            "setattr",
-            "hasattr",
-            "delattr",
-            "super",
-            "type",
-            "id",
-            "repr",
-            "sorted",
-            "reversed",
-            "min",
-            "max",
-            "sum",
-            "any",
-            "all",
-            "iter",
-            "next",
-            "map",
-            "filter",
-            "abs",
-            "round",
-            "chr",
-            "ord",
-            "hex",
-            "bin",
-            "oct",
-            "hash",
-            "callable",
-            "dir",
-            "vars",
-            "locals",
-            "globals",
-            "input",
-        ];
-        for name in builtin_fns {
+        for name in spec.values {
             let sym = interner.intern(name);
             let cid = CanonicalAstId::new(synthetic_file, BoundaryId::ROOT, LocalNodeIndex(idx));
             idx += 1;
             self.add_decl(
-                bi,
+                scope,
                 Namespace::Value,
                 sym,
                 cid,
@@ -533,19 +342,19 @@ impl ScopeGraph {
                 },
             );
         }
-        bi
+        Some((spec.edge, scope))
     }
 
-    /// Combines files in a Go package so they share declarations and receiver methods through a
+    /// Combines files in a package so they share declarations and receiver methods through a
     /// common `PKG` scope.
-    pub fn merge_go_package_files(
+    pub fn merge_package_files(
         &mut self,
         file_scopes: &[ScopeId],
-        universe_scope: Option<ScopeId>,
+        builtins: Option<(EdgeLabel, ScopeId)>,
     ) -> ScopeId {
         let pkg = self.new_tagged_scope(ScopeTag::Package);
-        if let Some(uni) = universe_scope {
-            self.add_edge(pkg, EdgeLabel::Universe, uni);
+        if let Some((edge, scope)) = builtins {
+            self.add_edge(pkg, edge, scope);
         }
         // Copy top-level declarations to the package and add a `PKG` edge from each file.
         for &fs in file_scopes {
@@ -659,70 +468,17 @@ impl ScopeGraph {
         cfg: &ScopeLanguageConfig,
         allowed_override: Option<&[EdgeLabel]>,
     ) -> Resolution {
-        // The selected DFA restricts which sequences of edge labels form valid paths.
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        enum DfaMode {
-            Override,
-            Go,
-            Python,
-            General,
-        }
-        let dfa_mode = if allowed_override.is_some() {
-            DfaMode::Override
-        } else {
-            match cfg.language_name {
-                "go" => DfaMode::Go,
-                "python" => DfaMode::Python,
-                _ => DfaMode::General,
-            }
-        };
         let entered_from_fn = self.scope_tags.get(&start) == Some(&ScopeTag::Function);
         let dfa_step = |state: u8, label: EdgeLabel| -> Option<u8> {
-            match dfa_mode {
-                DfaMode::Override => {
-                    if allowed_override.is_some_and(|list| list.contains(&label)) {
-                        Some(state)
-                    } else {
-                        None
-                    }
-                }
-                // Go: LEX* PKG? UNIVERSE? | LEX* IMP EXP
-                DfaMode::Go => match (state, label) {
-                    (0, EdgeLabel::Lex) => Some(0),
-                    (0, EdgeLabel::Pkg) => Some(1),
-                    (0, EdgeLabel::Imp) => Some(2),
-                    (2, EdgeLabel::Exp) => Some(3),
-                    (0 | 1, EdgeLabel::Universe) => Some(3),
-                    _ => None,
-                },
-                // Python function lookup skips `CLASS_LEX`. Comprehensions can follow
-                // `TARGET_HOST` to the scope that binds a target.
-                DfaMode::Python => match (state, label) {
-                    (0, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(0),
-                    (0, EdgeLabel::ClassLex) if !entered_from_fn => Some(0),
-                    (0, EdgeLabel::GlobalJmp | EdgeLabel::NonlocalJmp) => Some(1),
-                    (0, EdgeLabel::Imp) => Some(4),
-                    (4, EdgeLabel::Exp) => Some(1),
-                    (1, EdgeLabel::Lex | EdgeLabel::TargetHost) => Some(1),
-                    (0 | 1, EdgeLabel::StarImp) => Some(2),
-                    (2, EdgeLabel::Exp) => Some(2),
-                    (0 | 1 | 2, EdgeLabel::Builtin) => Some(3),
-                    _ => None,
-                },
-                DfaMode::General => {
-                    if cfg.allow_labels.contains(&label) {
-                        Some(
-                            if matches!(label, EdgeLabel::Universe | EdgeLabel::Builtin) {
-                                3
-                            } else {
-                                state
-                            },
-                        )
-                    } else {
-                        None
-                    }
-                }
+            if let Some(allowed) = allowed_override {
+                return allowed.contains(&label).then_some(state);
             }
+            if entered_from_fn && cfg.skip_class_lex_for_nested_fn && label == EdgeLabel::ClassLex {
+                return None;
+            }
+            cfg.transitions
+                .iter()
+                .find_map(|&(from, edge, to)| (state == from && label == edge).then_some(to))
         };
 
         // Rank paths by their weakest edge, breaking ties in favor of shorter paths. Equally
@@ -767,19 +523,13 @@ impl ScopeGraph {
                 continue;
             }
 
-            // A Go import must traverse `IMP` and `EXP` before lookup can reach exported
-            // declarations.
-            let in_imp_transit = matches!(dfa_mode, DfaMode::Go | DfaMode::Python)
-                && dfa_state == 2
-                && dfa_mode == DfaMode::Go;
-
-            // A nested Python function skips the enclosing class namespace.
+            let in_transit = allowed_override.is_none() && cfg.transit_states.contains(&dfa_state);
             let skip_class_body = cfg.skip_class_lex_for_nested_fn
                 && entered_from_fn
                 && scope != start
                 && self.scope_tags.get(&scope) == Some(&ScopeTag::Class);
 
-            if !skip_class_body && !in_imp_transit {
+            if !skip_class_body && !in_transit {
                 let mut locals = self.lookup_local(scope, namespace, name);
                 // Limit open members to the edge labels permitted by this lookup.
                 if let Some(allowed) = allowed_override {
@@ -937,7 +687,7 @@ pub struct BodyScopeGraph {
     /// Import declaration, source module, and original name for a named import.
     pub imported_names: BTreeMap<CanonicalAstId, (lignin_syntax::RawImportSpec, Option<SymbolId>)>,
     pub stub_entry_scopes: BTreeMap<BoundaryId, ScopeId>,
-    pub has_self_attr_write: bool,
+    pub has_member_write: bool,
     pub local_imports: Box<[lignin_syntax::RawImportSpec]>,
 }
 
@@ -997,7 +747,7 @@ mod tests {
             canonical_ast_id: ast_id(3),
         };
         assert_eq!(
-            g.resolve_ref(&r_inner, &ScopeLanguageConfig::go()),
+            g.resolve_ref(&r_inner, &ScopeLanguageConfig::DEFAULT),
             Resolution::Exact(d_inner)
         );
 
@@ -1009,7 +759,7 @@ mod tests {
             canonical_ast_id: ast_id(4),
         };
         assert_eq!(
-            g.resolve_ref(&r_missing, &ScopeLanguageConfig::go()),
+            g.resolve_ref(&r_missing, &ScopeLanguageConfig::DEFAULT),
             Resolution::Unresolved
         );
 
@@ -1021,130 +771,8 @@ mod tests {
             canonical_ast_id: ast_id(5),
         };
         assert_eq!(
-            g.resolve_ref(&r_outer, &ScopeLanguageConfig::python()),
+            g.resolve_ref(&r_outer, &ScopeLanguageConfig::DEFAULT),
             Resolution::Exact(d_outer)
-        );
-    }
-
-    #[test]
-    fn go_pkg_and_universe_resolution() {
-        let mut g = ScopeGraph::new();
-        let file_s = g.new_scope();
-        let pkg_s = g.new_scope();
-        let uni_s = g.new_scope();
-        g.add_edge(file_s, EdgeLabel::Pkg, pkg_s);
-        g.add_edge(pkg_s, EdgeLabel::Universe, uni_s);
-
-        let sibling = SymbolId(10);
-        let builtin = SymbolId(11);
-        let d_sib = g.add_decl(
-            pkg_s,
-            Namespace::Value,
-            sibling,
-            ast_id(1),
-            DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Value,
-                assoc_scope: None,
-                type_term: None,
-            },
-        );
-        let d_bi = g.add_decl(
-            uni_s,
-            Namespace::Value,
-            builtin,
-            ast_id(2),
-            DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Type,
-                assoc_scope: None,
-                type_term: None,
-            },
-        );
-        let cfg = ScopeLanguageConfig::go();
-        assert_eq!(
-            g.resolve_in_scope(file_s, Namespace::Value, sibling, &cfg, None),
-            Resolution::Exact(d_sib)
-        );
-        assert_eq!(
-            g.resolve_in_scope(file_s, Namespace::Value, builtin, &cfg, None),
-            Resolution::Exact(d_bi)
-        );
-    }
-
-    #[test]
-    fn dfa_rejects_invalid_pkg_then_lex_and_detects_ambiguous_star_import() {
-        let mut g = ScopeGraph::new();
-        let file_s = g.new_scope();
-        let pkg_s = g.new_scope();
-        let bad_lex = g.new_scope();
-        g.add_edge(file_s, EdgeLabel::Pkg, pkg_s);
-        g.add_edge(pkg_s, EdgeLabel::Lex, bad_lex); // invalid in Go DFA: PKG -> LEX
-        let target_sym = SymbolId(50);
-        g.add_decl(
-            bad_lex,
-            Namespace::Value,
-            target_sym,
-            ast_id(10),
-            DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Value,
-                assoc_scope: None,
-                type_term: None,
-            },
-        );
-        assert_eq!(
-            g.resolve_in_scope(
-                file_s,
-                Namespace::Value,
-                target_sym,
-                &ScopeLanguageConfig::go(),
-                None
-            ),
-            Resolution::Unresolved
-        );
-
-        // Equal-rank dual STAR_IMP in Python -> Ambiguous
-        let mut pg = ScopeGraph::new();
-        let mod_s = pg.new_tagged_scope(ScopeTag::Module);
-        let s1 = pg.new_tagged_scope(ScopeTag::Module);
-        let s2 = pg.new_tagged_scope(ScopeTag::Module);
-        pg.add_edge(mod_s, EdgeLabel::StarImp, s1);
-        pg.add_edge(mod_s, EdgeLabel::StarImp, s2);
-        let sym = SymbolId(77);
-        let d1 = pg.add_decl(
-            s1,
-            Namespace::Value,
-            sym,
-            ast_id(1),
-            DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Value,
-                assoc_scope: None,
-                type_term: None,
-            },
-        );
-        let d2 = pg.add_decl(
-            s2,
-            Namespace::Value,
-            sym,
-            ast_id(2),
-            DeclMeta {
-                visibility: Visibility::Public,
-                entity_kind: EntityKind::Value,
-                assoc_scope: None,
-                type_term: None,
-            },
-        );
-        assert_eq!(
-            pg.resolve_in_scope(
-                mod_s,
-                Namespace::Value,
-                sym,
-                &ScopeLanguageConfig::python(),
-                None
-            ),
-            Resolution::Ambiguous(vec![d1, d2])
         );
     }
 

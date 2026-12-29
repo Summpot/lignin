@@ -525,6 +525,7 @@
     (fn spec () :ret ImportSpec (. self spec)))
 
   (impl CleanupScope :for DeferStmt
+    (fn cleanup-kind () :ret CleanupKind DeferLifo)
     (fn call () :ret Expr (. self call)))
 
   (impl Branch :for IfStmt

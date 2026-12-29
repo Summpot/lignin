@@ -14,24 +14,22 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use lignin_base::{
-    BoundaryId, Diagnostic, DiagnosticCode, Digest32, EncodedBoundaryState, LanguageId, RuleId,
-    TextRange, TextSize,
+    BoundaryId, Diagnostic, DiagnosticCode, Digest32, LanguageId, RuleId, TextRange, TextSize,
 };
 use lignin_grammar_ir::{
-    AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr,
-    CompiledScopeAction, CompiledTypingAction, LexModeAction, LirExpr, LirModule, LirStmt, LirType,
-    LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr, LexModeAction,
+    LirExpr, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp,
+    assert_lir_well_formed,
 };
 use lignin_std::{
-    BoundaryParseOutput, DynBoundaryReuseCtx, LayoutCheckOutcome, LayoutMetric, LayoutRule,
-    MisalignPolicy, OwnedScopeAction, OwnedScopeRule, OwnedSemFactTables, OwnedTraitImpl,
-    OwnedTraitMethod, OwnedTypingAction, OwnedTypingRule, SyntaxDriver, TemplateError,
-    TemplateGreenArena, TemplateSigil, check_layout_enter, check_layout_next, visual_cols_dual,
+    LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, OwnedSemFactTables, SyntaxDriver,
+    TemplateError, TemplateGreenArena, TemplateSigil, check_layout_enter, check_layout_next,
+    visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryTable, BoundaryTermination, FlatEvent, HostRuntime, LayoutFlags, LayoutFrame,
-    LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink,
-    TreeSinkConfig, TriviaKind, simd,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, FlatEvent,
+    HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint,
+    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -121,6 +119,7 @@ pub struct JitExecState<'a> {
     asi_token: u16,
     asi_triggers: &'a [u16],
     anchor_slots: &'a BTreeMap<u16, Vec<usize>>,
+    boundary_rules: &'a [lignin_base::BoundaryRule<String>],
     non_erased_boundary_rules: &'a [u16],
     delim_open_kinds: &'a [u16],
     delim_close_kinds: &'a [u16],
@@ -170,6 +169,7 @@ impl<'a> JitExecState<'a> {
             asi_token: module.asi_token,
             asi_triggers: &module.asi_triggers,
             anchor_slots: &module.anchor_slots,
+            boundary_rules: &module.sem_fact_tables.boundary_rules,
             non_erased_boundary_rules: &module.non_erased_boundary_rules,
             delim_open_kinds: &module.delim_open_kinds,
             delim_close_kinds: &module.delim_close_kinds,
@@ -639,8 +639,13 @@ impl<'a> JitExecState<'a> {
         if let Some((mid, _bid, prev_pop, _start_pos)) = self.boundary_stack.pop() {
             let xs = self.rt.snapshot_boundary_state();
             let popped = self.last_popped_col;
-            self.rt
-                .collect_boundary_metadata(mid, self.source, self.pos, popped);
+            self.rt.collect_boundary_metadata(
+                mid,
+                self.source,
+                self.pos,
+                popped,
+                self.boundary_rules,
+            );
             self.rt.exit_boundary(mid, self.pos as u32, xs, popped);
             self.last_popped_col = prev_pop;
         }
@@ -1470,155 +1475,6 @@ impl Drop for CraneliftJitModule {
     }
 }
 
-pub fn compiled_to_owned_sem_tables(compiled: &CompiledGrammarIr) -> OwnedSemFactTables {
-    OwnedSemFactTables {
-        language_name: compiled.language_name.clone(),
-        grammar_hash_hex: compiled.grammar_hash_hex.clone(),
-        trait_impls: compiled
-            .sem_tables
-            .trait_impls
-            .iter()
-            .map(|ti| {
-                let schema = compiled
-                    .node_schemas
-                    .iter()
-                    .find(|s| s.syntax_kind == ti.node_kind || s.name == ti.node_name);
-                OwnedTraitImpl {
-                    trait_name: ti.trait_name.clone(),
-                    node_name: ti.node_name.clone(),
-                    node_kind: ti.node_kind,
-                    methods: ti
-                        .methods
-                        .iter()
-                        .map(|(m_name, m_expr)| {
-                            let slot_index = m_expr
-                                .trim()
-                                .strip_prefix("(. self ")
-                                .and_then(|r| r.strip_suffix(')'))
-                                .map(str::trim)
-                                .and_then(|fname| {
-                                    schema.and_then(|sc| {
-                                        sc.fields
-                                            .iter()
-                                            .find(|f| f.name == fname || f.rust_name == fname)
-                                            .map(|f| f.slot_index as u16)
-                                    })
-                                });
-                            OwnedTraitMethod {
-                                name: m_name.clone(),
-                                slot_index,
-                                expr: m_expr.clone(),
-                            }
-                        })
-                        .collect(),
-                }
-            })
-            .collect(),
-        scope_rules: compiled
-            .sem_tables
-            .scope_rules
-            .iter()
-            .map(|r| OwnedScopeRule {
-                name: r.name.clone(),
-                node_kind: r.node_kind,
-                action: match &r.action {
-                    CompiledScopeAction::OpenScope { tag } => {
-                        OwnedScopeAction::OpenScope { tag: tag.clone() }
-                    }
-                    CompiledScopeAction::Declare {
-                        name_slot,
-                        namespace,
-                        entity_kind,
-                        visibility,
-                    } => OwnedScopeAction::Declare {
-                        name_slot: *name_slot,
-                        namespace: namespace.clone(),
-                        entity_kind: entity_kind.clone(),
-                        visibility: visibility.clone(),
-                    },
-                    CompiledScopeAction::Reference {
-                        name_slot,
-                        namespace,
-                    } => OwnedScopeAction::Reference {
-                        name_slot: *name_slot,
-                        namespace: namespace.clone(),
-                    },
-                    CompiledScopeAction::Import { path_slot, is_star } => {
-                        OwnedScopeAction::Import {
-                            path_slot: *path_slot,
-                            is_star: *is_star,
-                        }
-                    }
-                    CompiledScopeAction::Export { name_slot } => OwnedScopeAction::Export {
-                        name_slot: *name_slot,
-                    },
-                    CompiledScopeAction::MemberAccess {
-                        recv_slot,
-                        member_slot,
-                    } => OwnedScopeAction::MemberAccess {
-                        recv_slot: *recv_slot,
-                        member_slot: *member_slot,
-                    },
-                    CompiledScopeAction::NarrowingGuard {
-                        cond_slot,
-                        body_slot,
-                    } => OwnedScopeAction::NarrowingGuard {
-                        cond_slot: *cond_slot,
-                        body_slot: *body_slot,
-                    },
-                    CompiledScopeAction::NameJump { global } => {
-                        OwnedScopeAction::NameJump { global: *global }
-                    }
-                },
-            })
-            .collect(),
-        typing_rules: compiled
-            .sem_tables
-            .typing_rules
-            .iter()
-            .map(|r| OwnedTypingRule {
-                name: r.name.clone(),
-                node_kind: r.node_kind,
-                action: match &r.action {
-                    CompiledTypingAction::Literal { builtin } => OwnedTypingAction::Literal {
-                        builtin: builtin.clone(),
-                    },
-                    CompiledTypingAction::Annotation { type_slot } => {
-                        OwnedTypingAction::Annotation {
-                            type_slot: *type_slot,
-                        }
-                    }
-                    CompiledTypingAction::CallReturn { callee_slot } => {
-                        OwnedTypingAction::CallReturn {
-                            callee_slot: *callee_slot,
-                        }
-                    }
-                    CompiledTypingAction::MemberType {
-                        recv_slot,
-                        member_slot,
-                    } => OwnedTypingAction::MemberType {
-                        recv_slot: *recv_slot,
-                        member_slot: *member_slot,
-                    },
-                    CompiledTypingAction::AssignFlow { lhs_slot, rhs_slot } => {
-                        OwnedTypingAction::AssignFlow {
-                            lhs_slot: *lhs_slot,
-                            rhs_slot: *rhs_slot,
-                        }
-                    }
-                    CompiledTypingAction::SelfAttrWrite {
-                        attr_slot,
-                        rhs_slot,
-                    } => OwnedTypingAction::SelfAttrWrite {
-                        attr_slot: *attr_slot,
-                        rhs_slot: *rhs_slot,
-                    },
-                },
-            })
-            .collect(),
-    }
-}
-
 /// Compiles LIR to native code. Pass `CompiledGrammarIr` to include the DFA and token metadata.
 pub fn compile_lir_jit(
     lir: &LirModule,
@@ -1626,7 +1482,7 @@ pub fn compile_lir_jit(
 ) -> Result<CraneliftJitModule, CraneliftEmitError> {
     let tables = ParserTables::from_lir(lir, compiled);
     let sem = compiled
-        .map(compiled_to_owned_sem_tables)
+        .map(CompiledGrammarIr::owned_semantics)
         .unwrap_or_else(|| OwnedSemFactTables {
             language_name: lir.language_name.clone(),
             ..Default::default()
@@ -2798,7 +2654,7 @@ impl CraneliftJitModule {
         entry_state: &ParseBoundaryState,
         termination: BoundaryTermination,
         fuel: u64,
-    ) -> BoundaryParseOutput<ParseBoundaryState> {
+    ) -> BoundaryReparseResult {
         let mut st = JitExecState::new(slice, self, Some(entry_state), None, fuel);
         let (ptr, ret) = self
             .rule_func_ptrs
@@ -2821,8 +2677,11 @@ impl CraneliftJitModule {
         };
         let popped_col = st.last_popped_col;
         let consumed = slice.get(..st.pos).unwrap_or(slice);
-        let (has_self_attr_write, local_imports) =
-            lignin_syntax::abi::scan_boundary_meta(consumed, &st.rt.events);
+        let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(
+            consumed,
+            &st.rt.events,
+            &self.sem_fact_tables.boundary_rules,
+        );
         let actual_term = match popped_col {
             Some(col) => BoundaryTermination::LayoutDedent { body_min_col: col },
             None if matches!(termination, BoundaryTermination::SingleLineSuite)
@@ -2839,18 +2698,16 @@ impl CraneliftJitModule {
         );
         st.diags.extend(built.diagnostics);
 
-        BoundaryParseOutput {
+        BoundaryReparseResult {
             subtree: built.subtree,
             ast_ids: Arc::new(built.ast_ids),
             new_end,
             exit_state,
             termination: actual_term,
             popped_col,
-            has_self_attr_write,
+            has_member_write,
             local_imports,
             diagnostics: st.diags.into_boxed_slice(),
-            boundary_id: BoundaryId::ROOT,
-            rule_id,
         }
     }
 
@@ -2946,15 +2803,9 @@ impl SyntaxDriver for DynamicLigLanguage {
         self.jit.static_text(kind)
     }
 
-    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
+    fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
         let fuel = 1_000_000u64.saturating_add(128 * source.len() as u64);
-        let r = reuse.map(|ctx| {
-            (
-                ctx.prev_tree.boundaries.as_ref(),
-                ctx.edit_old_end,
-                ctx.delta,
-            )
-        });
+        let r = reuse.map(|ctx| (ctx.boundaries.as_ref(), ctx.edit_old_end, ctx.delta));
         self.jit.run_with_reuse(source, r, fuel).tree
     }
 
@@ -2962,27 +2813,12 @@ impl SyntaxDriver for DynamicLigLanguage {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry_state: &EncodedBoundaryState,
+        entry_state: &ParseBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedBoundaryState> {
+    ) -> BoundaryReparseResult {
         let fuel = 1_000_000u64.saturating_add(128 * slice.len() as u64);
-        let decoded = ParseBoundaryState::decode(entry_state);
-        let out = self
-            .jit
-            .run_boundary(rule_id, slice, &decoded, termination, fuel);
-        BoundaryParseOutput {
-            subtree: out.subtree,
-            ast_ids: out.ast_ids,
-            new_end: out.new_end,
-            exit_state: out.exit_state.encode(),
-            termination: out.termination,
-            popped_col: out.popped_col,
-            has_self_attr_write: out.has_self_attr_write,
-            local_imports: out.local_imports,
-            diagnostics: out.diagnostics,
-            boundary_id: out.boundary_id,
-            rule_id: out.rule_id,
-        }
+        self.jit
+            .run_boundary(rule_id, slice, entry_state, termination, fuel)
     }
 
     fn parse_template_fragment(

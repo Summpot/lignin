@@ -109,6 +109,22 @@ fn builtins_satisfy_contracts() {
 }
 
 #[test]
+fn cleanup_scope_requires_an_explicit_policy() {
+    check(
+        "(node File A) (impl CleanupScope :for File (fn call () :ret Expr self))",
+        Some("cleanup-kind"),
+    );
+    check(
+        "(node File A) (impl CleanupScope :for File (fn cleanup-kind () :ret CleanupKind Other))",
+        Some("cleanup-kind"),
+    );
+    check(
+        "(node File A) (impl CleanupScope :for File (fn cleanup-kind () :ret CleanupKind DeferLifo))",
+        None,
+    );
+}
+
+#[test]
 fn semantic_actions_require_real_nodes_and_fields() {
     let node = "(node File (field start A) (field name B))";
     for (rule, error) in [
@@ -136,6 +152,27 @@ fn semantic_actions_require_real_nodes_and_fields() {
             "unknown node `Unknown`",
         ),
         ("(typing s (assign-flow File name missing))", "File.missing"),
+        (
+            "(typing s (assign-flow File name start :receiver obj))",
+            "invalid typing action",
+        ),
+        (
+            "(typing s (assign-flow File name start :separator .))",
+            "invalid typing action",
+        ),
+        (
+            "(typing s (assign-flow File name start :receiver obj :separator ..))",
+            "single boundary marker",
+        ),
+        ("(scope s (import File name :local yes))", ":local"),
+        (
+            "(scope s (import File name :relative .))",
+            "invalid scope action",
+        ),
+        (
+            "(scope s (import File name :local true :relative ..))",
+            "single boundary marker",
+        ),
         ("(typing s (member-type File missing name))", "File.missing"),
         (
             "(typing s (self-attr-write File name))",

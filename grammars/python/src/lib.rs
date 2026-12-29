@@ -1,0 +1,63 @@
+//! Layer 3 Python 3 frontend. The generated Rust sources in `src/generated/` let this crate build
+//! without a build script or a dependency on the grammar compiler.
+
+pub mod generated;
+pub use generated::{ast, sem_tables};
+pub mod typeshed;
+pub use typeshed::embedded_typeshed_stubs;
+#[cfg(feature = "sem")]
+mod cfg;
+#[cfg(feature = "sem")]
+mod semantic;
+
+use lignin_base::LanguageId;
+use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
+use lignin_syntax::LigninFileTree;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PythonLanguage;
+
+impl StaticSyntaxLanguage for PythonLanguage {
+    type SyntaxKind = ast::SyntaxKind;
+    type RootNode = ast::Module;
+    const ID: LanguageId = LanguageId::PYTHON;
+    const EXTENSIONS: &'static [&'static str] = &["py", "pyi"];
+    const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
+    const INTERFACE: Option<lignin_syntax::BoundaryTermination> =
+        Some(lignin_syntax::BoundaryTermination::LayoutDedent { body_min_col: 0 });
+}
+
+#[cfg(feature = "sem")]
+impl lignin_sem::StaticSemanticLanguage for PythonLanguage {
+    const SEM_TABLES: &'static lignin_std::StaticSemFactTables = &sem_tables::SEM_FACT_TABLES;
+
+    fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
+        cfg::cfg_kinds()
+    }
+
+    const SCOPE: lignin_sem::ScopeLanguageConfig = semantic::SCOPE;
+}
+
+#[cfg(feature = "ql")]
+impl lignin_ql::StaticQueryLanguage for PythonLanguage {
+    const NODE_FIELDS: lignin_ql::StaticNodeFields = ast::NODE_FIELDS;
+    const PROJECTION: lignin_ql::ProjectionConfig = lignin_ql::ProjectionConfig {
+        list_containers: &[
+            "CallArgs",
+            "ArgList",
+            "ParamList",
+            "BlockSuite",
+            "SingleLineSuite",
+        ],
+        protected_import_tokens: &[],
+    };
+}
+
+pub fn parse_python(source: &str) -> LigninFileTree {
+    PythonLanguage::parse_file(source, None)
+}
+
+pub fn parse_python_root(source: &str) -> Option<ast::Module> {
+    PythonLanguage::parse_root(source)
+}

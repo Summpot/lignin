@@ -6,39 +6,19 @@ use std::sync::Arc;
 
 use lignin_base::{BoundaryId, CanonicalAstId, Digest32, LanguageId, LocalNodeIndex};
 use lignin_db::{
-    CanonicalUnitKey, DiskCache, HydratedPackCache, L1CoreKey, L2BodyFactsKey, LanguageBundle,
-    RootKind, VfsPath, Workspace, materialize_green, pack_fact_slice_envelope,
-    relocate_fact_slice_envelope,
+    CanonicalUnitKey, DiskCache, HydratedPackCache, L1CoreKey, L2BodyFactsKey, RootKind, VfsPath,
+    Workspace, materialize_green, pack_fact_slice_envelope, relocate_fact_slice_envelope,
 };
 use lignin_lang_go::GoLanguage;
 use lignin_lang_python::PythonLanguage;
 use lignin_ql::{SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue, pred_key};
-use lignin_sem::{CfgSyntaxKinds, StaticSemanticLanguage, TableDrivenSemanticDriver, TypeInterner};
-use lignin_std::StaticSyntaxAdapter;
+use lignin_sem::TypeInterner;
 use smallvec::smallvec;
 
 fn make_ws() -> Workspace {
     let mut ws = Workspace::new();
-    ws.register_language(LanguageBundle {
-        language_id: LanguageId(1),
-        syntax: Arc::new(StaticSyntaxAdapter::<PythonLanguage>::default()),
-        semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
-            *PythonLanguage::sem_fact_tables(),
-            PythonLanguage::scope_config().clone(),
-        ))),
-        facts: Some(Arc::new(lignin_lang_python::fact_projector())),
-        cfg_kinds: CfgSyntaxKinds::default(),
-    });
-    ws.register_language(LanguageBundle {
-        language_id: LanguageId(2),
-        syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-        semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
-            *GoLanguage::sem_fact_tables(),
-            GoLanguage::scope_config().clone(),
-        ))),
-        facts: Some(Arc::new(lignin_lang_go::fact_projector())),
-        cfg_kinds: CfgSyntaxKinds::default(),
-    });
+    ws.register_language(lignin_bundled::bundle::<PythonLanguage>());
+    ws.register_language(lignin_bundled::bundle::<GoLanguage>());
     ws
 }
 
@@ -50,7 +30,7 @@ fn gate4_incremental_firewall_warm_eviction_and_external_drift() {
     let fid = ws.add_file(
         VfsPath::new("pkg/a.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         go_src,
     );
     let edit_pos = go_src.find("x := 1").unwrap();
@@ -107,7 +87,7 @@ fn gate4_incremental_firewall_warm_eviction_and_external_drift() {
     let pfid = ws2.add_file(
         VfsPath::new("mod/m.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         py_src,
     );
     let psnap = ws2.snapshot();
@@ -147,7 +127,7 @@ fn gate4_incremental_firewall_warm_eviction_and_external_drift() {
     std::fs::write(&tmp, "package p\nfunc drift() {\n\ta := 1\n}\n").unwrap();
     let mut ws3 = make_ws();
     let dfid = ws3
-        .add_disk_file(&tmp, RootKind::Workspace, LanguageId(2))
+        .add_disk_file(&tmp, RootKind::Workspace, LanguageId::GO)
         .unwrap();
     let dsnap_before = ws3.snapshot();
     let dbid = dsnap_before.boundary_ids_for_file(dfid)[0];
@@ -187,7 +167,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (fa1, hit_a1) = ws1.add_file_hydrated(
         VfsPath::new("a/a.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_a,
         grammar_digest,
         1,
@@ -196,7 +176,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (_fb1, _) = ws1.add_file_hydrated(
         VfsPath::new("b/b.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_b,
         grammar_digest,
         1,
@@ -204,7 +184,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (_fc1, _) = ws1.add_file_hydrated(
         VfsPath::new("c/c.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_c,
         grammar_digest,
         1,
@@ -266,7 +246,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (_fc2, hit_c2) = ws2.add_file_hydrated(
         VfsPath::new("c/c.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_c,
         grammar_digest,
         1,
@@ -274,7 +254,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (_fb2, hit_b2) = ws2.add_file_hydrated(
         VfsPath::new("b/b.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_b,
         grammar_digest,
         1,
@@ -282,7 +262,7 @@ fn gate6_relocatable_disk_cache_zero_parse_and_block_isolation() {
     let (fa2, hit_a2) = ws2.add_file_hydrated(
         VfsPath::new("a/a.go"),
         RootKind::Workspace,
-        LanguageId(2),
+        LanguageId::GO,
         src_a,
         grammar_digest,
         1,
@@ -392,7 +372,7 @@ fn assert_matches_full(ws: &Workspace, file: lignin_base::FileId, src: &str, go:
         assert_eq!(a.exit_state, b.exit_state, "{src:?}");
         assert_eq!(a.termination, b.termination, "{src:?}");
         assert_eq!(a.local_imports, b.local_imports, "{src:?}");
-        assert_eq!(a.has_self_attr_write, b.has_self_attr_write, "{src:?}");
+        assert_eq!(a.has_member_write, b.has_member_write, "{src:?}");
         assert_eq!(
             a.subtree.arena.structural_digest, b.subtree.arena.structural_digest,
             "{src:?}"
@@ -541,7 +521,7 @@ fn nested_and_malformed_edits_preserve_boundary_identity_and_diagnostics() {
     let file = ws.add_file(
         VfsPath::new("m.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         &text,
     );
     for (old, new) in [
@@ -562,7 +542,7 @@ fn lossy_disk_files_are_read_only_and_rematerialize_with_registered_language() {
     std::fs::write(&tmp, b"# coding: latin-1\nname = 'caf\xe9'\n").unwrap();
     let mut ws = make_ws();
     let file = ws
-        .add_disk_file(&tmp, RootKind::Workspace, LanguageId(1))
+        .add_disk_file(&tmp, RootKind::Workspace, LanguageId::PYTHON)
         .unwrap();
     assert!(!ws.snapshot().vfs.allows_rewrite(file));
     ws.evict_file_to_warm(file, true);
@@ -593,7 +573,7 @@ fn session_retracts_deleted_boundaries_and_hydrates_without_parsing() {
         let mut ws = make_ws();
         ws.attach_disk_cache(Arc::new(DiskCache::open(&root.join("cache.redb")).unwrap()));
         let fid = ws
-            .add_disk_file(&path, RootKind::Workspace, LanguageId(1))
+            .add_disk_file(&path, RootKind::Workspace, LanguageId::PYTHON)
             .unwrap();
         let first = ws.snapshot();
         let mut session = lignin_db::DatalogSession::run_program(&first, &prog).unwrap();
@@ -636,7 +616,12 @@ fn project_scc_is_stable_across_file_order_and_body_edits() {
         }
         let mut first = None;
         for (file, src) in files {
-            let fid = ws.add_file(VfsPath::new(file), RootKind::Workspace, LanguageId(1), src);
+            let fid = ws.add_file(
+                VfsPath::new(file),
+                RootKind::Workspace,
+                LanguageId::PYTHON,
+                src,
+            );
             if file == "a.py" {
                 first = Some(fid);
             }
@@ -683,7 +668,7 @@ fn active_snapshots_reuse_trees_and_concurrent_cold_reads_share_a_parse() {
     let fid = ws.add_file(
         VfsPath::new("pkg/parallel.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         &source,
     );
     let hot = ws.snapshot();
@@ -730,72 +715,14 @@ fn active_snapshots_reuse_trees_and_concurrent_cold_reads_share_a_parse() {
 }
 
 #[test]
-fn generated_ast_traits_expose_real_parameters_members_and_arguments() {
-    use lignin_std::{
-        AstNode,
-        traits::{CallExpr, FunctionDecl, MemberAccess},
-    };
-    use lignin_syntax::SyntaxNode;
-    fn nodes(
-        root: lignin_syntax::GreenSubtree,
-        text: lignin_syntax::StaticTokenTextFn,
-    ) -> Vec<SyntaxNode> {
-        let mut stack = vec![SyntaxNode::new_root(root)];
-        let mut out = Vec::new();
-        while let Some(node) = stack.pop() {
-            stack.extend(node.children(text));
-            out.push(node);
-        }
-        out
-    }
-    use lignin_lang_python::ast as py;
-    let tree = lignin_lang_python::parse_python("def run(a, b):\n    return obj.method(a, b)\n");
-    let all = nodes(tree.live_root, py::static_token_text);
-    let func = all.iter().cloned().find_map(py::FuncDef::cast).unwrap();
-    assert_eq!(func.param_nodes().len(), 2);
-    assert!(func.body_node().is_some());
-    let call = all.iter().cloned().find_map(py::CallExpr::cast).unwrap();
-    assert_eq!(call.arg_nodes().len(), 2);
-    let member = py::AttrExpr::cast(call.callee_node().unwrap()).unwrap();
-    assert_eq!(member.member_name().unwrap(), "method");
-    assert_eq!(
-        member
-            .receiver_node()
-            .unwrap()
-            .text(py::static_token_text)
-            .trim(),
-        "obj"
-    );
-
-    use lignin_lang_go::ast as go;
-    let tree = lignin_lang_go::parse_go("package p\nfunc run(a int, b int) { obj.method(a, b) }\n");
-    let all = nodes(tree.live_root, go::static_token_text);
-    let func = all.iter().cloned().find_map(go::FuncDecl::cast).unwrap();
-    assert_eq!(func.param_nodes().len(), 2);
-    assert!(func.body_node().is_some());
-    let call = all.iter().cloned().find_map(go::CallExpr::cast).unwrap();
-    assert_eq!(call.arg_nodes().len(), 2);
-    let member = go::SelectorOrTypeAssertExpr::cast(call.callee_node().unwrap()).unwrap();
-    assert_eq!(member.member_name().unwrap(), "method");
-    assert_eq!(
-        member
-            .receiver_node()
-            .unwrap()
-            .text(go::static_token_text)
-            .trim(),
-        "obj"
-    );
-}
-
-#[test]
 fn sparse_interface_summaries_exclude_strings_comparisons_and_nested_imports() {
     use lignin_sem::{BuiltinTypeKind, UnresolvedTypeHint};
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let source = "class Example:\n    def run(self):\n        self.value = 42\n        self.label: str = 'x'\n        import os, sys as runtime\n        def nested():\n            from ..pkg import thing\n        return self.value\n    def compare(self):\n        # self.ignored = 0\n        text = 'self.fake = 0'\n        return self.value == 1\n";
     let fid = ws.add_file(
         VfsPath::new("pkg/example.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         source,
     );
     let snap = ws.snapshot();
@@ -803,8 +730,8 @@ fn sparse_interface_summaries_exclude_strings_comparisons_and_nested_imports() {
     assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
     assert_eq!(tree.boundaries.entries.len(), 3);
     let entries = &tree.boundaries.entries;
-    assert_eq!(entries.iter().filter(|b| b.has_self_attr_write).count(), 1);
-    let active = entries.iter().find(|b| b.has_self_attr_write).unwrap();
+    assert_eq!(entries.iter().filter(|b| b.has_member_write).count(), 1);
+    let active = entries.iter().find(|b| b.has_member_write).unwrap();
     assert_eq!(
         active
             .local_imports
@@ -838,13 +765,13 @@ fn transitive_interface_edits_only_revisit_local_importers() {
     use lignin_ql::{CanonicalPredicateSet, IncrementalFactSource, RevisionToken};
     let root = std::env::temp_dir().join(format!("lignin-deps-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     ws.attach_disk_cache(Arc::new(DiskCache::open(&root.join("cache.redb")).unwrap()));
     let mut add = |file: &str, src: &str| {
         ws.add_file_hydrated(
             VfsPath::new(file),
             RootKind::Workspace,
-            LanguageId(1),
+            LanguageId::PYTHON,
             src,
             Digest32([1; 32]),
             77,
@@ -909,12 +836,12 @@ fn transitive_interface_edits_only_revisit_local_importers() {
 #[test]
 fn incremental_query_retracts_empty_slices_and_resets_after_history_expiry() {
     use lignin_ql::IncrementalFactSource;
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let src = "def a():\n    return read()\ndef b():\n    return read()\n";
     let file = ws.add_file(
         VfsPath::new("x.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         src,
     );
     let prog = lignin_ql::parse_ligq(
@@ -965,13 +892,13 @@ fn incremental_edits_keep_outer_comments_and_boundaries_in_the_correct_scope() {
         "def f(x):\n    if x:\n        return 2\n        # comment\n    # outer\n    return 3\n# end\ndef g():\n    pass\n",
         "def f(x):\n    import m\n    return m.f(x)\n\ndef b(y):\n    return y\n",
     ] {
-        let mut ws = lignin_ffi::builtin_workspace();
+        let mut ws = lignin_bundled::workspace();
         for pos in 0..src.len() {
             for (len, replacement) in [(0, "#"), (1, ""), (0, "\n"), (0, " ")] {
                 let file = ws.add_file(
                     VfsPath::new("main.py"),
                     RootKind::Workspace,
-                    LanguageId(1),
+                    LanguageId::PYTHON,
                     src,
                 );
                 let mut edited = src.to_owned();
@@ -987,13 +914,13 @@ fn incremental_edits_keep_outer_comments_and_boundaries_in_the_correct_scope() {
 #[test]
 fn interface_cycles_publish_usable_graphs_and_warn_at_limit() {
     for size in [2, 8, 9, 15] {
-        let mut ws = lignin_ffi::builtin_workspace();
+        let mut ws = lignin_bundled::workspace();
         let files = (0..size)
             .map(|i| {
                 ws.add_file(
                     VfsPath::new(&format!("part{i}.py")),
                     RootKind::Workspace,
-                    LanguageId(1),
+                    LanguageId::PYTHON,
                     &format!(
                         "import part{}\ndef func{i}():\n    return {i}\n",
                         (i + 1) % size
@@ -1035,20 +962,20 @@ fn sparse_member_summary_survives_relocation_and_stops_unrelated_edits() {
         "class Example:\n    def __init__(self):\n        self.value = 42\n        local = 1\n";
     let mut previous = None;
     for warm in [false, true] {
-        let mut ws = lignin_ffi::builtin_workspace();
+        let mut ws = lignin_bundled::workspace();
         ws.attach_disk_cache(Arc::new(DiskCache::open(&root.join("cache.redb")).unwrap()));
         if warm {
             ws.add_file(
                 VfsPath::new("other.py"),
                 RootKind::Workspace,
-                LanguageId(1),
+                LanguageId::PYTHON,
                 "class Other: pass\n",
             );
         }
         let (f, hit) = ws.add_file_hydrated(
             VfsPath::new("example.py"),
             RootKind::Workspace,
-            LanguageId(1),
+            LanguageId::PYTHON,
             source,
             Digest32([7; 32]),
             16,
@@ -1098,7 +1025,7 @@ fn batch_edits_reuse_hot_boundaries_and_publish_once() {
             tx.set_file(
                 VfsPath::new(&format!("{i}.py")),
                 RootKind::Workspace,
-                LanguageId(1),
+                LanguageId::PYTHON,
                 source,
             );
         }
@@ -1114,15 +1041,15 @@ fn batch_edits_reuse_hot_boundaries_and_publish_once() {
             tx.set_file(
                 path.clone(),
                 RootKind::Workspace,
-                LanguageId(1),
+                LanguageId::PYTHON,
                 "invalid []",
             );
-            tx.set_file(path, RootKind::Workspace, LanguageId(1), &new);
+            tx.set_file(path, RootKind::Workspace, LanguageId::PYTHON, &new);
         }
         tx.set_file(
             VfsPath::new("5.py"),
             RootKind::Workspace,
-            LanguageId(1),
+            LanguageId::PYTHON,
             source,
         );
     });
@@ -1140,7 +1067,7 @@ fn batch_edits_reuse_hot_boundaries_and_publish_once() {
         tx.set_file(
             VfsPath::new("0.py"),
             RootKind::Workspace,
-            LanguageId(1),
+            LanguageId::PYTHON,
             source.replace("read", "load"),
         );
     });
@@ -1150,12 +1077,12 @@ fn batch_edits_reuse_hot_boundaries_and_publish_once() {
 
 #[test]
 fn idle_interner_rollover_pins_snapshots_and_refreshes_datalog() {
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let src = "def a():\n    return read()\n";
     let file = ws.add_file(
         VfsPath::new("m.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         src,
     );
     let prog = lignin_ql::parse_ligq(
@@ -1189,19 +1116,19 @@ fn idle_interner_rollover_pins_snapshots_and_refreshes_datalog() {
 
 #[test]
 fn project_manifests_refresh_in_one_revision_and_virtual_roots_are_read_only() {
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let entries = ws.transaction(|tx| {
         tx.set_manifest(VfsPath::new("go.mod"), "module old.test\n");
         tx.set_file(
             VfsPath::new("p/p.go"),
             RootKind::Workspace,
-            LanguageId(2),
+            LanguageId::GO,
             "package p\nfunc Main() {}\n",
         );
         tx.set_file(
             VfsPath::new("app.py"),
             RootKind::Workspace,
-            LanguageId(1),
+            LanguageId::PYTHON,
             "from os import getenv\n",
         );
     });
@@ -1234,30 +1161,32 @@ fn project_manifests_refresh_in_one_revision_and_virtual_roots_are_read_only() {
     assert!(layout.by_name.contains_key(&key("old.test/p")));
 }
 
+#[cfg(feature = "jit")]
 #[test]
-fn interface_parsers_preserve_offsets_without_building_function_bodies() {
-    use lignin_std::StaticSyntaxLanguage;
-    let py = "class Class:\n    def foo(self):\n        unseen()\n    def bar(self):\n        return 2\n\ndef tail(): pass\n";
-    let go = "package api\nfunc F(){ if ok { g(\"}\") } }\nfunc G() { h() }\n";
-    for (tree, src, lookup, count) in [
-        (
-            PythonLanguage::parse_interface(py),
-            py,
-            lignin_lang_python::ast::static_token_text as fn(u16) -> Option<&'static str>,
-            3,
-        ),
-        (
-            GoLanguage::parse_interface(go),
-            go,
-            lignin_lang_go::ast::static_token_text as fn(u16) -> Option<&'static str>,
-            2,
-        ),
-    ] {
-        assert_eq!(tree.live_root.text(lookup), src);
-        assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
-        assert_eq!(tree.boundaries.entries.len(), count);
-        for b in &tree.boundaries.entries {
-            assert_eq!(b.subtree.arena.nodes.len(), 1);
-        }
-    }
+fn dynamic_grammar_uses_its_own_boundary_rules_and_semantic_summary() {
+    let source = include_str!("../../../grammars/python/python.lig")
+        .replace("(grammar python", "(grammar custom")
+        .replace(":receiver self", ":receiver owner");
+    let mut ws = lignin_bundled::workspace();
+    let lang = lignin_bundled::plugin_id(0).unwrap();
+    ws.register_dynamic_lig_grammar(lang, &source).unwrap();
+    let file = ws.add_file(
+        VfsPath::new("pkg/receiver.custom"),
+        RootKind::Workspace,
+        lang,
+        "def f(owner):\n    owner.x = 1\n\ndef g(self):\n    self.x = 1\n",
+    );
+    let snap = ws.snapshot();
+    let tree = snap.tree(file).unwrap();
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let [owner, other] = &*tree.boundaries.entries else {
+        panic!("expected two functions")
+    };
+    assert!(owner.has_member_write);
+    assert!(!other.has_member_write);
+    let block = snap.boundary_block_input(file, owner.id).unwrap();
+    let summary = lignin_db::boundary_interface_summary(&snap.db, block)
+        .as_ref()
+        .unwrap();
+    assert_eq!(summary.contributions.len(), 1);
 }

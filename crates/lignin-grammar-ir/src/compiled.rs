@@ -351,6 +351,7 @@ pub struct CompiledTypingRule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct CompiledSemTables {
+    pub boundary_rules: Vec<lignin_base::BoundaryRule<String>>,
     pub trait_impls: Vec<CompiledTraitImpl>,
     pub scope_rules: Vec<CompiledScopeRule>,
     pub typing_rules: Vec<CompiledTypingRule>,

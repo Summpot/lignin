@@ -12,5 +12,4 @@ parallel = ["dep:rayon"]
 blake3.workspace = true
 dashmap.workspace = true
 parking_lot.workspace = true
-smallvec.workspace = true
 rayon = { workspace = true, optional = true }

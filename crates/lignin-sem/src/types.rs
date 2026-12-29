@@ -1131,7 +1131,15 @@ mod tests {
             },
         );
         assert_eq!(
-            resolve_member_access(&g, user_var, save_sym, &ScopeLanguageConfig::go()),
+            resolve_member_access(
+                &g,
+                user_var,
+                save_sym,
+                &ScopeLanguageConfig {
+                    auto_deref_wrappers: &[WrapperKind::Ptr],
+                    ..ScopeLanguageConfig::DEFAULT
+                }
+            ),
             Resolution::Exact(save_method)
         );
     }
@@ -1280,7 +1288,13 @@ mod tests {
                 type_term: None,
             },
         );
-        let eff = build_effective_type_members(&g, &ScopeLanguageConfig::go());
+        let eff = build_effective_type_members(
+            &g,
+            &ScopeLanguageConfig {
+                auto_deref_wrappers: &[WrapperKind::Ptr],
+                ..ScopeLanguageConfig::DEFAULT
+            },
+        );
         let row = eff
             .iter()
             .find(|r| r.type_decl == derived_ty && r.member_name == SymbolId(9))

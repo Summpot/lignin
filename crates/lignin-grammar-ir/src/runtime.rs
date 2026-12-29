@@ -1,8 +1,10 @@
 //! Validated lexer and host-side tables for native JIT and WebAssembly parsers.
+mod semantics;
+
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const HOST_SECTION: &str = "lignin.host.v2";
+pub const HOST_SECTION: &str = "lignin.host.v3";
 
 #[derive(Clone, Debug, Archive, Serialize, Deserialize)]
 pub struct TokenMeta {

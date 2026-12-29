@@ -2,7 +2,7 @@
 //!
 //! For `.lig`, Python and Go inputs, all three must preserve the source and agree on structural
 //! digests, erased skeletons, canonical AST IDs and diagnostics. The suite covers all 27
-//! `ParserLir` instructions in six groups, seven SIMD scans, Wasm SIMD128 and `LGSM` v2 decoding.
+//! `ParserLir` instructions in six groups, seven SIMD scans, Wasm SIMD128 and `LGSM` v3 decoding.
 //!
 //! Adversarial cases exercise parser recovery and runtime limits.
 //!
@@ -461,7 +461,7 @@ fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
                     && x.termination == y.termination
                     && x.entry_state == y.entry_state
                     && x.exit_state == y.exit_state
-                    && x.has_self_attr_write == y.has_self_attr_write
+                    && x.has_member_write == y.has_member_write
                     && x.local_imports == y.local_imports
                     && x.subtree.arena.structural_digest == y.subtree.arena.structural_digest
             })
@@ -469,17 +469,18 @@ fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
 
 #[test]
 fn all_backends_reuse_only_matching_suffix_blocks() {
-    use lignin_std::{DynBoundaryReuseCtx, StaticSyntaxAdapter, SyntaxDriver};
+    use lignin_std::{StaticSyntaxAdapter, SyntaxDriver};
+    use lignin_syntax::BoundaryReuseCtx;
     use std::sync::Arc;
     for (grammar, source, syntax) in [
         (
             include_str!("../../grammars/go/go.lig"),
-            "package p\nfunc first() { old() }\nfunc second() { kept() }\n",
+            "package p\nfunc first() { old() }\nfunc second() { self.x = 1; kept() }\n",
             &StaticSyntaxAdapter::<lignin_lang_go::GoLanguage>::default() as &dyn SyntaxDriver,
         ),
         (
             include_str!("../../grammars/python/python.lig"),
-            "def first():\n    old()\n\ndef second():\n    import os\n    return os.name\n",
+            "def first():\n    old()\n\ndef second():\n    import os\n    from ..pkg import x\n    self.x = 1\n    return os.name\n",
             &StaticSyntaxAdapter::<lignin_lang_python::PythonLanguage>::default()
                 as &dyn SyntaxDriver,
         ),
@@ -496,11 +497,7 @@ fn all_backends_reuse_only_matching_suffix_blocks() {
             let end = (text.find(old).unwrap() + old.len()) as u32;
             let delta = new.len() as isize - old.len() as isize;
             text = text.replacen(old, new, 1);
-            let reuse = DynBoundaryReuseCtx {
-                prev_tree: previous.clone(),
-                edit_old_end: end,
-                delta,
-            };
+            let reuse = BoundaryReuseCtx::new(&previous, end, delta).unwrap();
             let (host, tree) = run_wasm_module(&wasm, &text, 2_000_000, Some(&reuse)).unwrap();
             assert_eq!(host.rt.reused_boundaries.len(), 1);
             let full = syntax.parse_file(&text, None);
@@ -547,7 +544,7 @@ fn verify_grammar_3targets(
     let jit = compile_lir_jit(&lowered.lir, Some(&lowered.compiled)).expect("compile jit");
     let wasm = emit_wasm_module(&lowered.lir, Some(&lowered.compiled)).expect("emit wasm");
 
-    // Verify LGSM v2 semantic table round-trip in emitted .wasm
+    // Verify LGSM v3 semantic table round-trip in emitted .wasm
     {
         let engine = Engine::default();
         let module = Module::new(&engine, &wasm).expect("valid wasm module");
@@ -610,12 +607,9 @@ fn verify_grammar_3targets(
             .unwrap_i32() as usize;
         let data = &mem.data(&store)[ptr..ptr + len];
         let decoded =
-            OwnedSemFactTables::decode_lgsm(data).expect("decode LGSM v2 from wasm memory");
-        if decoded.trait_impls.len() != lowered.compiled.sem_tables.trait_impls.len()
-            || decoded.scope_rules.len() != lowered.compiled.sem_tables.scope_rules.len()
-            || decoded.typing_rules.len() != lowered.compiled.sem_tables.typing_rules.len()
-        {
-            eprintln!("verify-lir FAIL LGSM v2 table mismatch on `{lang_label}`");
+            OwnedSemFactTables::decode_lgsm(data).expect("decode LGSM v3 from wasm memory");
+        if decoded != lowered.compiled.owned_semantics() {
+            eprintln!("verify-lir FAIL LGSM v3 table mismatch on `{lang_label}`");
             ok = false;
         }
         // Also test exported Wasm SIMD128 helpers directly in Wasmtime!
@@ -790,6 +784,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
                 "def f():\n    x = (\n        1 + 2\ndef g():\n    return 3\n",
             ),
             (
+                "local_imports",
+                "def f(self):\n    import os, sys as runtime\n    from ..pkg.sub import x\n    self.attr = x\n",
+            ),
+            (
                 "class_and_soft_kw",
                 "class User:\n    def __init__(self, name):\n        self.name = name\nmatch = 1\ncase = 2\n",
             ),
@@ -814,6 +812,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             (
                 "generics_composite",
                 "package p\nfunc f[T any](x T) []T {\n\treturn []T{x}\n}\n",
+            ),
+            (
+                "ordinary_self",
+                "package p\ntype T struct { x int }\nfunc f(self *T) {\n    self.x = 1\n}\n",
             ),
             (
                 "switch_defer",
@@ -1122,7 +1124,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
 
     if ok {
         println!(
-            "verify-lir PASSED (AOT == Cranelift == Wasmtime on lig/python/go, 27 ops + 7 SIMD + SIMD128 + LGSM v2 + traps OK)."
+            "verify-lir PASSED (AOT == Cranelift == Wasmtime on lig/python/go, 27 ops + 7 SIMD + SIMD128 + LGSM v3 + traps OK)."
         );
     }
     ok

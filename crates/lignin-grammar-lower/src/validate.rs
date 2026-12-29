@@ -867,8 +867,29 @@ fn check_trait_impls(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             });
             continue;
         };
+        if ti.trait_name == "CleanupScope"
+            && ti
+                .methods
+                .iter()
+                .filter(|m| m.name == "cleanup-kind")
+                .count()
+                != 1
+        {
+            errors.push(ValidationError::TraitImpl {
+                trait_name: ti.trait_name.clone(),
+                node: ti.target_node.clone(),
+                message: "expected one cleanup-kind method".into(),
+            });
+        }
         for m in &ti.methods {
             let valid_signature = match (ti.trait_name.as_str(), m.name.as_str()) {
+                ("CleanupScope", "cleanup-kind") => {
+                    m.ret_type == "CleanupKind"
+                        && matches!(
+                            m.body_expr.as_str(),
+                            "DeferLifo" | "ContextManagerExit" | "FinallyBlock"
+                        )
+                }
                 ("FunctionDecl", "params") => m.ret_type == "(List Param)",
                 ("FunctionDecl", "body") => m.ret_type == "Block",
                 (

@@ -422,7 +422,7 @@ impl WorkspaceLayout {
                 .find(|u| Some(u.language) == origin && u.canonical_name == target_name)
                 .map(|u| u.id)
         });
-        if origin.is_some_and(|lang| lang != LanguageId(1)) {
+        if origin.is_some_and(|lang| lang != LanguageId::PYTHON) {
             return impl_unit.map_or(
                 ImportResolution::ExternalOpaque {
                     canonical_name: target_name,
@@ -946,7 +946,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                     uid,
                     CompilationUnit {
                         id: uid,
-                        language: LanguageId(2),
+                        language: LanguageId::GO,
                         root_kind: bucket
                             .regular
                             .first()
@@ -973,7 +973,7 @@ impl ProjectDiscoverer for GoProjectDiscoverer {
                     uid,
                     CompilationUnit {
                         id: uid,
-                        language: LanguageId(2),
+                        language: LanguageId::GO,
                         root_kind: RootKind::Workspace,
                         canonical_name: key,
                         files: bucket.blackbox_test.into(),
@@ -1122,7 +1122,7 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                 uid,
                 CompilationUnit {
                     id: uid,
-                    language: LanguageId(1),
+                    language: LanguageId::PYTHON,
                     root_kind: entry.root_kind,
                     canonical_name: key,
                     files: Arc::from([fid]),
@@ -1150,7 +1150,7 @@ impl ProjectDiscoverer for PythonProjectDiscoverer {
                 id,
                 CompilationUnit {
                     id,
-                    language: LanguageId(1),
+                    language: LanguageId::PYTHON,
                     root_kind,
                     canonical_name: name,
                     files: Arc::from([]),
@@ -1182,7 +1182,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                 uid,
                 CompilationUnit {
                     id: uid,
-                    language: LanguageId(0),
+                    language: LanguageId::LIG,
                     root_kind: RootKind::Stdlib,
                     canonical_name: key,
                     files: vfs
@@ -1217,7 +1217,7 @@ impl ProjectDiscoverer for LigProjectDiscoverer {
                 uid,
                 CompilationUnit {
                     id: uid,
-                    language: LanguageId(0),
+                    language: LanguageId::LIG,
                     root_kind: entry.root_kind,
                     canonical_name: key,
                     files: Arc::from([fid]),

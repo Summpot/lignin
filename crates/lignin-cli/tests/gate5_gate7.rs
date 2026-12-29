@@ -7,81 +7,22 @@ use std::process::Command;
 use lignin_base::{
     BoundaryId, CanonicalAstId, ConcurrentInterner, DeclId, FileId, LocalNodeIndex, SessionAstId,
 };
-use lignin_lang_go::{ast as go_ast, fact_projector as go_fact_projector, parse_go};
-use lignin_lang_python::{ast as py_ast, fact_projector as py_fact_projector, parse_python};
+use lignin_lang_go::{GoLanguage, ast as go_ast, parse_go};
+use lignin_lang_python::{PythonLanguage, ast as py_ast, parse_python};
 use lignin_ql::{
     BoundaryInternTable, DatalogEngine, FactProjector, FactTuple, FactValue, IndentStyle,
     LayoutIndentFrame, NewlineFilterKind, NewlineGuardResult, RewriteAction, RewriteContext,
     RewriteError, RewritePlan, STDLIB_MAY_LEAK_LIGQ, SessionAgnosticFactSink,
-    ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, check_newline_hazard,
-    execute_rewrite_plan, load_slice_into_engine, needs_parens, needs_token_separator, parse_ligq,
-    plan_active_predicates, pred_key, project_cfg_facts, reindent_snippet, reindent_to_frame,
+    ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, StaticQueryLanguage,
+    check_newline_hazard, execute_rewrite_plan, load_slice_into_engine, needs_parens,
+    needs_token_separator, parse_ligq, plan_active_predicates, pred_key, project_cfg_facts,
+    reindent_snippet, reindent_to_frame,
 };
-use lignin_sem::{BodyCfg, CfgEdge, CfgEdgeKind, CfgNodeId, CfgSyntaxKinds, SemanticBuildCtx};
+use lignin_sem::{
+    BodyCfg, CfgEdge, CfgEdgeKind, CfgNodeId, SemanticBuildCtx, StaticSemanticLanguage,
+};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, NodeOrigin, RewriteOriginMap};
 use smallvec::smallvec;
-
-fn go_cfg_kinds() -> CfgSyntaxKinds {
-    CfgSyntaxKinds {
-        block_kinds: vec![go_ast::SyntaxKind::Block as u16],
-        branch_kinds: vec![
-            go_ast::SyntaxKind::IfStmt as u16,
-            go_ast::SyntaxKind::SwitchStmt as u16,
-        ],
-        loop_kinds: vec![go_ast::SyntaxKind::ForStmt as u16],
-        return_kinds: vec![go_ast::SyntaxKind::ReturnStmt as u16],
-        jump_kinds: vec![go_ast::SyntaxKind::BranchStmt as u16],
-        unconditional_cleanup_kinds: vec![go_ast::SyntaxKind::DeferStmt as u16],
-        case_kinds: vec![go_ast::SyntaxKind::CaseClause as u16],
-        fallthrough_token_kinds: vec![go_ast::SyntaxKind::KwFallthrough as u16],
-        break_token_kinds: vec![go_ast::SyntaxKind::KwBreak as u16],
-        continue_token_kinds: vec![go_ast::SyntaxKind::KwContinue as u16],
-        stmt_kinds: vec![
-            go_ast::SyntaxKind::SimpleStmt as u16,
-            go_ast::SyntaxKind::VarDecl as u16,
-            go_ast::SyntaxKind::CallExpr as u16,
-        ],
-        ..Default::default()
-    }
-}
-
-fn py_cfg_kinds() -> CfgSyntaxKinds {
-    CfgSyntaxKinds {
-        block_kinds: vec![
-            py_ast::SyntaxKind::BlockSuite as u16,
-            py_ast::SyntaxKind::SingleLineSuite as u16,
-        ],
-        branch_kinds: vec![
-            py_ast::SyntaxKind::IfStmt as u16,
-            py_ast::SyntaxKind::MatchStmt as u16,
-        ],
-        loop_kinds: vec![
-            py_ast::SyntaxKind::ForStmt as u16,
-            py_ast::SyntaxKind::WhileStmt as u16,
-        ],
-        return_kinds: vec![
-            py_ast::SyntaxKind::ReturnStmt as u16,
-            py_ast::SyntaxKind::RaiseStmt as u16,
-        ],
-        scoped_cleanup_kinds: vec![py_ast::SyntaxKind::WithStmt as u16],
-        exception_kinds: vec![py_ast::SyntaxKind::TryStmt as u16],
-        else_kinds: vec![
-            py_ast::SyntaxKind::ElifClause as u16,
-            py_ast::SyntaxKind::ElseClause as u16,
-        ],
-        except_kinds: vec![py_ast::SyntaxKind::ExceptClause as u16],
-        finally_kinds: vec![py_ast::SyntaxKind::FinallyClause as u16],
-        case_kinds: vec![py_ast::SyntaxKind::CaseBlock as u16],
-        break_kinds: vec![py_ast::SyntaxKind::BreakStmt as u16],
-        continue_kinds: vec![py_ast::SyntaxKind::ContinueStmt as u16],
-        stmt_kinds: vec![
-            py_ast::SyntaxKind::AssignStmt as u16,
-            py_ast::SyntaxKind::ExprStmt as u16,
-            py_ast::SyntaxKind::CallExpr as u16,
-        ],
-        ..Default::default()
-    }
-}
 
 fn vnode(
     interns: &mut BoundaryInternTable,
@@ -175,7 +116,7 @@ func safe(path string) error {
     );
     active.insert(pred_key("node_kind", 2));
     let mut sink = SessionAgnosticFactSink::default();
-    go_fact_projector().project_boundary_facts(&ctx, &b.subtree, &active, &mut sink);
+    GoLanguage::fact_projector().project_boundary_facts(&ctx, &b.subtree, &active, &mut sink);
     let facts = sink.finalize();
     assert!(
         facts.contains_key(&pred_key("u_cleanup_scope", 1)),
@@ -183,7 +124,7 @@ func safe(path string) error {
     );
 
     // 2. Build real CFG from parsed Go boundary green tree and verify UnconditionalCleanup edge
-    let cfg = BodyCfg::build_from_green(b.id, &b.subtree, &b.ast_ids, &go_cfg_kinds());
+    let cfg = BodyCfg::build_from_green(b.id, &b.subtree, &b.ast_ids, &GoLanguage::cfg_kinds());
     assert!(
         cfg.edges
             .iter()
@@ -206,7 +147,7 @@ func condDefer(cond bool) {
         ctree.diagnostics
     );
     let cb = &ctree.boundaries.entries[0];
-    let ccfg = BodyCfg::build_from_green(cb.id, &cb.subtree, &cb.ast_ids, &go_cfg_kinds());
+    let ccfg = BodyCfg::build_from_green(cb.id, &cb.subtree, &cb.ast_ids, &GoLanguage::cfg_kinds());
     assert!(
         ccfg.edges
             .iter()
@@ -379,7 +320,12 @@ func condDefer(cond bool) {
         sw_tree.diagnostics
     );
     let sw_b = &sw_tree.boundaries.entries[0];
-    let sw_cfg = BodyCfg::build_from_green(sw_b.id, &sw_b.subtree, &sw_b.ast_ids, &go_cfg_kinds());
+    let sw_cfg = BodyCfg::build_from_green(
+        sw_b.id,
+        &sw_b.subtree,
+        &sw_b.ast_ids,
+        &GoLanguage::cfg_kinds(),
+    );
     assert!(
         sw_cfg
             .branch_edges
@@ -397,8 +343,12 @@ func condDefer(cond bool) {
     let big_tree = parse_go(&big_go);
     assert!(big_tree.diagnostics.is_empty());
     let big_b = &big_tree.boundaries.entries[0];
-    let big_cfg =
-        BodyCfg::build_from_green(big_b.id, &big_b.subtree, &big_b.ast_ids, &go_cfg_kinds());
+    let big_cfg = BodyCfg::build_from_green(
+        big_b.id,
+        &big_b.subtree,
+        &big_b.ast_ids,
+        &GoLanguage::cfg_kinds(),
+    );
     assert!(big_cfg.node_count >= 550);
     assert_eq!(big_cfg.dom_intervals.len(), big_cfg.node_count);
 }
@@ -423,14 +373,19 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
             .unwrap(),
     );
     let mut sink = SessionAgnosticFactSink::default();
-    py_fact_projector().project_boundary_facts(&ctx, &pb.subtree, &active, &mut sink);
+    PythonLanguage::fact_projector().project_boundary_facts(&ctx, &pb.subtree, &active, &mut sink);
     let facts = sink.finalize();
     assert!(
         facts.contains_key(&pred_key("u_cleanup_scope", 1)),
         "Python WithStmt must project as Universal Trait u_cleanup_scope"
     );
 
-    let cfg = BodyCfg::build_from_green(pb.id, &pb.subtree, &pb.ast_ids, &py_cfg_kinds());
+    let cfg = BodyCfg::build_from_green(
+        pb.id,
+        &pb.subtree,
+        &pb.ast_ids,
+        &PythonLanguage::cfg_kinds(),
+    );
     assert!(cfg.edges.iter().any(|e| matches!(
         e.kind,
         CfgEdgeKind::UnconditionalCleanup | CfgEdgeKind::ConditionalCleanup

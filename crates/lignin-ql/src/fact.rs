@@ -399,7 +399,14 @@ pub fn load_slice_into_engine(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjectionConfig {
+    pub list_containers: &'static [&'static str],
+    pub protected_import_tokens: &'static [&'static str],
+}
+
 pub trait FactProjector: Send + Sync + 'static {
+    fn projection_config(&self) -> ProjectionConfig;
     fn node_schema(&self, kind: u16) -> Option<(&str, &[(String, usize)])>;
     fn project_boundary_facts(
         &self,
@@ -411,26 +418,43 @@ pub trait FactProjector: Send + Sync + 'static {
 }
 
 pub struct TableDrivenFactProjector {
+    config: ProjectionConfig,
     pub tables: Arc<lignin_std::OwnedSemFactTables>,
     schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
-    dynamic_syntax: Option<Arc<dyn lignin_std::SyntaxDriver>>,
-    pub static_text: Option<fn(u16) -> Option<&'static str>>,
+    tokens: lignin_std::TokenText,
+}
+
+pub type StaticNodeFields = &'static [(u16, &'static str, &'static [(&'static str, usize)])];
+
+/// Static grammars supply field indices alongside their semantic facts.
+pub trait StaticQueryLanguage: lignin_sem::StaticSemanticLanguage {
+    const NODE_FIELDS: StaticNodeFields;
+    const PROJECTION: ProjectionConfig = ProjectionConfig {
+        list_containers: &[],
+        protected_import_tokens: &[],
+    };
+
+    fn fact_projector() -> TableDrivenFactProjector {
+        TableDrivenFactProjector::new(Self::SEM_TABLES, Self::static_token_text, Self::PROJECTION)
+            .with_schema(Self::NODE_FIELDS)
+    }
 }
 
 impl TableDrivenFactProjector {
     pub fn new(
-        tables: Arc<StaticSemFactTables>,
-        static_text: Option<fn(u16) -> Option<&'static str>>,
+        tables: &StaticSemFactTables,
+        static_text: fn(u16) -> Option<&'static str>,
+        config: ProjectionConfig,
     ) -> Self {
         Self {
-            tables: Arc::new(lignin_std::OwnedSemFactTables::from_static(&tables, "")),
+            config,
+            tables: Arc::new(lignin_std::OwnedSemFactTables::from_static(tables, "")),
             schema: BTreeMap::new(),
-            dynamic_syntax: None,
-            static_text,
+            tokens: lignin_std::TokenText::Static(static_text),
         }
     }
 
-    pub fn with_schema(mut self, fields: &[(u16, &str, &[(&str, usize)])]) -> Self {
+    fn with_schema(mut self, fields: StaticNodeFields) -> Self {
         self.schema = fields
             .iter()
             .map(|(k, n, f)| {
@@ -450,21 +474,22 @@ impl TableDrivenFactProjector {
         tables: Arc<lignin_std::OwnedSemFactTables>,
         syntax: Arc<dyn lignin_std::SyntaxDriver>,
         schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
+        config: ProjectionConfig,
     ) -> Self {
         Self {
+            config,
             tables,
-            static_text: None,
-            dynamic_syntax: Some(syntax),
+            tokens: lignin_std::TokenText::Dynamic(syntax),
             schema,
         }
     }
 }
 
-fn no_static_text(_: u16) -> Option<&'static str> {
-    None
-}
-
 impl FactProjector for TableDrivenFactProjector {
+    fn projection_config(&self) -> ProjectionConfig {
+        self.config
+    }
+
     fn node_schema(&self, kind: u16) -> Option<(&str, &[(String, usize)])> {
         self.schema
             .get(&kind)
@@ -478,12 +503,7 @@ impl FactProjector for TableDrivenFactProjector {
         out: &mut SessionAgnosticFactSink,
     ) {
         let arena = &boundary.arena;
-        let static_text = |k| {
-            self.dynamic_syntax
-                .as_ref()
-                .and_then(|d| d.static_token_text(k))
-                .or_else(|| self.static_text.unwrap_or(no_static_text)(k))
-        };
+        let static_text = |kind| self.tokens.get(kind);
 
         let call_arg = pred_key("call_argument", 3);
         let fn_param = pred_key("function_parameter", 3);
@@ -739,13 +759,11 @@ impl FactProjector for TableDrivenFactProjector {
                             for slot in arena.node_slots(node) {
                                 match slot.decode() {
                                     DecodedSlot::LocalNode(child) => stack.push(NodeId(child)),
-                                    DecodedSlot::LocalToken(t)
-                                        if self.tables.language_name == "go" =>
-                                    {
-                                        protected |= matches!(
-                                            arena.token_str(t, &static_text),
-                                            "." | "_" | "\"C\"" | "`C`"
-                                        );
+                                    DecodedSlot::LocalToken(t) if !protected => {
+                                        protected = self
+                                            .config
+                                            .protected_import_tokens
+                                            .contains(&arena.token_str(t, static_text));
                                     }
                                     _ => {}
                                 }
@@ -873,20 +891,11 @@ impl FactProjector for TableDrivenFactProjector {
                         );
                     }
                 }
-                let container = self.schema.get(&hdr.kind).is_some_and(|(name, _)| {
-                    matches!(
-                        name.as_str(),
-                        "CallArgs"
-                            | "ArgList"
-                            | "ParamList"
-                            | "NamedParamList"
-                            | "UnnamedTypeParamList"
-                            | "BlockSuite"
-                            | "Block"
-                            | "SingleLineSuite"
-                    )
-                });
-                if container && (want_list_len || want_list_elem) {
+                let container = (want_list_len || want_list_elem)
+                    && self.schema.get(&hdr.kind).is_some_and(|(name, _)| {
+                        self.config.list_containers.contains(&name.as_str())
+                    });
+                if container {
                     list_buf.clear();
                     let mut children = slots;
                     while let Some(node) = children.iter().find_map(|s| match s.decode() {
@@ -1589,6 +1598,7 @@ mod tests {
         }];
         static TABLES: StaticSemFactTables = StaticSemFactTables {
             language_name: "test",
+            boundary_rules: &[],
             trait_impls: TRAITS,
             scope_rules: &[],
             typing_rules: &[],
@@ -1609,7 +1619,8 @@ mod tests {
             interner: &interner,
         };
 
-        let projector = TableDrivenFactProjector::new(Arc::new(TABLES), None);
+        let projector =
+            TableDrivenFactProjector::new(&TABLES, |_| None, ProjectionConfig::default());
         let mut active = CanonicalPredicateSet::default();
         active.insert(pred_key("u_call_expr", 1));
         active.insert(pred_key("u_slot", 3));

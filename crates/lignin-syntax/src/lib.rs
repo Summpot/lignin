@@ -1,5 +1,6 @@
 pub mod abi;
 pub mod ast_id;
+mod boundary;
 mod cover;
 pub mod green;
 pub mod incremental;
@@ -17,12 +18,13 @@ pub use ast_id::{
     BoundaryEntry, BoundaryTable, BoundaryTermination, LigninFileTree, LocalAstIdMap,
     ParseBoundaryState, RawImportSpec,
 };
+pub use boundary::scan_boundary_meta;
 pub use green::{
     BoundaryStubData, DecodedSlot, GreenArena, GreenSubtree, NodeFlags, NodeHeader, TaggedSlot,
     TokenData, TokenFlags, TriviaData, TriviaKind, compute_structural_digest,
 };
 pub use incremental::{
-    BoundaryReparseResult, TextEdit, Tier1Outcome, Tier2ReuseIndex, reparse_tier1,
+    BoundaryReparseResult, BoundaryReuseCtx, TextEdit, Tier1Outcome, Tier2ReuseIndex, reparse_tier1,
 };
 pub use overlay::{NodeOrigin, OverlayBuilder, RewriteOriginMap, compact_with_origin_map};
 pub use red::{SyntaxElement, SyntaxNode, SyntaxToken};

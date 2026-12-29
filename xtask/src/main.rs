@@ -12,6 +12,7 @@ mod verify_lir;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
+use lignin_bootstrap_stage0::{grammar_packages, grammar_paths};
 use lignin_lang_lig::ast::static_token_text;
 use sha2::{Digest, Sha256};
 
@@ -24,7 +25,7 @@ Commands:
                    Limit the run with --go, --python or --fuzz
   verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
   bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0
-  codegen          Regenerate the checked-in Rust sources for all three grammars
+  codegen          Regenerate the checked-in Rust sources for the bundled grammars
   bench-report     Measure parser throughput, memory use and incremental analysis
   bench-audit      Run workspace benchmarks (see bench-audit --help)";
 
@@ -65,8 +66,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let cmd = args.get(1).map(String::as_str).unwrap_or("verify-fixpoint");
     let root = repo_root();
-    let grammar_path = root.join("grammars/lig/lig.lig");
-    let generated_dir = root.join("crates/lignin-lang-lig/src/generated");
+    let (grammar_path, generated_dir) = grammar_paths(&root, "lig");
 
     match cmd {
         "-h" | "--help" => println!("{HELP}"),
@@ -77,20 +77,11 @@ fn main() {
             println!("Stage 0 wrote Rust files to {}", out_dir.display());
         }
         "codegen" => {
-            for (gpath, gdir) in [
-                (
-                    "grammars/lig/lig.lig",
-                    "crates/lignin-lang-lig/src/generated",
-                ),
-                (
-                    "grammars/python/python.lig",
-                    "crates/lignin-lang-python/src/generated",
-                ),
-                ("grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
-            ] {
-                lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &root.join(gdir))
-                    .unwrap_or_else(|e| panic!("codegen failed for {gpath}: {e}"));
-                println!("Generated Rust files in {gdir}");
+            for name in grammar_packages(&root).expect_io("grammars") {
+                let (source, out) = grammar_paths(&root, &name);
+                lignin_codegen::compile_codegen_to_dir(&source, &out)
+                    .unwrap_or_else(|e| panic!("codegen failed for {name}: {e}"));
+                println!("Generated Rust files in {}", out.display());
             }
             bindings::declarations(&root, false).expect("generate host type declarations");
         }
@@ -144,26 +135,25 @@ fn main() {
                 }
             }
 
-            // Also verify Python and Go `src/generated/` are byte-identical to fresh codegen output
-            for (name, gpath, gdir) in [
-                (
-                    "python",
-                    "grammars/python/python.lig",
-                    "crates/lignin-lang-python/src/generated",
-                ),
-                (
-                    "go",
-                    "grammars/go/go.lig",
-                    "crates/lignin-lang-go/src/generated",
-                ),
-            ] {
+            let packages = grammar_packages(&root).expect_io("grammars");
+            let mut registered: Vec<_> = lignin_bundled::LANGUAGES
+                .iter()
+                .map(|lang| lang.name)
+                .collect();
+            registered.sort_unstable();
+            assert_eq!(
+                packages, registered,
+                "grammar packages and bundled registry disagree"
+            );
+            for name in packages.iter().filter(|name| name.as_str() != "lig") {
+                let (gpath, gdir) = grammar_paths(&root, name);
                 let tmp_dir = root.join(format!("target/bootstrap/verify_{name}"));
-                lignin_codegen::compile_codegen_to_dir(&root.join(gpath), &tmp_dir)
+                lignin_codegen::compile_codegen_to_dir(&gpath, &tmp_dir)
                     .unwrap_or_else(|e| panic!("codegen verify failed for {name}: {e}"));
                 let mut matches = true;
                 for f in files {
                     let h_fresh = sha256_file(&tmp_dir.join(f));
-                    let h_checked = sha256_file(&root.join(gdir).join(f));
+                    let h_checked = sha256_file(&gdir.join(f));
                     if h_fresh != h_checked {
                         eprintln!(
                             "MISMATCH in {name}/{f}: checked-in {h_checked} != fresh {h_fresh}"
@@ -254,9 +244,10 @@ fn main() {
                 eprintln!("cargo check --workspace --all-features failed");
                 ok = false;
             }
-            for pkg in ["lignin-lang-lig", "lignin-lang-python", "lignin-lang-go"] {
+            for name in packages {
+                let pkg = format!("lignin-lang-{name}");
                 let check_no_def = std::process::Command::new("cargo")
-                    .args(["check", "-p", pkg, "--no-default-features"])
+                    .args(["check", "-p", &pkg, "--no-default-features"])
                     .current_dir(&root)
                     .status()
                     .expect_io("could not run cargo check --no-default-features");

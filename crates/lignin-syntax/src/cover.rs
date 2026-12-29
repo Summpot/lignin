@@ -8,7 +8,7 @@ fn retag(event: &mut FlatEvent, kind: u32) {
         (event.tag_and_kind & !FlatEvent::KIND_MASK) | (kind & FlatEvent::KIND_MASK);
 }
 
-fn end(events: &[FlatEvent], start: usize) -> usize {
+pub(crate) fn end(events: &[FlatEvent], start: usize) -> usize {
     let mut depth = 0usize;
     for (i, e) in events.iter().enumerate().skip(start) {
         match e.tag() {
@@ -26,7 +26,7 @@ fn end(events: &[FlatEvent], start: usize) -> usize {
 }
 
 /// Yield only immediate syntax children, skipping the contents of nested subtrees.
-fn children(events: &[FlatEvent]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn children(events: &[FlatEvent]) -> impl Iterator<Item = usize> + '_ {
     let mut next = 1;
     std::iter::from_fn(move || {
         while let Some(e) = events.get(next) {

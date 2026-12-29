@@ -1,9 +1,6 @@
 use std::sync::Arc;
 
-use lignin_base::{
-    BoundaryId, Diagnostic, EncodedBoundaryState, LexModeId, LocalNodeIndex, NodeId, RuleId,
-    TextRange,
-};
+use lignin_base::{BoundaryId, Diagnostic, LexModeId, LocalNodeIndex, NodeId, RuleId, TextRange};
 use smallvec::SmallVec;
 
 use crate::abi::LayoutFrame;
@@ -71,48 +68,6 @@ pub struct ParseBoundaryState {
     pub layout_stack: SmallVec<[LayoutFrame; 4]>,
 }
 
-impl ParseBoundaryState {
-    pub fn encode(&self) -> EncodedBoundaryState {
-        let mut out = SmallVec::new();
-        out.push(((self.lex_mode.0 as u32) << 16) | (self.prev_kind as u32));
-        out.push(((self.ctx_mask as u32) << 24) | (self.layout_stack.len() as u32));
-        for f in &self.layout_stack {
-            out.push(f.col_primary);
-            out.push(f.col_secondary);
-        }
-        EncodedBoundaryState(out)
-    }
-
-    pub fn decode(raw: &EncodedBoundaryState) -> Self {
-        let s = &raw.0;
-        if s.len() < 2 {
-            return Self::default();
-        }
-        let lex_mode = LexModeId((s[0] >> 16) as u16);
-        let prev_kind = s[0] as u16;
-        let ctx_mask = (s[1] >> 24) as u8;
-        let count = (s[1] & 0x00FF_FFFF) as usize;
-        let mut layout_stack = SmallVec::new();
-        let mut i = 2;
-        for _ in 0..count {
-            if i + 1 >= s.len() {
-                break;
-            }
-            layout_stack.push(LayoutFrame {
-                col_primary: s[i],
-                col_secondary: s[i + 1],
-            });
-            i += 2;
-        }
-        Self {
-            lex_mode,
-            ctx_mask,
-            prev_kind,
-            layout_stack,
-        }
-    }
-}
-
 /// How a block ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundaryTermination {
@@ -141,7 +96,7 @@ pub struct BoundaryEntry {
     pub exit_state: ParseBoundaryState,
     pub subtree: GreenSubtree,
     pub ast_ids: Arc<LocalAstIdMap>,
-    pub has_self_attr_write: bool,
+    pub has_member_write: bool,
     pub local_imports: Box<[RawImportSpec]>,
 }
 

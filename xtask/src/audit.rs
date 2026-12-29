@@ -11,16 +11,12 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         _ => panic!("unknown workload"),
     };
     let start = Instant::now();
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let paths = Vfs::discover_paths(dir, &[])
         .expect_io(dir.display())
         .into_iter()
         .filter_map(|path| {
-            let lang = match path.extension()?.to_str()? {
-                "py" => LanguageId(1),
-                "go" => LanguageId(2),
-                _ => return None,
-            };
+            let lang = lignin_bundled::by_extension(path.extension()?.to_str()?)?;
             Some((path, lang))
         })
         .collect::<Vec<_>>();
@@ -128,11 +124,11 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
 pub fn bindings(path: &Path) {
     use lignin_ql::FactValue;
     let source = read_source(path);
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let file = ws.add_file(
         lignin_db::VfsPath::new("base64.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         &source,
     );
     let snapshot = ws.snapshot();

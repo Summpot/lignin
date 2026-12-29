@@ -87,11 +87,60 @@ cargo run --locked -p lignin-cli -- compile grammars/go/go.lig --out target/go
 cargo run --locked -p lignin-cli -- compile grammars/go/go.lig --target wasm --out target/go.wasm
 ```
 
-The language crates build from checked-in Rust sources under
-`crates/lignin-lang-*/src/generated/`. Run `cargo xtask codegen` after editing
-a bundled grammar. This also generates the typed Python and Node declarations
-in `crates/lignin-ffi-python/lignin.pyi` and `crates/lignin-ffi-node/lignin.d.ts`.
-The grammar digest covers the entire file, including comments.
+Each directory under `grammars/` is a Cargo package. For example, the
+[Python frontend](grammars/python/) owns the following files.
+
+| File | Responsibility |
+| --- | --- |
+| `python.lig` | Lexer, grammar, universal traits and semantic actions |
+| `src/lib.rs` | Typed entry points, file extensions, interface parsing and query configuration |
+| `src/cfg.rs` | Control-flow roles that supplement the grammar traits |
+| `src/semantic.rs` | Scope paths, built-ins, import bindings and type guards |
+| `src/typeshed.rs` | Embedded Python stubs |
+| `src/generated/` | Checked-in parser, typed AST and semantic tables |
+| `tests/` | Parser, incremental and semantic regression tests |
+
+Run `cargo xtask codegen` after editing a bundled grammar. This also generates
+the typed Python and Node declarations in `crates/lignin-ffi-python/lignin.pyi`
+and `crates/lignin-ffi-node/lignin.d.ts`. If generated sources are missing, run
+`cargo run --locked -p lignin-bootstrap-stage0 -- --all` to rebuild them using
+the handwritten reader. The grammar digest covers the entire file, including
+comments.
+
+The `sem` feature enables semantic analysis and `ql` adds query projection.
+Both are on by default. To work on one frontend, run its tests with and
+without the optional layers.
+
+```sh
+cargo test --locked -p lignin-lang-python --no-default-features
+cargo test --locked -p lignin-lang-python
+cargo xtask verify-fixpoint
+```
+
+[lignin-bundled](crates/lignin-bundled/src/lib.rs) registers the static
+frontends for the CLI, host bindings and workspace tools. When adding a
+frontend, give it a unique `LanguageId`, register its package in the Cargo
+workspace and add it to `LANGUAGES`. The bootstrap reader discovers packages
+by their manifests. `verify-fixpoint` checks the registry against that list.
+
+### Incremental summaries
+
+The grammar selects the fields that can affect a function's interface and
+dependencies. For example, Python uses the following declarations.
+
+```lisp
+(import ImportName name :local true)
+(import FromImportStmt module :local true :relative .)
+(assign-flow AssignStmt lhs tail :receiver self :separator .)
+```
+
+The parser records local imports and direct writes to the selected receiver
+in the enclosing body. Nested bodies have their own summaries. Go leaves
+these options unset, so an ordinary variable named `self` has no special
+effect. `CleanupScope` implementations specify `cleanup-kind` as `DeferLifo`,
+`ContextManagerExit` or `FinallyBlock`. Rust, Cranelift and WebAssembly use
+the same lowered rules. Recompile Wasm language packs with this compiler
+to produce the `LGSM` v3 semantic tables.
 
 ## Use the native AST bindings
 

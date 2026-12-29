@@ -16,7 +16,9 @@ use lignin_ql::{
     BoundaryInternTable, CanonicalPredicateSet, DatalogEngine, DirtySliceBatch, FactTuple,
     IncrementalFactSource, RematerializeError, RevisionToken, SessionAgnosticFactSlice,
 };
-use lignin_syntax::{DecodedSlot, GreenSubtree, LigninFileTree, LocalAstIdMap};
+use lignin_syntax::{
+    BoundaryReuseCtx, DecodedSlot, GreenSubtree, LigninFileTree, LocalAstIdMap, RawImportSpec,
+};
 use salsa::{Durability, Setter};
 
 use crate::cache::{
@@ -25,8 +27,7 @@ use crate::cache::{
 };
 use crate::db::{
     BoundaryBlockInput, DbSharedState, FileSkeletonInput, LanguageBundle, LigninDatabase, LigninDb,
-    RawImportSpec, SkeletonBoundaryMeta, body_scope_graph_query, boundary_edb_facts_query,
-    materialize_green,
+    SkeletonBoundaryMeta, body_scope_graph_query, boundary_edb_facts_query, materialize_green,
 };
 use crate::handle::{EvictableAstIdMapHandle, EvictableGreenHandle};
 use crate::vfs::{RootKind, Vfs, VfsPath, VfsSnapshot};
@@ -1029,12 +1030,8 @@ impl<'a> WorkspaceTransaction<'a> {
                     return PreparedSource::Patched(next);
                 }
             }
-            let reuse = lignin_std::DynBoundaryReuseCtx {
-                prev_tree: Arc::new(tree.clone()),
-                edit_old_end: edit.range.end.0,
-                delta: edit.delta_bytes(),
-            };
-            PreparedSource::Parsed(None, bundle.syntax.parse_file(source, Some(&reuse)))
+            let reuse = BoundaryReuseCtx::new(tree, edit.range.end.0, edit.delta_bytes());
+            PreparedSource::Parsed(None, bundle.syntax.parse_file(source, reuse.as_ref()))
         });
         let mut headers = Vec::new();
         // Keep the previous Salsa inputs immutable for the entire publication.
@@ -1090,7 +1087,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0010;
+const CACHE_VERSION: u32 = 0x0001_0011;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -1477,7 +1474,7 @@ impl Workspace {
             let lowered = lignin_grammar_lower::lower_grammar(&bytes, &surface)
                 .map_err(|e| format!("grammar lowering failed: {e}"))?;
             let runtime = ParserTables::from_lir(&lowered.lir, Some(&lowered.compiled));
-            let semantics = lignin_lir_cranelift::compiled_to_owned_sem_tables(&lowered.compiled);
+            let semantics = lowered.compiled.owned_semantics();
             if let Some(cache) = &self.disk_cache
                 && let Ok(lir) = serde_json::to_vec(&lowered.lir)
                 && let Ok(encoded) = runtime.encode()
@@ -1513,24 +1510,41 @@ impl Workspace {
         schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
     ) {
         let language_id = syntax.language_id();
-        let config = match tables.language_name.as_str() {
-            "python" => lignin_sem::ScopeLanguageConfig::python(),
-            "go" => lignin_sem::ScopeLanguageConfig::go(),
-            _ => lignin_sem::ScopeLanguageConfig::lig(),
-        };
+        // Reuse a registered language's scope policy for dynamically compiled grammars.
+        // Kind numbers can only be shared by identical grammars.
+        let profile = self.languages.values().find(|lang| {
+            lang.semantic
+                .as_ref()
+                .is_some_and(|sem| sem.scope_config().language_name == tables.language_name)
+        });
+        let config = profile
+            .and_then(|lang| lang.semantic.as_ref())
+            .map(|sem| *sem.scope_config())
+            .unwrap_or(lignin_sem::ScopeLanguageConfig::DEFAULT);
+        let projection = profile
+            .and_then(|lang| lang.facts.as_ref())
+            .map(|facts| facts.projection_config())
+            .unwrap_or_default();
+        let matching = profile.filter(|lang| {
+            let hash = lang.syntax.digest();
+            // A Wasm driver's digest covers the pack. Its semantic tables identify the grammar.
+            hash == syntax.digest() || tables.grammar_hash_hex == format!("{hash:x}")
+        });
+        let cfg_kinds = matching
+            .map(|lang| lang.cfg_kinds.clone())
+            .unwrap_or_else(|| lignin_sem::CfgSyntaxKinds::from_owned(&tables));
         self.register_language(LanguageBundle {
             language_id,
             syntax: syntax.clone(),
-            semantic: Some(Arc::new(lignin_sem::TableDrivenSemanticDriver::from_owned(
+            semantic: Some(Arc::new(lignin_sem::TableDrivenSemanticDriver::new(
                 tables.clone(),
                 config,
+                lignin_std::TokenText::Dynamic(syntax.clone()),
             ))),
             facts: Some(Arc::new(lignin_ql::TableDrivenFactProjector::from_owned(
-                tables.clone(),
-                syntax,
-                schema,
+                tables, syntax, schema, projection,
             ))),
-            cfg_kinds: lignin_sem::CfgSyntaxKinds::from_owned(&tables),
+            cfg_kinds,
         });
     }
 
@@ -1758,7 +1772,7 @@ impl Workspace {
         bundle: &LanguageBundle,
         be: &lignin_syntax::BoundaryEntry,
     ) -> Vec<crate::portable::Contribution> {
-        if !be.has_self_attr_write {
+        if !be.has_member_write {
             return Vec::new();
         }
         if let Some(b) = self.boundary_block_inputs.get(&(fid, be.id))
@@ -1817,7 +1831,7 @@ impl Workspace {
                     be.id,
                     be.rule_id,
                     be.subtree.arena.structural_digest,
-                    be.has_self_attr_write,
+                    be.has_member_write,
                 );
                 meta.contributions = self.contributions(fid, bundle, be);
                 meta.lex_range = (be.lex_range.start.0, be.lex_range.end.0);
@@ -1887,7 +1901,7 @@ impl Workspace {
             .iter()
             .map(|b| SkeletonBoundaryMeta {
                 boundary_id: b.id(),
-                has_self_attr_write: b.has_self_attr_write,
+                has_member_write: b.has_member_write,
             })
             .collect();
         let imports = raw_imports(&header.imports);
@@ -2193,14 +2207,7 @@ impl Workspace {
             .is_some()
         {
             let bid = updated.id;
-            let local_imports = updated
-                .local_imports
-                .iter()
-                .map(|i| RawImportSpec {
-                    specifier: i.specifier.clone(),
-                    relative_level: i.relative_level,
-                })
-                .collect();
+            let local_imports = Arc::from(updated.local_imports.as_ref());
             self.install_block(
                 file_id,
                 lang,
@@ -2220,16 +2227,10 @@ impl Workspace {
                 }
             }
         } else {
-            let old_tree = self
+            let reuse = self
                 .trees
                 .get(&file_id)
-                .filter(|t| t.diagnostics.is_empty())
-                .cloned();
-            let reuse = old_tree.map(|t| lignin_std::DynBoundaryReuseCtx {
-                prev_tree: Arc::new(t),
-                edit_old_end: range.end.0,
-                delta: edit.delta_bytes(),
-            });
+                .and_then(|tree| BoundaryReuseCtx::new(tree, range.end.0, edit.delta_bytes()));
             self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
             let tree = bundle.syntax.parse_file(&source, reuse.as_ref());
             let header = self.header(file_id, &bundle, &tree);
@@ -2245,29 +2246,13 @@ impl Workspace {
         source: &str,
         edit: &lignin_syntax::TextEdit,
     ) -> Option<lignin_syntax::BoundaryEntry> {
-        let mut errors = false;
         let outcome = lignin_syntax::reparse_tier1(
             source,
             &tree.boundaries,
             edit,
             |rule, slice, entry, term| {
                 shared.parse_counter.fetch_add(1, Ordering::Relaxed);
-                let out = bundle
-                    .syntax
-                    .parse_boundary(rule, slice, &entry.encode(), term);
-                errors = !out.diagnostics.is_empty()
-                    || out.subtree.header().has_error()
-                    || !out.subtree.arena.externals.is_empty();
-                lignin_syntax::BoundaryReparseResult {
-                    subtree: out.subtree,
-                    ast_ids: out.ast_ids,
-                    new_end: out.new_end,
-                    exit_state: lignin_syntax::ParseBoundaryState::decode(&out.exit_state),
-                    termination: out.termination,
-                    popped_col: out.popped_col,
-                    has_self_attr_write: out.has_self_attr_write,
-                    local_imports: out.local_imports,
-                }
+                bundle.syntax.parse_boundary(rule, slice, entry, term)
             },
         );
         let lignin_syntax::Tier1Outcome::Applied {
@@ -2279,8 +2264,7 @@ impl Workspace {
             return None;
         };
         let old = tree.boundaries.find_by_id(boundary_id)?;
-        if errors
-            || updated_entry.subtree.text_len() != updated_entry.lex_range.len()
+        if updated_entry.subtree.text_len() != updated_entry.lex_range.len()
             || old.subtree.header().kind != updated_entry.subtree.header().kind
             || old.subtree.header().flags != updated_entry.subtree.header().flags
             || edit.range.start() <= old.tight_range.start()

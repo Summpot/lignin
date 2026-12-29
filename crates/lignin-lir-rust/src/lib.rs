@@ -32,7 +32,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, RawImportSpec, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind}};"
+        "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind}};"
     );
     let _ = writeln!(out, "use lignin_syntax::simd;");
     let _ = writeln!(out, "use super::ast::static_token_text;");
@@ -54,6 +54,18 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(
         out,
         "pub const GRAMMAR_DIGEST: lignin_base::Digest32 = lignin_base::Digest32({bytes:?});"
+    );
+    out.push_str(
+        r#"pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
+    digest: GRAMMAR_DIGEST,
+    raw_first_len,
+    parse_file,
+    parse_file_with_reuse,
+    parse_interface,
+    parse_boundary,
+    parse_template_fragment,
+};
+"#,
     );
     // Classify Unicode identifier characters for Python (PEP 3131) and Go.
     let _ = writeln!(out, "#[inline]");
@@ -999,7 +1011,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            let popped = self.last_popped_col;");
     let _ = writeln!(
         out,
-        "            self.rt.collect_boundary_metadata(mid,self.source,self.pos,popped);"
+        "            self.rt.collect_boundary_metadata(mid,self.source,self.pos,popped,super::sem_tables::SEM_FACT_TABLES.boundary_rules);"
     );
     let _ = writeln!(
         out,
@@ -1222,7 +1234,7 @@ pub fn raw_first_len(source: &str) -> usize {
     // local imports from `parse_boundary`.
     let _ = writeln!(
         out,
-        "pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryState, _termination: BoundaryTermination) -> (LigninFileTree, TextSize, ParseBoundaryState, BoundaryTermination, Option<u32>, bool, Box<[RawImportSpec]>) {{"
+        "pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryState, _termination: BoundaryTermination) -> lignin_syntax::BoundaryReparseResult {{"
     );
     let _ = writeln!(
         out,
@@ -1261,7 +1273,7 @@ pub fn raw_first_len(source: &str) -> usize {
     );
     let _ = writeln!(
         out,
-        "    let (has_self_write, local_imports) = lignin_syntax::abi::scan_boundary_meta(consumed_slice,&st.rt.events);"
+        "    let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(consumed_slice,&st.rt.events,super::sem_tables::SEM_FACT_TABLES.boundary_rules);"
     );
     let _ = writeln!(out, "    let actual_term = match popped {{");
     let _ = writeln!(
@@ -1282,20 +1294,19 @@ pub fn raw_first_len(source: &str) -> usize {
         "    let built = TreeSink::build(slice, &st.rt.events, make_sink_config(BoundaryId::ROOT));"
     );
     let _ = writeln!(out, "    st.diags.extend(built.diagnostics);");
-    let _ = writeln!(out, "    let ast_ids = Arc::new(built.ast_ids);");
-    let _ = writeln!(out, "    let tree = LigninFileTree {{");
-    let _ = writeln!(out, "        live_root: built.subtree.clone(),");
-    let _ = writeln!(out, "        erased_skeleton: built.subtree,");
-    let _ = writeln!(out, "        skeleton_ast_ids: ast_ids,");
-    let _ = writeln!(
-        out,
-        "        boundaries: Arc::new(BoundaryTable::default()),"
-    );
-    let _ = writeln!(out, "        diagnostics: st.diags.into(),");
-    let _ = writeln!(out, "    }};");
-    let _ = writeln!(
-        out,
-        "    (tree, consumed_end, exit_state, actual_term, popped, has_self_write, local_imports)"
+    out.push_str(
+        r#"    lignin_syntax::BoundaryReparseResult {
+        subtree: built.subtree,
+        ast_ids: Arc::new(built.ast_ids),
+        new_end: consumed_end,
+        exit_state,
+        termination: actual_term,
+        popped_col: popped,
+        has_member_write,
+        local_imports,
+        diagnostics: st.diags.into_boxed_slice(),
+    }
+"#,
     );
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);

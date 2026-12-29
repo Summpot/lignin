@@ -5,6 +5,7 @@ pub mod handle;
 pub use expansion::ExpandedBlock;
 mod portable;
 pub mod project;
+pub mod rewrite;
 pub mod scc;
 mod signature;
 pub mod vfs;
@@ -19,7 +20,7 @@ pub use cache::{
 };
 pub use db::{
     BoundaryBlockInput, DbSharedState, FileSkeletonInput, LanguageBundle, LigninDatabase, LigninDb,
-    RawImportSpec, SkeletonBoundaryMeta, WorkspaceLayoutInput, body_scope_graph_query,
+    SkeletonBoundaryMeta, WorkspaceLayoutInput, body_scope_graph_query,
     body_semantic_resolution_query, boundary_cfg_query, boundary_edb_facts_query,
     boundary_interface_summary, file_import_edges_query, materialize_ast_ids,
     materialize_body_resolution, materialize_body_scope_graph, materialize_green,

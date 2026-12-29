@@ -11,11 +11,11 @@ pub use engine::{
 };
 pub use fact::{
     BoundaryInternTable, CanonicalPredicateSet, DirtySliceBatch, FactProjector, FactRows,
-    FactString, FactTuple, FactValue, IncrementalFactSource, RematerializeError, RevisionToken,
-    SessionAgnosticFactSink, SessionAgnosticFactSlice, SessionAgnosticRow, SessionAgnosticValue,
-    TableDrivenFactProjector, active_predicate_names, is_cfg_predicate, is_sem_predicate,
-    load_slice_into_engine, plan_active_predicates, pred_key, project_cfg_facts, project_sem_facts,
-    trait_pred_name,
+    FactString, FactTuple, FactValue, IncrementalFactSource, ProjectionConfig, RematerializeError,
+    RevisionToken, SessionAgnosticFactSink, SessionAgnosticFactSlice, SessionAgnosticRow,
+    SessionAgnosticValue, StaticNodeFields, StaticQueryLanguage, TableDrivenFactProjector,
+    active_predicate_names, is_cfg_predicate, is_sem_predicate, load_slice_into_engine,
+    plan_active_predicates, pred_key, project_cfg_facts, project_sem_facts, trait_pred_name,
 };
 pub use lang::{
     DiagnosticEmission, LigqProgram, LigqQuery, LigqRewrite, PipelineStep, RewriteActionSpec,

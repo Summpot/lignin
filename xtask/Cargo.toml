@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 mimalloc.workspace = true
-lignin-ffi.workspace = true
+lignin-bundled.workspace = true
 blake3.workspace = true
 lignin-base.workspace = true
 lignin-bootstrap-stage0.workspace = true
@@ -22,6 +22,7 @@ lignin-lir-rust.workspace = true
 lignin-lir-wasm.workspace = true
 lignin-ql.workspace = true
 lignin-sem.workspace = true
+lignin-schema-emit.workspace = true
 lignin-std.workspace = true
 lignin-syntax.workspace = true
 lignin-wasm.workspace = true

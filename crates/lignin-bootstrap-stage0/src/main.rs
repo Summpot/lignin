@@ -31,16 +31,10 @@ fn run() -> Result<(), String> {
             .and_then(|p| p.parent())
             .expect("workspace root")
             .to_path_buf();
-        for (gpath, gdir) in [
-            ("grammars/lig/lig.lig", "crates/lignin-lang-lig/src/generated"),
-            (
-                "grammars/python/python.lig",
-                "crates/lignin-lang-python/src/generated",
-            ),
-            ("grammars/go/go.lig", "crates/lignin-lang-go/src/generated"),
-        ] {
-            lignin_bootstrap_stage0::compile_stage0_to_dir(&root.join(gpath), &root.join(gdir))?;
-            println!("Stage 0 wrote Rust files to {gdir}");
+        for name in lignin_bootstrap_stage0::grammar_packages(&root).map_err(|e| e.to_string())? {
+            let (source, out) = lignin_bootstrap_stage0::grammar_paths(&root, &name);
+            lignin_bootstrap_stage0::compile_stage0_to_dir(&source, &out)?;
+            println!("Stage 0 wrote Rust files to {}", out.display());
         }
         return Ok(());
     }

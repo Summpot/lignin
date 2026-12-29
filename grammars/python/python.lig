@@ -647,6 +647,7 @@
     (fn names () :ret ImportName (. self names)))
 
   (impl CleanupScope :for WithStmt
+    (fn cleanup-kind () :ret CleanupKind ContextManagerExit)
     (fn items () :ret (List WithItem) (. self items)))
 
   (impl ExceptionEdge :for TryStmt
@@ -704,12 +705,12 @@
     (name-jump GlobalStmt global)
     (name-jump NonlocalStmt nonlocal)
     (reference NameExpr name)
-    (import ImportName name)
-    (import FromImportStmt module)
+    (import ImportName name :local true)
+    (import FromImportStmt module :local true :relative .)
     (member-access AttrExpr lhs op))
 
   (typing python
-    (assign-flow AssignStmt lhs tail)
+    (assign-flow AssignStmt lhs tail :receiver self :separator .)
     (assign-flow NamedExpr lhs op)
     (assign-flow WithItem target context)
     (annotation FuncDef ret)

@@ -72,7 +72,7 @@ pub struct WasmLanguagePackInfo {
 }
 
 /// Validates a language pack from `lignin compile --target wasm` and decodes its read-only `LGSM`
-/// v2 semantic tables.
+/// v3 semantic tables.
 pub fn inspect_wasm_language_pack(wasm_bytes: &[u8]) -> Result<WasmLanguagePackInfo, PluginError> {
     wasmparser::Validator::new()
         .validate_all(wasm_bytes)

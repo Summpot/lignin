@@ -1,15 +1,8 @@
 //! Owned, thread-safe entry points shared by native and WebAssembly language bindings.
 use lignin_base::diag::io_error;
 use lignin_base::{CanonicalAstId, FileId, LanguageId, LineIndex, TextRange, TextSize};
-use lignin_db::{
-    DatalogSession, DiskCache, LanguageBundle, LigninDb, RootKind, VfsPath, Workspace,
-};
-use lignin_lang_go::{GoLanguage, ast as go_ast};
-use lignin_lang_lig::{LigLanguage, ast as lig_ast};
-use lignin_lang_python::{PythonLanguage, ast as py_ast};
+use lignin_db::{DatalogSession, DiskCache, LigninDb, RootKind, VfsPath, Workspace};
 use lignin_ql::FactValue;
-use lignin_sem::{CfgSyntaxKinds, StaticSemanticLanguage, TableDrivenSemanticDriver};
-use lignin_std::StaticSyntaxAdapter;
 use lignin_syntax::{GreenSubtree, SyntaxNode};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
@@ -19,18 +12,12 @@ use std::{
     sync::Arc,
 };
 
-mod builtins;
-pub mod rewrite;
-pub use builtins::builtin_workspace;
-pub type TargetFile = (FileId, PathBuf, LanguageId);
-
 fn language(path: &str) -> Result<LanguageId, String> {
-    match Path::new(path).extension().and_then(|v| v.to_str()) {
-        Some("lig") => Ok(LanguageId(0)),
-        Some("py" | "pyi") => Ok(LanguageId(1)),
-        Some("go") => Ok(LanguageId(2)),
-        _ => Err(format!("unsupported source path {path}")),
-    }
+    Path::new(path)
+        .extension()
+        .and_then(|v| v.to_str())
+        .and_then(lignin_bundled::by_extension)
+        .ok_or_else(|| format!("unsupported source path {path}"))
 }
 
 #[derive(Clone)]
@@ -38,7 +25,7 @@ pub struct WorkspaceHandle(Arc<Mutex<Workspace>>);
 
 impl Default for WorkspaceHandle {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(builtin_workspace())))
+        Self(Arc::new(Mutex::new(lignin_bundled::workspace())))
     }
 }
 
@@ -79,7 +66,9 @@ impl WorkspaceHandle {
         text: &str,
     ) -> Result<u32, String> {
         let id = syntax.language_id();
-        if id.0 < 3 || text.len() > u32::MAX as usize {
+        if lignin_bundled::LANGUAGES.iter().any(|lang| lang.id == id)
+            || text.len() > u32::MAX as usize
+        {
             return Err("invalid language ID or source length".into());
         }
         let mut ws = self.0.lock();
@@ -306,7 +295,7 @@ impl SnapshotHandle {
                     ))
                 })
                 .collect();
-            for change in rewrite::plan_snapshot(&snap, &targets, &prog)? {
+            for change in lignin_db::rewrite::plan_snapshot(&snap, &targets, &prog)? {
                 diff.push_str(&change.diff);
             }
         }

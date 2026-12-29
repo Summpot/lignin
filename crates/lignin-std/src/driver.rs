@@ -1,13 +1,13 @@
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use lignin_base::{Digest32, EncodedBoundaryState, LanguageId, RuleId};
-use lignin_syntax::{BoundaryTermination, LigninFileTree};
-
-use crate::ast::{
-    AstNode, BoundaryParseOutput, BoundaryReuseCtx, DynBoundaryReuseCtx, ParseBoundaryStateTrait,
-    RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil,
+use lignin_base::{Digest32, LanguageId, RuleId};
+use lignin_syntax::{
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, LigninFileTree,
+    ParseBoundaryState, SyntaxNode,
 };
+
+use crate::ast::{AstNode, RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RewriteSyntax<'a> {
@@ -19,33 +19,53 @@ pub struct RewriteSyntax<'a> {
     pub asi: bool,
 }
 
+/// One set of typed entry points emitted alongside each Rust parser.
+pub struct GeneratedParser {
+    pub digest: Digest32,
+    pub raw_first_len: fn(&str) -> usize,
+    pub parse_file: fn(&str) -> LigninFileTree,
+    pub parse_file_with_reuse: fn(&str, &BoundaryTable, u32, isize) -> LigninFileTree,
+    pub parse_interface: fn(&str, BoundaryTermination) -> LigninFileTree,
+    pub parse_boundary:
+        fn(RuleId, &str, &ParseBoundaryState, BoundaryTermination) -> BoundaryReparseResult,
+    pub parse_template_fragment:
+        fn(RuleId, &str, Option<&TemplateSigil>) -> Result<TemplateGreenArena, TemplateError>,
+}
+
 pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     type SyntaxKind: RawSyntaxKind;
-    type BoundaryState: ParseBoundaryStateTrait;
     type RootNode: AstNode<Lang = Self>;
+    const ID: LanguageId;
+    const EXTENSIONS: &'static [&'static str];
+    const PARSER: &'static GeneratedParser;
+    const REWRITE_SYNTAX: RewriteSyntax<'static>;
+    const INTERFACE: Option<BoundaryTermination> = None;
 
-    fn rewrite_syntax() -> RewriteSyntax<'static>;
-    fn raw_first_len(source: &str) -> usize;
-    fn language_id() -> LanguageId;
-    fn grammar_digest() -> Digest32;
-    fn encode_boundary_state(state: &Self::BoundaryState) -> EncodedBoundaryState;
-    fn decode_boundary_state(raw: &EncodedBoundaryState) -> Self::BoundaryState;
-
-    fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx<Self>>) -> LigninFileTree;
-    fn parse_interface(source: &str) -> LigninFileTree {
-        Self::parse_file(source, None)
+    fn static_token_text(kind: u16) -> Option<&'static str> {
+        Self::SyntaxKind::from_raw(kind).static_text()
     }
-    fn parse_boundary(
-        rule_id: RuleId,
-        slice: &str,
-        entry_state: &Self::BoundaryState,
-        termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<Self::BoundaryState>;
-    fn parse_template_fragment(
-        rule_id: RuleId,
-        snippet: &str,
-        sigil: Option<&TemplateSigil>,
-    ) -> Result<TemplateGreenArena, TemplateError>;
+
+    fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
+        match reuse {
+            Some(r) => {
+                (Self::PARSER.parse_file_with_reuse)(source, &r.boundaries, r.edit_old_end, r.delta)
+            }
+            None => (Self::PARSER.parse_file)(source),
+        }
+    }
+
+    fn parse_root(source: &str) -> Option<Self::RootNode> {
+        Self::RootNode::cast(SyntaxNode::new_root(
+            Self::parse_file(source, None).live_root,
+        ))
+    }
+
+    fn parse_interface(source: &str) -> LigninFileTree {
+        match Self::INTERFACE {
+            Some(mode) => (Self::PARSER.parse_interface)(source, mode),
+            None => Self::parse_file(source, None),
+        }
+    }
 }
 
 pub trait SyntaxDriver: Send + Sync + 'static {
@@ -56,10 +76,7 @@ pub trait SyntaxDriver: Send + Sync + 'static {
     fn static_token_text(&self, _kind: u16) -> Option<&str> {
         None
     }
-    fn static_token_text_fn(&self) -> fn(u16) -> Option<&'static str> {
-        |_| None
-    }
-    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree;
+    fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree;
     fn parse_interface(&self, source: &str) -> LigninFileTree {
         self.parse_file(source, None)
     }
@@ -67,15 +84,32 @@ pub trait SyntaxDriver: Send + Sync + 'static {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry_state: &EncodedBoundaryState,
+        entry_state: &ParseBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedBoundaryState>;
+    ) -> BoundaryReparseResult;
     fn parse_template_fragment(
         &self,
         rule_id: RuleId,
         snippet: &str,
         sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError>;
+}
+
+/// Token spellings live in generated Rust for bundled grammars and in the parser
+/// instance for dynamically loaded ones. Borrow both for the duration of a lookup.
+#[derive(Clone)]
+pub enum TokenText {
+    Static(fn(u16) -> Option<&'static str>),
+    Dynamic(std::sync::Arc<dyn SyntaxDriver>),
+}
+
+impl TokenText {
+    pub fn get(&self, kind: u16) -> Option<&str> {
+        match self {
+            Self::Static(lookup) => lookup(kind),
+            Self::Dynamic(driver) => driver.static_token_text(kind),
+        }
+    }
 }
 
 pub struct StaticSyntaxAdapter<L: StaticSyntaxLanguage>(pub PhantomData<L>);
@@ -88,35 +122,25 @@ impl<L: StaticSyntaxLanguage> Default for StaticSyntaxAdapter<L> {
 
 impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
     fn rewrite_syntax(&self) -> RewriteSyntax<'_> {
-        L::rewrite_syntax()
+        L::REWRITE_SYNTAX
     }
     fn raw_first_len(&self, source: &str) -> usize {
-        L::raw_first_len(source)
+        (L::PARSER.raw_first_len)(source)
     }
     fn language_id(&self) -> LanguageId {
-        L::language_id()
+        L::ID
     }
 
     fn digest(&self) -> Digest32 {
-        L::grammar_digest()
+        L::PARSER.digest
     }
 
     fn static_token_text(&self, kind: u16) -> Option<&str> {
-        L::SyntaxKind::from_raw(kind).static_text()
+        L::static_token_text(kind)
     }
 
-    fn static_token_text_fn(&self) -> fn(u16) -> Option<&'static str> {
-        |raw| L::SyntaxKind::from_raw(raw).static_text()
-    }
-
-    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
-        let converted = reuse.map(|r| BoundaryReuseCtx::<L> {
-            prev_tree: std::sync::Arc::clone(&r.prev_tree),
-            edit_old_end: r.edit_old_end,
-            delta: r.delta,
-            _marker: PhantomData,
-        });
-        L::parse_file(source, converted.as_ref())
+    fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
+        L::parse_file(source, reuse)
     }
 
     fn parse_interface(&self, source: &str) -> LigninFileTree {
@@ -127,24 +151,10 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry_state: &EncodedBoundaryState,
+        entry_state: &ParseBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedBoundaryState> {
-        let decoded = L::decode_boundary_state(entry_state);
-        let out = L::parse_boundary(rule_id, slice, &decoded, termination);
-        BoundaryParseOutput {
-            subtree: out.subtree,
-            ast_ids: out.ast_ids,
-            new_end: out.new_end,
-            exit_state: L::encode_boundary_state(&out.exit_state),
-            termination: out.termination,
-            popped_col: out.popped_col,
-            has_self_attr_write: out.has_self_attr_write,
-            local_imports: out.local_imports,
-            diagnostics: out.diagnostics,
-            boundary_id: out.boundary_id,
-            rule_id: out.rule_id,
-        }
+    ) -> BoundaryReparseResult {
+        (L::PARSER.parse_boundary)(rule_id, slice, entry_state, termination)
     }
 
     fn parse_template_fragment(
@@ -153,6 +163,6 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         snippet: &str,
         sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
-        L::parse_template_fragment(rule_id, snippet, sigil)
+        (L::PARSER.parse_template_fragment)(rule_id, snippet, sigil)
     }
 }

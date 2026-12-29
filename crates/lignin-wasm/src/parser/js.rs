@@ -4,16 +4,11 @@ use js_sys::{
     Function, Object, Reflect, Uint8Array,
     WebAssembly::{Instance, Module},
 };
-use lignin_base::{
-    BoundaryId, Diagnostic, DiagnosticCode, Digest32, EncodedBoundaryState, LanguageId, RuleId,
-    TextRange, TextSize,
-};
-use lignin_std::{
-    BoundaryParseOutput, DynBoundaryReuseCtx, SyntaxDriver, TemplateError, TemplateGreenArena,
-    TemplateSigil,
-};
+use lignin_base::{Diagnostic, DiagnosticCode, Digest32, LanguageId, RuleId, TextRange, TextSize};
+use lignin_std::{SyntaxDriver, TemplateError, TemplateGreenArena, TemplateSigil};
 use lignin_syntax::{
-    BoundaryTermination, HostRuntime, LigninFileTree, ParseBoundaryState, TreeSink, TreeSinkConfig,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTermination, HostRuntime, LigninFileTree,
+    ParseBoundaryState, TreeSink, TreeSinkConfig,
 };
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -47,7 +42,11 @@ struct ParserInstance {
 }
 
 impl ParserInstance {
-    fn new(bytes: &[u8], mut tables: super::ParserTables) -> Result<Self, JsValue> {
+    fn new(
+        bytes: &[u8],
+        mut tables: super::ParserTables,
+        boundary_rules: Vec<lignin_base::BoundaryRule<String>>,
+    ) -> Result<Self, JsValue> {
         let rules = std::mem::take(&mut tables.rule_exports);
         for section in wasmparser::Parser::new(0).parse_all(bytes) {
             match section.map_err(|e| JsValue::from(e.to_string()))? {
@@ -68,7 +67,7 @@ impl ParserInstance {
                 _ => {}
             }
         }
-        let state = RefCell::new(Some(Box::new(WasmExecState::new(tables))));
+        let state = RefCell::new(Some(Box::new(WasmExecState::new(tables, boundary_rules))));
         let host = Object::new();
         let exported = wasm_bindgen::exports();
         macro_rules! link {
@@ -102,7 +101,7 @@ impl ParserInstance {
         source: &str,
         rule: RuleId,
         initial: Option<&ParseBoundaryState>,
-        reuse: Option<&DynBoundaryReuseCtx>,
+        reuse: Option<&BoundaryReuseCtx>,
         finish: impl FnOnce(&mut WasmExecState) -> T,
     ) -> Result<T, JsValue> {
         let budget = 1_000_000 + 128 * source.len() as u64;
@@ -166,15 +165,20 @@ impl Drop for JsParser {
 }
 
 impl JsParser {
-    pub fn new(bytes: &[u8]) -> Result<Self, JsValue> {
+    pub fn new(bytes: &[u8], semantics: &lignin_std::OwnedSemFactTables) -> Result<Self, JsValue> {
         let mut tables = read_tables(bytes).map_err(JsValue::from)?;
         let rewrite = std::mem::take(&mut tables.rewrite);
         let schema = std::mem::take(&mut tables.schema);
         let static_kinds = std::mem::take(&mut tables.static_kinds);
-        let instance = Rc::new(ParserInstance::new(bytes, tables)?);
+        let instance = Rc::new(ParserInstance::new(
+            bytes,
+            tables,
+            semantics.boundary_rules.clone(),
+        )?);
         let language = PARSERS.with(|parsers| {
             let mut parsers = parsers.borrow_mut();
-            let id = (3..=u16::MAX)
+            let first = lignin_bundled::plugin_id(0).ok_or("language IDs exhausted")?;
+            let id = (first.0..=u16::MAX)
                 .find(|i| !parsers.contains_key(i))
                 .ok_or("language IDs exhausted")?;
             parsers.insert(id, instance);
@@ -202,7 +206,7 @@ impl JsParser {
     pub fn parse(
         &self,
         source: &str,
-        reuse: Option<&DynBoundaryReuseCtx>,
+        reuse: Option<&BoundaryReuseCtx>,
     ) -> Result<LigninFileTree, JsValue> {
         self.instance()?
             .run(source, RuleId(0), None, reuse, WasmExecState::finish)
@@ -267,7 +271,7 @@ impl SyntaxDriver for JsParser {
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.static_kinds.get(&kind).map(String::as_str)
     }
-    fn parse_file(&self, source: &str, reuse: Option<&DynBoundaryReuseCtx>) -> LigninFileTree {
+    fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
         self.parse(source, reuse)
             .unwrap_or_else(|_| failed_parse(source))
     }
@@ -275,26 +279,28 @@ impl SyntaxDriver for JsParser {
         &self,
         rule_id: RuleId,
         slice: &str,
-        entry: &EncodedBoundaryState,
+        entry: &ParseBoundaryState,
         termination: BoundaryTermination,
-    ) -> BoundaryParseOutput<EncodedBoundaryState> {
-        let initial = ParseBoundaryState::decode(entry);
+    ) -> BoundaryReparseResult {
         let parsed = self.instance().and_then(|instance| {
-            instance.run(slice, rule_id, Some(&initial), None, |st| {
-                let (has_self_attr_write, local_imports) =
-                    lignin_syntax::abi::scan_boundary_meta(&slice[..st.pos], &st.rt.events);
-                let exit = st.rt.snapshot_boundary_state().encode();
+            instance.run(slice, rule_id, Some(entry), None, |st| {
+                let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(
+                    &slice[..st.pos],
+                    &st.rt.events,
+                    &st.boundary_rules,
+                );
+                let exit = st.rt.snapshot_boundary_state();
                 let popped = st.last_popped_col;
                 (
                     st.finish_tree(false),
                     exit,
                     popped,
-                    has_self_attr_write,
+                    has_member_write,
                     local_imports,
                 )
             })
         });
-        let (tree, exit_state, popped_col, has_self_attr_write, local_imports) = parsed
+        let (tree, exit_state, popped_col, has_member_write, local_imports) = parsed
             .unwrap_or_else(|_| {
                 (
                     failed_parse(slice),
@@ -313,18 +319,16 @@ impl SyntaxDriver for JsParser {
             }
             None => BoundaryTermination::ExplicitDelimiter,
         };
-        BoundaryParseOutput {
+        BoundaryReparseResult {
             new_end: tree.live_root.text_len(),
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
             exit_state,
             termination,
             popped_col,
-            has_self_attr_write,
+            has_member_write,
             local_imports,
             diagnostics: tree.diagnostics.to_vec().into_boxed_slice(),
-            boundary_id: BoundaryId::ROOT,
-            rule_id,
         }
     }
 

@@ -1,5 +1,3 @@
-use smallvec::SmallVec;
-
 macro_rules! define_id {
     ($name:ident, $inner:ty) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -11,6 +9,14 @@ macro_rules! define_id {
 define_id!(FileId, u32);
 define_id!(UnitId, u32);
 define_id!(LanguageId, u16);
+
+/// Stable identifiers for the built-in languages, also used in project layouts.
+impl LanguageId {
+    pub const LIG: Self = Self(0);
+    pub const PYTHON: Self = Self(1);
+    pub const GO: Self = Self(2);
+}
+
 define_id!(RuleId, u16);
 define_id!(NodeId, u32);
 define_id!(LocalNodeIndex, u32);
@@ -129,6 +135,15 @@ pub struct StructuralDigest128(pub [u8; 16]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Digest32(pub [u8; 32]);
 
+impl std::fmt::LowerHex for Digest32 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 /// A canonical compilation unit key that is stable across processes regardless of the order in
 /// which each process assigns `FileId` and `UnitId` values.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -155,10 +170,6 @@ impl From<&str> for CanonicalUnitKey {
 /// A 128-bit digest of a type term's canonical structure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct TypeTermDigest128(pub [u8; 16]);
-
-/// A type-erased snapshot of the parser state at a boundary.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct EncodedBoundaryState(pub SmallVec<[u32; 8]>);
 
 #[cfg(test)]
 mod tests {

@@ -6,18 +6,16 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use lignin_base::{BoundaryId, DeclId, LanguageId};
-use lignin_db::{
-    LanguageBundle, RootKind, Workspace, condense_sccs, materialize_green, resolve_scc_interfaces,
-};
+use lignin_db::{RootKind, Workspace, condense_sccs, materialize_green, resolve_scc_interfaces};
 use lignin_lang_go::GoLanguage;
+use lignin_lang_python::PythonLanguage;
 use lignin_ql::{
     Atom, CoreRule, DatalogEngine, EngineDiagnostic, FactTuple, FactValue, FunctorCall, Term,
 };
 use lignin_sem::{
-    CfgSyntaxKinds, HookResolution, LocalSemanticView, MemberResolutionHook, ScopeGraph,
-    ScopeLanguageConfig, StaticSemanticLanguage, TableDrivenSemanticDriver, TypeTerm,
+    HookResolution, LocalSemanticView, MemberResolutionHook, ScopeGraph, StaticSemanticLanguage,
+    TypeTerm,
 };
-use lignin_std::StaticSyntaxAdapter;
 use lignin_wasm::{
     BridgedMemberHook, BridgedTypeHook, FuelInstrumentConfig, JsHookBridge, SandboxConfig,
     WasmHostSession, WasmtimeSandbox, compute_tier_b_plugin_digest, inspect_wasm_language_pack,
@@ -146,7 +144,7 @@ fn gate8_native_wasmtime_sandbox_fuel_oob_and_sha256_pin() {
     })
     .unwrap();
     let sg = ScopeGraph::new();
-    let cfg = ScopeLanguageConfig::go();
+    let cfg = GoLanguage::SCOPE;
     let view = LocalSemanticView {
         control: &lignin_sem::HookControl::default(),
         graph: &sg,
@@ -327,7 +325,7 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     let sem = info
         .sem_tables
         .as_ref()
-        .expect("LGSM v2 OwnedSemFactTables must decode from compiled .wasm pack");
+        .expect("LGSM v3 OwnedSemFactTables must decode from compiled .wasm pack");
     assert_eq!(sem.language_name, "lig");
     assert!(!sem.trait_impls.is_empty());
 
@@ -340,7 +338,7 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     host.register_language_pack("lig", &wasm_bytes).unwrap();
 
     let sg = ScopeGraph::new();
-    let cfg = ScopeLanguageConfig::python();
+    let cfg = PythonLanguage::SCOPE;
     let view = LocalSemanticView {
         control: &lignin_sem::HookControl::default(),
         graph: &sg,
@@ -532,18 +530,9 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
         std::fs::write(&tmp, &initial).unwrap();
 
         let mut ws = Workspace::new();
-        ws.register_language(LanguageBundle {
-            language_id: LanguageId(2),
-            syntax: Arc::new(StaticSyntaxAdapter::<GoLanguage>::default()),
-            semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
-                *GoLanguage::sem_fact_tables(),
-                GoLanguage::scope_config().clone(),
-            ))),
-            facts: Some(Arc::new(lignin_lang_go::fact_projector())),
-            cfg_kinds: CfgSyntaxKinds::default(),
-        });
+        ws.register_language(lignin_bundled::bundle::<GoLanguage>());
         let fid = ws
-            .add_disk_file(&tmp, RootKind::Workspace, LanguageId(2))
+            .add_disk_file(&tmp, RootKind::Workspace, LanguageId::GO)
             .unwrap();
         let snap0 = ws.snapshot();
         let bid = *snap0
@@ -568,7 +557,7 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
 
         // Retry at new revision succeeds with exact mutated source
         let fid2 = ws
-            .add_disk_file(&tmp, RootKind::Workspace, LanguageId(2))
+            .add_disk_file(&tmp, RootKind::Workspace, LanguageId::GO)
             .unwrap();
         assert_eq!(
             ws.snapshot().vfs.text(fid2).as_deref(),
@@ -633,12 +622,12 @@ fn preprocessor_projects_original_lines_survives_eviction_and_blocks_rewrites() 
         }
     }
     let raw = "!header\n\ndef f(x):\n    return use(x)\n";
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     ws.register_preprocess_hook(Arc::new(StripHeader));
     let fid = ws.add_file(
         lignin_db::VfsPath::new("source.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         raw,
     );
     let snap = ws.snapshot();
@@ -695,13 +684,13 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
         }
         stack.extend(node.children(py::static_token_text));
     };
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     ws.register_macro_hook(Arc::new(Expand(replacement)));
     let raw = "def f():\n    return macro()\n";
     let file = ws.add_file(
         lignin_db::VfsPath::new("macro.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         raw,
     );
     let snap = ws.snapshot();
@@ -730,9 +719,9 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
         r#"(rewrite edit (when (match ?n (CallExpr))) (replace ?n "changed()"))"#,
     )
     .unwrap();
-    let result = lignin_ffi::rewrite::plan(
+    let result = lignin_db::rewrite::plan(
         &mut ws,
-        &[(file, "macro.py".into(), LanguageId(1))],
+        &[(file, "macro.py".into(), LanguageId::PYTHON)],
         &rewrite,
     );
     assert!(result.err().unwrap().contains("macro"));
@@ -788,13 +777,13 @@ fn wit_source_and_macro_components_return_real_fragments() {
     let hook = sandbox
         .load_macro_hook("expand", expander.as_bytes())
         .unwrap();
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     ws.register_preprocess_hook(Arc::new(pre));
     ws.register_macro_hook(Arc::new(hook));
     let file = ws.add_file(
         lignin_db::VfsPath::new("program.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         "!\nmacro()\nother()\n",
     );
     let snap = ws.snapshot();
@@ -888,11 +877,11 @@ fn gate8_workspace_hooks_receive_receiver_arguments_and_module_interfaces() {
             Ok(ty.clone())
         }
     }
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let capture = Arc::new(Capture::default());
     ws.register_member_hook(capture.clone());
     ws.register_type_hook(capture.clone());
-    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,LanguageId(1),
+    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,LanguageId::PYTHON,
         "class User:\n    pass\nclass Other:\n    pass\ndef f(x: User, y: Other):\n    x.foo(y, x)\n    x.bar(x, y)\n");
     ws.discover_virtual_project();
     let active = CanonicalPredicateSet(
@@ -938,7 +927,7 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
         max_memory_bytes: 1024 * 1024,
     })
     .unwrap();
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let (tx, rx) = std::sync::mpsc::channel();
     ws.register_member_hook(Arc::new(Started(tx)));
     ws.register_member_hook(Arc::new(
@@ -950,13 +939,13 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path.clone(),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         "def f(x):\n    x.spin()\n",
     );
     ws.add_file(
         lignin_db::VfsPath::new("other.py"),
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         "ok = 1\n",
     );
     let active = CanonicalPredicateSet([pred_key("plugin_fault", 2)].into());
@@ -980,7 +969,7 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path,
         RootKind::Workspace,
-        LanguageId(1),
+        LanguageId::PYTHON,
         "def f(x):\n    pass\n",
     );
     let retry = ws.snapshot().pull_dirty_slices(RevisionToken(0), &active);
@@ -993,14 +982,14 @@ fn gate9_concurrent_module_queries_share_a_bounded_workspace_cycle() {
         CanonicalPredicateSet, IncrementalFactSource, RevisionToken, SessionAgnosticValue as V,
         pred_key,
     };
-    let mut ws = lignin_ffi::builtin_workspace();
+    let mut ws = lignin_bundled::workspace();
     let files = (0..15)
         .map(|i| {
             let next = (i + 1) % 15;
             ws.add_file(
                 lignin_db::VfsPath::new(format!("part{i}.py")),
                 RootKind::Workspace,
-                LanguageId(1),
+                LanguageId::PYTHON,
                 &format!(
                     "from part{next} import func{next}\ndef func{i}():\n    return func{next}()\n"
                 ),

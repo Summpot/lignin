@@ -93,9 +93,9 @@ fn camel(name: &str) -> String {
 pub fn declarations(root: &Path, verify: bool) -> io::Result<()> {
     let mut python = PYTHON.to_owned();
     let mut ts = TYPESCRIPT.to_owned();
-    for prefix in ["Lig", "Python", "Go"] {
-        let name = prefix.to_ascii_lowercase();
-        let path = root.join(format!("grammars/{name}/{name}.lig"));
+    for language in lignin_bundled::LANGUAGES {
+        let prefix = lignin_schema_emit::to_pascal_case(language.name);
+        let (path, _) = lignin_bootstrap_stage0::grammar_paths(root, language.name);
         let src = fs::read_to_string(&path)?;
         let grammar = lignin_codegen::lower_source(&src, Some(&path))
             .map_err(io::Error::other)?

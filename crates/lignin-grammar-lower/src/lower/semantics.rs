@@ -2,6 +2,7 @@
 //! templates and synthetic Pratt operator nodes. Slot zero is a valid field.
 use std::collections::BTreeMap;
 
+use lignin_base::BoundaryRule;
 use lignin_grammar_ir::{
     CompiledNodeSchema, CompiledScopeAction as Scope, CompiledScopeRule, CompiledSemTables,
     CompiledTraitImpl, CompiledTypingAction as Typing, CompiledTypingRule, SemanticEntry,
@@ -34,6 +35,7 @@ pub(super) fn lower(
                 .collect(),
         });
     }
+    let mut boundary_rules = Vec::new();
     let mut scope_rules = Vec::new();
     for group in &ir.scopes {
         for entry in &group.entries {
@@ -72,10 +74,26 @@ pub(super) fn lower(
                     name_slot: slot(name)?,
                     namespace: option(":ns", "value"),
                 },
-                ("import", [path]) => Scope::Import {
-                    path_slot: slot(path)?,
-                    is_star: option(":star", "false") == "true",
-                },
+                ("import", [path]) => {
+                    let path_slot = slot(path)?;
+                    if option(":local", "false") == "true" {
+                        boundary_rules.push(BoundaryRule::LocalImport {
+                            kind: node.syntax_kind,
+                            slot: path_slot,
+                            relative: entry
+                                .options
+                                .get(":relative")
+                                .map(|s| marker(s))
+                                .transpose()?,
+                        });
+                    } else if entry.options.contains_key(":relative") {
+                        return Err(invalid_action("scope", entry));
+                    }
+                    Scope::Import {
+                        path_slot,
+                        is_star: option(":star", "false") == "true",
+                    }
+                }
                 ("export", [name]) => Scope::Export {
                     name_slot: slot(name)?,
                 },
@@ -106,7 +124,7 @@ pub(super) fn lower(
         for entry in &group.entries {
             let node = schema(&entry.node)?;
             let slot = |name: &str| slot(node, name);
-            if !entry.options.is_empty() {
+            if entry.action != "assign-flow" && !entry.options.is_empty() {
                 return Err(invalid_action("typing", entry));
             }
             let action = match (entry.action.as_str(), entry.args.as_slice()) {
@@ -123,10 +141,30 @@ pub(super) fn lower(
                     recv_slot: slot(recv)?,
                     member_slot: slot(member)?,
                 },
-                ("assign-flow", [lhs, rhs]) => Typing::AssignFlow {
-                    lhs_slot: slot(lhs)?,
-                    rhs_slot: slot(rhs)?,
-                },
+                ("assign-flow", [lhs, rhs]) => {
+                    let lhs_slot = slot(lhs)?;
+                    if !entry.options.is_empty() {
+                        let (Some(receiver), Some(separator)) = (
+                            entry.options.get(":receiver"),
+                            entry.options.get(":separator"),
+                        ) else {
+                            return Err(invalid_action("typing", entry));
+                        };
+                        if entry.options.len() != 2 || receiver.is_empty() {
+                            return Err(invalid_action("typing", entry));
+                        }
+                        boundary_rules.push(BoundaryRule::MemberWrite {
+                            kind: node.syntax_kind,
+                            slot: lhs_slot,
+                            receiver: receiver.clone(),
+                            separator: marker(separator)?,
+                        });
+                    }
+                    Typing::AssignFlow {
+                        lhs_slot,
+                        rhs_slot: slot(rhs)?,
+                    }
+                }
                 ("self-attr-write", [attr, rhs]) => Typing::SelfAttrWrite {
                     attr_slot: slot(attr)?,
                     rhs_slot: slot(rhs)?,
@@ -141,9 +179,16 @@ pub(super) fn lower(
         }
     }
     Ok(CompiledSemTables {
+        boundary_rules,
         trait_impls,
         scope_rules,
         typing_rules,
+    })
+}
+
+fn marker(text: &str) -> Result<char, LowerError> {
+    text.parse::<char>().map_err(|_| {
+        LowerError::Semantic(format!("expected a single boundary marker, got `{text}`"))
     })
 }
 
@@ -174,7 +219,8 @@ fn check_options(entry: &SemanticEntry) -> Result<(), LowerError> {
             }
             ("declare", ":kind") => matches!(value.as_str(), "value" | "type" | "module"),
             ("declare", ":vis") => matches!(value.as_str(), "public" | "internal" | "private"),
-            ("import", ":star") => matches!(value.as_str(), "true" | "false"),
+            ("import", ":star" | ":local") => matches!(value.as_str(), "true" | "false"),
+            ("import", ":relative") => true,
             _ => false,
         };
         if !valid {

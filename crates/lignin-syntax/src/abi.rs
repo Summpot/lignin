@@ -302,7 +302,7 @@ pub struct BoundaryEventMeta {
     pub boundary_id: lignin_base::BoundaryId,
     pub rule_id: lignin_base::RuleId,
     pub is_erased: bool,
-    pub has_self_attr_write: bool,
+    pub has_member_write: bool,
     pub is_single_line: bool,
     pub start_pos: u32,
     pub end_pos: u32,
@@ -512,7 +512,7 @@ impl HostRuntime {
         boundary_id: lignin_base::BoundaryId,
         rule_id: lignin_base::RuleId,
         is_erased: bool,
-        has_self_attr_write: bool,
+        has_member_write: bool,
         start_pos: u32,
         entry_state: crate::ast_id::ParseBoundaryState,
     ) -> u32 {
@@ -522,7 +522,7 @@ impl HostRuntime {
             boundary_id,
             rule_id,
             is_erased,
-            has_self_attr_write,
+            has_member_write,
             is_single_line: false,
             start_pos,
             end_pos: start_pos,
@@ -552,7 +552,7 @@ impl HostRuntime {
     ) {
         let reused_idx = self.reused_boundaries.len() as u32;
         let bid = entry.id;
-        let has_self_attr_write = entry.has_self_attr_write;
+        let has_member_write = entry.has_member_write;
         let es = entry.entry_state.clone();
         let xs = entry.exit_state.clone();
         let popped_col = match entry.termination {
@@ -571,7 +571,7 @@ impl HostRuntime {
             boundary_id: bid,
             rule_id,
             is_erased: true,
-            has_self_attr_write,
+            has_member_write,
             is_single_line,
             start_pos: new_start,
             end_pos: new_end,
@@ -593,21 +593,22 @@ impl HostRuntime {
     }
 
     #[inline]
-    pub fn collect_boundary_metadata(
+    pub fn collect_boundary_metadata<S: AsRef<str>>(
         &mut self,
         idx: u32,
         source: &str,
         end: usize,
         popped: Option<u32>,
+        rules: &[lignin_base::BoundaryRule<S>],
     ) {
         let Some(meta) = self.boundary_metas.get_mut(idx as usize) else {
             return;
         };
         let slice = source.get(meta.start_pos as usize..end).unwrap_or("");
         meta.is_single_line = popped.is_none() && !slice.contains('\n');
-        if meta.is_erased && (slice.contains("self") || slice.contains("import")) {
-            (meta.has_self_attr_write, meta.local_imports) =
-                scan_boundary_meta(source, &self.events[meta.first_event..]);
+        if meta.is_erased && !rules.is_empty() {
+            (meta.has_member_write, meta.local_imports) =
+                crate::scan_boundary_meta(source, &self.events[meta.first_event..], rules);
         }
     }
 
@@ -965,103 +966,4 @@ pub fn boundary_anchor<'a>(
         }
     }
     (0, b"__anon__".to_vec())
-}
-
-/// Inspect real tokens in the current body only. Trivia, string contents and nested
-/// boundaries cannot contribute imports or instance fields to the enclosing scope.
-pub fn scan_boundary_meta(
-    source: &str,
-    events: &[FlatEvent],
-) -> (bool, Box<[crate::RawImportSpec]>) {
-    let mut tokens = smallvec::SmallVec::<[&str; 32]>::new();
-    let mut depth = 0u32;
-    for event in events {
-        match event.tag() {
-            EventTag::BoundaryEnter => depth += 1,
-            EventTag::BoundaryExit => depth = depth.saturating_sub(1),
-            EventTag::Token if depth == 0 => {
-                let start = event.payload_a as usize;
-                if let Some(text) = source.get(start..start + event.payload_b as usize)
-                    && !text.is_empty()
-                {
-                    tokens.push(text);
-                }
-            }
-            EventTag::VirtualAtToken | EventTag::VirtualBeforeTrivia if depth == 0 => {
-                tokens.push(";")
-            }
-            _ => {}
-        }
-    }
-    let self_write = tokens.windows(4).any(|w| {
-        w[0] == "self"
-            && w[1] == "."
-            && matches!(
-                w[3],
-                "=" | ":"
-                    | "+="
-                    | "-="
-                    | "*="
-                    | "/="
-                    | "//="
-                    | "**="
-                    | "%="
-                    | "&="
-                    | "|="
-                    | "^="
-                    | ">>="
-                    | "<<="
-                    | "@="
-            )
-    });
-    let mut imports = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let from = tokens[i] == "from";
-        if !from && tokens[i] != "import" {
-            i += 1;
-            continue;
-        }
-        i += 1;
-        loop {
-            let begin = i;
-            let mut dots = 0usize;
-            while from && matches!(tokens.get(i), Some(&"." | &"...")) {
-                dots += tokens[i].len();
-                i += 1;
-            }
-            let mut name = String::new();
-            if i < tokens.len() && tokens[i] != "import" {
-                name.push_str(tokens[i].trim_matches(['"', char::from(96)]));
-                i += 1;
-                while i + 1 < tokens.len() && tokens[i] == "." {
-                    name.push('.');
-                    name.push_str(tokens[i + 1]);
-                    i += 2;
-                }
-            }
-            if from && tokens.get(i) != Some(&"import") {
-                i = begin;
-                break;
-            }
-            if !name.is_empty() || dots > 0 {
-                imports.push(crate::RawImportSpec {
-                    specifier: name.into(),
-                    relative_level: dots.min(255) as u8,
-                });
-            }
-            if from {
-                i += 1;
-                break;
-            }
-            if tokens.get(i) == Some(&"as") {
-                i += 2;
-            }
-            if tokens.get(i) != Some(&",") {
-                break;
-            }
-            i += 1;
-        }
-    }
-    (self_write, imports.into_boxed_slice())
 }

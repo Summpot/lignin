@@ -1,19 +1,15 @@
 //! WebAssembly backend for parser LIR.
 //!
 //! `wasm-encoder` emits all 27 instructions with inline SIMD128 scans and `br_table` dispatch. A
-//! compiled grammar supplies read-only `LGSM` v2 semantic tables.
+//! compiled grammar supplies read-only `LGSM` v3 semantic tables.
 
 use std::collections::BTreeMap;
 
 use lignin_grammar_ir::{
-    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, CompiledScopeAction, CompiledTypingAction,
-    LexModeAction, LirExpr, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery, RecoveryAction,
-    SimdScanOp, assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
+    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
-use lignin_std::{
-    OwnedScopeAction, OwnedScopeRule, OwnedSemFactTables, OwnedTraitImpl, OwnedTraitMethod,
-    OwnedTypingAction, OwnedTypingRule,
-};
+use lignin_std::OwnedSemFactTables;
 use thiserror::Error;
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
@@ -78,7 +74,7 @@ fn max_loop_depth(stmts: &[LirStmt]) -> usize {
     best
 }
 
-/// Emits Wasm with SIMD128 scans. Pass `compiled` to embed the full `LGSM` v2 tables.
+/// Emits Wasm with SIMD128 scans. Pass `compiled` to embed the full `LGSM` v3 tables.
 pub fn emit_wasm_module(
     lir: &LirModule,
     compiled: Option<&CompiledGrammarIr>,
@@ -253,7 +249,7 @@ pub fn emit_wasm_module(
     let _ = next_type_idx;
     let _ = next_func_idx;
 
-    // 4. Memory + full LGSM v2 read-only sem_fact_tables data segment at offset 1024
+    // 4. Memory + full LGSM v3 read-only sem_fact_tables data segment at offset 1024
     let sem_bytes = encode_sem_fact_tables(lir, compiled);
     let needed_bytes = 1024 + sem_bytes.len();
     let pages = ((needed_bytes + 65535) / 65536).max(2) as u64;
@@ -749,159 +745,12 @@ fn build_simd128_scan_until_byte_fn() -> Function {
 }
 
 fn encode_sem_fact_tables(lir: &LirModule, compiled: Option<&CompiledGrammarIr>) -> Vec<u8> {
-    let owned = if let Some(c) = compiled {
-        OwnedSemFactTables {
-            language_name: c.language_name.clone(),
-            grammar_hash_hex: c.grammar_hash_hex.clone(),
-            trait_impls: c
-                .sem_tables
-                .trait_impls
-                .iter()
-                .map(|ti| {
-                    let schema = c
-                        .node_schemas
-                        .iter()
-                        .find(|s| s.syntax_kind == ti.node_kind || s.name == ti.node_name);
-                    OwnedTraitImpl {
-                        trait_name: ti.trait_name.clone(),
-                        node_name: ti.node_name.clone(),
-                        node_kind: ti.node_kind,
-                        methods: ti
-                            .methods
-                            .iter()
-                            .map(|(m_name, m_expr)| {
-                                let slot_index = m_expr
-                                    .trim()
-                                    .strip_prefix("(. self ")
-                                    .and_then(|r| r.strip_suffix(')'))
-                                    .map(str::trim)
-                                    .and_then(|fname| {
-                                        schema.and_then(|sc| {
-                                            sc.fields
-                                                .iter()
-                                                .find(|f| f.name == fname || f.rust_name == fname)
-                                                .map(|f| f.slot_index as u16)
-                                        })
-                                    });
-                                OwnedTraitMethod {
-                                    name: m_name.clone(),
-                                    slot_index,
-                                    expr: m_expr.clone(),
-                                }
-                            })
-                            .collect(),
-                    }
-                })
-                .collect(),
-            scope_rules: c
-                .sem_tables
-                .scope_rules
-                .iter()
-                .map(|r| OwnedScopeRule {
-                    name: r.name.clone(),
-                    node_kind: r.node_kind,
-                    action: match &r.action {
-                        CompiledScopeAction::OpenScope { tag } => {
-                            OwnedScopeAction::OpenScope { tag: tag.clone() }
-                        }
-                        CompiledScopeAction::Declare {
-                            name_slot,
-                            namespace,
-                            entity_kind,
-                            visibility,
-                        } => OwnedScopeAction::Declare {
-                            name_slot: *name_slot,
-                            namespace: namespace.clone(),
-                            entity_kind: entity_kind.clone(),
-                            visibility: visibility.clone(),
-                        },
-                        CompiledScopeAction::Reference {
-                            name_slot,
-                            namespace,
-                        } => OwnedScopeAction::Reference {
-                            name_slot: *name_slot,
-                            namespace: namespace.clone(),
-                        },
-                        CompiledScopeAction::Import { path_slot, is_star } => {
-                            OwnedScopeAction::Import {
-                                path_slot: *path_slot,
-                                is_star: *is_star,
-                            }
-                        }
-                        CompiledScopeAction::Export { name_slot } => OwnedScopeAction::Export {
-                            name_slot: *name_slot,
-                        },
-                        CompiledScopeAction::MemberAccess {
-                            recv_slot,
-                            member_slot,
-                        } => OwnedScopeAction::MemberAccess {
-                            recv_slot: *recv_slot,
-                            member_slot: *member_slot,
-                        },
-                        CompiledScopeAction::NarrowingGuard {
-                            cond_slot,
-                            body_slot,
-                        } => OwnedScopeAction::NarrowingGuard {
-                            cond_slot: *cond_slot,
-                            body_slot: *body_slot,
-                        },
-                        CompiledScopeAction::NameJump { global } => {
-                            OwnedScopeAction::NameJump { global: *global }
-                        }
-                    },
-                })
-                .collect(),
-            typing_rules: c
-                .sem_tables
-                .typing_rules
-                .iter()
-                .map(|r| OwnedTypingRule {
-                    name: r.name.clone(),
-                    node_kind: r.node_kind,
-                    action: match &r.action {
-                        CompiledTypingAction::Literal { builtin } => OwnedTypingAction::Literal {
-                            builtin: builtin.clone(),
-                        },
-                        CompiledTypingAction::Annotation { type_slot } => {
-                            OwnedTypingAction::Annotation {
-                                type_slot: *type_slot,
-                            }
-                        }
-                        CompiledTypingAction::CallReturn { callee_slot } => {
-                            OwnedTypingAction::CallReturn {
-                                callee_slot: *callee_slot,
-                            }
-                        }
-                        CompiledTypingAction::MemberType {
-                            recv_slot,
-                            member_slot,
-                        } => OwnedTypingAction::MemberType {
-                            recv_slot: *recv_slot,
-                            member_slot: *member_slot,
-                        },
-                        CompiledTypingAction::AssignFlow { lhs_slot, rhs_slot } => {
-                            OwnedTypingAction::AssignFlow {
-                                lhs_slot: *lhs_slot,
-                                rhs_slot: *rhs_slot,
-                            }
-                        }
-                        CompiledTypingAction::SelfAttrWrite {
-                            attr_slot,
-                            rhs_slot,
-                        } => OwnedTypingAction::SelfAttrWrite {
-                            attr_slot: *attr_slot,
-                            rhs_slot: *rhs_slot,
-                        },
-                    },
-                })
-                .collect(),
-        }
-    } else {
-        OwnedSemFactTables {
+    let owned = compiled
+        .map(CompiledGrammarIr::owned_semantics)
+        .unwrap_or_else(|| OwnedSemFactTables {
             language_name: lir.language_name.clone(),
             ..Default::default()
-        }
-    };
+        });
     owned.encode_lgsm()
 }
 
@@ -1743,7 +1592,7 @@ mod tests {
     use lignin_grammar_ir::LirFunction;
 
     #[test]
-    fn emits_valid_wasm_header_simd128_and_lgsm_v2_segment() {
+    fn emits_valid_wasm_header_simd128_and_lgsm_v3_segment() {
         let lir = LirModule {
             language_name: "demo".into(),
             root_func: "parse_root".into(),
