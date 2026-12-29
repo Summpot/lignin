@@ -40,6 +40,36 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         "asi" => {
             ir.asi = Some(decode_asi(form, rest)?);
         }
+        "extends" => {
+            let invalid = || {
+                DecodeError::new(
+                    form.span(),
+                    "expected one (extends path [:omit-tokens (TOKEN ...)])",
+                )
+            };
+            if ir.base.is_some() {
+                return Err(invalid());
+            }
+            let Some((path, options)) = rest.split_first() else {
+                return Err(invalid());
+            };
+            let path = path
+                .as_string()
+                .or_else(|| path.as_symbol())
+                .ok_or_else(invalid)?
+                .to_owned();
+            let omit_tokens = match options {
+                [] => Vec::new(),
+                [key, list] if key.as_keyword() == Some(":omit-tokens") => list
+                    .as_list()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|v| v.as_symbol().map(str::to_owned).ok_or_else(invalid))
+                    .collect::<Result<_, _>>()?,
+                _ => return Err(invalid()),
+            };
+            ir.base = Some(BaseGrammar { path, omit_tokens });
+        }
         "import" => {
             let path = rest
                 .first()

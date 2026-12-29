@@ -23,6 +23,11 @@ members = [
     "grammars/html",
     "grammars/css",
     "grammars/rust",
+    "grammars/typescript",
+    "grammars/tsx",
+    "grammars/c",
+    "grammars/cpp",
+    "grammars/csharp",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-bundled",
@@ -90,6 +95,11 @@ lignin-lang-java = { path = "grammars/java" }
 lignin-lang-html = { path = "grammars/html" }
 lignin-lang-css = { path = "grammars/css" }
 lignin-lang-rust = { path = "grammars/rust" }
+lignin-lang-typescript = { path = "grammars/typescript" }
+lignin-lang-tsx = { path = "grammars/tsx" }
+lignin-lang-c = { path = "grammars/c" }
+lignin-lang-cpp = { path = "grammars/cpp" }
+lignin-lang-csharp = { path = "grammars/csharp" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
 lignin-bundled = { path = "crates/lignin-bundled" }
@@ -138,6 +148,31 @@ opt-level = 2
 overflow-checks = false
 
 [profile.dev.package.lignin-lang-rust]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-typescript]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-tsx]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-c]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-cpp]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-csharp]
 debug = 0
 opt-level = 2
 overflow-checks = false

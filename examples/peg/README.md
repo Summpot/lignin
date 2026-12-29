@@ -10,6 +10,11 @@ the generated Rust, Cranelift and Wasmtime parsers.
 | [tsx.lig](tsx.lig) | `<Box><Row>value</Row></Box>` or `<T,>(arg: T) => arg` | Match nested tag names exactly, or parse a generic arrow |
 | [typedef.lig](typedef.lig) | `typedef int T; { int T; T *x; } T *y;` | Multiplication inside the block and a pointer declaration outside it |
 
+The bundled grammars use these techniques in
+[C](../../grammars/c/c.lig), [C++](../../grammars/cpp/cpp.lig),
+[C#](../../grammars/csharp/csharp.lig), [TypeScript](../../grammars/typescript/typescript.lig)
+and [TSX](../../grammars/tsx/tsx.lig).
+
 ## Choosing a disambiguation strategy
 
 | What distinguishes the alternatives? | Technique | Example |
@@ -60,9 +65,16 @@ rewrite entry points take no arguments.
 
 | Type | Argument | Operation in a predicate |
 | --- | --- | --- |
-| `scalar` | An unsigned 32-bit integer or `(kind)` for the current token kind | `(eq mode 1)` or `(eq opener LPAREN)` tests for equality |
+| `scalar` | An unsigned 32-bit integer, `(kind)` for the current token kind or `(length)` for its byte length | `(eq mode 1)` tests for equality. `(shorter-than n)` tests if the current token is shorter than `n` bytes |
 | `text` | `(text)` captures the current token without trivia | `(same tag)` consumes the next token if its bytes match |
-| `symbols` | `(symbols)` takes a snapshot of the current bindings | `(has env 1)` tests the class of the current token's spelling without consuming it |
+| `symbols` | `(symbols)` takes a snapshot of the current bindings | `(has env 1)` tests the class of the current spelling. `(at-top env)` tests if it matches the most recent binding in the snapshot |
+
+The length and symbol tests do not consume input. The optional positive
+multiplier in `(shorter-than n 2)` compares against twice `n`. For example,
+the [C# grammar](../../grammars/csharp/csharp.lig) captures the length of
+the dollar prefix of a raw interpolated string. With three dollars, one
+or two consecutive braces are text and three to five start an interpolation.
+A nested string pushes its own quote delimiter until its scope ends.
 
 Text handles are interned by exact bytes for one parse. A symbol snapshot
 records the length and version of the binding log. A later binding can
@@ -99,6 +111,12 @@ caller. Both concrete kinds have a `value` field. A field declared as
 newline before the delimiter. An optional `bindings` list after the line
 policy validates the top-level expressions in the first variant. Nested
 binding restrictions belong to the language grammar.
+
+The TSX rule `(@cover matching name content.closing exact)` checks the opening and
+closing names after parsing both. Both field paths must end in tokens or
+both must end in nodes. For a compound name such as `UI.Card`, the check
+compares each token in order, ignoring trivia. Use `ascii-insensitive`
+for an HTML-style comparison.
 
 ## Cost and limits
 

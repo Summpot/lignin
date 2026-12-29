@@ -673,8 +673,8 @@ pub(super) fn verify_grammar_3targets(
 ) -> bool {
     let mut ok = true;
     let gsrc = crate::read_source(grammar_path);
-    let ir = lignin_codegen::decode_codegen(&gsrc).expect("decode grammar");
-    let lowered = lower_grammar(gsrc.as_bytes(), &ir).expect("lower grammar");
+    let lowered =
+        lignin_codegen::lower_source(&gsrc, Some(grammar_path)).expect("link and lower grammar");
     assert_lir_well_formed(&lowered.lir).expect("LIR well-formed");
 
     let _rust_emitted = emit_parser_lir(&lowered.lir, &lowered.compiled);
@@ -1186,6 +1186,117 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             ("arrow_cover", "const fn = (x, y,) => (x + y);"),
             ("bad_arrow_binding", "let f = (a, f()) => b;"),
             ("truncated", "const bad = {a: [1, 2"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "typescript",
+        &root.join("grammars/typescript/typescript.lig"),
+        lignin_lang_typescript::parse_typescript,
+        lignin_lang_typescript::generated::parser_lir::parse_events,
+        lignin_lang_typescript::ast::static_token_text,
+        &[
+            (
+                "generic",
+                "export function id<T extends { value: number }>(x: T): T { return x; }",
+            ),
+            (
+                "conditional",
+                "type Result<T> = T extends Promise<infer U> ? U : T;",
+            ),
+            (
+                "comparison",
+                "const n = f<Map<string, Array<number>>>(a); const ok = a < b && b > c;",
+            ),
+            ("truncated", "interface T { value: Array<; }"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "tsx",
+        &root.join("grammars/tsx/tsx.lig"),
+        lignin_lang_tsx::parse_tsx,
+        lignin_lang_tsx::generated::parser_lir::parse_events,
+        lignin_lang_tsx::ast::static_token_text,
+        &[
+            (
+                "element",
+                "const View = <T,>(x: T) => <UI.Card><Row data={x}/></UI.Card>;",
+            ),
+            (
+                "fragment",
+                "const page = <><Card<number> id={1}/>{user?.name}</>;",
+            ),
+            ("attribute", "const node = <UI.Row item={<UI.Cell/>} />;"),
+            ("mismatch", "const node = <UI.Row></UI.Cell>;"),
+            ("missing_close", "const node = <List><Entry/>;"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "c",
+        &root.join("grammars/c/c.lig"),
+        lignin_lang_c::parse_c,
+        lignin_lang_c::generated::parser_lir::parse_events,
+        lignin_lang_c::ast::static_token_text,
+        &[
+            ("function", "int sum(int a, int b) { return a + b; }"),
+            (
+                "pointer_result",
+                "int (*select_op(int op))(int, int) { return op ? add : sub; }",
+            ),
+            (
+                "typedef",
+                "typedef int T; void f(void) { T *p; { int T; T *x; } T *y; }",
+            ),
+            (
+                "designators",
+                "#include <stdio.h>\ntypedef struct { int a; } S; S items[] = {{.a=1}, {.a=2}};",
+            ),
+            ("truncated", "int f(void) { return (int) ;"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "cpp",
+        &root.join("grammars/cpp/cpp.lig"),
+        lignin_lang_cpp::parse_cpp,
+        lignin_lang_cpp::generated::parser_lir::parse_events,
+        lignin_lang_cpp::ast::static_token_text,
+        &[
+            ("template", "template<typename T> T id(T x) { return x; }"),
+            (
+                "angles",
+                "void f(int a, int b, int c) { auto n = f<A<B>>(a); bool x = a < b > c; a >>= 1; }",
+            ),
+            ("raw", "auto f = [] { return R\"tag(x)\"y)tag\"; };"),
+            ("truncated", "template<class T> struct S { T value;"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "csharp",
+        &root.join("grammars/csharp/csharp.lig"),
+        lignin_lang_csharp::parse_csharp,
+        lignin_lang_csharp::generated::parser_lir::parse_events,
+        lignin_lang_csharp::ast::static_token_text,
+        &[
+            ("record", "public record Box<T>(T Value) where T : class;"),
+            ("raw", r####"var json = $$"""{"id": {{user.Id}}}""";"####),
+            (
+                "nested raw",
+                r####"var s = $"""a { $$$""""b """ {{{user.Id}}} """" } c""";"####,
+            ),
+            ("short delimiter", r####"var s = $$$"""{{{x}}""";"####),
+            (
+                "pattern",
+                "class C { string Get(object x) => x switch { int i => $\"n={i}\", _ => \"\" }; }",
+            ),
+            (
+                "linq",
+                "var q = from p in people where p.Id > 0 select p.Name;",
+            ),
+            ("truncated", "class C { void M(int n) { return n + ; }"),
         ],
     );
 

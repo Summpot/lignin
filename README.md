@@ -1,8 +1,8 @@
 # Lignin
 
 Lignin is a Rust frontend for parsing, querying and rewriting source code. It
-ships with grammars for Go, Python, JavaScript, Java, JSON, HTML, CSS, Rust
-and Lignin's own grammar language (`.lig`).
+ships with grammars for Go, Python, JavaScript, TypeScript, TSX, Java, C,
+C++, C#, JSON, HTML, CSS, Rust and Lignin's own grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
@@ -86,12 +86,31 @@ uses Lignin's parser generator and can be compiled to Rust or WebAssembly.
 | [Go](grammars/go/) | `.go` | Packages, build constraints, modules and overlays |
 | [Python](grammars/python/) | `.py`, `.pyi` | Modules, relative imports, stubs and type annotations |
 | [JavaScript](grammars/javascript/) | `.js`, `.mjs`, `.cjs`, `.jsx` | Scripts, ECMAScript modules, JSX, lexical bindings and relative file imports |
+| [TypeScript](grammars/typescript/) | `.ts`, `.mts`, `.cts` | Type annotations, generics, conditional and mapped types, ambient declarations |
+| [TSX](grammars/tsx/) | `.tsx` | TypeScript with JSX elements, fragments, generic components and tag matching |
+| [C](grammars/c/) | `.c`, `.h` | Scoped typedef names, declarators, initializers and preprocessor directives |
+| [C++](grammars/cpp/) | `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.hh`, `.hxx`, `.h++`, `.ipp`, `.tpp`, `.ixx`, `.cppm` | Templates, namespaces, classes, concepts, lambdas and modules |
+| [C#](grammars/csharp/) | `.cs`, `.csx` | Records, generics, pattern matching, query expressions and interpolated strings |
 | [Java](grammars/java/) | `.java` | Declared packages, package imports, records, classes, fields and method signatures |
 | [JSON](grammars/json/) | `.json`, `.jsonc`, `.jsonl` | One file per unit, typed values, structural queries and rewrites |
 | [HTML](grammars/html/) | `.html`, `.htm` | Documents and fragments, attributes, entities, raw text elements and optional end tags |
 | [CSS](grammars/css/) | `.css` | Selectors, nested rules, declarations, at-rules and local `@import` dependencies |
 | [Rust](grammars/rust/) | `.rs` | Items, generics, patterns, token trees, local modules, signatures and incremental function bodies |
 | [Bootstrap](grammars/lig/) | `.lig` | Grammar modules and embedded standard library sources |
+
+TypeScript, TSX, C, C++ and C# each use a single-file workspace adapter.
+They support syntax queries, rewrites and local declarations. Cross-file
+module resolution, macro expansion and compiler type checking are outside
+these adapters. The extension `.h` selects C. Use `.hpp` for a C++ header.
+A `.d.ts` file uses TypeScript. In TSX, write `<T,>(x: T) => x` to
+distinguish a generic arrow from an opening tag.
+
+C and C++ track local typedefs and shadowing. If a name comes from an
+unavailable header, the parser uses the surrounding syntax to distinguish
+declarations from expressions. A standalone uppercase C++ invocation
+can be a `MacroInvocation` instead of a `CallExpr`. The parsers preserve
+disabled text under `#if 0` in C and C++ and `#if false` in C#. They do
+not evaluate project-specific preprocessor conditions.
 
 The JSON grammar accepts comments and newline-separated top-level values.
 It rejects trailing commas, invalid escapes and leading zeroes. It does not
@@ -119,6 +138,23 @@ WebAssembly.
 cargo run --locked -p lignin-cli -- compile grammars/go/go.lig --out target/go
 cargo run --locked -p lignin-cli -- compile grammars/go/go.lig --target wasm --out target/go.wasm
 ```
+
+A dialect can extend a grammar by relative path. For example, TypeScript
+inherits JavaScript and splits closing angle brackets so nested type
+arguments can end without whitespace.
+
+```lisp
+(grammar typescript
+  (extends "../javascript/javascript.lig" :omit-tokens (GE SHR USHR SHR_EQ USHR_EQ))
+  ;; Override or add rules here.
+)
+```
+
+The first node of the base remains the root. A local rule replaces the
+inherited rule of the same kind and name. Local lexer tokens win ties with
+inherited tokens. TSX extends TypeScript and C++ extends C. Use the grammar
+file path when compiling a dialect so the linker can find its parents.
+Changes anywhere in the inheritance chain affect the grammar digest.
 
 Each directory under `grammars/` is a Cargo package. For example, the
 [Python frontend](grammars/python/) owns the following files.
@@ -329,6 +365,11 @@ It checks both ends before splicing the trees and updating boundary and
 AST IDs. The local parse saves work on unchanged items, though copying and
 hashing the flat tree arrays still takes time proportional to their size.
 
+TypeScript and TSX index top-level statements. C# can index a file, a
+namespace or a type's members. C and C++ can restart at a declaration
+when no bindings survive between items. Inserting a `typedef` that
+affects later statements triggers a full parse.
+
 Edits near the ends of the list, ambiguous declaration identities, nested
 boundaries and failed checks use the file parser, which can still skip
 unchanged bodies. The Cranelift and Wasm backends use this file-level
@@ -336,7 +377,7 @@ reuse path. All three backends short-circuit read-only lookahead guards
 and preserve layout checks that can report diagnostics. A boundary that
 depends on parse-local parameters, symbols, a pending trial or a predicate
 that crosses the boundary requires the enclosing parse. Rebuild Wasm
-language packs for the `lignin.host.v7` host tables.
+language packs for the `lignin.host.v8` host tables.
 
 ### Incremental summaries
 
@@ -397,7 +438,7 @@ loader search path when running a binding.
 | `cargo xtask verify-fixpoint` | Agreement between the bootstrap stages and checked-in generated files |
 | `cargo xtask verify-lir` | Parser behavior across Rust, Cranelift and WebAssembly |
 | `cargo xtask verify-corpus` | Go and Python standard libraries, workspace Rust files and malformed inputs for every bundled grammar |
-| `cargo xtask verify-tree-sitter <root> [--all-targets]` | Local JSON, JavaScript, Java, HTML, CSS and Rust Tree-sitter corpora |
+| `cargo xtask verify-tree-sitter <root> [--all-targets] [--language name,...]` | Local Tree-sitter corpora, optionally filtered by language |
 
 Use `cargo xtask verify-corpus --rust` for the workspace source check alone.
 The full corpus checks use `go` and `python` on `PATH`. With both installed, run
@@ -407,7 +448,7 @@ and test rewritten sample projects.
 ### Check the Tree-sitter corpora
 
 The nightly CI job checks the following upstream revisions. To reproduce
-the check locally, place the six checkouts under a common directory.
+the check locally, place the nine checkouts under a common directory.
 
 | Directory | Upstream revision | Cases | Expected errors |
 | --- | --- | ---: | ---: |
@@ -417,10 +458,23 @@ the check locally, place the six checkouts under a common directory.
 | `tree-sitter-html` | [73a3947](https://github.com/tree-sitter/tree-sitter-html/tree/73a3947324f6efddf9e17c0ea58d454843590cc0/test/corpus) | 20 | 0 |
 | `tree-sitter-css` | [dda5cfc](https://github.com/tree-sitter/tree-sitter-css/tree/dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f/test/corpus) | 40 | 0 |
 | `tree-sitter-rust` | [77a3747](https://github.com/tree-sitter/tree-sitter-rust/tree/77a3747266f4d621d0757825e6b11edcbf991ca5/test/corpus) | 151 | 3 |
+| `tree-sitter-typescript` | [75b3874](https://github.com/tree-sitter/tree-sitter-typescript/tree/75b3874edb2dc714fb1fd77a32013d0f8699989f/test/corpus) | 111 | 0 |
+| `tree-sitter-c` | [d15369a](https://github.com/tree-sitter/tree-sitter-c/tree/d15369af3cb6031badc69eb02c809f5894bd6234/test/corpus) | 85 | 0 |
+| `tree-sitter-cpp` | [70095df](https://github.com/tree-sitter/tree-sitter-cpp/tree/70095df84e82f9d022ed884aaf6d002dca0cc11d/test/corpus) | 128 | 0 |
 
 ```sh
 cargo xtask verify-tree-sitter target/corpora --all-targets
 ```
+
+To run a subset, pass `--language typescript,c,cpp`. For a strict comparison
+with TSX or C#, pass `--language tsx,csharp` and add
+[`tree-sitter-c-sharp`](https://github.com/tree-sitter/tree-sitter-c-sharp/tree/5d0a9d993d8b6d0c531979d3d27158c17a033679/test/corpus).
+TSX shares the TypeScript checkout. The reader honors `:language(...)`
+markers. At the revisions above, the strict comparisons exit with a
+mismatch in 1 of 111 TSX cases and 16 of 328 C# cases. The TSX case
+uses a plain `<T>` arrow. C# differences include invalid declarations
+and directives inside disabled preprocessor branches. These cases still
+participate in the cross-backend checks when `--all-targets` is set.
 
 The check reads `test/corpus/*.txt` offline. Each case must round-trip
 losslessly. A `:error` marker or an expected tree containing `ERROR` or
@@ -429,15 +483,16 @@ with zero diagnostics.
 `--all-targets` also compares parse events, structural digests, boundary
 identities and diagnostics across Rust, Cranelift and Wasmtime. Tree-sitter
 and Lignin have different node schemas. The corpus test does not compare
-their AST shapes. Frontend tests under `grammars/*/tests` check selected
-node shapes and negative examples independently of these checkouts.
+their AST shapes. Tests under `grammars/*/tests` and
+[`lignin-bundled`](crates/lignin-bundled/tests/extended_frontends.rs)
+check node shapes and negative examples independently of these checkouts.
 
 ### Benchmark against Tree-sitter
 
 `cargo bench-tree-sitter` builds the optimized `xtask` with its optional
 `tree-sitter` feature. It compares native Lignin AOT and Tree-sitter parsers
-for Go, Python, JavaScript, Java, Rust, JSON, HTML and CSS. The CLI and
-language crates do not depend on Tree-sitter.
+for Go, Python, JavaScript, TypeScript, TSX, C, C++, C#, Java, Rust, JSON,
+HTML and CSS. The CLI and language crates do not depend on Tree-sitter.
 
 ```sh
 cargo bench-tree-sitter
@@ -477,7 +532,8 @@ its native allocator.
 `--sources DIR` and `--corpus DIR` measure full passes over real inputs.
 The first reads UTF-8 files by extension, skipping hidden directories,
 `target` and symlinks. The second reads `tree-sitter-<language>/test/corpus`
-checkouts. The nightly job uses the six revisions above plus
+checkouts. TSX shares the TypeScript checkout and C# uses `tree-sitter-c-sharp`.
+The nightly benchmark uses the nine revisions in the table and C# above plus
 [Go](https://github.com/tree-sitter/tree-sitter-go/tree/2346a3ab1bb3857b48b29d779a1ef9799a248cd7/test/corpus)
 and [Python](https://github.com/tree-sitter/tree-sitter-python/tree/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/test/corpus)
 for benchmarking. The checkouts supply test inputs. `Cargo.lock` pins the

@@ -321,7 +321,7 @@ fn verify_fuzzing() -> bool {
     ];
     type Parser = fn(&str) -> lignin_syntax::LigninFileTree;
     type Lookup = fn(u16) -> Option<&'static str>;
-    let seeds: [(&str, &str, Parser, Lookup); 6] = [
+    let seeds: [(&str, &str, Parser, Lookup); 11] = [
         (
             "json",
             "[{\"id\": 1, \"text\": \"\u{1f34e}\"}, null, false]\n/* note */\n42",
@@ -357,6 +357,36 @@ fn verify_fuzzing() -> bool {
             "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }",
             lignin_lang_rust::parse_rust,
             lignin_lang_rust::ast::static_token_text,
+        ),
+        (
+            "typescript",
+            "type Result<T> = T extends Promise<infer U> ? U : T;",
+            lignin_lang_typescript::parse_typescript,
+            lignin_lang_typescript::ast::static_token_text,
+        ),
+        (
+            "tsx",
+            "const View = <T,>(x: T) => <UI.Card><Row data={x}/></UI.Card>;",
+            lignin_lang_tsx::parse_tsx,
+            lignin_lang_tsx::ast::static_token_text,
+        ),
+        (
+            "c",
+            "typedef int T; void f(void) { T *p; { int T; T *x; } T *y; }",
+            lignin_lang_c::parse_c,
+            lignin_lang_c::ast::static_token_text,
+        ),
+        (
+            "cpp",
+            "template<class T> auto f(T x) { return fun<A<T>>(R\"tag(x)tag\", x); }",
+            lignin_lang_cpp::parse_cpp,
+            lignin_lang_cpp::ast::static_token_text,
+        ),
+        (
+            "csharp",
+            "class C { string Get(object x) => x switch { int i => $\"n={i}\", _ => \"\" }; }",
+            lignin_lang_csharp::parse_csharp,
+            lignin_lang_csharp::ast::static_token_text,
         ),
     ];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;

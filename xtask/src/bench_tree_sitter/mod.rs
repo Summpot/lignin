@@ -79,13 +79,20 @@ impl Frontend {
     }
 }
 
-fn frontends() -> [Frontend; 8] {
+fn frontends() -> [Frontend; 13] {
     [
         Frontend::new::<lignin_lang_go::GoLanguage>(tree_sitter_go::LANGUAGE.into()),
         Frontend::new::<lignin_lang_python::PythonLanguage>(tree_sitter_python::LANGUAGE.into()),
         Frontend::new::<lignin_lang_javascript::JavascriptLanguage>(
             tree_sitter_javascript::LANGUAGE.into(),
         ),
+        Frontend::new::<lignin_lang_typescript::TypescriptLanguage>(
+            tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        ),
+        Frontend::new::<lignin_lang_tsx::TsxLanguage>(tree_sitter_typescript::LANGUAGE_TSX.into()),
+        Frontend::new::<lignin_lang_c::CLanguage>(tree_sitter_c::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_cpp::CppLanguage>(tree_sitter_cpp::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_csharp::CsharpLanguage>(tree_sitter_c_sharp::LANGUAGE.into()),
         Frontend::new::<lignin_lang_java::JavaLanguage>(tree_sitter_java::LANGUAGE.into()),
         Frontend::new::<lignin_lang_rust::RustLanguage>(tree_sitter_rust::LANGUAGE.into()),
         Frontend::new::<lignin_lang_json::JsonLanguage>(tree_sitter_json::LANGUAGE.into()),
@@ -370,11 +377,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let row = if let Some((root, files)) = &sources {
             measure_cases(&f, source_cases(root, files, f.extensions), opts.samples)?
         } else if let Some(root) = &opts.corpus {
-            let dir = root.join(format!("tree-sitter-{}/test/corpus", f.parser.name));
+            let dir = verify_tree_sitter::corpus_dir(root, f.parser.name);
             if dir.is_dir() {
                 measure_cases(
                     &f,
-                    verify_tree_sitter::cases(&dir).into_iter().map(Ok),
+                    verify_tree_sitter::cases(&dir, f.parser.name)
+                        .into_iter()
+                        .map(Ok),
                     opts.samples,
                 )?
             } else {

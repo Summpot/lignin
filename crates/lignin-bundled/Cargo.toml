@@ -16,6 +16,11 @@ lignin-lang-java = { workspace = true, features = ["workspace"] }
 lignin-lang-html = { workspace = true, features = ["workspace"] }
 lignin-lang-css = { workspace = true, features = ["workspace"] }
 lignin-lang-rust = { workspace = true, features = ["workspace"] }
+lignin-lang-typescript = { workspace = true, features = ["workspace"] }
+lignin-lang-tsx = { workspace = true, features = ["workspace"] }
+lignin-lang-c = { workspace = true, features = ["workspace"] }
+lignin-lang-cpp = { workspace = true, features = ["workspace"] }
+lignin-lang-csharp = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-std.workspace = true

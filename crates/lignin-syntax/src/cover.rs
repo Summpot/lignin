@@ -288,13 +288,9 @@ fn header(
     }
 }
 
-/// Follow a validated field path. An absent optional field (for instance,
-/// an implicit closing delimiter) has no text to compare.
-fn field_token<'a>(
-    events: &[FlatEvent],
-    source: &'a [u8],
-    path: &[u32],
-) -> Option<(usize, &'a [u8])> {
+/// A name can be a single token or a qualified name node. Compare each
+/// token separately so trivia between components has no effect.
+fn field_name<'a>(events: &'a [FlatEvent], path: &[u32]) -> Option<(usize, &'a [FlatEvent])> {
     let mut at = 0;
     for &slot in path {
         if events.get(at)?.tag() != EventTag::Start {
@@ -302,15 +298,37 @@ fn field_token<'a>(
         }
         at += children(&events[at..]).nth(slot as usize)?;
     }
-    let event = events.get(at)?;
-    if event.tag() != EventTag::Token {
-        return None;
+    let stop = match events.get(at)?.tag() {
+        EventTag::Token => at + 1,
+        EventTag::Start => end(events, at),
+        _ => return None,
+    };
+    Some((at, &events[at..stop]))
+}
+
+fn names_match(a: &[FlatEvent], b: &[FlatEvent], source: &[u8], fold: bool) -> bool {
+    let token = |event: &&FlatEvent| event.tag() == EventTag::Token;
+    let text = |e: &FlatEvent| {
+        let start = e.payload_a as usize;
+        source.get(start..start.saturating_add(e.payload_b as usize))
+    };
+    let mut right = b.iter().filter(token);
+    for left in a.iter().filter(token) {
+        let Some(other) = right.next() else {
+            return false;
+        };
+        let (Some(x), Some(y)) = (text(left), text(other)) else {
+            return false;
+        };
+        if !(if fold {
+            x.eq_ignore_ascii_case(y)
+        } else {
+            x == y
+        }) {
+            return false;
+        }
     }
-    let start = event.payload_a as usize;
-    Some((
-        at,
-        source.get(start..start.checked_add(event.payload_b as usize)?)?,
-    ))
+    right.next().is_none()
 }
 
 impl HostRuntime {
@@ -354,13 +372,9 @@ impl HostRuntime {
                 let (left, tail) = rest.split_at(n as usize);
                 let right = &tail[1..];
                 if right.len() == tail[0] as usize
-                    && let Some((_, a)) = field_token(events, source, left)
-                    && let Some((at, b)) = field_token(events, source, right)
-                    && !(if fold != 0 {
-                        a.eq_ignore_ascii_case(b)
-                    } else {
-                        a == b
-                    })
+                    && let Some((_, a)) = field_name(events, left)
+                    && let Some((at, b)) = field_name(events, right)
+                    && !names_match(a, b, source, fold != 0)
                 {
                     mark_error(events, at, FlatEvent::EXTRA_MISMATCH);
                 }

@@ -48,6 +48,7 @@ impl Symbols {
             Arg::Param => caller,
             Arg::Symbols => self.snapshot(),
             Arg::Kind => Value::Scalar(token.map_or(0, |(k, _)| u32::from(k))),
+            Arg::Length => Value::Scalar(token.map_or(0, |(_, bytes)| bytes.len() as u32)),
             Arg::Text => Value::Text(self.intern(token.map_or(&[][..], |(_, text)| text))),
         }
     }
@@ -81,13 +82,17 @@ impl Symbols {
         }
     }
 
-    fn lookup(&self, env: Value, text: &[u8]) -> Option<u32> {
+    /// Only a live prefix of the binding log can be read through a snapshot.
+    fn bindings(&self, env: Value) -> Option<&[Binding]> {
         let Value::Symbols { len, version } = env else {
             return None;
         };
-        if self.log.get(len.checked_sub(1)?)?.version != version {
-            return None;
-        }
+        let prefix = self.log.get(..len)?;
+        (prefix.last()?.version == version).then_some(prefix)
+    }
+
+    fn lookup(&self, env: Value, text: &[u8]) -> Option<u32> {
+        let len = self.bindings(env)?.len();
         let mut i = *self.top.get(self.texts.get(text)?)?;
         while i >= len {
             i = self.log[i].previous?;
@@ -475,6 +480,8 @@ impl State {
                 Op::Token(_)
                 | Op::TokText(..)
                 | Op::Any
+                | Op::ShorterThan(_)
+                | Op::AtTop
                 | Op::SameText
                 | Op::Bind { .. }
                 | Op::Has(_) => {
@@ -488,6 +495,16 @@ impl State {
                                         .literal(id)
                                         .is_some_and(|s| s.as_bytes() == text(input, token))
                             }
+                            Op::ShorterThan(scale) => matches!(arg, Value::Scalar(width)
+                                if u64::from(token.token_end - token.token_start)
+                                    < u64::from(width) * u64::from(scale)),
+                            Op::AtTop => self
+                                .symbols
+                                .bindings(arg)
+                                .and_then(|b| b.last())
+                                .is_some_and(|b| {
+                                    self.symbols.texts.get(text(input, token)) == Some(&b.name)
+                                }),
                             Op::SameText => self
                                 .symbols
                                 .texts
@@ -498,7 +515,7 @@ impl State {
                             }
                             _ => true,
                         };
-                    if matched && !matches!(op, Op::Has(_)) {
+                    if matched && !matches!(op, Op::Has(_) | Op::AtTop | Op::ShorterThan(_)) {
                         if let Op::Bind { class, .. } = op {
                             self.symbols.bind(text(input, token), class);
                         }
@@ -703,6 +720,41 @@ mod tests {
         symbols.rewind(1);
         assert_eq!(outer, symbols.snapshot());
         assert_eq!(symbols.lookup(outer, b"x"), None);
+    }
+
+    #[test]
+    fn delimiter_checks_use_the_captured_width_and_snapshot_without_consuming() {
+        use Op::*;
+        let mut t = Tokens::new(
+            vec![
+                Rule {
+                    body: 1,
+                    memo: false,
+                },
+                Seq(2, 3),
+                ShorterThan(2),
+                Token(b'x' as u16),
+                Call(0, Arg::Length),
+                ShorterThan(1),
+                Seq(7, 3),
+                AtTop,
+            ],
+            b"xy",
+        );
+        assert!(matches(&mut t, 4, 0));
+        t.rt.action(Action::Push(Arg::Length), 0, 0, Some((1, b"x")));
+        assert!(!matches(&mut t, 5, 0));
+        assert!(!matches(&mut t, 2, 2));
+        t.rt.action(Action::Pop, 0, 0, None);
+        let bind = Action::Bind { kind: 1, class: 1 };
+        t.rt.action(bind, 0, 0, Some((1, b"x")));
+        t.rt.action(Action::Push(Arg::Symbols), 0, 0, None);
+        t.rt.action(bind, 0, 0, Some((1, b"y")));
+        assert!(matches(&mut t, 6, 0));
+        assert!(!matches(&mut t, 7, 1));
+        t.rt.action(Action::Push(Arg::Symbols), 0, 0, None);
+        assert!(matches(&mut t, 7, 1));
+        assert!(!matches(&mut t, 7, 0));
     }
 
     #[test]

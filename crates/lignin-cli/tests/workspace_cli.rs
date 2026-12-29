@@ -428,7 +428,21 @@ func f(x int) {
 }
 ",
     );
-    for (name, counts) in [("f.py", [3, 2, 2, 2]), ("f.go", [3, 1, 3, 1])] {
+    let body = "{ while (x) { if (x) break; else continue; } return x; }";
+    p.put("f.c", format!("int f(int x) {body}"));
+    p.put("f.cpp", format!("template<class T> T f(T x) {body}"));
+    p.put("f.cs", format!("class C {{ bool F(bool x) {body} }}"));
+    p.put("f.ts", format!("function f<T>(x: T) {body}"));
+    p.put("f.tsx", format!("function f<T>(x: T) {body}"));
+    for (name, counts) in [
+        ("f.py", [3, 2, 2, 2]),
+        ("f.go", [3, 1, 3, 1]),
+        ("f.c", [1, 1, 2, 1]),
+        ("f.cpp", [1, 1, 2, 1]),
+        ("f.cs", [1, 1, 2, 1]),
+        ("f.ts", [1, 1, 2, 1]),
+        ("f.tsx", [1, 1, 2, 1]),
+    ] {
         p.ok(&["check", name]);
         let hits = p.ok(&["query", "flow.ligq", name]);
         for (kind, count) in ["branch", "loop", "jump", "exit"].into_iter().zip(counts) {
@@ -1794,6 +1808,75 @@ fn plugins_with_the_same_grammar_use_their_own_keys_and_extensions() {
 }
 
 #[test]
+#[cfg(feature = "jit")]
+fn cached_dialects_track_changes_to_the_base_lexer() {
+    let p = Project::new();
+    p.put(
+        "lignin.toml",
+        "[[plugins]]\nname='child'\nkind='tier_a'\npath='child.lig'\nextensions=['child']\n",
+    );
+    let base = r#"(grammar base (lexer (mode default (token A "a"))) (node File A))"#;
+    p.put("base.lig", base);
+    p.put("middle.lig", r#"(grammar middle (extends "base.lig"))"#);
+    p.put("child.lig", r#"(grammar child (extends "middle.lig"))"#);
+    p.put("input.child", "a");
+    let args = ["check", "input.child", "--cache-dir", "cache"];
+    p.ok(&args);
+    p.ok(&args);
+    p.put("base.lig", base.replace("\"a\"", "\"b\""));
+    let out = p.run(&args);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("input.child"));
+    p.put("input.child", "b");
+    p.ok(&args);
+}
+
+#[test]
+fn mixed_frontends_find_and_rewrite_calls_in_typed_expressions() {
+    let p = Project::new();
+    let files = [
+        (
+            "mod.ts",
+            "export function run<T>(x: T) { return twice(x); }",
+        ),
+        (
+            "view.tsx",
+            "const View = <T,>(x: T) => <Box>{twice(x)}</Box>;",
+        ),
+        ("main.c", "typedef int T; T run(T x) { return twice(x); }"),
+        (
+            "lib.cpp",
+            "template<class T> T run(T x) { return twice(x); }",
+        ),
+        ("Main.cs", "class C { int Run(int x) => twice(x); }"),
+        ("Raw.cs", r####"var text = $$$"""{{{twice(x)}}}""";"####),
+    ];
+    for (name, source) in files {
+        p.put(name, source);
+    }
+    p.ok(&["check", "."]);
+    p.put(
+        "q.ligq",
+        r#"(query (match ?n (CallExpr callee: "twice")) (emit-diagnostic :kind "call" :node ?n))"#,
+    );
+    let out = p.ok(&["query", "q.ligq", "."]);
+    for (name, _) in files {
+        assert!(out.contains(name), "{name}: {out}");
+    }
+    p.put(
+        "r.ligq",
+        r#"(rewrite inline (when (match ?n (CallExpr callee: "twice" args: (?arg)))) (replace ?n "$?arg * 2"))"#,
+    );
+    for (name, source) in files {
+        let diff = p.ok(&["rewrite", "r.ligq", name]);
+        assert!(
+            diff.contains(&source.replace("twice(x)", "x * 2")),
+            "{name}: {diff}"
+        );
+    }
+}
+
+#[test]
 fn rust_html_and_css_use_their_own_query_and_rewrite_entry_points() {
     let p = Project::new();
     p.put("index.html", "<main><span class='tag'>hello</span></main>");
@@ -1864,12 +1947,17 @@ fn rust_imports_aliases_and_method_receivers_use_source_signatures() {
 }
 
 #[test]
-fn rust_html_and_css_check_errors_include_the_source_path() {
+fn bundled_frontend_check_errors_include_the_source_path() {
     let p = Project::new();
     for (file, source) in [
         ("broken.rs", "fn broken() { let x = ; }"),
         ("broken.css", ".bad { color: ; }"),
         ("broken.htm", "<div>text</span>"),
+        ("broken.ts", "interface I { p: ; }"),
+        ("broken.tsx", "const x = <A.B></A.C>;"),
+        ("broken.c", "int f(void) { return x + ; }"),
+        ("broken.hpp", "template<class T> struct S { T value;"),
+        ("broken.cs", "class C { int Add(int x) => x + ; }"),
     ] {
         p.put(file, source);
         let out = p.run(&["check", file]);

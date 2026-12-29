@@ -303,18 +303,8 @@ pub enum CompiledSeqItem {
     Virtual {
         kind: u16,
         anchor_before_trivia: bool,
-        when_flags: u8,
-        peek_kind: Option<u16>,
+        when: Option<String>,
     },
-}
-
-/// Bit flags for the `when_flags` field of `CompiledSeqItem::Virtual`.
-pub struct VirtualWhenFlags;
-impl VirtualWhenFlags {
-    pub const HAS_PRECEDING_NEWLINE: u8 = 1 << 0;
-    pub const AT_EOF: u8 = 1 << 1;
-    pub const AT_LAYOUT_CLOSE: u8 = 1 << 2;
-    pub const ALWAYS: u8 = 1 << 3;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

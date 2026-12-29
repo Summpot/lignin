@@ -1219,7 +1219,7 @@ fn parse_declaration(st: &mut ParseState<'_>) {
             st.bump(Some(11), true);
         }
         _ => {
-            if ((((st.peek_flag(0, 8)) != 0 || ((((((st.peek_kind(0) as u32)) as u32) == ((6u32) as u32)) as u32)) != 0) as u32)) != 0 {
+            if (((((((((st.peek_kind(0) as u32)) as u32) == ((6u32) as u32)) as u32)) != 0 || (st.peek_flag(0, 8)) != 0) as u32)) != 0 {
                 st.rt.push_virtual_before_trivia(38, 4294967295);
             } else {
                 let at = st.peek_entry(0).token_start;

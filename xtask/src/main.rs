@@ -28,7 +28,8 @@ Commands:
   verify-fixpoint  Check bootstrap and generated source consistency (default)
   verify-corpus    Check standard libraries, workspace Rust sources and malformed inputs
                    Limit the run with --go, --python, --rust or --fuzz
-  verify-tree-sitter <root> [--all-targets]  Check local Tree-sitter corpora
+  verify-tree-sitter <root> [--all-targets] [--language name,...]
+                   Check local Tree-sitter corpora
   verify-lir       Compare the Rust, Cranelift and WebAssembly parsers
   bootstrap        Generate the Stage 0 parser under target/bootstrap/stage0
   codegen          Regenerate the checked-in Rust sources for the bundled grammars
@@ -278,12 +279,26 @@ fn main() {
                 eprintln!("{HELP}");
                 std::process::exit(2);
             };
-            let all = args.get(3).is_some_and(|s| s == "--all-targets");
-            if args.len() > 3 + usize::from(all) {
-                eprintln!("{HELP}");
-                std::process::exit(2);
+            let mut all = false;
+            let mut languages = None;
+            let mut options = &args[3..];
+            while !options.is_empty() {
+                match options {
+                    [flag, rest @ ..] if flag == "--all-targets" && !all => {
+                        all = true;
+                        options = rest;
+                    }
+                    [flag, names, rest @ ..] if flag == "--language" && languages.is_none() => {
+                        languages = Some(names.as_str());
+                        options = rest;
+                    }
+                    _ => {
+                        eprintln!("{HELP}");
+                        std::process::exit(2);
+                    }
+                }
             }
-            if !verify_tree_sitter::run(Path::new(dir), all) {
+            if !verify_tree_sitter::run(Path::new(dir), all, languages) {
                 std::process::exit(1);
             }
         }

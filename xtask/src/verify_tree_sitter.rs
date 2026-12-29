@@ -17,7 +17,7 @@ fn divider(line: &str, ch: char) -> bool {
     line.len() >= 3 && line.chars().all(|c| c == ch)
 }
 
-fn parse_file(label: &str, input: &str) -> Vec<Case> {
+fn parse_file(language: &str, label: &str, input: &str) -> Vec<Case> {
     let mut cases = Vec::new();
     let mut lines = input.split_inclusive('\n').peekable();
     while let Some(header) = lines.next() {
@@ -33,13 +33,24 @@ fn parse_file(label: &str, input: &str) -> Vec<Case> {
             }
             title.push_str(line);
         }
-        let title = title.trim();
-        let marker = title.strip_suffix("\n:error");
-        let title = marker.unwrap_or(title).trim_end();
-        assert!(
-            !title.is_empty() && !title.contains('\n'),
-            "unsupported corpus header in {label}: {title}"
-        );
+        let mut header = title.trim().lines();
+        let title = header.next().expect("empty corpus title");
+        let mut error = false;
+        let mut restricted = false;
+        let mut selected = false;
+        for tag in header.map(str::trim) {
+            if tag == ":error" {
+                error = true;
+            } else if let Some(name) = tag
+                .strip_prefix(":language(")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                restricted = true;
+                selected |= name == language;
+            } else if !tag.is_empty() {
+                panic!("unsupported corpus header in {label}/{title}: {tag}");
+            }
+        }
         let mut source = String::new();
         loop {
             let line = lines.next().expect("missing expected tree separator");
@@ -56,20 +67,22 @@ fn parse_file(label: &str, input: &str) -> Vec<Case> {
             expected.push_str(line);
         }
         assert!(
-            expected.contains('('),
+            error || expected.contains('('),
             "missing expected tree in {label}/{title}"
         );
+        if restricted && !selected {
+            continue;
+        }
         cases.push(Case {
             name: format!("{label}/{title}"),
             source,
-            error: marker.is_some() || expected.contains("(ERROR") || expected.contains("(MISSING"),
+            error: error || expected.contains("(ERROR") || expected.contains("(MISSING"),
         });
     }
-    assert!(!cases.is_empty(), "no cases in {label}");
     cases
 }
 
-pub(crate) fn cases(dir: &Path) -> Vec<Case> {
+pub(crate) fn cases(dir: &Path, language: &str) -> Vec<Case> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .expect_io(dir.display())
         .map(|entry| entry.expect_io(dir.display()).path())
@@ -81,21 +94,35 @@ pub(crate) fn cases(dir: &Path) -> Vec<Case> {
     for file in files {
         let input = read_source(&file).replace("\r\n", "\n");
         cases.extend(parse_file(
+            language,
             &file.file_name().unwrap().to_string_lossy(),
             &input,
         ));
     }
+    assert!(
+        !cases.is_empty(),
+        "no cases for {language} in {}",
+        dir.display()
+    );
     cases
+}
+
+pub(crate) fn corpus_dir(root: &Path, language: &str) -> std::path::PathBuf {
+    let repo = match language {
+        "csharp" => "c-sharp",
+        "tsx" => "typescript",
+        _ => language,
+    };
+    root.join(format!("tree-sitter-{repo}/test/corpus"))
 }
 
 fn verify<L: StaticSyntaxLanguage>(
     root: &Path,
-    name: &str,
     events: fn(&str) -> Vec<lignin_syntax::FlatEvent>,
     all_targets: bool,
 ) -> bool {
-    let dir = root.join(format!("tree-sitter-{name}/test/corpus"));
-    let cases = cases(&dir);
+    let name = L::PARSER.name;
+    let cases = cases(&corpus_dir(root, name), name);
     let mut passed = 0;
     for case in &cases {
         let tree = L::parse_file(&case.source, None);
@@ -137,50 +164,48 @@ fn verify<L: StaticSyntaxLanguage>(
     ok
 }
 
-pub fn run(root: &Path, all_targets: bool) -> bool {
+pub fn run(root: &Path, all_targets: bool, languages: Option<&str>) -> bool {
+    macro_rules! check {
+        ($frontend:ident, $language:ident) => {
+            verify::<$frontend::$language>(
+                root,
+                $frontend::generated::parser_lir::parse_events,
+                all_targets,
+            )
+        };
+    }
+
+    // The nightly acceptance check uses the pinned checkouts in CI.
     let mut ok = true;
-    ok &= verify::<lignin_lang_json::JsonLanguage>(
-        root,
-        "json",
-        lignin_lang_json::generated::parser_lir::parse_events,
-        all_targets,
-    );
-    ok &= verify::<lignin_lang_javascript::JavascriptLanguage>(
-        root,
-        "javascript",
-        lignin_lang_javascript::generated::parser_lir::parse_events,
-        all_targets,
-    );
-    ok &= verify::<lignin_lang_java::JavaLanguage>(
-        root,
-        "java",
-        lignin_lang_java::generated::parser_lir::parse_events,
-        all_targets,
-    );
-    ok &= verify::<lignin_lang_html::HtmlLanguage>(
-        root,
-        "html",
-        lignin_lang_html::generated::parser_lir::parse_events,
-        all_targets,
-    );
-    ok &= verify::<lignin_lang_css::CssLanguage>(
-        root,
-        "css",
-        lignin_lang_css::generated::parser_lir::parse_events,
-        all_targets,
-    );
-    ok &= verify::<lignin_lang_rust::RustLanguage>(
-        root,
-        "rust",
-        lignin_lang_rust::generated::parser_lir::parse_events,
-        all_targets,
-    );
+    for name in languages
+        .unwrap_or("json,javascript,java,html,css,rust,typescript,c,cpp")
+        .split(',')
+    {
+        ok &= match name {
+            "json" => check!(lignin_lang_json, JsonLanguage),
+            "javascript" => check!(lignin_lang_javascript, JavascriptLanguage),
+            "java" => check!(lignin_lang_java, JavaLanguage),
+            "html" => check!(lignin_lang_html, HtmlLanguage),
+            "css" => check!(lignin_lang_css, CssLanguage),
+            "rust" => check!(lignin_lang_rust, RustLanguage),
+            "typescript" => check!(lignin_lang_typescript, TypescriptLanguage),
+            "tsx" => check!(lignin_lang_tsx, TsxLanguage),
+            "c" => check!(lignin_lang_c, CLanguage),
+            "cpp" => check!(lignin_lang_cpp, CppLanguage),
+            "csharp" => check!(lignin_lang_csharp, CsharpLanguage),
+            _ => {
+                eprintln!("unknown corpus language '{name}'");
+                return false;
+            }
+        };
+    }
     ok
 }
 
 #[test]
 fn corpus_cases_preserve_source_and_detect_expected_recovery() {
     let cases = parse_file(
+        "json",
         "fixture",
         "===\nok\n===\n\nx\n\n---\n(root)\n===\nbad\n===\na\n---\n(root (MISSING name))\n",
     );
@@ -188,7 +213,22 @@ fn corpus_cases_preserve_source_and_detect_expected_recovery() {
     assert_eq!(cases[0].source, "\nx\n");
     assert!(!cases[0].error);
     assert!(cases[1].error);
-    let flagged = parse_file("fixture", "===\ninvalid\n:error\n===\nx\n---\n(root)\n");
+    let flagged = parse_file("json", "fixture", "===\ninvalid\n:error\n===\nx\n---\n");
     assert_eq!(flagged[0].name, "fixture/invalid");
     assert!(flagged[0].error);
+}
+
+#[test]
+fn shared_corpus_filters_dialect_markers() {
+    let input = "===\ncommon\n===\nx\n---\n(root)\n\
+        ===\nassertion\n:language(typescript)\n===\n<T>x\n---\n(root)\n\
+        ===\njsx\n:language(tsx)\n:error\n===\n<X>\n---\n(root)\n";
+    let ts = parse_file("typescript", "shared", input);
+    let tsx = parse_file("tsx", "shared", input);
+    assert_eq!(ts.len(), 2);
+    assert_eq!(tsx.len(), 2);
+    assert_eq!(ts[0].name, tsx[0].name);
+    assert_eq!(ts[1].source, "<T>x");
+    assert_eq!(tsx[1].source, "<X>");
+    assert!(tsx[1].error);
 }

@@ -1,0 +1,34 @@
+;; In TSX, a single, unconstrained arrow parameter needs a trailing comma.
+;; Otherwise <T> opens an element. A type assertion uses 'as' in this dialect.
+(grammar tsx
+  (extends "../typescript/typescript.lig")
+  (lexer
+    (mode jsx (token JSX_TEXT #rx"[^<>{}]+"))
+    (mode jsx_attribute (token ATTR_LT "<")))
+  (predicate TsxArrowHead (ahead (seq "<" (? "const") IDENT (alt "," "extends" "=")))
+    GenericArrowHead)
+  (choice AngleAtom
+    (guard (matches TsxArrowHead) GenericParameters)
+    JsxElement)
+
+  (node JsxElement "<" (field body JsxBody))
+  (node JsxNested JSX_LT (field body (with-lex-mode default JsxBody)))
+  (node JsxAttribute (field value (alt JsxSpreadAttribute JsxNamedAttribute)))
+  (node JsxSpreadAttribute "{" "..." (field value Expr) "}")
+  (node JsxNamedAttribute (field name JsxName)
+    (? (seq "=" (field value (with-lex-mode jsx_attribute JsxValue)))))
+  (choice JsxValue ATTR_STRING JsxExpression JsxAttributeElement)
+  (node JsxAttributeElement ATTR_LT (field body (with-lex-mode default JsxBody)))
+  (node JsxExpression ATTR_OPEN (field value (with-lex-mode default Expr)) (with-lex-mode default "}"))
+  (node JsxBody (field value (alt JsxFragment JsxTag)))
+  (node JsxChildren (field items (* JsxChild)) JSX_CLOSE)
+  (node JsxFragment ">" (field children (with-lex-mode jsx JsxChildren)) ">")
+
+  ;; Attribute expressions can themselves contain full elements. Parse the
+  ;; common prefix once so nested attributes never reparse their contents.
+  (node JsxTag
+    (@cover matching name content.closing exact)
+    (field name JsxName) (? (field types TypeArgs)) (field attributes (* JsxAttribute))
+    (? (field slash "/"))
+    (guard (not (after SLASH)) (field content JsxContent)) ">")
+  (node JsxContent ">" (field children (with-lex-mode jsx JsxChildren)) (field closing JsxName)))

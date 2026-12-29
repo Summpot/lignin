@@ -184,7 +184,8 @@ fn builtins_satisfy_contracts() {
         if dir.join("Cargo.toml").is_file() {
             let path = dir.join(dir.file_name().unwrap()).with_extension("lig");
             let source = std::fs::read_to_string(&path).unwrap();
-            compile_codegen(&source).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            lignin_codegen::lower_source(&source, Some(&path))
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             grammars += 1;
         }
     }
@@ -535,6 +536,26 @@ fn predicates_check_parameters_termination_and_operators() {
         ("(predicate P (:param x int) A)", "expected (:param"),
         ("(predicate P (:param x scalar) (same x))", "expected Text"),
         (
+            "(predicate P (:param x scalar) (at-top x))",
+            "expected Symbols",
+        ),
+        (
+            "(predicate P (:param x text) (shorter-than x))",
+            "expected Scalar",
+        ),
+        (
+            "(predicate P (:param x scalar) (shorter-than x 0))",
+            "positive length",
+        ),
+        (
+            "(predicate P (:param x scalar) (* (shorter-than x)))",
+            "nullable repetition",
+        ),
+        (
+            "(predicate P (:param x symbols) (+ (at-top x)))",
+            "nullable repetition",
+        ),
+        (
             "(predicate P (:param x text) (has x 1))",
             "expected Symbols",
         ),
@@ -696,4 +717,118 @@ fn covered_fields_keep_their_declared_type_and_choices_expose_concrete_variants(
         assert_eq!(schema(name).fields[0].name, "name");
         assert_eq!(schema(name).fields[0].slot_index, 0);
     }
+}
+
+#[test]
+fn dialects_override_rules_and_hash_the_whole_inheritance_chain() {
+    use lignin_codegen::lower_source;
+    use std::fs;
+    use std::path::Path;
+
+    let dir = std::env::temp_dir().join(format!("lignin-dialects-{}", std::process::id()));
+    let base = r#"(grammar base
+        (lexer (mode default (token IDENT #rx"[a-z]+") (token SHR ">>") (token GT ">")))
+        (node File (* Item))
+        (node Item IDENT SHR))"#;
+    let middle = r#"(grammar middle (extends "../base.lig" :omit-tokens (SHR))
+        (node Item IDENT GT GT))"#;
+    let dialect = r#"(grammar dialect (extends "middle")
+        (lexer (mode default (token KW_LET "let")))
+        (node Item "let" (field name IDENT) GT GT))"#;
+    let build = |dir: &Path| {
+        let path = dir.join("child/main.lig");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(dir.join("base.lig"), base).unwrap();
+        fs::write(dir.join("child/middle.lig"), middle).unwrap();
+        fs::write(&path, dialect).unwrap();
+        lower_source(dialect, Some(&path)).unwrap().compiled
+    };
+    let compiled = build(&dir);
+    assert_eq!(compiled, build(&dir.join("copy")));
+    assert_eq!(compiled.language_name, "dialect");
+    assert_eq!(compiled.root_rule.as_deref(), Some("File"));
+    assert!(!compiled.token_kind_by_name.contains_key("SHR"));
+    let item = compiled
+        .node_schemas
+        .iter()
+        .find(|s| s.name == "Item")
+        .unwrap();
+    assert_eq!(item.fields[0].name, "name");
+    assert_eq!(
+        compiled.first_sets["Item"]
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [compiled.token_kind_by_name["KW_LET"]]
+    );
+    let path = dir.join("child/main.lig");
+    let load = |source| lower_source(source, Some(&path));
+    fs::write(dir.join("base.lig"), format!("{base}\n;; changed")).unwrap();
+    assert_ne!(
+        compiled.grammar_hash_hex,
+        load(dialect).unwrap().compiled.grammar_hash_hex
+    );
+    for (source, message) in [
+        (
+            r#"(grammar test (extends "middle" :omit-tokens (UNKNOWN)))"#,
+            "unknown inherited token",
+        ),
+        (r#"(grammar test (extends "main"))"#, "cyclic"),
+        (r#"(grammar test (extends "missing"))"#, "cannot find"),
+        (
+            r#"(grammar test (extends "middle") (extends "middle"))"#,
+            "expected one",
+        ),
+        (
+            r#"(grammar test (extends "middle") (node Item GT) (node Item IDENT))"#,
+            "duplicate declaration",
+        ),
+    ] {
+        let error = load(source).err().expect("invalid dialect");
+        assert!(error.contains(message), "{error}");
+    }
+    assert!(
+        lower_source(dialect, None)
+            .err()
+            .unwrap()
+            .contains("source path")
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn virtual_token_conditions_resolve_peg_predicates() {
+    let source = r#"(grammar test
+        (lexer (virtual-token END) (mode default (token A "a")))
+        (node File A (virtual END :when (or (at-eof) (matches Unknown)))))"#;
+    assert!(compile_codegen(source).unwrap_err().contains("Unknown"));
+    assert!(
+        compile_codegen_wasm(source)
+            .unwrap_err()
+            .contains("Unknown")
+    );
+}
+
+#[test]
+fn template_expansion_counts_all_slots_before_fields_and_cut() {
+    let source = r#"(grammar test
+        (lexer (mode default (token A "a") (token B "b")))
+        (template pair () A B)
+        (node File (pair) (seq (pair) A) (cut) (field last B)))"#;
+    let ir = lignin_codegen::lower_source(source, None).unwrap().compiled;
+    let file = ir.rules.iter().find(|r| r.name == "File").unwrap();
+    assert_eq!(file.cut_after, Some(5));
+    assert_eq!(ir.node_schemas[0].fields[0].slot_index, 5);
+}
+
+#[test]
+fn matching_names_require_consistent_paths() {
+    check(
+        "(node File (@cover matching start end exact) (field start Name) (field end Name)) (node Name A B)",
+        None,
+    );
+    check(
+        "(node File (@cover matching start end exact) (field start Name) (field end B)) (node Name A)",
+        Some("expected token paths or two matching node paths"),
+    );
 }

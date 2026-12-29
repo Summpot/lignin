@@ -294,3 +294,57 @@ fn the_last_nested_python_body_contributes_to_its_parent_span() {
             .any(|e| Arc::ptr_eq(&e.subtree.arena, &inner.arena))
     );
 }
+
+#[test]
+fn inserting_a_typedef_invalidates_a_context_free_declaration_list() {
+    fn check<L: StaticSyntaxLanguage>() {
+        let mut source = (0..32)
+            .map(|i| format!("int f{i}(void) {{ return sizeof(T); }}\n"))
+            .collect::<String>();
+        let original = L::parse_file(&source, None);
+        let renamed = edit::<L>(&mut source, &original, "int f15", "int middle", true);
+        let next = edit::<L>(
+            &mut source,
+            &renamed,
+            "int middle",
+            "typedef int T;\nint middle",
+            false,
+        );
+        assert!(next.diagnostics.is_empty());
+        assert!(next.boundaries.list.is_none());
+        let reverted = edit::<L>(&mut source, &next, "typedef int T;\n", "", false);
+        assert!(reverted.boundaries.list.is_some());
+    }
+    check::<lignin_lang_c::CLanguage>();
+    check::<lignin_lang_cpp::CppLanguage>();
+}
+
+#[test]
+fn incremental_declarations_preserve_typed_and_jsx_bodies() {
+    fn check<L: StaticSyntaxLanguage>(prefix: &str, item: &str, suffix: &str) {
+        let mut source = prefix.to_owned();
+        for i in 0..32 {
+            source.push_str(&item.replace("$id", &i.to_string()));
+        }
+        source.push_str(suffix);
+        let original = L::parse_file(&source, None);
+        assert!(original.diagnostics.is_empty());
+        let updated = edit::<L>(&mut source, &original, "f16", "renamed", true);
+        let reverted = edit::<L>(&mut source, &updated, "renamed", "f16", true);
+        assert_eq!(
+            original.live_root.arena.structural_digest,
+            reverted.live_root.arena.structural_digest
+        );
+    }
+    check::<lignin_lang_typescript::TypescriptLanguage>(
+        "",
+        "function f$id<T>(x:T) { return g<T>(x); }\n",
+        "",
+    );
+    check::<lignin_lang_tsx::TsxLanguage>(
+        "",
+        "function f$id(x: T) { return <UI.Row>{x}</UI.Row>; }\n",
+        "",
+    );
+    check::<lignin_lang_csharp::CsharpLanguage>("class C {\n", "int f$id(int x) => x + 1;\n", "}");
+}

@@ -6,6 +6,7 @@
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct SurfaceGrammarIr {
     pub name: Option<String>,
+    pub base: Option<BaseGrammar>,
     pub imports: Vec<ImportForm>,
     pub lexers: Vec<LexerForm>,
     pub asi: Option<AsiForm>,
@@ -18,6 +19,12 @@ pub struct SurfaceGrammarIr {
     pub trait_impls: Vec<TraitImplForm>,
     pub scopes: Vec<SemanticForm>,
     pub typings: Vec<SemanticForm>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BaseGrammar {
+    pub path: String,
+    pub omit_tokens: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

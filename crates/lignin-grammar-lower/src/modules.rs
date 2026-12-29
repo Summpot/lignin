@@ -1,4 +1,4 @@
-//! Link named semantics and public templates before resolving nodes and slots.
+//! Link base grammars, named semantics and public templates before resolving nodes and slots.
 use lignin_grammar_ir::{RuleItem, SemanticForm, SurfaceGrammarIr, TemplateForm, TraitImplForm};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,6 +60,21 @@ struct Linker {
 impl Linker {
     fn load(&mut self, source: &str, origin: Option<&Path>) -> Result<SurfaceGrammarIr, String> {
         let mut ir = (self.decode)(source)?;
+        if let Some(base) = ir.base.take() {
+            let path = resolve_path(origin, &base.path)?;
+            if !self.stack.insert(path.clone()) {
+                return Err(format!("cyclic grammar import '{}'", path.display()));
+            }
+            let src =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.contents
+                .extend_from_slice(&Sha256::digest(src.as_bytes()));
+            let parent = self
+                .load(&src, Some(&path))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            self.stack.remove(&path);
+            ir = extend_grammar(parent, ir, &base.omit_tokens)?;
+        }
         let mut names = BTreeSet::new();
         for t in &ir.templates {
             if !names.insert(t.name.clone()) {
@@ -136,21 +151,7 @@ impl Linker {
             if path.starts_with("std/") {
                 return Err(format!("unknown standard grammar module '{path}'"));
             }
-            let base = origin
-                .and_then(Path::parent)
-                .ok_or_else(|| format!("import '{path}' needs a grammar source path"))?;
-            let relative = format!("{path}.lig");
-            let p = std::iter::once(base.join(&relative))
-                .chain(base.ancestors().map(|d| d.join("grammars").join(&relative)))
-                .find(|p| p.is_file())
-                .ok_or_else(|| {
-                    format!(
-                        "cannot find grammar import '{path}' from {}",
-                        base.display()
-                    )
-                })?;
-            p.canonicalize()
-                .map_err(|e| format!("{}: {e}", p.display()))?
+            resolve_path(origin, path)?
         };
         if let Some(exports) = self.modules.get(&id) {
             return Ok(exports.clone());
@@ -221,4 +222,114 @@ fn qualify(item: &mut RuleItem, local: &BTreeSet<String>, prefix: &str) {
         }
         _ => {}
     }
+}
+
+fn resolve_path(origin: Option<&Path>, path: &str) -> Result<PathBuf, String> {
+    let base = origin
+        .and_then(Path::parent)
+        .ok_or_else(|| format!("import '{path}' needs a grammar source path"))?;
+    let relative = format!("{}.lig", path.trim_end_matches(".lig"));
+    let p = std::iter::once(base.join(&relative))
+        .chain(base.ancestors().map(|d| d.join("grammars").join(&relative)))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            format!(
+                "cannot find grammar import '{path}' from {}",
+                base.display()
+            )
+        })?;
+    p.canonicalize()
+        .map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Replace rules in their original positions so the file entry and the
+/// order of the inherited alternatives stay stable. New rules follow them.
+fn overlay<T>(base: &mut Vec<T>, local: Vec<T>, name: impl Fn(&T) -> &str) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for item in local {
+        if !seen.insert(name(&item).to_owned()) {
+            return Err(format!("duplicate declaration '{}'", name(&item)));
+        }
+        if let Some(old) = base.iter_mut().find(|old| name(old) == name(&item)) {
+            *old = item;
+        } else {
+            base.push(item);
+        }
+    }
+    Ok(())
+}
+
+fn extend_grammar(
+    mut base: SurfaceGrammarIr,
+    dialect: SurfaceGrammarIr,
+    omit_tokens: &[String],
+) -> Result<SurfaceGrammarIr, String> {
+    base.name = dialect.name;
+    base.imports = dialect.imports;
+    base.asi = dialect.asi.or(base.asi);
+    let mut omit: BTreeSet<_> = omit_tokens.iter().collect();
+    for lexer in &mut base.lexers {
+        for mode in &mut lexer.modes {
+            mode.tokens.retain(|t| {
+                omit.remove(&t.name);
+                !omit_tokens.contains(&t.name)
+            });
+        }
+    }
+    if let Some(name) = omit.first() {
+        return Err(format!("unknown inherited token '{name}'"));
+    }
+    for mut lexer in dialect.lexers {
+        if base.lexers.is_empty() {
+            base.lexers.push(lexer);
+            continue;
+        }
+        base.lexers[0].trivia.append(&mut lexer.trivia);
+        base.lexers[0]
+            .virtual_tokens
+            .append(&mut lexer.virtual_tokens);
+        for mut mode in lexer.modes {
+            let Some(parent) = base
+                .lexers
+                .iter_mut()
+                .flat_map(|l| &mut l.modes)
+                .find(|m| m.name == mode.name)
+            else {
+                base.lexers[0].modes.push(mode);
+                continue;
+            };
+            // Equal-length matches prefer local keywords over the inherited identifier.
+            for (inherited, local) in [
+                (&mut parent.tokens, &mut mode.tokens),
+                (&mut parent.trivia, &mut mode.trivia),
+            ] {
+                inherited.retain(|old| !local.iter().any(|t| t.name == old.name));
+                local.append(inherited);
+                std::mem::swap(inherited, local);
+            }
+            if mode.extends.is_some() {
+                parent.extends = mode.extends;
+            }
+        }
+    }
+    overlay(&mut base.nodes, dialect.nodes, |d| &d.name)?;
+    overlay(&mut base.choices, dialect.choices, |d| &d.name)?;
+    overlay(&mut base.pratts, dialect.pratts, |d| &d.name)?;
+    overlay(&mut base.templates, dialect.templates, |d| &d.name)?;
+    overlay(&mut base.predicates, dialect.predicates, |d| &d.name)?;
+    overlay(&mut base.scopes, dialect.scopes, |d| &d.name)?;
+    overlay(&mut base.typings, dialect.typings, |d| &d.name)?;
+    for item in dialect.trait_impls {
+        if let Some(old) = base
+            .trait_impls
+            .iter_mut()
+            .find(|imp| imp.trait_name == item.trait_name && imp.target_node == item.target_node)
+        {
+            *old = item;
+        } else {
+            base.trait_impls.push(item);
+        }
+    }
+    base.rewrite_entries.extend(dialect.rewrite_entries);
+    Ok(base)
 }

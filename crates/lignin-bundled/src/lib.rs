@@ -30,6 +30,11 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_html::HtmlLanguage>(),
     Language::of::<lignin_lang_css::CssLanguage>(),
     Language::of::<lignin_lang_rust::RustLanguage>(),
+    Language::of::<lignin_lang_typescript::TypescriptLanguage>(),
+    Language::of::<lignin_lang_tsx::TsxLanguage>(),
+    Language::of::<lignin_lang_c::CLanguage>(),
+    Language::of::<lignin_lang_cpp::CppLanguage>(),
+    Language::of::<lignin_lang_csharp::CsharpLanguage>(),
 ];
 
 pub fn embedded_source(language: &str, path: &str) -> Option<&'static str> {

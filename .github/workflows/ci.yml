@@ -69,7 +69,7 @@ jobs:
       - run: cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
       - run: target/bindgen/bin/wasm-bindgen.exe --target nodejs --out-dir target/bindings/wasm target/wasm32-unknown-unknown/debug/lignin_wasm.wasm
       - run: |
-          foreach ($language in "lig","go","python","json","javascript","java","html","css","rust") {
+          foreach ($language in (Get-ChildItem -Directory grammars).Name) {
             cargo run --locked -p lignin-cli -- compile --target wasm grammars/$language/$language.lig --out target/bindings/$language.wasm
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -167,6 +167,34 @@ jobs:
           repository: tree-sitter/tree-sitter-rust
           ref: 77a3747266f4d621d0757825e6b11edcbf991ca5
           path: target/corpora/tree-sitter-rust
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-typescript
+          ref: 75b3874edb2dc714fb1fd77a32013d0f8699989f
+          path: target/corpora/tree-sitter-typescript
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-c
+          ref: d15369af3cb6031badc69eb02c809f5894bd6234
+          path: target/corpora/tree-sitter-c
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-cpp
+          ref: 70095df84e82f9d022ed884aaf6d002dca0cc11d
+          path: target/corpora/tree-sitter-cpp
+          sparse-checkout: test/corpus
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: tree-sitter/tree-sitter-c-sharp
+          ref: 5d0a9d993d8b6d0c531979d3d27158c17a033679
+          path: target/corpora/tree-sitter-c-sharp
           sparse-checkout: test/corpus
           persist-credentials: false
       - name: Check Tree-sitter corpora across all parser backends

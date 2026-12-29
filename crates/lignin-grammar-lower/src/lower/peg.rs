@@ -62,7 +62,7 @@ fn check_type(
 ) -> Result<(), String> {
     let actual = match arg {
         Arg::Empty => None,
-        Arg::Scalar(_) | Arg::Kind => Some(ParamType::Scalar),
+        Arg::Scalar(_) | Arg::Kind | Arg::Length => Some(ParamType::Scalar),
         Arg::Text => Some(ParamType::Text),
         Arg::Symbols => Some(ParamType::Symbols),
         Arg::Param => param,
@@ -116,6 +116,7 @@ fn argument(param: Option<&RuleParam>, args: &[RuleItem]) -> Result<Arg, String>
             match name.as_str() {
                 "text" => Ok(Arg::Text),
                 "kind" => Ok(Arg::Kind),
+                "length" => Ok(Arg::Length),
                 "symbols" => Ok(Arg::Symbols),
                 _ => Err(format!("unknown predicate argument {name}")),
             }
@@ -133,6 +134,7 @@ pub(super) fn entry(
     let arg = match args.as_slice() {
         [_] => Arg::Empty,
         [_, "(kind)"] => Arg::Kind,
+        [_, "(length)"] => Arg::Length,
         [_, "(text)"] => Arg::Text,
         [_, "(symbols)"] => Arg::Symbols,
         [_, n] if param.is_some_and(|p| p.name == *n) => Arg::Param,
@@ -245,6 +247,19 @@ impl Compiler<'_> {
                         self.param(p, ParamType::Scalar)?;
                         Op::Equal(self.token(kind)? as u32)
                     }
+                    ("shorter-than", [TokenOrRule(p), rest @ ..]) => {
+                        self.param(p, ParamType::Scalar)?;
+                        let scale = match rest {
+                            [] => 1,
+                            [Number(n)] if *n > 0 => *n,
+                            _ => return Err("expected optional positive length multiplier".into()),
+                        };
+                        Op::ShorterThan(scale)
+                    }
+                    ("at-top", [TokenOrRule(p)]) => {
+                        self.param(p, ParamType::Symbols)?;
+                        Op::AtTop
+                    }
                     ("same", [TokenOrRule(p)]) => {
                         self.param(p, ParamType::Text)?;
                         Op::SameText
@@ -296,6 +311,8 @@ fn analyze(code: &mut [Op], rules: &[PredicateForm]) -> Result<(), LowerError> {
                 | Op::Look { .. }
                 | Op::Cut
                 | Op::Equal(_)
+                | Op::ShorterThan(_)
+                | Op::AtTop
                 | Op::Eof
                 | Op::Joint
                 | Op::Newline

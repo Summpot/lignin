@@ -25,6 +25,11 @@ for path, text, view in [
     ("home.html", '<!doctype html><main><p id="a">Hi &amp; welcome<br></p></main>', lignin.HtmlDocument),
     ("site.css", 'a:hover { color: var(--color, #123); margin: 0 1em }', lignin.CssStylesheet),
     ("main.rs", 'pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }', lignin.RustSourceFile),
+    ("lib.ts", 'export function id<T extends { value: number }>(x: T): T { return x; }', lignin.TypescriptProgram),
+    ("ui.tsx", 'const View = <T,>(x: T) => <UI.Card><Row data={x}/></UI.Card>;', lignin.TsxProgram),
+    ("calc.c", 'int sum(int a, int b) { return a + b; }', lignin.CTranslationUnit),
+    ("generic.cpp", 'template<typename T> T id(T x) { return x; }', lignin.CppTranslationUnit),
+    ("Box.cs", 'public record Box<T>(T Value) where T : class;', lignin.CsharpCompilationUnit),
 ]:
     ident = mixed.add_file(path, text)
     root = view.cast(mixed.snapshot().root(ident))
@@ -34,7 +39,7 @@ for path, text, view in [
         assert obj.members().rest()[0].key() == '"items"'
     elif view == lignin.HtmlDocument:
         assert len(root.children()) == 2
-    elif view == lignin.JavascriptProgram:
+    elif view in (lignin.JavascriptProgram, lignin.TypescriptProgram, lignin.TsxProgram):
         assert len(root.statements()) == 1
     else:
         assert len(root.items()) == 1
@@ -104,6 +109,10 @@ def find(node, kind):
             if result is not None:
                 return result
     return None
+
+raw = mixed.add_file("raw.cs", 'var text = $$$"""{{{model.Id}}}""";')
+hole = lignin.CsharpRawHole.cast(find(mixed.snapshot().root(raw), "RawHole"))
+assert hole.value().node().text() == "model.Id"
 
 compound = ws.add_file("decorated.py", "@tag\nclass C:\n    pass\nvalue = 1\n")
 root = ws.snapshot().root(compound)

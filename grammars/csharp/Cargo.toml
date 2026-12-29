@@ -1,0 +1,19 @@
+[package]
+name = "lignin-lang-csharp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["sem", "ql"]
+sem = ["dep:lignin-sem"]
+ql = ["sem", "dep:lignin-ql"]
+workspace = ["ql", "dep:lignin-db"]
+
+[dependencies]
+lignin-base.workspace = true
+lignin-syntax.workspace = true
+lignin-std.workspace = true
+lignin-sem = { workspace = true, optional = true }
+lignin-ql = { workspace = true, optional = true }
+lignin-db = { workspace = true, optional = true }

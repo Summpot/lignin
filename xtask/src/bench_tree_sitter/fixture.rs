@@ -94,6 +94,36 @@ fn template(language: &str) -> (&'static str, &'static str, &'static str, &'stat
             "\n",
             "export function total$id(price, count) {\n  if (count <= 0) return 0;\n  return price * count + $value;\n}",
         ),
+        "typescript" => (
+            "",
+            "\n\n",
+            "\n",
+            "export function total$id<T extends number>(price: T, count: number): number {\n  if (count <= 0) return 0;\n  return price * count + $value;\n}",
+        ),
+        "tsx" => (
+            "",
+            "\n\n",
+            "\n",
+            "export function Total$id({price, count}: Props) {\n  return <span>{price * count + $value}</span>;\n}",
+        ),
+        "c" => (
+            "",
+            "\n\n",
+            "\n",
+            "int total$id(int price, int count) {\n    if (count <= 0) return 0;\n    return price * count + $value;\n}",
+        ),
+        "cpp" => (
+            "",
+            "\n\n",
+            "\n",
+            "template<class T> T total$id(T price, int count) {\n    if (count <= 0) return T{};\n    return price * count + $value;\n}",
+        ),
+        "csharp" => (
+            "class Invoice {\n",
+            "\n\n",
+            "\n}\n",
+            "  public int Total$id(int price, int count) {\n    if (count <= 0) return 0;\n    return price * count + $value;\n  }",
+        ),
         "java" => (
             "class Invoice {\n",
             "\n\n",

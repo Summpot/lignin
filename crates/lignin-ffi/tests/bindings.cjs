@@ -21,6 +21,11 @@ const examples = [
     ["html", "home.html", "<!doctype html><main><p id=\"a\">Hi &amp; welcome<br></p></main>", api.HtmlDocument],
     ["css", "site.css", "a:hover { color: var(--color, #123); margin: 0 1em }", api.CssStylesheet],
     ["rust", "main.rs", "pub fn add<T: Copy>(a: T) -> T { /* nested /* comment */ */ a }", api.RustSourceFile],
+    ["typescript", "lib.ts", "export function id<T extends { value: number }>(x: T): T { return x; }", api.TypescriptProgram],
+    ["tsx", "ui.tsx", "const View = <T,>(x: T) => <UI.Card><Row data={x}/></UI.Card>;", api.TsxProgram],
+    ["c", "calc.c", "int sum(int a, int b) { return a + b; }", api.CTranslationUnit],
+    ["cpp", "generic.cpp", "template<typename T> T id(T x) { return x; }", api.CppTranslationUnit],
+    ["csharp", "Box.cs", 'public record Box<T>(T Value) where T : class { string Show() => $$$"""{{{Value}}}"""; }', api.CsharpCompilationUnit],
 ];
 const mixed = new api.Workspace();
 for (const [, fileName, text, view] of examples) {
@@ -32,7 +37,7 @@ for (const [, fileName, text, view] of examples) {
         assert.equal(obj.members().rest()[0].key(), '"items"');
     } else if (view === api.HtmlDocument) {
         assert.equal(root.children().length, 2);
-    } else if (view === api.JavascriptProgram) {
+    } else if ([api.JavascriptProgram, api.TypescriptProgram, api.TsxProgram].includes(view)) {
         assert.equal(root.statements().length, 1);
     } else {
         assert.equal(root.items().length, 1);
@@ -89,6 +94,12 @@ if (wasm) {
         assert.equal(host.round_trip(language,src), src);
     }
     for (const [language, src] of [
+        ["typescript", "interface T { value: Array<; }"],
+        ["tsx", "const node = <List><Entry/>;"],
+        ["c", "int f(void) { return (int) ;"],
+        ["cpp", "template<class T> struct S { T value;"],
+        ["csharp", "class C { void M(int n) { return n + ; }"],
+        ["csharp", 'var s = $$$"""{{{value}}""";'],
         ["rust", "fn missing() { let x = ; }"],
         ["rust", "fn f() { if cond { log!() } (n + 1) as u16 }"],
         ["css", "article:hover { color: ; }"],

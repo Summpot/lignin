@@ -5390,3 +5390,7042 @@ export class RustExpr {
     static cast(node: AstNodeHandle): RustExpr;
     node(): AstNodeHandle;
 }
+
+export class TypescriptProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptProgram;
+    node(): AstNodeHandle;
+    statements(): TypescriptStmt[];
+}
+
+export class TypescriptPropertyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPropertyKey;
+    node(): AstNodeHandle;
+    key(): TypescriptPropertyKeyKey;
+}
+
+export class TypescriptComputedKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptComputedKey;
+    node(): AstNodeHandle;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBlock;
+    node(): AstNodeHandle;
+    stmts(): TypescriptStmt[];
+}
+
+export class TypescriptHtmlComment {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptHtmlComment;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExprStmt;
+    node(): AstNodeHandle;
+    expr(): TypescriptExprList;
+}
+
+export class TypescriptDebuggerStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptDebuggerStmt;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptLabeledStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptLabeledStmt;
+    node(): AstNodeHandle;
+    label(): string;
+    stmt(): TypescriptStmt;
+}
+
+export class TypescriptIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptIfStmt;
+    node(): AstNodeHandle;
+    cond(): TypescriptExprList;
+    body(): TypescriptStmt;
+    alternative(): TypescriptStmt | null;
+}
+
+export class TypescriptWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptWhileStmt;
+    node(): AstNodeHandle;
+    cond(): TypescriptExprList;
+    body(): TypescriptStmt;
+}
+
+export class TypescriptDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptDoStmt;
+    node(): AstNodeHandle;
+    body(): TypescriptStmt;
+    cond(): TypescriptExprList;
+}
+
+export class TypescriptWithStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptWithStmt;
+    node(): AstNodeHandle;
+    value(): TypescriptExprList;
+    body(): TypescriptStmt;
+}
+
+export class TypescriptReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptReturnStmt;
+    node(): AstNodeHandle;
+    value(): TypescriptExprList | null;
+}
+
+export class TypescriptJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    label(): string | null;
+}
+
+export class TypescriptThrowStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptThrowStmt;
+    node(): AstNodeHandle;
+    value(): TypescriptThrowArgument;
+}
+
+export class TypescriptSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): TypescriptExprList;
+    cases(): TypescriptCaseClause[];
+}
+
+export class TypescriptCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptCaseClause;
+    node(): AstNodeHandle;
+    body(): TypescriptStmt[];
+}
+
+export class TypescriptTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTryStmt;
+    node(): AstNodeHandle;
+    body(): TypescriptBlock;
+}
+
+export class TypescriptCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptCatchClause;
+    node(): AstNodeHandle;
+    binding(): TypescriptPattern | null;
+    body(): TypescriptBlock;
+}
+
+export class TypescriptFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFinallyClause;
+    node(): AstNodeHandle;
+    body(): TypescriptBlock;
+}
+
+export class TypescriptForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptForStmt;
+    node(): AstNodeHandle;
+    initial(): TypescriptForInitial | null;
+    body(): TypescriptStmt;
+}
+
+export class TypescriptForClauses {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptForClauses;
+    node(): AstNodeHandle;
+    condition(): TypescriptExprList | null;
+    update(): TypescriptExprList | null;
+}
+
+export class TypescriptForTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptForTarget;
+    node(): AstNodeHandle;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptUsingBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUsingBindings;
+    node(): AstNodeHandle;
+    bindings(): TypescriptBindings;
+}
+
+export class TypescriptUsingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUsingDecl;
+    node(): AstNodeHandle;
+    decl(): TypescriptUsingBindings;
+}
+
+export class TypescriptVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptVarDecl;
+    node(): AstNodeHandle;
+    decl(): TypescriptDeclarationBindings;
+}
+
+export class TypescriptConstBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptConstBindings;
+    node(): AstNodeHandle;
+    first(): TypescriptConstBinding;
+}
+
+export class TypescriptConstBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptConstBinding;
+    node(): AstNodeHandle;
+    pattern(): TypescriptPattern;
+    annotation(): TypescriptTypeAnnotation | null;
+    value(): TypescriptExpr | null;
+}
+
+export class TypescriptVarBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptVarBindings;
+    node(): AstNodeHandle;
+    kind(): string;
+    bindings(): TypescriptBindings;
+}
+
+export class TypescriptBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBindings;
+    node(): AstNodeHandle;
+    first(): TypescriptBinding;
+}
+
+export class TypescriptBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBinding;
+    node(): AstNodeHandle;
+    pattern(): TypescriptPattern;
+    annotation(): TypescriptTypeAnnotation | null;
+    value(): TypescriptExpr | null;
+}
+
+export class TypescriptBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBindingName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportDecl;
+    node(): AstNodeHandle;
+    clause(): TypescriptImportClause | null;
+    path(): string;
+}
+
+export class TypescriptImportAttributes {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportAttributes;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportClause;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptNamespaceImport {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNamespaceImport;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptNamedImports {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNamedImports;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportName;
+    node(): AstNodeHandle;
+    name(): TypescriptImportNameName;
+}
+
+export class TypescriptExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExportDecl;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFuncDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): TypescriptParamList;
+    result(): TypescriptTypeAnnotation | null;
+    body(): TypescriptFunctionBody;
+}
+
+export class TypescriptFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFunctionExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    params(): TypescriptParamList;
+    result(): TypescriptTypeAnnotation | null;
+    body(): TypescriptFunctionBody;
+}
+
+export class TypescriptParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParamList;
+    node(): AstNodeHandle;
+    items(): TypescriptParam[];
+}
+
+export class TypescriptParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParamName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParam;
+    node(): AstNodeHandle;
+    pattern(): TypescriptParamPattern;
+    annotation(): TypescriptTypeAnnotation | null;
+    value(): TypescriptExpr | null;
+}
+
+export class TypescriptDecorator {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptDecorator;
+    node(): AstNodeHandle;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptDecoratedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptDecoratedDecl;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    base(): TypescriptExpr | null;
+    body(): TypescriptClassBody;
+}
+
+export class TypescriptClassExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptClassExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    base(): TypescriptExpr | null;
+    body(): TypescriptClassBody;
+}
+
+export class TypescriptClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptClassBody;
+    node(): AstNodeHandle;
+    members(): TypescriptClassElement[];
+}
+
+export class TypescriptMemberDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMemberDecl;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptClassMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptClassMember;
+    node(): AstNodeHandle;
+    name(): TypescriptPropertyKey;
+}
+
+export class TypescriptExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExprList;
+    node(): AstNodeHandle;
+    first(): TypescriptExpr;
+    rest(): TypescriptExpr[];
+}
+
+export class TypescriptNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class TypescriptParenCover {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParenCover;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptArrayExpr;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptObjectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptObjectExpr;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptSpreadProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptSpreadProperty;
+    node(): AstNodeHandle;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptProperty;
+    node(): AstNodeHandle;
+    key(): TypescriptPropertyKey;
+}
+
+export class TypescriptRegExpLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptRegExpLiteral;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTemplateLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTemplateLiteral;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptYieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptYieldExpr;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptNewTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNewTarget;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptAsyncParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAsyncParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptCallArgs;
+    node(): AstNodeHandle;
+    items(): TypescriptExpr[];
+}
+
+export class TypescriptMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMemberTail;
+    node(): AstNodeHandle;
+    member(): TypescriptPropertyName;
+}
+
+export class TypescriptIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptIndexTail;
+    node(): AstNodeHandle;
+    index(): TypescriptExprList;
+}
+
+export class TypescriptOptionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptOptionalTail;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptConditionalTail;
+    node(): AstNodeHandle;
+    then(): TypescriptExpr;
+    other(): TypescriptExpr;
+}
+
+export class TypescriptArrowTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptArrowTail;
+    node(): AstNodeHandle;
+    body(): TypescriptArrowTailBody;
+}
+
+export class TypescriptJsxElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxElement;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxBody;
+    node(): AstNodeHandle;
+    name(): TypescriptJsxName | null;
+    attributes(): TypescriptJsxAttribute[];
+}
+
+export class TypescriptJsxName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxName;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxAttribute;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxExpression;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxNested {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxNested;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTypeAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeAnnotation;
+    node(): AstNodeHandle;
+    value(): TypescriptType;
+}
+
+export class TypescriptTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeParams;
+    node(): AstNodeHandle;
+    first(): TypescriptTypeParam;
+    rest(): TypescriptTypeParam[];
+}
+
+export class TypescriptTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+    bound(): TypescriptType | null;
+    default(): TypescriptType | null;
+}
+
+export class TypescriptTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeArgs;
+    node(): AstNodeHandle;
+    first(): TypescriptType;
+    rest(): TypescriptType[];
+}
+
+export class TypescriptTypeList {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeList;
+    node(): AstNodeHandle;
+    first(): TypescriptType;
+}
+
+export class TypescriptType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptType;
+    node(): AstNodeHandle;
+    first(): TypescriptIntersectionType;
+    rest(): TypescriptIntersectionType[];
+    constraint(): TypescriptUnionType | null;
+    yes(): TypescriptType | null;
+    no(): TypescriptType | null;
+}
+
+export class TypescriptUnionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUnionType;
+    node(): AstNodeHandle;
+    first(): TypescriptIntersectionType;
+    rest(): TypescriptIntersectionType[];
+}
+
+export class TypescriptIntersectionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptIntersectionType;
+    node(): AstNodeHandle;
+    first(): TypescriptPostfixType;
+    rest(): TypescriptPostfixType[];
+}
+
+export class TypescriptPostfixType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPostfixType;
+    node(): AstNodeHandle;
+    base(): TypescriptTypeAtom;
+}
+
+export class TypescriptTypeIndex {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeIndex;
+    node(): AstNodeHandle;
+    key(): TypescriptType | null;
+}
+
+export class TypescriptNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+    types(): TypescriptTypeArgs | null;
+}
+
+export class TypescriptLiteralType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptLiteralType;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptNullableType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNullableType;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptParenType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParenType;
+    node(): AstNodeHandle;
+    value(): TypescriptType;
+}
+
+export class TypescriptOperatorType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptOperatorType;
+    node(): AstNodeHandle;
+    operator(): string;
+    operand(): TypescriptPostfixType;
+}
+
+export class TypescriptInferType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptInferType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptPredicateType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPredicateType;
+    node(): AstNodeHandle;
+    name(): string;
+    target(): TypescriptType;
+}
+
+export class TypescriptAssertionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAssertionType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptQueryType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptQueryType;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportType;
+    node(): AstNodeHandle;
+    path(): string;
+}
+
+export class TypescriptFunctionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFunctionType;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+    result(): TypescriptType;
+}
+
+export class TypescriptConstructorType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptConstructorType;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+    result(): TypescriptType;
+}
+
+export class TypescriptTupleType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTupleType;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTupleElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTupleElement;
+    node(): AstNodeHandle;
+    value(): TypescriptType;
+}
+
+export class TypescriptTemplateType {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTemplateType;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTypeSubstitution {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeSubstitution;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTypeLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeLiteral;
+    node(): AstNodeHandle;
+    members(): TypescriptTypeMember[];
+}
+
+export class TypescriptTypeMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeMember;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptMethodSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMethodSignature;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+}
+
+export class TypescriptPropertySignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPropertySignature;
+    node(): AstNodeHandle;
+    name(): TypescriptPropertyKey;
+}
+
+export class TypescriptIndexSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptIndexSignature;
+    node(): AstNodeHandle;
+    name(): string;
+    index(): TypescriptType;
+}
+
+export class TypescriptTypeAliasDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeAliasDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): TypescriptType;
+}
+
+export class TypescriptInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): TypescriptTypeLiteral;
+}
+
+export class TypescriptEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TypescriptEnumMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptEnumMember;
+    node(): AstNodeHandle;
+    name(): TypescriptEnumMemberName;
+    value(): TypescriptExpr | null;
+}
+
+export class TypescriptNamespaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNamespaceDecl;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptAmbientDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAmbientDecl;
+    node(): AstNodeHandle;
+    item(): TypescriptAmbientItem;
+}
+
+export class TypescriptModuleExports {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptModuleExports;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportAlias;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptExportList {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExportList;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptSignatureEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptSignatureEnd;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptGenericParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptGenericParameters;
+    node(): AstNodeHandle;
+    types(): TypescriptTypeParams;
+    params(): TypescriptParamList;
+    result(): TypescriptTypeAnnotation | null;
+}
+
+export class TypescriptTypedParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypedParameters;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+    result(): TypescriptTypeAnnotation | null;
+}
+
+export class TypescriptAsyncParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAsyncParameters;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+}
+
+export class TypescriptTypeAssertion {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeAssertion;
+    node(): AstNodeHandle;
+    target(): TypescriptType;
+    value(): TypescriptExpr;
+}
+
+export class TypescriptAsTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAsTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    target(): TypescriptType;
+}
+
+export class TypescriptRightShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptRightShiftTail;
+    node(): AstNodeHandle;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptUnsignedShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUnsignedShiftTail;
+    node(): AstNodeHandle;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptGreaterEqualTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptGreaterEqualTail;
+    node(): AstNodeHandle;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptShiftAssignTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptShiftAssignTail;
+    node(): AstNodeHandle;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptPropertyName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPropertyName;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptStmt;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptThrowArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptThrowArgument;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptForInitial {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptForInitial;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptDeclarationBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptDeclarationBindings;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPattern;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportList {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportList;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptExportDefault {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExportDefault;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptParamPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParamPattern;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptClassElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptClassElement;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptObjectMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptObjectMember;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTemplatePart {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTemplatePart;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxValue {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxValue;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptJsxChild {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptJsxChild;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptTypePart {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTypePart;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptAmbientItem {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAmbientItem;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptFunctionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFunctionBody;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptAngleAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAngleAtom;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptInstantiationExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptInstantiationExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptTypeArgs;
+}
+
+export class TypescriptCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptCallExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptCallArgs;
+}
+
+export class TypescriptMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptMemberTail;
+}
+
+export class TypescriptIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptIndexTail;
+}
+
+export class TypescriptOptionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptOptionalExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptOptionalTail;
+}
+
+export class TypescriptTaggedTemplate {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptTaggedTemplate;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptTemplateLiteral;
+}
+
+export class TypescriptNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNewExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptNonNullExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptNonNullExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+}
+
+export class TypescriptUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+}
+
+export class TypescriptUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMulExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAddExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptShiftAssignExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptShiftAssignExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptShiftAssignTail;
+}
+
+export class TypescriptUnsignedShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptUnsignedShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptUnsignedShiftTail;
+}
+
+export class TypescriptRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptRightShiftTail;
+}
+
+export class TypescriptGreaterEqualExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptGreaterEqualExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptGreaterEqualTail;
+}
+
+export class TypescriptAsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAsExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptAsTail;
+}
+
+export class TypescriptRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptInExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptInExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAndExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptOrExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptConditionalTail;
+}
+
+export class TypescriptArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptArrowExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): TypescriptArrowTail;
+}
+
+export class TypescriptAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): TypescriptExpr;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptSpreadExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptSpreadExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TypescriptExpr;
+}
+
+export class TypescriptExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptExpr;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptPropertyKeyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptPropertyKeyKey;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptImportNameName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptImportNameName;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptArrowTailBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptArrowTailBody;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptEnumMemberName {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptEnumMemberName;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptArrowParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptArrowParameters;
+    node(): AstNodeHandle;
+}
+
+export class TypescriptParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class TsxProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxProgram;
+    node(): AstNodeHandle;
+    statements(): TsxStmt[];
+}
+
+export class TsxPropertyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPropertyKey;
+    node(): AstNodeHandle;
+    key(): TsxPropertyKeyKey;
+}
+
+export class TsxComputedKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxComputedKey;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBlock;
+    node(): AstNodeHandle;
+    stmts(): TsxStmt[];
+}
+
+export class TsxHtmlComment {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxHtmlComment;
+    node(): AstNodeHandle;
+}
+
+export class TsxEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class TsxExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExprStmt;
+    node(): AstNodeHandle;
+    expr(): TsxExprList;
+}
+
+export class TsxDebuggerStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxDebuggerStmt;
+    node(): AstNodeHandle;
+}
+
+export class TsxLabeledStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxLabeledStmt;
+    node(): AstNodeHandle;
+    label(): string;
+    stmt(): TsxStmt;
+}
+
+export class TsxIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxIfStmt;
+    node(): AstNodeHandle;
+    cond(): TsxExprList;
+    body(): TsxStmt;
+    alternative(): TsxStmt | null;
+}
+
+export class TsxWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxWhileStmt;
+    node(): AstNodeHandle;
+    cond(): TsxExprList;
+    body(): TsxStmt;
+}
+
+export class TsxDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxDoStmt;
+    node(): AstNodeHandle;
+    body(): TsxStmt;
+    cond(): TsxExprList;
+}
+
+export class TsxWithStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxWithStmt;
+    node(): AstNodeHandle;
+    value(): TsxExprList;
+    body(): TsxStmt;
+}
+
+export class TsxReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxReturnStmt;
+    node(): AstNodeHandle;
+    value(): TsxExprList | null;
+}
+
+export class TsxJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    label(): string | null;
+}
+
+export class TsxThrowStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxThrowStmt;
+    node(): AstNodeHandle;
+    value(): TsxThrowArgument;
+}
+
+export class TsxSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): TsxExprList;
+    cases(): TsxCaseClause[];
+}
+
+export class TsxCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxCaseClause;
+    node(): AstNodeHandle;
+    body(): TsxStmt[];
+}
+
+export class TsxTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTryStmt;
+    node(): AstNodeHandle;
+    body(): TsxBlock;
+}
+
+export class TsxCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxCatchClause;
+    node(): AstNodeHandle;
+    binding(): TsxPattern | null;
+    body(): TsxBlock;
+}
+
+export class TsxFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFinallyClause;
+    node(): AstNodeHandle;
+    body(): TsxBlock;
+}
+
+export class TsxForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxForStmt;
+    node(): AstNodeHandle;
+    initial(): TsxForInitial | null;
+    body(): TsxStmt;
+}
+
+export class TsxForClauses {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxForClauses;
+    node(): AstNodeHandle;
+    condition(): TsxExprList | null;
+    update(): TsxExprList | null;
+}
+
+export class TsxForTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxForTarget;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxUsingBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUsingBindings;
+    node(): AstNodeHandle;
+    bindings(): TsxBindings;
+}
+
+export class TsxUsingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUsingDecl;
+    node(): AstNodeHandle;
+    decl(): TsxUsingBindings;
+}
+
+export class TsxVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxVarDecl;
+    node(): AstNodeHandle;
+    decl(): TsxDeclarationBindings;
+}
+
+export class TsxConstBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxConstBindings;
+    node(): AstNodeHandle;
+    first(): TsxConstBinding;
+}
+
+export class TsxConstBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxConstBinding;
+    node(): AstNodeHandle;
+    pattern(): TsxPattern;
+    annotation(): TsxTypeAnnotation | null;
+    value(): TsxExpr | null;
+}
+
+export class TsxVarBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxVarBindings;
+    node(): AstNodeHandle;
+    kind(): string;
+    bindings(): TsxBindings;
+}
+
+export class TsxBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBindings;
+    node(): AstNodeHandle;
+    first(): TsxBinding;
+}
+
+export class TsxBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBinding;
+    node(): AstNodeHandle;
+    pattern(): TsxPattern;
+    annotation(): TsxTypeAnnotation | null;
+    value(): TsxExpr | null;
+}
+
+export class TsxBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBindingName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportDecl;
+    node(): AstNodeHandle;
+    clause(): TsxImportClause | null;
+    path(): string;
+}
+
+export class TsxImportAttributes {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportAttributes;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportClause {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportClause;
+    node(): AstNodeHandle;
+}
+
+export class TsxNamespaceImport {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNamespaceImport;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxNamedImports {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNamedImports;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportName;
+    node(): AstNodeHandle;
+    name(): TsxImportNameName;
+}
+
+export class TsxExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExportDecl;
+    node(): AstNodeHandle;
+}
+
+export class TsxFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFuncDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): TsxParamList;
+    result(): TsxTypeAnnotation | null;
+    body(): TsxFunctionBody;
+}
+
+export class TsxFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFunctionExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    params(): TsxParamList;
+    result(): TsxTypeAnnotation | null;
+    body(): TsxFunctionBody;
+}
+
+export class TsxParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParamList;
+    node(): AstNodeHandle;
+    items(): TsxParam[];
+}
+
+export class TsxParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParamName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParam;
+    node(): AstNodeHandle;
+    pattern(): TsxParamPattern;
+    annotation(): TsxTypeAnnotation | null;
+    value(): TsxExpr | null;
+}
+
+export class TsxDecorator {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxDecorator;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxDecoratedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxDecoratedDecl;
+    node(): AstNodeHandle;
+}
+
+export class TsxClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    base(): TsxExpr | null;
+    body(): TsxClassBody;
+}
+
+export class TsxClassExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxClassExpr;
+    node(): AstNodeHandle;
+    name(): string | null;
+    base(): TsxExpr | null;
+    body(): TsxClassBody;
+}
+
+export class TsxClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxClassBody;
+    node(): AstNodeHandle;
+    members(): TsxClassElement[];
+}
+
+export class TsxMemberDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMemberDecl;
+    node(): AstNodeHandle;
+}
+
+export class TsxClassMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxClassMember;
+    node(): AstNodeHandle;
+    name(): TsxPropertyKey;
+}
+
+export class TsxExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExprList;
+    node(): AstNodeHandle;
+    first(): TsxExpr;
+    rest(): TsxExpr[];
+}
+
+export class TsxNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class TsxParenCover {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParenCover;
+    node(): AstNodeHandle;
+}
+
+export class TsxArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxArrayExpr;
+    node(): AstNodeHandle;
+}
+
+export class TsxObjectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxObjectExpr;
+    node(): AstNodeHandle;
+}
+
+export class TsxSpreadProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxSpreadProperty;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxProperty;
+    node(): AstNodeHandle;
+    key(): TsxPropertyKey;
+}
+
+export class TsxRegExpLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxRegExpLiteral;
+    node(): AstNodeHandle;
+}
+
+export class TsxTemplateLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTemplateLiteral;
+    node(): AstNodeHandle;
+}
+
+export class TsxInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class TsxYieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxYieldExpr;
+    node(): AstNodeHandle;
+}
+
+export class TsxNewTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNewTarget;
+    node(): AstNodeHandle;
+}
+
+export class TsxAsyncParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAsyncParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxCallArgs;
+    node(): AstNodeHandle;
+    items(): TsxExpr[];
+}
+
+export class TsxMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMemberTail;
+    node(): AstNodeHandle;
+    member(): TsxPropertyName;
+}
+
+export class TsxIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxIndexTail;
+    node(): AstNodeHandle;
+    index(): TsxExprList;
+}
+
+export class TsxOptionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxOptionalTail;
+    node(): AstNodeHandle;
+}
+
+export class TsxConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxConditionalTail;
+    node(): AstNodeHandle;
+    then(): TsxExpr;
+    other(): TsxExpr;
+}
+
+export class TsxArrowTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxArrowTail;
+    node(): AstNodeHandle;
+    body(): TsxArrowTailBody;
+}
+
+export class TsxJsxElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxElement;
+    node(): AstNodeHandle;
+    body(): TsxJsxBody;
+}
+
+export class TsxJsxBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxBody;
+    node(): AstNodeHandle;
+    value(): TsxJsxBodyValue;
+}
+
+export class TsxJsxName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxName;
+    node(): AstNodeHandle;
+}
+
+export class TsxJsxAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxAttribute;
+    node(): AstNodeHandle;
+    value(): TsxJsxAttributeValue;
+}
+
+export class TsxJsxExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxExpression;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxJsxNested {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxNested;
+    node(): AstNodeHandle;
+    body(): TsxJsxBody;
+}
+
+export class TsxJsxInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class TsxTypeAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeAnnotation;
+    node(): AstNodeHandle;
+    value(): TsxType;
+}
+
+export class TsxTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeParams;
+    node(): AstNodeHandle;
+    first(): TsxTypeParam;
+    rest(): TsxTypeParam[];
+}
+
+export class TsxTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+    bound(): TsxType | null;
+    default(): TsxType | null;
+}
+
+export class TsxTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeArgs;
+    node(): AstNodeHandle;
+    first(): TsxType;
+    rest(): TsxType[];
+}
+
+export class TsxTypeList {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeList;
+    node(): AstNodeHandle;
+    first(): TsxType;
+}
+
+export class TsxType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxType;
+    node(): AstNodeHandle;
+    first(): TsxIntersectionType;
+    rest(): TsxIntersectionType[];
+    constraint(): TsxUnionType | null;
+    yes(): TsxType | null;
+    no(): TsxType | null;
+}
+
+export class TsxUnionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUnionType;
+    node(): AstNodeHandle;
+    first(): TsxIntersectionType;
+    rest(): TsxIntersectionType[];
+}
+
+export class TsxIntersectionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxIntersectionType;
+    node(): AstNodeHandle;
+    first(): TsxPostfixType;
+    rest(): TsxPostfixType[];
+}
+
+export class TsxPostfixType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPostfixType;
+    node(): AstNodeHandle;
+    base(): TsxTypeAtom;
+}
+
+export class TsxTypeIndex {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeIndex;
+    node(): AstNodeHandle;
+    key(): TsxType | null;
+}
+
+export class TsxNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+    types(): TsxTypeArgs | null;
+}
+
+export class TsxLiteralType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxLiteralType;
+    node(): AstNodeHandle;
+}
+
+export class TsxNullableType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNullableType;
+    node(): AstNodeHandle;
+}
+
+export class TsxParenType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParenType;
+    node(): AstNodeHandle;
+    value(): TsxType;
+}
+
+export class TsxOperatorType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxOperatorType;
+    node(): AstNodeHandle;
+    operator(): string;
+    operand(): TsxPostfixType;
+}
+
+export class TsxInferType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxInferType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxPredicateType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPredicateType;
+    node(): AstNodeHandle;
+    name(): string;
+    target(): TsxType;
+}
+
+export class TsxAssertionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAssertionType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxQueryType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxQueryType;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportType;
+    node(): AstNodeHandle;
+    path(): string;
+}
+
+export class TsxFunctionType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFunctionType;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+    result(): TsxType;
+}
+
+export class TsxConstructorType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxConstructorType;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+    result(): TsxType;
+}
+
+export class TsxTupleType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTupleType;
+    node(): AstNodeHandle;
+}
+
+export class TsxTupleElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTupleElement;
+    node(): AstNodeHandle;
+    value(): TsxType;
+}
+
+export class TsxTemplateType {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTemplateType;
+    node(): AstNodeHandle;
+}
+
+export class TsxTypeSubstitution {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeSubstitution;
+    node(): AstNodeHandle;
+}
+
+export class TsxTypeLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeLiteral;
+    node(): AstNodeHandle;
+    members(): TsxTypeMember[];
+}
+
+export class TsxTypeMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeMember;
+    node(): AstNodeHandle;
+}
+
+export class TsxMethodSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMethodSignature;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+}
+
+export class TsxPropertySignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPropertySignature;
+    node(): AstNodeHandle;
+    name(): TsxPropertyKey;
+}
+
+export class TsxIndexSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxIndexSignature;
+    node(): AstNodeHandle;
+    name(): string;
+    index(): TsxType;
+}
+
+export class TsxTypeAliasDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeAliasDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): TsxType;
+}
+
+export class TsxInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): TsxTypeLiteral;
+}
+
+export class TsxEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class TsxEnumMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxEnumMember;
+    node(): AstNodeHandle;
+    name(): TsxEnumMemberName;
+    value(): TsxExpr | null;
+}
+
+export class TsxNamespaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNamespaceDecl;
+    node(): AstNodeHandle;
+}
+
+export class TsxAmbientDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAmbientDecl;
+    node(): AstNodeHandle;
+    item(): TsxAmbientItem;
+}
+
+export class TsxModuleExports {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxModuleExports;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportAlias;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): TsxExpr;
+}
+
+export class TsxExportList {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExportList;
+    node(): AstNodeHandle;
+}
+
+export class TsxSignatureEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxSignatureEnd;
+    node(): AstNodeHandle;
+}
+
+export class TsxGenericParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxGenericParameters;
+    node(): AstNodeHandle;
+    types(): TsxTypeParams;
+    params(): TsxParamList;
+    result(): TsxTypeAnnotation | null;
+}
+
+export class TsxTypedParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypedParameters;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+    result(): TsxTypeAnnotation | null;
+}
+
+export class TsxAsyncParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAsyncParameters;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+}
+
+export class TsxTypeAssertion {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeAssertion;
+    node(): AstNodeHandle;
+    target(): TsxType;
+    value(): TsxExpr;
+}
+
+export class TsxAsTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAsTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    target(): TsxType;
+}
+
+export class TsxRightShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxRightShiftTail;
+    node(): AstNodeHandle;
+    rhs(): TsxExpr;
+}
+
+export class TsxUnsignedShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUnsignedShiftTail;
+    node(): AstNodeHandle;
+    rhs(): TsxExpr;
+}
+
+export class TsxGreaterEqualTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxGreaterEqualTail;
+    node(): AstNodeHandle;
+    rhs(): TsxExpr;
+}
+
+export class TsxShiftAssignTail {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxShiftAssignTail;
+    node(): AstNodeHandle;
+    rhs(): TsxExpr;
+}
+
+export class TsxJsxSpreadAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxSpreadAttribute;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
+export class TsxJsxNamedAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxNamedAttribute;
+    node(): AstNodeHandle;
+    name(): TsxJsxName;
+    value(): TsxJsxValue | null;
+}
+
+export class TsxJsxAttributeElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxAttributeElement;
+    node(): AstNodeHandle;
+    body(): TsxJsxBody;
+}
+
+export class TsxJsxChildren {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxChildren;
+    node(): AstNodeHandle;
+    items(): TsxJsxChild[];
+}
+
+export class TsxJsxFragment {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxFragment;
+    node(): AstNodeHandle;
+    children(): TsxJsxChildren;
+}
+
+export class TsxJsxTag {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxTag;
+    node(): AstNodeHandle;
+    name(): TsxJsxName;
+    types(): TsxTypeArgs | null;
+    attributes(): TsxJsxAttribute[];
+    slash(): string | null;
+    content(): TsxJsxContent | null;
+}
+
+export class TsxJsxContent {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxContent;
+    node(): AstNodeHandle;
+    children(): TsxJsxChildren;
+    closing(): TsxJsxName;
+}
+
+export class TsxPropertyName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPropertyName;
+    node(): AstNodeHandle;
+}
+
+export class TsxStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxStmt;
+    node(): AstNodeHandle;
+}
+
+export class TsxThrowArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxThrowArgument;
+    node(): AstNodeHandle;
+}
+
+export class TsxForInitial {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxForInitial;
+    node(): AstNodeHandle;
+}
+
+export class TsxDeclarationBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxDeclarationBindings;
+    node(): AstNodeHandle;
+}
+
+export class TsxPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPattern;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportList {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportList;
+    node(): AstNodeHandle;
+}
+
+export class TsxExportDefault {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExportDefault;
+    node(): AstNodeHandle;
+}
+
+export class TsxParamPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParamPattern;
+    node(): AstNodeHandle;
+}
+
+export class TsxClassElement {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxClassElement;
+    node(): AstNodeHandle;
+}
+
+export class TsxObjectMember {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxObjectMember;
+    node(): AstNodeHandle;
+}
+
+export class TsxTemplatePart {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTemplatePart;
+    node(): AstNodeHandle;
+}
+
+export class TsxJsxValue {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxValue;
+    node(): AstNodeHandle;
+}
+
+export class TsxJsxChild {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxChild;
+    node(): AstNodeHandle;
+}
+
+export class TsxTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class TsxTypePart {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTypePart;
+    node(): AstNodeHandle;
+}
+
+export class TsxAmbientItem {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAmbientItem;
+    node(): AstNodeHandle;
+}
+
+export class TsxFunctionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFunctionBody;
+    node(): AstNodeHandle;
+}
+
+export class TsxAngleAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAngleAtom;
+    node(): AstNodeHandle;
+}
+
+export class TsxInstantiationExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxInstantiationExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxTypeArgs;
+}
+
+export class TsxCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxCallExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxCallArgs;
+}
+
+export class TsxMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxMemberTail;
+}
+
+export class TsxIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxIndexTail;
+}
+
+export class TsxOptionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxOptionalExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxOptionalTail;
+}
+
+export class TsxTaggedTemplate {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxTaggedTemplate;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxTemplateLiteral;
+}
+
+export class TsxNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNewExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxNonNullExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxNonNullExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+}
+
+export class TsxUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+}
+
+export class TsxUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMulExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAddExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxShiftAssignExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxShiftAssignExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxShiftAssignTail;
+}
+
+export class TsxUnsignedShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxUnsignedShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxUnsignedShiftTail;
+}
+
+export class TsxRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxRightShiftTail;
+}
+
+export class TsxGreaterEqualExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxGreaterEqualExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxGreaterEqualTail;
+}
+
+export class TsxAsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAsExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxAsTail;
+}
+
+export class TsxRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxInExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxInExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAndExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxOrExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxConditionalTail;
+}
+
+export class TsxArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxArrowExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): TsxArrowTail;
+}
+
+export class TsxAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): TsxExpr;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxSpreadExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxSpreadExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): TsxExpr;
+}
+
+export class TsxExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxExpr;
+    node(): AstNodeHandle;
+}
+
+export class TsxPropertyKeyKey {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxPropertyKeyKey;
+    node(): AstNodeHandle;
+}
+
+export class TsxImportNameName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxImportNameName;
+    node(): AstNodeHandle;
+}
+
+export class TsxArrowTailBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxArrowTailBody;
+    node(): AstNodeHandle;
+}
+
+export class TsxJsxBodyValue {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxBodyValue;
+    node(): AstNodeHandle;
+}
+
+export class TsxJsxAttributeValue {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxJsxAttributeValue;
+    node(): AstNodeHandle;
+}
+
+export class TsxEnumMemberName {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxEnumMemberName;
+    node(): AstNodeHandle;
+}
+
+export class TsxArrowParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxArrowParameters;
+    node(): AstNodeHandle;
+}
+
+export class TsxParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class CTranslationUnit {
+    private constructor();
+    static cast(node: AstNodeHandle): CTranslationUnit;
+    node(): AstNodeHandle;
+    items(): CItem[];
+}
+
+export class CDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): CDirective;
+    node(): AstNodeHandle;
+    value(): CDirectiveValue;
+}
+
+export class CDisabledRegion {
+    private constructor();
+    static cast(node: AstNodeHandle): CDisabledRegion;
+    node(): AstNodeHandle;
+}
+
+export class CIgnoredConditional {
+    private constructor();
+    static cast(node: AstNodeHandle): CIgnoredConditional;
+    node(): AstNodeHandle;
+}
+
+export class CParenTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CParenTokens;
+    node(): AstNodeHandle;
+    tokens(): CMacroToken[];
+}
+
+export class CBracketTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CBracketTokens;
+    node(): AstNodeHandle;
+    tokens(): CMacroToken[];
+}
+
+export class CBraceTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CBraceTokens;
+    node(): AstNodeHandle;
+    tokens(): CMacroToken[];
+}
+
+export class CTokenLeaf {
+    private constructor();
+    static cast(node: AstNodeHandle): CTokenLeaf;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CLinkage {
+    private constructor();
+    static cast(node: AstNodeHandle): CLinkage;
+    node(): AstNodeHandle;
+    language(): string;
+}
+
+export class CMacroItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroItem;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CParenTokens;
+}
+
+export class CAttributedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CAttributedDecl;
+    node(): AstNodeHandle;
+    declaration(): CAttributedDeclDeclaration;
+}
+
+export class CGroupedFunction {
+    private constructor();
+    static cast(node: AstNodeHandle): CGroupedFunction;
+    node(): AstNodeHandle;
+    body(): CBlock;
+}
+
+export class CIndirectFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CIndirectFuncDecl;
+    node(): AstNodeHandle;
+    result(): CType;
+    name(): string;
+    params(): CParamList;
+    suffixes(): CSuffix[];
+    body(): CIndirectFuncDeclBody;
+}
+
+export class CExtendedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CExtendedDecl;
+    node(): AstNodeHandle;
+    declaration(): CDeclaration;
+}
+
+export class CStaticAssert {
+    private constructor();
+    static cast(node: AstNodeHandle): CStaticAssert;
+    node(): AstNodeHandle;
+    condition(): CExpr;
+}
+
+export class CGnuAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CGnuAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CParenTokens;
+}
+
+export class CAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CAttribute;
+    node(): AstNodeHandle;
+    value(): CBracketTokens;
+}
+
+export class CType {
+    private constructor();
+    static cast(node: AstNodeHandle): CType;
+    node(): AstNodeHandle;
+    specifier(): CTypeSpecifier;
+}
+
+export class CPrimitiveType {
+    private constructor();
+    static cast(node: AstNodeHandle): CPrimitiveType;
+    node(): AstNodeHandle;
+}
+
+export class CNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): CNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CMacroType {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroType;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CParenTokens;
+}
+
+export class CAtomicType {
+    private constructor();
+    static cast(node: AstNodeHandle): CAtomicType;
+    node(): AstNodeHandle;
+    value(): CTypeRef;
+}
+
+export class CBitIntType {
+    private constructor();
+    static cast(node: AstNodeHandle): CBitIntType;
+    node(): AstNodeHandle;
+    width(): CExpr;
+}
+
+export class CTypeofType {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypeofType;
+    node(): AstNodeHandle;
+    value(): CTypeOrExpr;
+}
+
+export class CTypeRef {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypeRef;
+    node(): AstNodeHandle;
+    fieldType(): CType;
+    declarator(): CAbstractDeclarator | null;
+}
+
+export class CRecordDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CRecordDecl;
+    node(): AstNodeHandle;
+    keyword(): string;
+    name(): string | null;
+    body(): CRecordBody | null;
+}
+
+export class CRecordBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CRecordBody;
+    node(): AstNodeHandle;
+    members(): CRecordMember[];
+}
+
+export class CFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CFieldDecl;
+    node(): AstNodeHandle;
+    fieldType(): CType;
+}
+
+export class CField {
+    private constructor();
+    static cast(node: AstNodeHandle): CField;
+    node(): AstNodeHandle;
+}
+
+export class CBitWidth {
+    private constructor();
+    static cast(node: AstNodeHandle): CBitWidth;
+    node(): AstNodeHandle;
+    width(): CExpr;
+}
+
+export class CEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CEnumDecl;
+    node(): AstNodeHandle;
+    name(): string | null;
+    underlying(): CType | null;
+    body(): CEnumBody | null;
+}
+
+export class CEnumBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CEnumBody;
+    node(): AstNodeHandle;
+    items(): CDirective[];
+}
+
+export class CEnumerator {
+    private constructor();
+    static cast(node: AstNodeHandle): CEnumerator;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CExpr | null;
+}
+
+export class CPointer {
+    private constructor();
+    static cast(node: AstNodeHandle): CPointer;
+    node(): AstNodeHandle;
+}
+
+export class CArraySuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CArraySuffix;
+    node(): AstNodeHandle;
+}
+
+export class CFunctionSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CFunctionSuffix;
+    node(): AstNodeHandle;
+    params(): CParamList;
+}
+
+export class CDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CDeclarator;
+    node(): AstNodeHandle;
+    direct(): CDirectDeclarator;
+}
+
+export class CVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): CVariable;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CGroupedDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CGroupedDeclarator;
+    node(): AstNodeHandle;
+    value(): CDeclarator;
+}
+
+export class CAliasDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CAliasDeclarator;
+    node(): AstNodeHandle;
+    direct(): CAliasName;
+}
+
+export class CTypedefName {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypedefName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CGroupedAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): CGroupedAlias;
+    node(): AstNodeHandle;
+    value(): CAliasDeclarator;
+}
+
+export class CAbstractDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CAbstractDeclarator;
+    node(): AstNodeHandle;
+}
+
+export class CGroupedAbstract {
+    private constructor();
+    static cast(node: AstNodeHandle): CGroupedAbstract;
+    node(): AstNodeHandle;
+    value(): CAbstractDeclarator;
+}
+
+export class CParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): CParamList;
+    node(): AstNodeHandle;
+    items(): CParam[];
+}
+
+export class CParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CParam;
+    node(): AstNodeHandle;
+}
+
+export class CParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): CParameter;
+    node(): AstNodeHandle;
+    fieldType(): CType;
+    name(): string | null;
+}
+
+export class CGroupedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CGroupedParam;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CTypedefDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypedefDecl;
+    node(): AstNodeHandle;
+    fieldType(): CType;
+    first(): CAliasDeclarator | null;
+}
+
+export class CFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CFuncDecl;
+    node(): AstNodeHandle;
+    result(): CType;
+    name(): string;
+    params(): CParamList;
+    body(): CFuncDeclBody;
+}
+
+export class CMacroAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CVarDecl;
+    node(): AstNodeHandle;
+    fieldType(): CType;
+    variables(): CDeclarators | null;
+}
+
+export class CDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): CDeclarators;
+    node(): AstNodeHandle;
+    first(): CInitDeclarator;
+}
+
+export class CInitDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CInitDeclarator;
+    node(): AstNodeHandle;
+    declarator(): CDeclarator;
+    value(): CInitializer | null;
+}
+
+export class CInitList {
+    private constructor();
+    static cast(node: AstNodeHandle): CInitList;
+    node(): AstNodeHandle;
+    items(): CDirective[];
+}
+
+export class CInitItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CInitItem;
+    node(): AstNodeHandle;
+    value(): CInitializer;
+}
+
+export class CDesignator {
+    private constructor();
+    static cast(node: AstNodeHandle): CDesignator;
+    node(): AstNodeHandle;
+}
+
+export class CBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CBlock;
+    node(): AstNodeHandle;
+    stmts(): CStmt[];
+}
+
+export class CMacroLoopStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroLoopStmt;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): CParenTokens;
+    body(): CBlock;
+}
+
+export class CAttributedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CAttributedStmt;
+    node(): AstNodeHandle;
+    body(): CStmt;
+}
+
+export class CSehStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CSehStmt;
+    node(): AstNodeHandle;
+}
+
+export class CLabelStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CLabelStmt;
+    node(): AstNodeHandle;
+    label(): string;
+}
+
+export class CEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class CExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CExprStmt;
+    node(): AstNodeHandle;
+    value(): CExprList;
+}
+
+export class CIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CIfStmt;
+    node(): AstNodeHandle;
+    cond(): CExprList;
+    body(): CStmt;
+}
+
+export class CSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): CExprList;
+    body(): CStmt;
+}
+
+export class CCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CCaseClause;
+    node(): AstNodeHandle;
+}
+
+export class CWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CWhileStmt;
+    node(): AstNodeHandle;
+    cond(): CExprList;
+    body(): CStmt;
+}
+
+export class CDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CDoStmt;
+    node(): AstNodeHandle;
+    body(): CStmt;
+    cond(): CExprList;
+}
+
+export class CForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CForStmt;
+    node(): AstNodeHandle;
+    init(): CForInit;
+    cond(): CExprList | null;
+    update(): CExprList | null;
+    body(): CStmt;
+}
+
+export class CJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CJumpStmt;
+    node(): AstNodeHandle;
+}
+
+export class CReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CReturnStmt;
+    node(): AstNodeHandle;
+    value(): CExprList | null;
+}
+
+export class CAsmStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CAsmStmt;
+    node(): AstNodeHandle;
+    value(): CAsmExpr;
+}
+
+export class CAsmExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CAsmExpr;
+    node(): AstNodeHandle;
+    body(): CParenTokens;
+}
+
+export class CExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): CExprList;
+    node(): AstNodeHandle;
+    first(): CExpr;
+}
+
+export class CNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CStringExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CParenExpr;
+    node(): AstNodeHandle;
+    value(): CParenExprValue;
+}
+
+export class CCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): CTypeRef;
+    operand(): CCastExprOperand;
+}
+
+export class CSizeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CSizeExpr;
+    node(): AstNodeHandle;
+    keyword(): string;
+}
+
+export class CGenericExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CGenericExpr;
+    node(): AstNodeHandle;
+    control(): CExpr;
+}
+
+export class CGenericArm {
+    private constructor();
+    static cast(node: AstNodeHandle): CGenericArm;
+    node(): AstNodeHandle;
+    value(): CExpr;
+}
+
+export class CCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): CCallArgs;
+    node(): AstNodeHandle;
+    items(): CArgument[];
+}
+
+export class CMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): string;
+}
+
+export class CIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CIndexTail;
+    node(): AstNodeHandle;
+    index(): CExprList;
+}
+
+export class CConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CConditionalTail;
+    node(): AstNodeHandle;
+    then(): CExprList | null;
+    other(): CExpr;
+}
+
+export class CDirectedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CDirectedExpr;
+    node(): AstNodeHandle;
+    value(): CExpr;
+}
+
+export class CTokenTree {
+    private constructor();
+    static cast(node: AstNodeHandle): CTokenTree;
+    node(): AstNodeHandle;
+}
+
+export class CMacroToken {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroToken;
+    node(): AstNodeHandle;
+}
+
+export class CItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CItem;
+    node(): AstNodeHandle;
+}
+
+export class CDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): CDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class CModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CModifier;
+    node(): AstNodeHandle;
+}
+
+export class CTypeSpecifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypeSpecifier;
+    node(): AstNodeHandle;
+}
+
+export class CPrimitivePart {
+    private constructor();
+    static cast(node: AstNodeHandle): CPrimitivePart;
+    node(): AstNodeHandle;
+}
+
+export class CTypeOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CTypeOrExpr;
+    node(): AstNodeHandle;
+}
+
+export class CRecordMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CRecordMember;
+    node(): AstNodeHandle;
+}
+
+export class CSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CSuffix;
+    node(): AstNodeHandle;
+}
+
+export class CDirectDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CDirectDeclarator;
+    node(): AstNodeHandle;
+}
+
+export class CAliasName {
+    private constructor();
+    static cast(node: AstNodeHandle): CAliasName;
+    node(): AstNodeHandle;
+}
+
+export class CInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): CInitializer;
+    node(): AstNodeHandle;
+}
+
+export class CStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CStmt;
+    node(): AstNodeHandle;
+}
+
+export class CForInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CForInit;
+    node(): AstNodeHandle;
+}
+
+export class CArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): CArgument;
+    node(): AstNodeHandle;
+}
+
+export class CCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CCallExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): CCallArgs;
+}
+
+export class CMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): CMemberTail;
+}
+
+export class CIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): CIndexTail;
+}
+
+export class CUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+}
+
+export class CUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CMulExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CAddExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class COrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): COrExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): CConditionalTail;
+}
+
+export class CAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): CExpr;
+    op(): string;
+    rhs(): CExpr;
+}
+
+export class CExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CExpr;
+    node(): AstNodeHandle;
+}
+
+export class CDirectiveValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CDirectiveValue;
+    node(): AstNodeHandle;
+}
+
+export class CAttributedDeclDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): CAttributedDeclDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class CIndirectFuncDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CIndirectFuncDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class CFuncDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CFuncDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class CParenExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CParenExprValue;
+    node(): AstNodeHandle;
+}
+
+export class CCastExprOperand {
+    private constructor();
+    static cast(node: AstNodeHandle): CCastExprOperand;
+    node(): AstNodeHandle;
+}
+
+export class CppTranslationUnit {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTranslationUnit;
+    node(): AstNodeHandle;
+    items(): CppItem[];
+}
+
+export class CppDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDirective;
+    node(): AstNodeHandle;
+    value(): CppDirectiveValue;
+}
+
+export class CppDisabledRegion {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDisabledRegion;
+    node(): AstNodeHandle;
+}
+
+export class CppIgnoredConditional {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIgnoredConditional;
+    node(): AstNodeHandle;
+}
+
+export class CppParenTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParenTokens;
+    node(): AstNodeHandle;
+    tokens(): CppMacroToken[];
+}
+
+export class CppBracketTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBracketTokens;
+    node(): AstNodeHandle;
+    tokens(): CppMacroToken[];
+}
+
+export class CppBraceTokens {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBraceTokens;
+    node(): AstNodeHandle;
+    tokens(): CppMacroToken[];
+}
+
+export class CppTokenLeaf {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTokenLeaf;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CppLinkage {
+    private constructor();
+    static cast(node: AstNodeHandle): CppLinkage;
+    node(): AstNodeHandle;
+    language(): string;
+}
+
+export class CppMacroItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroItem;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CppParenTokens;
+}
+
+export class CppAttributedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAttributedDecl;
+    node(): AstNodeHandle;
+    declaration(): CppAttributedDeclDeclaration;
+}
+
+export class CppGroupedFunction {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGroupedFunction;
+    node(): AstNodeHandle;
+    body(): CppBlock;
+}
+
+export class CppIndirectFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIndirectFuncDecl;
+    node(): AstNodeHandle;
+    result(): CppType;
+    name(): string;
+    params(): CppParamList;
+    suffixes(): CppSuffix[];
+    body(): CppIndirectFuncDeclBody;
+}
+
+export class CppExtendedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExtendedDecl;
+    node(): AstNodeHandle;
+    declaration(): CppDeclaration;
+}
+
+export class CppStaticAssert {
+    private constructor();
+    static cast(node: AstNodeHandle): CppStaticAssert;
+    node(): AstNodeHandle;
+    condition(): CppExpr;
+}
+
+export class CppGnuAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGnuAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CppParenTokens;
+}
+
+export class CppAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAttribute;
+    node(): AstNodeHandle;
+    value(): CppBracketTokens;
+}
+
+export class CppType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppType;
+    node(): AstNodeHandle;
+    specifier(): CppTypeSpecifier;
+}
+
+export class CppPrimitiveType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPrimitiveType;
+    node(): AstNodeHandle;
+}
+
+export class CppNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppMacroType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroType;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CppParenTokens;
+}
+
+export class CppAtomicType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAtomicType;
+    node(): AstNodeHandle;
+    value(): CppTypeRef;
+}
+
+export class CppBitIntType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBitIntType;
+    node(): AstNodeHandle;
+    width(): CppExpr;
+}
+
+export class CppTypeofType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeofType;
+    node(): AstNodeHandle;
+    value(): CppTypeOrExpr;
+}
+
+export class CppTypeRef {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeRef;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    declarator(): CppAbstractDeclarator | null;
+}
+
+export class CppRecordDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRecordDecl;
+    node(): AstNodeHandle;
+    keyword(): string;
+    name(): string | null;
+    body(): CppRecordBody | null;
+}
+
+export class CppRecordBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRecordBody;
+    node(): AstNodeHandle;
+    members(): CppRecordMember[];
+}
+
+export class CppFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppFieldDecl;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+}
+
+export class CppField {
+    private constructor();
+    static cast(node: AstNodeHandle): CppField;
+    node(): AstNodeHandle;
+}
+
+export class CppBitWidth {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBitWidth;
+    node(): AstNodeHandle;
+    width(): CppExpr;
+}
+
+export class CppEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppEnumDecl;
+    node(): AstNodeHandle;
+    name(): string | null;
+    underlying(): CppType | null;
+    body(): CppEnumBody | null;
+}
+
+export class CppEnumBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppEnumBody;
+    node(): AstNodeHandle;
+    items(): CppDirective[];
+}
+
+export class CppEnumerator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppEnumerator;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CppExpr | null;
+}
+
+export class CppPointer {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPointer;
+    node(): AstNodeHandle;
+    operator(): string;
+}
+
+export class CppArraySuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CppArraySuffix;
+    node(): AstNodeHandle;
+}
+
+export class CppFunctionSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CppFunctionSuffix;
+    node(): AstNodeHandle;
+    params(): CppParamList;
+}
+
+export class CppDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDeclarator;
+    node(): AstNodeHandle;
+    direct(): CppDirectDeclarator;
+}
+
+export class CppVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): CppVariable;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppGroupedDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGroupedDeclarator;
+    node(): AstNodeHandle;
+    value(): CppDeclarator;
+}
+
+export class CppAliasDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAliasDeclarator;
+    node(): AstNodeHandle;
+    direct(): CppAliasName;
+}
+
+export class CppTypedefName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypedefName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppGroupedAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGroupedAlias;
+    node(): AstNodeHandle;
+    value(): CppAliasDeclarator;
+}
+
+export class CppAbstractDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAbstractDeclarator;
+    node(): AstNodeHandle;
+}
+
+export class CppGroupedAbstract {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGroupedAbstract;
+    node(): AstNodeHandle;
+    value(): CppAbstractDeclarator;
+}
+
+export class CppParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParamList;
+    node(): AstNodeHandle;
+    items(): CppParam[];
+}
+
+export class CppParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParam;
+    node(): AstNodeHandle;
+}
+
+export class CppParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParameter;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    name(): string | null;
+    default(): CppInitializer | null;
+}
+
+export class CppGroupedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGroupedParam;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CppTypedefDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypedefDecl;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    first(): CppAliasDeclarator | null;
+}
+
+export class CppFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppFuncDecl;
+    node(): AstNodeHandle;
+    result(): CppType;
+    name(): string;
+    params(): CppParamList;
+    trailing(): CppTypeRef | null;
+    body(): CppFunctionBody;
+}
+
+export class CppMacroAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppVarDecl;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    variables(): CppDeclarators | null;
+}
+
+export class CppDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDeclarators;
+    node(): AstNodeHandle;
+    first(): CppInitDeclarator;
+}
+
+export class CppInitDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitDeclarator;
+    node(): AstNodeHandle;
+    declarator(): CppObjectDeclarator;
+    value(): CppInitDeclaratorValue | null;
+}
+
+export class CppInitList {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitList;
+    node(): AstNodeHandle;
+    items(): CppDirective[];
+}
+
+export class CppInitItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitItem;
+    node(): AstNodeHandle;
+    value(): CppInitializer;
+}
+
+export class CppDesignator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDesignator;
+    node(): AstNodeHandle;
+}
+
+export class CppBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBlock;
+    node(): AstNodeHandle;
+    stmts(): CppStmt[];
+}
+
+export class CppMacroLoopStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroLoopStmt;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): CppParenTokens;
+    body(): CppBlock;
+}
+
+export class CppAttributedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAttributedStmt;
+    node(): AstNodeHandle;
+    body(): CppStmt;
+}
+
+export class CppSehStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSehStmt;
+    node(): AstNodeHandle;
+}
+
+export class CppLabelStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppLabelStmt;
+    node(): AstNodeHandle;
+    label(): string;
+}
+
+export class CppEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class CppExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExprStmt;
+    node(): AstNodeHandle;
+    value(): CppExprList;
+}
+
+export class CppIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIfStmt;
+    node(): AstNodeHandle;
+    cond(): CppIfCondition;
+    body(): CppStmt;
+}
+
+export class CppSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): CppCondition;
+    body(): CppStmt;
+}
+
+export class CppCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCaseClause;
+    node(): AstNodeHandle;
+}
+
+export class CppWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppWhileStmt;
+    node(): AstNodeHandle;
+    cond(): CppCondition;
+    body(): CppStmt;
+}
+
+export class CppDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDoStmt;
+    node(): AstNodeHandle;
+    body(): CppStmt;
+    cond(): CppExprList;
+}
+
+export class CppForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppForStmt;
+    node(): AstNodeHandle;
+    init(): CppForInit | null;
+    body(): CppStmt;
+}
+
+export class CppJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppJumpStmt;
+    node(): AstNodeHandle;
+}
+
+export class CppReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppReturnStmt;
+    node(): AstNodeHandle;
+    value(): CppReturnStmtValue | null;
+}
+
+export class CppAsmStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAsmStmt;
+    node(): AstNodeHandle;
+    value(): CppAsmExpr;
+}
+
+export class CppAsmExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAsmExpr;
+    node(): AstNodeHandle;
+    body(): CppParenTokens;
+}
+
+export class CppExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExprList;
+    node(): AstNodeHandle;
+    first(): CppExpr;
+}
+
+export class CppNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CppStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppStringExpr;
+    node(): AstNodeHandle;
+    value(): CppStringExprValue;
+}
+
+export class CppParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParenExpr;
+    node(): AstNodeHandle;
+    value(): CppParenExprValue;
+}
+
+export class CppCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): CppTypeRef;
+    operand(): CppCastExprOperand;
+}
+
+export class CppSizeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSizeExpr;
+    node(): AstNodeHandle;
+    keyword(): string;
+}
+
+export class CppGenericExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGenericExpr;
+    node(): AstNodeHandle;
+    control(): CppExpr;
+}
+
+export class CppGenericArm {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGenericArm;
+    node(): AstNodeHandle;
+    value(): CppExpr;
+}
+
+export class CppCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCallArgs;
+    node(): AstNodeHandle;
+    items(): CppArgument[];
+}
+
+export class CppMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): CppMemberTailMember;
+}
+
+export class CppIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIndexTail;
+    node(): AstNodeHandle;
+    index(): CppIndexTailIndex;
+}
+
+export class CppConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConditionalTail;
+    node(): AstNodeHandle;
+    then(): CppExprList | null;
+    other(): CppExpr;
+}
+
+export class CppDirectedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDirectedExpr;
+    node(): AstNodeHandle;
+    value(): CppExpr;
+}
+
+export class CppMacroInvocation {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroInvocation;
+    node(): AstNodeHandle;
+    name(): string;
+    arguments(): CppParenTokens;
+}
+
+export class CppMacroLine {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroLine;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): CppParenTokens | null;
+}
+
+export class CppAnnotatedItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAnnotatedItem;
+    node(): AstNodeHandle;
+    fieldMacro(): string;
+    item(): CppItem;
+}
+
+export class CppNamespaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNamespaceDecl;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CppNamespaceBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNamespaceBody;
+    node(): AstNodeHandle;
+    items(): CppItem[];
+}
+
+export class CppExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExportDecl;
+    node(): AstNodeHandle;
+    item(): CppExportDeclItem;
+}
+
+export class CppModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppModuleDecl;
+    node(): AstNodeHandle;
+    keyword(): string;
+}
+
+export class CppModuleName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppModuleName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppTemplateDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTemplateDecl;
+    node(): AstNodeHandle;
+    declaration(): CppTemplateTarget;
+}
+
+export class CppDecoratedTemplate {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDecoratedTemplate;
+    node(): AstNodeHandle;
+    attribute(): CppMacroAttribute;
+    declaration(): CppTemplateTarget;
+}
+
+export class CppTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeParams;
+    node(): AstNodeHandle;
+}
+
+export class CppTemplateType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTemplateType;
+    node(): AstNodeHandle;
+    name(): string | null;
+    default(): CppTypeRef | null;
+}
+
+export class CppValueParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): CppValueParameter;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    name(): string | null;
+    default(): CppExpr | null;
+}
+
+export class CppTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeArgs;
+    node(): AstNodeHandle;
+}
+
+export class CppTypeArgumentRef {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeArgumentRef;
+    node(): AstNodeHandle;
+    value(): CppTypeRef;
+}
+
+export class CppValueArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): CppValueArgument;
+    node(): AstNodeHandle;
+    value(): CppExpr;
+}
+
+export class CppConceptDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConceptDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CppExpr;
+}
+
+export class CppRequiresClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRequiresClause;
+    node(): AstNodeHandle;
+    constraint(): CppExpr;
+}
+
+export class CppRequiresExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRequiresExpr;
+    node(): AstNodeHandle;
+    items(): CppRequirement[];
+}
+
+export class CppRequirement {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRequirement;
+    node(): AstNodeHandle;
+}
+
+export class CppUsingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUsingDecl;
+    node(): AstNodeHandle;
+}
+
+export class CppUsingAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUsingAlias;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CppUsingAliasValue;
+}
+
+export class CppAliasValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAliasValue;
+    node(): AstNodeHandle;
+    fieldType(): CppTypeRef;
+    result(): CppTypeRef | null;
+}
+
+export class CppConditionalAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConditionalAlias;
+    node(): AstNodeHandle;
+}
+
+export class CppUsingName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUsingName;
+    node(): AstNodeHandle;
+    value(): CppImportedName;
+}
+
+export class CppImportedPath {
+    private constructor();
+    static cast(node: AstNodeHandle): CppImportedPath;
+    node(): AstNodeHandle;
+}
+
+export class CppSplice {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSplice;
+    node(): AstNodeHandle;
+    value(): CppExpr;
+}
+
+export class CppSpliceType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSpliceType;
+    node(): AstNodeHandle;
+    splice(): CppSplice;
+}
+
+export class CppReflectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppReflectExpr;
+    node(): AstNodeHandle;
+    operand(): CppReflected;
+}
+
+export class CppReflectedType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppReflectedType;
+    node(): AstNodeHandle;
+}
+
+export class CppExplicitModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExplicitModifier;
+    node(): AstNodeHandle;
+}
+
+export class CppDependentDecltype {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDependentDecltype;
+    node(): AstNodeHandle;
+    fieldType(): CppDecltype;
+}
+
+export class CppDecltype {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDecltype;
+    node(): AstNodeHandle;
+    value(): CppDecltypeValue;
+}
+
+export class CppQualifierPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CppQualifierPart;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppMemberPointer {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberPointer;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppBaseList {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBaseList;
+    node(): AstNodeHandle;
+}
+
+export class CppBaseSpecifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBaseSpecifier;
+    node(): AstNodeHandle;
+    fieldType(): CppNamedType;
+}
+
+export class CppAccessLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAccessLabel;
+    node(): AstNodeHandle;
+    access(): CppAccess;
+}
+
+export class CppAttributedMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAttributedMember;
+    node(): AstNodeHandle;
+    member(): CppRecordMember;
+}
+
+export class CppObjectDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppObjectDeclarator;
+    node(): AstNodeHandle;
+}
+
+export class CppStructuredBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): CppStructuredBinding;
+    node(): AstNodeHandle;
+}
+
+export class CppMacroSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroSuffix;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CppExceptionSpec {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExceptionSpec;
+    node(): AstNodeHandle;
+}
+
+export class CppSpecialBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSpecialBody;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class CppConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConstructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): CppParamList;
+    trailing(): CppTypeRef | null;
+    body(): CppFunctionBody;
+}
+
+export class CppInitializers {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitializers;
+    node(): AstNodeHandle;
+}
+
+export class CppMemberInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberInit;
+    node(): AstNodeHandle;
+    name(): CppNamedType;
+    value(): CppMemberInitValue;
+}
+
+export class CppOperatorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppOperatorDecl;
+    node(): AstNodeHandle;
+    name(): CppOperatorName;
+    params(): CppParamList;
+    trailing(): CppTypeRef | null;
+    body(): CppFunctionBody;
+}
+
+export class CppResultType {
+    private constructor();
+    static cast(node: AstNodeHandle): CppResultType;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+}
+
+export class CppOperatorName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppOperatorName;
+    node(): AstNodeHandle;
+}
+
+export class CppMacroBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroBlock;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CppBlock;
+}
+
+export class CppImmediateBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CppImmediateBlock;
+    node(): AstNodeHandle;
+    body(): CppBlock;
+}
+
+export class CppExpansionStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExpansionStmt;
+    node(): AstNodeHandle;
+    body(): CppForStmt;
+}
+
+export class CppTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTryStmt;
+    node(): AstNodeHandle;
+    body(): CppBlock;
+    handlers(): CppCatchClause[];
+}
+
+export class CppCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCatchClause;
+    node(): AstNodeHandle;
+    param(): CppParam;
+    body(): CppBlock;
+}
+
+export class CppConstevalCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConstevalCondition;
+    node(): AstNodeHandle;
+}
+
+export class CppParenthesizedCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParenthesizedCondition;
+    node(): AstNodeHandle;
+    value(): CppCondition;
+}
+
+export class CppCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCondition;
+    node(): AstNodeHandle;
+    cond(): CppConditionCond;
+}
+
+export class CppConditionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConditionDecl;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    variable(): CppInitDeclarator;
+}
+
+export class CppRangeClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRangeClause;
+    node(): AstNodeHandle;
+    fieldType(): CppType;
+    variable(): CppObjectDeclarator;
+    source(): CppInitializer;
+}
+
+export class CppRawString {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRawString;
+    node(): AstNodeHandle;
+}
+
+export class CppDelimitedRaw {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDelimitedRaw;
+    node(): AstNodeHandle;
+}
+
+export class CppPlainRaw {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPlainRaw;
+    node(): AstNodeHandle;
+}
+
+export class CppLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppLambdaExpr;
+    node(): AstNodeHandle;
+    captures(): CppCaptures;
+    params(): CppParamList | null;
+    trailing(): CppTypeRef | null;
+    body(): CppBlock;
+}
+
+export class CppCaptures {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCaptures;
+    node(): AstNodeHandle;
+}
+
+export class CppCapture {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCapture;
+    node(): AstNodeHandle;
+}
+
+export class CppNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNewExpr;
+    node(): AstNodeHandle;
+    placement(): CppCallArgs | null;
+    fieldType(): CppType;
+    value(): CppNewExprValue | null;
+}
+
+export class CppDeleteExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDeleteExpr;
+    node(): AstNodeHandle;
+    value(): CppExpr;
+}
+
+export class CppThrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppThrowExpr;
+    node(): AstNodeHandle;
+    value(): CppExpr | null;
+}
+
+export class CppTypeQuery {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeQuery;
+    node(): AstNodeHandle;
+    keyword(): string;
+}
+
+export class CppExplicitCast {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExplicitCast;
+    node(): AstNodeHandle;
+    operator(): string;
+    fieldType(): CppTypeRef;
+    value(): CppExprList;
+}
+
+export class CppBuiltinCast {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBuiltinCast;
+    node(): AstNodeHandle;
+    fieldType(): CppPrimitiveType;
+    value(): CppBuiltinCastValue;
+}
+
+export class CppOperatorRef {
+    private constructor();
+    static cast(node: AstNodeHandle): CppOperatorRef;
+    node(): AstNodeHandle;
+    name(): CppOperatorName;
+}
+
+export class CppScopeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppScopeExpr;
+    node(): AstNodeHandle;
+    member(): CppScopeExprMember;
+}
+
+export class CppRightShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRightShiftTail;
+    node(): AstNodeHandle;
+    rhs(): CppExpr;
+}
+
+export class CppDependentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDependentExpr;
+    node(): AstNodeHandle;
+    fieldType(): CppNamedType;
+}
+
+export class CppAssignListTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAssignListTail;
+    node(): AstNodeHandle;
+    value(): CppInitList;
+}
+
+export class CppTokenTree {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTokenTree;
+    node(): AstNodeHandle;
+}
+
+export class CppMacroToken {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroToken;
+    node(): AstNodeHandle;
+}
+
+export class CppItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CppItem;
+    node(): AstNodeHandle;
+}
+
+export class CppDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class CppModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CppModifier;
+    node(): AstNodeHandle;
+}
+
+export class CppTypeSpecifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeSpecifier;
+    node(): AstNodeHandle;
+}
+
+export class CppPrimitivePart {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPrimitivePart;
+    node(): AstNodeHandle;
+}
+
+export class CppTypeOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeOrExpr;
+    node(): AstNodeHandle;
+}
+
+export class CppRecordMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRecordMember;
+    node(): AstNodeHandle;
+}
+
+export class CppSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CppSuffix;
+    node(): AstNodeHandle;
+}
+
+export class CppDirectDeclarator {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDirectDeclarator;
+    node(): AstNodeHandle;
+}
+
+export class CppAliasName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAliasName;
+    node(): AstNodeHandle;
+}
+
+export class CppInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitializer;
+    node(): AstNodeHandle;
+}
+
+export class CppStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CppStmt;
+    node(): AstNodeHandle;
+}
+
+export class CppForInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CppForInit;
+    node(): AstNodeHandle;
+}
+
+export class CppArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): CppArgument;
+    node(): AstNodeHandle;
+}
+
+export class CppTemplateTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTemplateTarget;
+    node(): AstNodeHandle;
+}
+
+export class CppTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeParam;
+    node(): AstNodeHandle;
+}
+
+export class CppTypeArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypeArgument;
+    node(): AstNodeHandle;
+}
+
+export class CppImportedName {
+    private constructor();
+    static cast(node: AstNodeHandle): CppImportedName;
+    node(): AstNodeHandle;
+}
+
+export class CppTypePath {
+    private constructor();
+    static cast(node: AstNodeHandle): CppTypePath;
+    node(): AstNodeHandle;
+}
+
+export class CppReflected {
+    private constructor();
+    static cast(node: AstNodeHandle): CppReflected;
+    node(): AstNodeHandle;
+}
+
+export class CppAccess {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAccess;
+    node(): AstNodeHandle;
+}
+
+export class CppFunctionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppFunctionBody;
+    node(): AstNodeHandle;
+}
+
+export class CppIfCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIfCondition;
+    node(): AstNodeHandle;
+}
+
+export class CppInstantiationExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInstantiationExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppTypeArgs;
+}
+
+export class CppCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCallExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppCallArgs;
+}
+
+export class CppMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppMemberTail;
+}
+
+export class CppIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppIndexTail;
+}
+
+export class CppConstructExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConstructExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppInitList;
+}
+
+export class CppUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+}
+
+export class CppPackExpansion {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPackExpansion;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+}
+
+export class CppUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppPointerMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppPointerMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMulExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAddExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppRightShiftTail;
+}
+
+export class CppThreeWayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppThreeWayExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppGreaterExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppGreaterExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppOrExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppConditionalTail;
+}
+
+export class CppAssignListExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAssignListExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): CppAssignListTail;
+}
+
+export class CppAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): CppExpr;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppYieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppYieldExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): CppExpr;
+}
+
+export class CppExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExpr;
+    node(): AstNodeHandle;
+}
+
+export class CppDirectiveValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDirectiveValue;
+    node(): AstNodeHandle;
+}
+
+export class CppAttributedDeclDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): CppAttributedDeclDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class CppIndirectFuncDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIndirectFuncDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class CppInitDeclaratorValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppInitDeclaratorValue;
+    node(): AstNodeHandle;
+}
+
+export class CppReturnStmtValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppReturnStmtValue;
+    node(): AstNodeHandle;
+}
+
+export class CppStringExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppStringExprValue;
+    node(): AstNodeHandle;
+}
+
+export class CppParenExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppParenExprValue;
+    node(): AstNodeHandle;
+}
+
+export class CppCastExprOperand {
+    private constructor();
+    static cast(node: AstNodeHandle): CppCastExprOperand;
+    node(): AstNodeHandle;
+}
+
+export class CppMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class CppIndexTailIndex {
+    private constructor();
+    static cast(node: AstNodeHandle): CppIndexTailIndex;
+    node(): AstNodeHandle;
+}
+
+export class CppExportDeclItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CppExportDeclItem;
+    node(): AstNodeHandle;
+}
+
+export class CppUsingAliasValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppUsingAliasValue;
+    node(): AstNodeHandle;
+}
+
+export class CppDecltypeValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppDecltypeValue;
+    node(): AstNodeHandle;
+}
+
+export class CppMemberInitValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMemberInitValue;
+    node(): AstNodeHandle;
+}
+
+export class CppConditionCond {
+    private constructor();
+    static cast(node: AstNodeHandle): CppConditionCond;
+    node(): AstNodeHandle;
+}
+
+export class CppNewExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppNewExprValue;
+    node(): AstNodeHandle;
+}
+
+export class CppBuiltinCastValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CppBuiltinCastValue;
+    node(): AstNodeHandle;
+}
+
+export class CppScopeExprMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CppScopeExprMember;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCompilationUnit {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCompilationUnit;
+    node(): AstNodeHandle;
+    items(): CsharpItem[];
+}
+
+export class CsharpDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDirective;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CsharpSkippedCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSkippedCondition;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalItems {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalItems;
+    node(): AstNodeHandle;
+}
+
+export class CsharpDisabledText {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDisabledText;
+    node(): AstNodeHandle;
+    text(): string;
+}
+
+export class CsharpConditionalMembers {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalMembers;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalStatements;
+    node(): AstNodeHandle;
+}
+
+export class CsharpAttributes {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAttributes;
+    node(): AstNodeHandle;
+    first(): CsharpAttribute;
+}
+
+export class CsharpAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAttribute;
+    node(): AstNodeHandle;
+    name(): CsharpNamedType;
+    args(): CsharpCallArgs | null;
+}
+
+export class CsharpType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpType;
+    node(): AstNodeHandle;
+    base(): CsharpTypeBase;
+    suffixes(): CsharpTypeSuffix[];
+}
+
+export class CsharpNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpTupleType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTupleType;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTupleElement {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTupleElement;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string | null;
+}
+
+export class CsharpArrayRank {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpArrayRank;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeArgs;
+    node(): AstNodeHandle;
+}
+
+export class CsharpPointerType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPointerType;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCallingConventions {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCallingConventions;
+    node(): AstNodeHandle;
+}
+
+export class CsharpPointerParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPointerParam;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+}
+
+export class CsharpTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeParams;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWhereClause;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpClassConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpClassConstraint;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConstructorConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstructorConstraint;
+    node(): AstNodeHandle;
+}
+
+export class CsharpAllowsRef {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAllowsRef;
+    node(): AstNodeHandle;
+}
+
+export class CsharpReturnType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpReturnType;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+}
+
+export class CsharpQualifierPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpQualifierPart;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpNamespaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNamespaceDecl;
+    node(): AstNodeHandle;
+    name(): CsharpNamedType;
+    body(): CsharpNamespaceDeclBody;
+}
+
+export class CsharpNamespaceBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNamespaceBody;
+    node(): AstNodeHandle;
+    items(): CsharpItem[];
+}
+
+export class CsharpExternAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExternAlias;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpUsingDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUsingDirective;
+    node(): AstNodeHandle;
+    path(): CsharpType;
+}
+
+export class CsharpTypeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeDecl;
+    node(): AstNodeHandle;
+    value(): CsharpTypeDefinition;
+}
+
+export class CsharpClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpTypeEnd;
+}
+
+export class CsharpStructDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpStructDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpTypeEnd;
+}
+
+export class CsharpInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpTypeEnd;
+}
+
+export class CsharpRecordDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRecordDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpTypeEnd;
+}
+
+export class CsharpUnionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUnionDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    cases(): CsharpUnionCases | null;
+    body(): CsharpTypeEnd;
+}
+
+export class CsharpUnionCases {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUnionCases;
+    node(): AstNodeHandle;
+    first(): CsharpType;
+    rest(): CsharpType[];
+}
+
+export class CsharpBaseList {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBaseList;
+    node(): AstNodeHandle;
+}
+
+export class CsharpBaseType {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBaseType;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    args(): CsharpCallArgs | null;
+}
+
+export class CsharpEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpEnumBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEnumBody;
+    node(): AstNodeHandle;
+    members(): CsharpDirective[];
+}
+
+export class CsharpEnumMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEnumMember;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CsharpExpr | null;
+}
+
+export class CsharpDelegateDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDelegateDecl;
+    node(): AstNodeHandle;
+    result(): CsharpReturnType;
+    name(): string;
+    params(): CsharpParamList;
+}
+
+export class CsharpTypeBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeBody;
+    node(): AstNodeHandle;
+    members(): CsharpMember[];
+}
+
+export class CsharpMemberDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberDecl;
+    node(): AstNodeHandle;
+    declaration(): CsharpMemberDefinition;
+}
+
+export class CsharpExtensionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExtensionDecl;
+    node(): AstNodeHandle;
+    receiver(): CsharpExtensionReceiver;
+    body(): CsharpTypeBody;
+}
+
+export class CsharpExtensionReceiver {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExtensionReceiver;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string | null;
+}
+
+export class CsharpConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): CsharpParamList;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpDestructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDestructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpOperatorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOperatorDecl;
+    node(): AstNodeHandle;
+    result(): CsharpReturnType;
+    op(): CsharpOperatorSymbol;
+    params(): CsharpParamList;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpShiftOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpShiftOperator;
+    node(): AstNodeHandle;
+}
+
+export class CsharpGreaterEqualOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpGreaterEqualOperator;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConversionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConversionDecl;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    params(): CsharpParamList;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpMethodDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMethodDecl;
+    node(): AstNodeHandle;
+    result(): CsharpReturnType;
+    name(): string;
+    params(): CsharpParamList;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpConditionalBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpArrowBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpArrowBody;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpPropertyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPropertyDecl;
+    node(): AstNodeHandle;
+    fieldType(): CsharpReturnType;
+    name(): string;
+    body(): CsharpPropertyDeclBody;
+    value(): CsharpInitializer | null;
+}
+
+export class CsharpAccessors {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAccessors;
+    node(): AstNodeHandle;
+    items(): CsharpAccessor[];
+}
+
+export class CsharpAccessor {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAccessor;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): CsharpMethodBody;
+}
+
+export class CsharpEventDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEventDecl;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string;
+}
+
+export class CsharpFixedField {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFixedField;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string;
+    size(): CsharpExpr;
+}
+
+export class CsharpFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFieldDecl;
+    node(): AstNodeHandle;
+    fieldType(): CsharpReturnType;
+    variables(): CsharpDeclarators;
+}
+
+export class CsharpParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpParamList;
+    node(): AstNodeHandle;
+    items(): CsharpParam[];
+}
+
+export class CsharpVarargsParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVarargsParam;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalParams {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalParams;
+    node(): AstNodeHandle;
+}
+
+export class CsharpParamItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpParamItem;
+    node(): AstNodeHandle;
+}
+
+export class CsharpParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpParameter;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string;
+    default(): CsharpExpr | null;
+}
+
+export class CsharpBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBlock;
+    node(): AstNodeHandle;
+    stmts(): CsharpStmt[];
+}
+
+export class CsharpLabelStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLabelStmt;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpYieldStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpYieldStmt;
+    node(): AstNodeHandle;
+}
+
+export class CsharpEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class CsharpExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExprStmt;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpCheckedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCheckedStmt;
+    node(): AstNodeHandle;
+    body(): CsharpBlock;
+}
+
+export class CsharpLocalFunction {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLocalFunction;
+    node(): AstNodeHandle;
+    method(): CsharpMethodDecl;
+}
+
+export class CsharpVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVarDecl;
+    node(): AstNodeHandle;
+    declaration(): CsharpLocalDecl;
+}
+
+export class CsharpLocalDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLocalDecl;
+    node(): AstNodeHandle;
+    fieldType(): CsharpReturnType;
+    variables(): CsharpDeclarators;
+}
+
+export class CsharpDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDeclarators;
+    node(): AstNodeHandle;
+    first(): CsharpVariable;
+}
+
+export class CsharpVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVariable;
+    node(): AstNodeHandle;
+    name(): CsharpVariableName;
+    value(): CsharpInitializer | null;
+}
+
+export class CsharpDesignation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDesignation;
+    node(): AstNodeHandle;
+}
+
+export class CsharpIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpIfStmt;
+    node(): AstNodeHandle;
+    cond(): CsharpExpr;
+    body(): CsharpStmt;
+    other(): CsharpStmt | null;
+}
+
+export class CsharpConditionalElse {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalElse;
+    node(): AstNodeHandle;
+}
+
+export class CsharpSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): CsharpParenExpr;
+    body(): CsharpBlock;
+}
+
+export class CsharpCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCaseClause;
+    node(): AstNodeHandle;
+}
+
+export class CsharpWhenClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWhenClause;
+    node(): AstNodeHandle;
+    condition(): CsharpExpr;
+}
+
+export class CsharpWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWhileStmt;
+    node(): AstNodeHandle;
+    cond(): CsharpExpr;
+    body(): CsharpStmt;
+}
+
+export class CsharpDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDoStmt;
+    node(): AstNodeHandle;
+    body(): CsharpStmt;
+    cond(): CsharpExpr;
+}
+
+export class CsharpForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpForStmt;
+    node(): AstNodeHandle;
+    init(): CsharpForInit | null;
+    cond(): CsharpExpr | null;
+    update(): CsharpExprList | null;
+    body(): CsharpStmt;
+}
+
+export class CsharpForeachStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpForeachStmt;
+    node(): AstNodeHandle;
+    fieldType(): CsharpReturnType | null;
+    variable(): CsharpForeachStmtVariable;
+    source(): CsharpExpr;
+    body(): CsharpStmt;
+}
+
+export class CsharpJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpJumpStmt;
+    node(): AstNodeHandle;
+}
+
+export class CsharpReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpReturnStmt;
+    node(): AstNodeHandle;
+    value(): CsharpExpr | null;
+}
+
+export class CsharpTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTryStmt;
+    node(): AstNodeHandle;
+    body(): CsharpBlock;
+}
+
+export class CsharpCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCatchClause;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType | null;
+    body(): CsharpBlock;
+}
+
+export class CsharpFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFinallyClause;
+    node(): AstNodeHandle;
+    body(): CsharpBlock;
+}
+
+export class CsharpLockStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLockStmt;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+    body(): CsharpStmt;
+}
+
+export class CsharpFixedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFixedStmt;
+    node(): AstNodeHandle;
+    value(): CsharpLocalDecl;
+    body(): CsharpStmt;
+}
+
+export class CsharpUsingStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUsingStmt;
+    node(): AstNodeHandle;
+}
+
+export class CsharpExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExprList;
+    node(): AstNodeHandle;
+    first(): CsharpExpr;
+}
+
+export class CsharpNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class CsharpLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CsharpParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpParenExpr;
+    node(): AstNodeHandle;
+    first(): CsharpTupleItem;
+}
+
+export class CsharpTupleItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTupleItem;
+    node(): AstNodeHandle;
+    value(): CsharpTupleItemValue;
+}
+
+export class CsharpDeclaredValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDeclaredValue;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string;
+}
+
+export class CsharpCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCallArgs;
+    node(): AstNodeHandle;
+    items(): CsharpArgument[];
+}
+
+export class CsharpArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpArgument;
+    node(): AstNodeHandle;
+    value(): CsharpArgValue;
+}
+
+export class CsharpRefValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRefValue;
+    node(): AstNodeHandle;
+    keyword(): string;
+    value(): CsharpExpr;
+}
+
+export class CsharpOutValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOutValue;
+    node(): AstNodeHandle;
+    value(): CsharpOutValueValue;
+}
+
+export class CsharpCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    operand(): CsharpExpr;
+}
+
+export class CsharpAwaitExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAwaitExpr;
+    node(): AstNodeHandle;
+    operand(): CsharpExpr;
+}
+
+export class CsharpThrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpThrowExpr;
+    node(): AstNodeHandle;
+    value(): CsharpExpr | null;
+}
+
+export class CsharpTypeQuery {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeQuery;
+    node(): AstNodeHandle;
+    keyword(): string;
+    fieldType(): CsharpType;
+}
+
+export class CsharpDefaultExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDefaultExpr;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType | null;
+}
+
+export class CsharpCheckedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCheckedExpr;
+    node(): AstNodeHandle;
+    value(): CsharpParenExpr;
+}
+
+export class CsharpRefValueExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRefValueExpr;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+    fieldType(): CsharpType;
+}
+
+export class CsharpRawString {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRawString;
+    node(): AstNodeHandle;
+}
+
+export class CsharpLiteralBraces {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLiteralBraces;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class CsharpInterpolatedString {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInterpolatedString;
+    node(): AstNodeHandle;
+}
+
+export class CsharpRawInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRawInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class CsharpRawHole {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRawHole;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpRegularInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRegularInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class CsharpVerbatimInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVerbatimInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class CsharpHole {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpHole;
+    node(): AstNodeHandle;
+}
+
+export class CsharpVerbatimHole {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVerbatimHole;
+    node(): AstNodeHandle;
+}
+
+export class CsharpInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInterpolation;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+    alignment(): CsharpExpr | null;
+}
+
+export class CsharpInitList {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInitList;
+    node(): AstNodeHandle;
+    items(): CsharpInitPart[];
+}
+
+export class CsharpConditionalInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalInit;
+    node(): AstNodeHandle;
+}
+
+export class CsharpInitItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInitItem;
+    node(): AstNodeHandle;
+    value(): CsharpInitializer;
+}
+
+export class CsharpNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNewExpr;
+    node(): AstNodeHandle;
+    keyword(): string;
+    value(): CsharpCreation;
+}
+
+export class CsharpImplicitArray {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpImplicitArray;
+    node(): AstNodeHandle;
+    initializer(): CsharpInitList;
+}
+
+export class CsharpTargetCreation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTargetCreation;
+    node(): AstNodeHandle;
+    args(): CsharpCallArgs;
+    initializer(): CsharpInitList | null;
+}
+
+export class CsharpObjectCreation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpObjectCreation;
+    node(): AstNodeHandle;
+    fieldType(): CsharpTypeBase;
+}
+
+export class CsharpDimension {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDimension;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCollectionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCollectionExpr;
+    node(): AstNodeHandle;
+    items(): CsharpCollectionItem[];
+}
+
+export class CsharpConditionalElements {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalElements;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCollectionElement {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCollectionElement;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpWithTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWithTail;
+    node(): AstNodeHandle;
+    initializer(): CsharpInitList;
+}
+
+export class CsharpLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaExpr;
+    node(): AstNodeHandle;
+    result(): CsharpReturnType | null;
+    params(): CsharpLambdaExprParams;
+    body(): CsharpLambdaExprBody;
+}
+
+export class CsharpLambdaParams {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaParams;
+    node(): AstNodeHandle;
+    items(): CsharpLambdaParam[];
+}
+
+export class CsharpLambdaParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaParam;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType | null;
+    name(): string;
+    default(): CsharpExpr | null;
+}
+
+export class CsharpAnonymousMethod {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAnonymousMethod;
+    node(): AstNodeHandle;
+    params(): CsharpParamList | null;
+    body(): CsharpBlock;
+}
+
+export class CsharpQueryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpQueryExpr;
+    node(): AstNodeHandle;
+    source(): CsharpFromClause;
+    body(): CsharpQueryBody;
+}
+
+export class CsharpFromClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFromClause;
+    node(): AstNodeHandle;
+    name(): string;
+    source(): CsharpExpr;
+}
+
+export class CsharpQueryBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpQueryBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpWhereQuery {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWhereQuery;
+    node(): AstNodeHandle;
+    condition(): CsharpExpr;
+}
+
+export class CsharpLetClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLetClause;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): CsharpExpr;
+}
+
+export class CsharpJoinClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpJoinClause;
+    node(): AstNodeHandle;
+    name(): string;
+    source(): CsharpExpr;
+}
+
+export class CsharpOrderClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOrderClause;
+    node(): AstNodeHandle;
+}
+
+export class CsharpOrdering {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOrdering;
+    node(): AstNodeHandle;
+    key(): CsharpExpr;
+}
+
+export class CsharpGroupClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpGroupClause;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+    key(): CsharpExpr;
+}
+
+export class CsharpSelectClause {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSelectClause;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPattern;
+    node(): AstNodeHandle;
+    first(): CsharpAndPattern;
+}
+
+export class CsharpAndPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAndPattern;
+    node(): AstNodeHandle;
+    first(): CsharpPatternTerm;
+}
+
+export class CsharpNegatedPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNegatedPattern;
+    node(): AstNodeHandle;
+    pattern(): CsharpPatternTerm;
+}
+
+export class CsharpConstantPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstantPattern;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpRelationalPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRelationalPattern;
+    node(): AstNodeHandle;
+    value(): CsharpExpr;
+}
+
+export class CsharpTypedPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypedPattern;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string | null;
+}
+
+export class CsharpPositionalPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPositionalPattern;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CsharpPropertyPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPropertyPattern;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CsharpSubpattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSubpattern;
+    node(): AstNodeHandle;
+    value(): CsharpPattern;
+}
+
+export class CsharpListPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpListPattern;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class CsharpSlicePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSlicePattern;
+    node(): AstNodeHandle;
+    pattern(): CsharpPatternTerm | null;
+}
+
+export class CsharpSwitchTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSwitchTail;
+    node(): AstNodeHandle;
+    cases(): CsharpSwitchArm[];
+}
+
+export class CsharpSwitchArm {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSwitchArm;
+    node(): AstNodeHandle;
+    pattern(): CsharpPattern;
+    value(): CsharpExpr;
+}
+
+export class CsharpMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): string;
+}
+
+export class CsharpIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpIndexTail;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalAccessTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalAccessTail;
+    node(): AstNodeHandle;
+    access(): CsharpConditionalAccessTailAccess;
+}
+
+export class CsharpRightShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRightShiftTail;
+    node(): AstNodeHandle;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpUnsignedShiftTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUnsignedShiftTail;
+    node(): AstNodeHandle;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpGreaterEqualTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpGreaterEqualTail;
+    node(): AstNodeHandle;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalTail;
+    node(): AstNodeHandle;
+    then(): CsharpExpr;
+    other(): CsharpConditionalTailOther;
+}
+
+export class CsharpConditionalResult {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalResult;
+    node(): AstNodeHandle;
+}
+
+export class CsharpAsTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAsTail;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+}
+
+export class CsharpIsTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpIsTail;
+    node(): AstNodeHandle;
+    pattern(): CsharpPattern;
+}
+
+export class CsharpRangeStart {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRangeStart;
+    node(): AstNodeHandle;
+    end(): CsharpExpr | null;
+}
+
+export class CsharpRangeTail {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRangeTail;
+    node(): AstNodeHandle;
+    end(): CsharpExpr | null;
+}
+
+export class CsharpConditionalItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalItem;
+    node(): AstNodeHandle;
+}
+
+export class CsharpModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpModifier;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeBase {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeBase;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeSuffix;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstraint;
+    node(): AstNodeHandle;
+}
+
+export class CsharpItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpItem;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeDefinition {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeDefinition;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTypeEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTypeEnd;
+    node(): AstNodeHandle;
+}
+
+export class CsharpMember {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMember;
+    node(): AstNodeHandle;
+}
+
+export class CsharpMemberDefinition {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberDefinition;
+    node(): AstNodeHandle;
+}
+
+export class CsharpOperatorSymbol {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOperatorSymbol;
+    node(): AstNodeHandle;
+}
+
+export class CsharpMethodBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMethodBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpParam {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpParam;
+    node(): AstNodeHandle;
+}
+
+export class CsharpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpStmt;
+    node(): AstNodeHandle;
+}
+
+export class CsharpForInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpForInit;
+    node(): AstNodeHandle;
+}
+
+export class CsharpArgValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpArgValue;
+    node(): AstNodeHandle;
+}
+
+export class CsharpRawPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRawPart;
+    node(): AstNodeHandle;
+}
+
+export class CsharpInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInitializer;
+    node(): AstNodeHandle;
+}
+
+export class CsharpInitPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInitPart;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCreation {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCreation;
+    node(): AstNodeHandle;
+}
+
+export class CsharpCollectionItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCollectionItem;
+    node(): AstNodeHandle;
+}
+
+export class CsharpQueryPart {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpQueryPart;
+    node(): AstNodeHandle;
+}
+
+export class CsharpPatternTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPatternTerm;
+    node(): AstNodeHandle;
+}
+
+export class CsharpInstantiationExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpInstantiationExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpTypeArgs;
+}
+
+export class CsharpCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCallExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpCallArgs;
+}
+
+export class CsharpMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpMemberTail;
+}
+
+export class CsharpIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpIndexTail;
+}
+
+export class CsharpConditionalAccessExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalAccessExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpConditionalAccessTail;
+}
+
+export class CsharpUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+}
+
+export class CsharpUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpRangeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRangeExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpRangeTail;
+}
+
+export class CsharpSwitchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpSwitchExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpSwitchTail;
+}
+
+export class CsharpWithExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpWithExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpWithTail;
+}
+
+export class CsharpMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMulExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAddExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpUnsignedShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUnsignedShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpUnsignedShiftTail;
+}
+
+export class CsharpRightShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRightShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpRightShiftTail;
+}
+
+export class CsharpGreaterEqualExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpGreaterEqualExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpGreaterEqualTail;
+}
+
+export class CsharpRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpAsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAsExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpAsTail;
+}
+
+export class CsharpIsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpIsExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpIsTail;
+}
+
+export class CsharpEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAndExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOrExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpCoalesceExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCoalesceExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): CsharpConditionalTail;
+}
+
+export class CsharpAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): CsharpExpr;
+    op(): string;
+    rhs(): CsharpExpr;
+}
+
+export class CsharpExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExpr;
+    node(): AstNodeHandle;
+}
+
+export class CsharpNamespaceDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNamespaceDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpPropertyDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpPropertyDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpVariableName {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpVariableName;
+    node(): AstNodeHandle;
+}
+
+export class CsharpForeachStmtVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpForeachStmtVariable;
+    node(): AstNodeHandle;
+}
+
+export class CsharpTupleItemValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTupleItemValue;
+    node(): AstNodeHandle;
+}
+
+export class CsharpOutValueValue {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpOutValueValue;
+    node(): AstNodeHandle;
+}
+
+export class CsharpLambdaExprParams {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaExprParams;
+    node(): AstNodeHandle;
+}
+
+export class CsharpLambdaExprBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaExprBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalAccessTailAccess {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalAccessTailAccess;
+    node(): AstNodeHandle;
+}
+
+export class CsharpConditionalTailOther {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalTailOther;
+    node(): AstNodeHandle;
+}

@@ -9,7 +9,7 @@ use lignin_grammar_ir::{
     CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutRuleKind, LexModeAction, LirExpr,
     LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType,
     MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SimdScanHint,
-    SurfaceGrammarIr, TemplateForm, TokenPattern, VirtualWhenFlags, assert_lir_well_formed,
+    SurfaceGrammarIr, TemplateForm, TokenPattern, assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -57,6 +57,9 @@ pub fn lower_grammar(
     source_bytes: &[u8],
     ir: &SurfaceGrammarIr,
 ) -> Result<LowerOutput, LowerError> {
+    if let Some(base) = &ir.base {
+        return Err(LowerError::UnresolvedImport(base.path.clone()));
+    }
     if let Some(i) = ir.imports.first() {
         return Err(LowerError::UnresolvedImport(i.path.clone()));
     }
@@ -376,6 +379,7 @@ pub fn lower_grammar(
         let layout_slots = usize::from(n.layout_block.is_some());
         let mut is_ctx_reset = false;
 
+        let mut cut_after = None;
         for (index, it) in n.items.iter().enumerate() {
             let compiled_item = lower_rule_item(
                 &n.name,
@@ -394,8 +398,13 @@ pub fn lower_grammar(
             if item_resets_ctx(&compiled_item) {
                 is_ctx_reset = true;
             }
-            collect_schema_fields(&compiled_item, layout_slots + index, &tokens, &mut fields);
-            seq_items.push(compiled_item);
+            append_slots(&mut seq_items, compiled_item);
+            if n.cut_after == Some(index + 1) {
+                cut_after = Some(seq_items.len());
+            }
+        }
+        for (index, item) in seq_items.iter().enumerate() {
+            collect_schema_fields(item, layout_slots + index, &tokens, &mut fields);
         }
 
         if let Some(field) = &n.reparse_list {
@@ -506,7 +515,7 @@ pub fn lower_grammar(
 
         rules.push(CompiledRule {
             param: n.param.clone(),
-            cut_after: n.cut_after,
+            cut_after,
             symbol_scope: n.symbol_scope,
             name: n.name.clone(),
             kind: CompiledRuleKind::Node,
@@ -1174,6 +1183,19 @@ fn field_min_bp(item: &CompiledSeqItem) -> u32 {
     }
 }
 
+/// An unwrapped sequence (including a multi-item template expansion) emits
+/// its children directly into the parent. Keep schema indices and cuts in
+/// sync with the emitted slots. Fields, groups and lists retain their owner.
+fn append_slots(slots: &mut Vec<CompiledSeqItem>, item: CompiledSeqItem) {
+    if let CompiledSeqItem::Seq(children) = item {
+        for child in children {
+            append_slots(slots, child);
+        }
+    } else {
+        slots.push(item);
+    }
+}
+
 fn collect_schema_fields(
     item: &CompiledSeqItem,
     slot_index: usize,
@@ -1195,7 +1217,7 @@ fn collect_schema_fields(
                 ctx_mask,
             });
         }
-        CompiledSeqItem::Optional(inner) => {
+        CompiledSeqItem::Optional(inner) | CompiledSeqItem::Guard { item: inner, .. } => {
             let start = out.len();
             collect_schema_fields(inner, slot_index, tokens, out);
             for field in &mut out[start..] {
@@ -1227,7 +1249,6 @@ fn collect_schema_fields(
                 }
             }
         }
-        CompiledSeqItem::Guard { item, .. } => collect_schema_fields(item, slot_index, tokens, out),
         _ => {}
     }
 }
@@ -1711,13 +1732,10 @@ fn lower_rule_item(
                     rule: rule_name.to_string(),
                     literal: kind.clone(),
                 })?;
-            let (when_flags, peek_kind) =
-                parse_virtual_when(when.as_deref(), token_kinds, literal_kinds);
             Ok(CompiledSeqItem::Virtual {
                 kind: tk,
                 anchor_before_trivia: *anchor_before_trivia,
-                when_flags,
-                peek_kind,
+                when: when.clone(),
             })
         }
         RuleItem::Guard { pred, item } => {
@@ -1858,42 +1876,6 @@ fn lower_rule_item(
             }
         }
         RuleItem::WhenCt { .. } => Ok(CompiledSeqItem::Seq(Vec::new())),
-    }
-}
-
-fn parse_virtual_when(
-    when: Option<&str>,
-    token_kinds: &BTreeMap<String, u16>,
-    literal_kinds: &BTreeMap<String, u16>,
-) -> (u8, Option<u16>) {
-    let Some(w) = when else {
-        return (VirtualWhenFlags::ALWAYS, None);
-    };
-    let mut flags = 0u8;
-    if w.contains("has-preceding-newline") {
-        flags |= VirtualWhenFlags::HAS_PRECEDING_NEWLINE;
-    }
-    if w.contains("at-eof") {
-        flags |= VirtualWhenFlags::AT_EOF;
-    }
-    if w.contains("at-layout-close") {
-        flags |= VirtualWhenFlags::AT_LAYOUT_CLOSE;
-    }
-    let mut peek_kind = None;
-    if let Some(pos) = w.find("(peek ") {
-        let rest = &w[pos + 6..];
-        let end = rest.find(')').unwrap_or(rest.len());
-        let arg = rest[..end].trim();
-        if let Some(lit) = arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            peek_kind = literal_kinds.get(lit).copied();
-        } else {
-            peek_kind = token_kinds.get(arg).copied();
-        }
-    }
-    if flags == 0 && peek_kind.is_none() {
-        (VirtualWhenFlags::ALWAYS, None)
-    } else {
-        (flags, peek_kind)
     }
 }
 
@@ -2259,6 +2241,24 @@ fn read_only_guard(expr: &LirExpr) -> bool {
 /// Context guards can also check layout, which can emit diagnostics.
 /// Only skip a right operand made of read-only tests.
 fn combine_guard(op: AluOp, left: LirExpr, right: LirExpr) -> LirExpr {
+    if let (
+        AluOp::Or,
+        LirExpr::Peek(PeekQuery::LayoutFlag {
+            lookahead,
+            flag_mask: a,
+        }),
+        LirExpr::Peek(PeekQuery::LayoutFlag {
+            lookahead: other,
+            flag_mask: b,
+        }),
+    ) = (&op, &left, &right)
+        && lookahead == other
+    {
+        return LirExpr::Peek(PeekQuery::LayoutFlag {
+            lookahead: *lookahead,
+            flag_mask: a | b,
+        });
+    }
     let (a, b) = (Box::new(left), Box::new(right));
     match op {
         AluOp::And if read_only_guard(&b) => LirExpr::AndThen(a, b),
@@ -2562,6 +2562,7 @@ fn lower_covers(
                         _ => return Err(invalid("expected exact or ascii-insensitive")),
                     };
                     let mut op = vec![MATCHING, u32::from(fold)];
+                    let mut token_path = None;
                     for path in [left, right] {
                         let mut owner = node.name.as_str();
                         let mut slots = Vec::new();
@@ -2573,9 +2574,18 @@ fn lower_covers(
                                 .and_then(|s| s.fields.iter().find(|f| f.name == part))
                                 .filter(|f| {
                                     f.cardinality != FieldCardinality::List
-                                        && f.is_token == parts.peek().is_none()
+                                        && (!f.is_token || parts.peek().is_none())
                                 })
                                 .ok_or_else(|| invalid(&format!("expected token path {path}")))?;
+                            if parts.peek().is_none()
+                                && token_path
+                                    .replace(field.is_token)
+                                    .is_some_and(|previous| previous != field.is_token)
+                            {
+                                return Err(invalid(
+                                    "expected token paths or two matching node paths",
+                                ));
+                            }
                             slots.push(field.slot_index as u32);
                             if let Some(sub) = field.sub_slot_index {
                                 slots.push(sub as u32);
@@ -3615,77 +3625,24 @@ fn emit_seq_item_lir(
         CompiledSeqItem::Virtual {
             kind,
             anchor_before_trivia,
-            when_flags,
-            peek_kind,
+            when,
         } => {
-            if (*when_flags & VirtualWhenFlags::ALWAYS) != 0 && peek_kind.is_none() {
-                body.push(LirStmt::EmitVirtual {
-                    kind: *kind,
-                    before_trivia: *anchor_before_trivia,
-                    threshold_col: u32::MAX,
-                });
+            let emit = LirStmt::EmitVirtual {
+                kind: *kind,
+                before_trivia: *anchor_before_trivia,
+                threshold_col: u32::MAX,
+            };
+            // A virtual token is the fallback arm of an alternative. Its
+            // condition must hold or the required separator is missing.
+            body.push(if let Some(when) = when {
+                LirStmt::If {
+                    cond: ctx.lower_ctx_cond(when),
+                    then_body: vec![emit],
+                    else_body: vec![LirStmt::EmitMissing],
+                }
             } else {
-                let mut flag_mask = 0u16;
-                if (*when_flags & VirtualWhenFlags::HAS_PRECEDING_NEWLINE) != 0 {
-                    flag_mask |= 1 << 0;
-                }
-                if (*when_flags & VirtualWhenFlags::AT_EOF) != 0
-                    || (*when_flags & VirtualWhenFlags::AT_LAYOUT_CLOSE) != 0
-                {
-                    flag_mask |= 1 << 3;
-                }
-                let mut cond: Option<LirExpr> = None;
-                if flag_mask != 0 {
-                    cond = Some(LirExpr::Peek(PeekQuery::LayoutFlag {
-                        lookahead: 0,
-                        flag_mask,
-                    }));
-                }
-                if (*when_flags & VirtualWhenFlags::AT_LAYOUT_CLOSE) != 0 {
-                    // Layout close triggers when LayoutCheck returns 0
-                    let lc = LirExpr::Cmp(
-                        CmpOp::Eq,
-                        Box::new(LirExpr::LayoutCheck {
-                            metric: ctx.guard_metric,
-                            misalign: LirMisalignPolicy::ErrorOnly,
-                            close_on_table: None,
-                        }),
-                        Box::new(LirExpr::Const32(0)),
-                    );
-                    cond = Some(match cond {
-                        Some(prev) => LirExpr::Alu(AluOp::Or, Box::new(prev), Box::new(lc)),
-                        None => lc,
-                    });
-                }
-                if let Some(pk) = peek_kind {
-                    let pc = LirExpr::Cmp(
-                        CmpOp::Eq,
-                        Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
-                        Box::new(LirExpr::Const32(*pk as u32)),
-                    );
-                    cond = Some(match cond {
-                        Some(prev) => LirExpr::OrElse(Box::new(prev), Box::new(pc)),
-                        None => pc,
-                    });
-                }
-                if let Some(c) = cond {
-                    body.push(LirStmt::If {
-                        cond: c,
-                        then_body: vec![LirStmt::EmitVirtual {
-                            kind: *kind,
-                            before_trivia: *anchor_before_trivia,
-                            threshold_col: u32::MAX,
-                        }],
-                        else_body: vec![LirStmt::EmitMissing],
-                    });
-                } else {
-                    body.push(LirStmt::EmitVirtual {
-                        kind: *kind,
-                        before_trivia: *anchor_before_trivia,
-                        threshold_col: u32::MAX,
-                    });
-                }
-            }
+                emit
+            });
         }
         CompiledSeqItem::Optional(inner) => {
             let mut f = BTreeSet::new();

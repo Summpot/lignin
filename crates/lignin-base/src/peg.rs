@@ -11,6 +11,7 @@ pub enum Arg {
     Empty,
     Scalar(u32),
     Kind,
+    Length,
     Text,
     Symbols,
     Param,
@@ -18,7 +19,7 @@ pub enum Arg {
 
 impl Arg {
     pub fn reads_token(self) -> bool {
-        matches!(self, Self::Kind | Self::Text)
+        matches!(self, Self::Kind | Self::Length | Self::Text)
     }
 }
 
@@ -44,7 +45,9 @@ pub enum Op {
     Look { body: u32, negative: bool },
     Cut,
     Equal(u32),
+    ShorterThan(u32),
     SameText,
+    AtTop,
     Has(u32),
     Bind { kind: u16, class: u32 },
     Scope(u32),
@@ -55,6 +58,7 @@ impl Op {
     pub fn valid(self, code: &[Self], string_count: usize) -> bool {
         let exists = |i: u32| (i as usize) < code.len();
         match self {
+            Self::ShorterThan(scale) => scale > 0,
             Self::TokText(_, id) => (id as usize) < string_count,
             Self::Call(rule, _) => matches!(code.get(rule as usize), Some(Self::Rule { .. })),
             Self::Rule { body, .. }
@@ -100,6 +104,7 @@ impl Action {
             Self::Push(Arg::Symbols) => (8, 0),
             Self::Push(Arg::Param) => (9, 0),
             Self::Push(Arg::Empty) => (10, 0),
+            Self::Push(Arg::Length) => (11, 0),
             Self::Bind { kind, class } => (16 + u32::from(kind), class),
         }
     }
@@ -117,6 +122,7 @@ impl Action {
             8 => Self::Push(Arg::Symbols),
             9 => Self::Push(Arg::Param),
             10 => Self::Push(Arg::Empty),
+            11 => Self::Push(Arg::Length),
             _ => Self::Bind {
                 kind: op.checked_sub(16)?.try_into().ok()?,
                 class,
@@ -137,6 +143,7 @@ fn parser_actions_round_trip_through_the_host_abi() {
         Push(Arg::Empty),
         Push(Arg::Scalar(u32::MAX)),
         Push(Arg::Kind),
+        Push(Arg::Length),
         Push(Arg::Symbols),
         Push(Arg::Text),
         Push(Arg::Param),
