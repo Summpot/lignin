@@ -40,12 +40,12 @@ impl LanguageHost {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self {
-            session: crate::WasmHostSession::new(),
+            session: crate::WasmHostSession::default(),
             parsers: Default::default(),
         }
     }
-    pub fn typeshed(&self, path: &str) -> Option<String> {
-        self.session.typeshed_stubs.get(path).map(|s| s.to_string())
+    pub fn embedded_source(&self, language: &str, path: &str) -> Option<String> {
+        lignin_bundled::embedded_source(language, path).map(str::to_owned)
     }
     pub fn load_language_pack(&mut self, name: &str, bytes: &[u8]) -> Result<String, JsValue> {
         let metadata =

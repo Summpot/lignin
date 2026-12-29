@@ -44,7 +44,9 @@ if (wasm) {
     const fs = require("node:fs");
     const {createHash} = require("node:crypto");
     const host = new api.LanguageHost();
-    assert.match(host.typeshed("builtins.pyi"), /class int/);
+    assert.match(host.embedded_source("python", "builtins.pyi"), /class int/);
+    assert.match(host.embedded_source("lig", "std/traits.lig"), /grammar/);
+    assert.equal(host.embedded_source("go", "builtins.pyi"), undefined);
     const pack = fs.readFileSync(process.argv[4]);
     assert.equal(host.load_language_pack("lig", pack), "lig");
     assert.ok(WebAssembly.validate(pack));

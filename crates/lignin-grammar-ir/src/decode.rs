@@ -66,6 +66,18 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         "pratt" => {
             ir.pratts.push(decode_pratt(form, rest)?);
         }
+        "rewrite-entry" => {
+            let [rule] = rest else {
+                return Err(DecodeError::new(
+                    form.span(),
+                    "rewrite-entry requires one parser rule",
+                ));
+            };
+            let name = rule
+                .as_symbol()
+                .ok_or_else(|| DecodeError::new(rule.span(), "expected a parser rule"))?;
+            ir.rewrite_entries.push(name.to_owned());
+        }
         "template" => {
             ir.templates.push(decode_template(form, rest)?);
         }
@@ -350,7 +362,7 @@ fn decode_layout_block<V: SExprView>(
     form: &V,
     rest: &[V],
 ) -> Result<LayoutBlockAnnotation, DecodeError> {
-    let mut metric = LayoutMetricKind::CpythonDualTab8;
+    let mut metric = LayoutMetricKind::DualTab8;
     let mut rule = LayoutRuleKind::StrictGreater;
     let mut close_on = Vec::new();
     let mut open = String::new();
@@ -362,7 +374,7 @@ fn decode_layout_block<V: SExprView>(
             Some(":metric") => {
                 if let Some(m) = rest.get(i + 1).and_then(|v| v.as_symbol()) {
                     metric = match m {
-                        "cpython-dual-tab8" => LayoutMetricKind::CpythonDualTab8,
+                        "dual-tab8" => LayoutMetricKind::DualTab8,
                         "col-1" => LayoutMetricKind::Col1,
                         "byte-col" => LayoutMetricKind::ByteCol,
                         other => {
@@ -696,6 +708,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
     let mut ctx_params = Vec::new();
     let mut atoms = Vec::new();
     let mut precs = Vec::new();
+    let mut line_continuation = None;
 
     for expr in &rest[1..] {
         if let Some(list) = expr.as_list() {
@@ -710,6 +723,24 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                             default: render_sexpr(&pl[2]),
                         });
                     }
+                }
+                continue;
+            }
+            if list.first().and_then(V::as_keyword) == Some(":line-continuation") {
+                let [_, flag] = list else {
+                    return Err(DecodeError::new(
+                        expr.span(),
+                        "expected one :line-continuation flag",
+                    ));
+                };
+                let name = flag
+                    .as_symbol()
+                    .ok_or_else(|| DecodeError::new(flag.span(), "expected a context flag"))?;
+                if line_continuation.replace(name.to_owned()).is_some() {
+                    return Err(DecodeError::new(
+                        expr.span(),
+                        "duplicate :line-continuation",
+                    ));
                 }
                 continue;
             }
@@ -740,22 +771,50 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                         {
                             let fixity = pl[0].as_symbol().unwrap_or("infix").to_string();
                             let bp = decode_binding_power(&pl[1])?;
-                            let (idx, assoc) = if pl[2].as_keyword() == Some(":assoc") {
-                                let Some(value @ ("left" | "right" | "none" | "chain")) =
-                                    pl.get(3).and_then(V::as_symbol)
-                                else {
-                                    return Err(DecodeError::new(p.span(), "invalid :assoc value"));
-                                };
-                                if pl.len() < 5 {
-                                    return Err(DecodeError::new(
-                                        p.span(),
-                                        "missing operator after :assoc",
-                                    ));
+                            let mut idx = 2;
+                            let mut assoc = None;
+                            let mut unless = None;
+                            while let Some(key) = pl.get(idx).and_then(V::as_keyword) {
+                                let value = pl.get(idx + 1).and_then(V::as_symbol);
+                                match key {
+                                    ":assoc" if assoc.is_none() => {
+                                        let Some(value @ ("left" | "right" | "none" | "chain")) =
+                                            value
+                                        else {
+                                            return Err(DecodeError::new(
+                                                p.span(),
+                                                "invalid :assoc value",
+                                            ));
+                                        };
+                                        assoc = Some(value.to_owned());
+                                    }
+                                    ":unless" if unless.is_none() => {
+                                        unless = Some(
+                                            value
+                                                .ok_or_else(|| {
+                                                    DecodeError::new(
+                                                        p.span(),
+                                                        "expected a context flag after :unless",
+                                                    )
+                                                })?
+                                                .to_owned(),
+                                        );
+                                    }
+                                    _ => {
+                                        return Err(DecodeError::new(
+                                            p.span(),
+                                            format!("unknown or duplicate operator option {key}"),
+                                        ));
+                                    }
                                 }
-                                (4, Some(value.to_owned()))
-                            } else {
-                                (2, None)
-                            };
+                                idx += 2;
+                            }
+                            if pl.get(idx).is_none() {
+                                return Err(DecodeError::new(
+                                    p.span(),
+                                    "missing operator after precedence options",
+                                ));
+                            }
                             let rest_items = &pl[idx..];
                             // One form can list several rules, as in `(postfix 100 Call Index)`.
                             let all_rule_syms = fixity == "postfix"
@@ -775,6 +834,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                     fixity,
                                     bp,
                                     assoc,
+                                    unless,
                                     op_name: operator
                                         .as_symbol()
                                         .ok_or_else(|| {
@@ -798,6 +858,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                             fixity: fixity.clone(),
                                             bp,
                                             assoc: assoc.clone(),
+                                            unless: unless.clone(),
                                             op_name: sym.to_string(),
                                             suffix: None,
                                             tokens: Vec::new(),
@@ -821,6 +882,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
                                     fixity,
                                     bp,
                                     assoc,
+                                    unless,
                                     op_name,
                                     suffix: None,
                                     tokens,
@@ -836,6 +898,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
 
     Ok(PrattForm {
         name,
+        line_continuation,
         ctx_params,
         atoms,
         precs,

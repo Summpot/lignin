@@ -1019,7 +1019,7 @@ fn decode_metric(m: i32) -> LayoutMetric {
     match m {
         1 => LayoutMetric::Col1,
         2 => LayoutMetric::ByteCol,
-        _ => LayoutMetric::CpythonDualTab8,
+        _ => LayoutMetric::DualTab8,
     }
 }
 

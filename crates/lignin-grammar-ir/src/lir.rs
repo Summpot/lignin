@@ -66,9 +66,19 @@ pub enum LexModeAction {
 #[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LirLayoutMetric {
-    CpythonDualTab8 = 0,
+    DualTab8 = 0,
     Col1 = 1,
     ByteCol = 2,
+}
+
+impl From<crate::LayoutMetricKind> for LirLayoutMetric {
+    fn from(metric: crate::LayoutMetricKind) -> Self {
+        match metric {
+            crate::LayoutMetricKind::DualTab8 => Self::DualTab8,
+            crate::LayoutMetricKind::Col1 => Self::Col1,
+            crate::LayoutMetricKind::ByteCol => Self::ByteCol,
+        }
+    }
 }
 
 /// Group 4 rules for opening a layout block.

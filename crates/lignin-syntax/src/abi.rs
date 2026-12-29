@@ -43,8 +43,8 @@ impl EventTag {
 
 /// An eight-byte layout frame shared by the runtime stack and `ParseCheckpoint`.
 ///
-/// - Python (`cpython-dual-tab8`) measures columns at tab widths of 8 and 1.
-/// - Haskell and YAML (`col-1`) use a tab width of 1 for both columns.
+/// `dual-tab8` measures columns at tab widths of 8 and 1.
+/// `col-1` uses a tab width of 1 for both columns.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct LayoutFrame {

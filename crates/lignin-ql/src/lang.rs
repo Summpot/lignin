@@ -839,12 +839,7 @@ fn desugar_match(
             predicate: "node_kind_name".into(),
             terms: vec![
                 Term::Var(node_var.to_string()),
-                Term::Const(FactValue::Str(
-                    head.strip_prefix("py::")
-                        .map(|n| format!("python::{n}"))
-                        .unwrap_or_else(|| head.clone())
-                        .into(),
-                )),
+                Term::Const(FactValue::Str(head.clone().into())),
             ],
         });
         "slot"
@@ -1232,7 +1227,7 @@ mod tests {
   (match ?call (CallExpr callee: ?c args: (?a ?b)))
   (match ?call2 (CallExpr args: (... ?x ...)))
   (match ?call3 (CallExpr args: (?y @index ?i)))
-  (match ?dec (py::Decorator name: "cached"))
+  (match ?dec (demo::Decorator name: "cached"))
   (emit-diagnostic :kind "m" :node ?call))
 "#;
         let prog = parse_ligq(src).unwrap();
@@ -1241,7 +1236,8 @@ mod tests {
         assert!(pos.iter().any(|a| a.predicate == "u_slot"));
         assert!(pos.iter().any(|a| a.predicate == "list_len"));
         assert!(pos.iter().any(|a| a.predicate == "list_elem"));
-        assert!(pos.iter().any(|a| a.predicate == "node_kind_name"));
+        assert!(pos.iter().any(|a| a.predicate == "node_kind_name"
+            && a.terms[1] == Term::Const(FactValue::Str("demo::Decorator".into()))));
         assert!(pos.iter().any(|a| a.predicate == "slot"));
         assert!(pos.iter().any(|a| a.predicate == "token_text"));
     }

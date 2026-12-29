@@ -3,7 +3,6 @@
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::{Parser, Subcommand};
 use lignin_base::diag::io_error;
@@ -32,7 +31,7 @@ enum Commands {
         /// Store the analysis cache in this directory
         #[arg(long)]
         cache_dir: Option<PathBuf>,
-        /// Report the detected Go and Python toolchains before checking
+        /// Probe registered language toolchains before checking
         #[arg(long)]
         probe_toolchain: bool,
     },
@@ -130,17 +129,15 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         if roots.is_empty() {
             roots.push(root.to_path_buf());
         }
-        if let Ok(work) = std::fs::read_to_string(root.join("go.work")) {
-            for path in lignin_db::parse_go_work(&work) {
-                let module = root.join(path);
-                if module.join("go.mod").is_file() {
-                    roots.push(module);
-                }
-            }
+        let mut ignore = Vec::new();
+        for project in ws.project_languages() {
+            roots.extend(project.additional_roots(root));
+            ignore.extend(project.ignores().iter().map(|name| name.to_string()));
         }
+        ignore.extend(config.ignore.iter().cloned());
         for dir in roots {
             paths.extend(
-                Vfs::discover_paths(&dir, &config.ignore)
+                Vfs::discover_paths(&dir, &ignore)
                     .unwrap_or_else(|e| fail(io_error(dir.display(), e))),
             );
         }
@@ -149,22 +146,13 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     } else {
         paths.push(target.to_path_buf());
     }
-    let mut manifests = vec![
-        "go.mod",
-        "go.work",
-        "pyproject.toml",
-        "setup.cfg",
-        "lignin.toml",
-        "lignin-grammar.toml",
-        "vendor/modules.txt",
-    ];
+    let mut manifests = ws.manifests();
     if config
         .plugins
         .iter()
         .any(|p| p.hook.as_deref() == Some("project"))
     {
-        manifests = plugins::PROJECT_MANIFESTS.to_vec();
-        manifests.push("lignin.toml");
+        manifests.extend(plugins::PROJECT_MANIFESTS.iter().copied());
     }
     let mut metadata: Vec<_> = paths
         .iter()
@@ -199,7 +187,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     let ids = ws
         .add_disk_files(&inputs, RootKind::Workspace)
         .unwrap_or_else(|e| fail(io_error(target.display(), e)));
-    ws.discover_project(root, &metadata, &config.to_target_profile())
+    ws.discover_project(root, &metadata)
         .unwrap_or_else(|e| fail(io_error(root.display(), e)));
     let mut files: Vec<_> = ids
         .into_iter()
@@ -213,12 +201,12 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
             .unwrap()
             .units
             .values()
-            .flat_map(|u| u.files.iter().chain(u.test_overlay_files.iter()).copied())
+            .flat_map(|u| u.files.iter().chain(u.overlay_files.iter()).copied())
             .collect();
         drop(snap);
         let mut excluded = Vec::new();
-        files.retain(|(file, _, lang)| {
-            if lang.0 == 2 && !included.contains(file) {
+        files.retain(|(file, _, _)| {
+            if !included.contains(file) {
                 excluded.push(*file);
                 false
             } else {
@@ -236,36 +224,6 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     files
 }
 
-fn probe_external_toolchain() -> Vec<(String, PathBuf)> {
-    let mut paths = Vec::new();
-    if let Ok(out) = Command::new("go")
-        .args(["env", "GOROOT", "GOMODCACHE"])
-        .output()
-        && out.status.success()
-    {
-        let txt = String::from_utf8_lossy(&out.stdout);
-        let mut lines = txt.lines();
-        if let (Some(goroot), Some(modcache)) = (lines.next(), lines.next()) {
-            println!("toolchain[go]: GOROOT={goroot} GOMODCACHE={modcache}");
-            paths.extend([
-                ("GOROOT".into(), goroot.into()),
-                ("GOMODCACHE".into(), modcache.into()),
-            ]);
-        }
-    }
-    if let Ok(out) = Command::new("python")
-        .args(["-I","-S","-c", "import sys,sysconfig; print(sys.executable); print(sysconfig.get_path('purelib')); print(sysconfig.get_path('stdlib'))"])
-        .output()
-        && out.status.success()
-    {
-        let out=String::from_utf8_lossy(&out.stdout);
-        let mut lines=out.lines();
-        if let Some(exe)=lines.next(){println!("toolchain[python]: {exe}");}
-        paths.extend(lines.map(|p|("PYTHONPATH".into(),p.into())));
-    }
-    paths
-}
-
 fn main() {
     let cli = Cli::parse();
     match cli.command {
@@ -276,7 +234,15 @@ fn main() {
         } => {
             let mut ws = make_workspace(cache_dir.as_deref());
             if probe_toolchain {
-                ws.set_toolchain_paths(probe_external_toolchain());
+                let mut paths = Vec::new();
+                for probe in ws
+                    .project_languages()
+                    .filter_map(|project| project.probe_toolchain())
+                {
+                    println!("{}", probe.description);
+                    paths.extend(probe.paths);
+                }
+                ws.set_toolchain_paths(paths);
             }
             let files = load_target_files(&mut ws, &path);
             let snap = ws.snapshot();

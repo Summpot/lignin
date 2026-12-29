@@ -19,6 +19,7 @@
     (field forms (* SExpr)))
 
   (choice SExpr
+    (guard (peek "(" "rewrite-entry" SYMBOL) RuleGroup)
     (guard (peek "(" "node" SYMBOL) RuleDecl)
     (guard (peek "(" "choice" SYMBOL) RuleDecl)
     (guard (peek "(" "pratt" SYMBOL) RuleDecl)

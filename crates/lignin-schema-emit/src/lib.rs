@@ -75,8 +75,16 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let _ = writeln!(out, "    slots: &{:?},", rewrite.slots);
     let _ = writeln!(out, "    operators: &{:?},", rewrite.operators);
     let _ = writeln!(out, "    expressions: &{:?},", rewrite.expressions);
-    let _ = writeln!(out, "    statement: {:?},", rewrite.statement);
-    let _ = writeln!(out, "    layout: {}, asi: {},", rewrite.layout, rewrite.asi);
+    let _ = writeln!(out, "    entries: &{:?},", rewrite.entries);
+    let triggers = compiled
+        .asi
+        .as_ref()
+        .map_or(&[][..], |asi| asi.triggers.as_slice());
+    let _ = writeln!(
+        out,
+        "    layout: {}, asi_triggers: &{triggers:?},",
+        rewrite.layout
+    );
     let _ = writeln!(out, "}};");
     // static_token_text helper
     let _ = writeln!(

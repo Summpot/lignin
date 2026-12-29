@@ -7,12 +7,10 @@ license.workspace = true
 [dependencies]
 lignin-base.workspace = true
 lignin-std.workspace = true
-lignin-sem.workspace = true
-lignin-ql.workspace = true
 lignin-db.workspace = true
-lignin-lang-lig.workspace = true
-lignin-lang-python.workspace = true
-lignin-lang-go.workspace = true
+lignin-lang-lig = { workspace = true, features = ["workspace"] }
+lignin-lang-python = { workspace = true, features = ["workspace"] }
+lignin-lang-go = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-syntax.workspace = true

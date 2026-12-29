@@ -18,12 +18,18 @@ pub enum ValidationError {
     VirtualLayout { message: String },
     #[error("[check 5: template] recursive template `{template}` is forbidden")]
     RecursiveTemplate { template: String },
+    #[error("[check 5: template] invalid or duplicate rewrite entry '{rule}'")]
+    InvalidRewriteEntry { rule: String },
     #[error("[check 6: trait-impl] impl `{trait_name}` for `{node}`: {message}")]
     TraitImpl {
         trait_name: String,
         node: String,
         message: String,
     },
+    #[error("[check 7: ctx] rule '{rule}' requires a declared boolean context flag '{flag}'")]
+    InvalidContextFlag { rule: String, flag: String },
+    #[error("[check 7: ctx] at most eight distinct context flags fit in the context mask")]
+    ContextOverflow,
     #[error("[check 7: ctx] rule `{rule}` param `{param}` has unbounded ctx type `{ty}`")]
     UnboundedCtx {
         rule: String,
@@ -520,7 +526,12 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
         }
     }
 
-    // Check (@layout-block ...) open/close/close-on are declared and no leaked allow-nl=true
+    let continuation_flags: BTreeSet<_> = ir
+        .pratts
+        .iter()
+        .filter_map(|p| p.line_continuation.as_deref())
+        .collect();
+    // Check layout tokens and prevent continuation flags leaking into a layout block.
     for n in &ir.nodes {
         if let Some(lb) = &n.layout_block {
             if !virtual_tokens.contains(lb.open.as_str()) {
@@ -549,23 +560,15 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
                     });
                 }
             }
-            // Check no top-level :ctx allow-nl default = true on layout block itself
-            for cp in &n.ctx_params {
-                if cp.name == "allow-nl" && cp.default == "true" {
+            for &flag in &continuation_flags {
+                if n.ctx_params
+                    .iter()
+                    .any(|cp| cp.name == flag && cp.default == "true")
+                    || n.items.iter().any(|it| item_enables_flag(it, flag))
+                {
                     errors.push(ValidationError::VirtualLayout {
                         message: format!(
-                            "node `{}` @layout-block must not default `:ctx (allow-nl bool true)`",
-                            n.name
-                        ),
-                    });
-                }
-            }
-            // Also check no direct child call inside layout block leaks `:allow-nl true`
-            for it in &n.items {
-                if item_leaks_allow_nl(it) {
-                    errors.push(ValidationError::VirtualLayout {
-                        message: format!(
-                            "node `{}` @layout-block leaks `:allow-nl true` at top level",
+                            "node '{}' @layout-block enables :{flag} at top level",
                             n.name
                         ),
                     });
@@ -583,13 +586,13 @@ fn check_virtual_and_layout(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationEr
     }
 }
 
-fn item_leaks_allow_nl(item: &RuleItem) -> bool {
+fn item_enables_flag(item: &RuleItem, flag: &str) -> bool {
     match item {
         RuleItem::Call { named, .. } => named
             .iter()
-            .any(|(k, v)| k.trim_start_matches(':') == "allow-nl" && v == "true"),
+            .any(|(k, v)| k.trim_start_matches(':') == flag && v == "true"),
         RuleItem::Field { rule, .. } | RuleItem::Guard { item: rule, .. } => {
-            item_leaks_allow_nl(rule)
+            item_enables_flag(rule, flag)
         }
         _ => false,
     }
@@ -658,8 +661,18 @@ fn check_virtual_items(
     }
 }
 
-/// 5. Reject recursive template calls so expansion terminates.
+/// 5. Check fragment parser entry points and reject recursive template calls.
 fn check_templates(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
+    let mut entries = BTreeSet::new();
+    for name in &ir.rewrite_entries {
+        // Pratt rules already serve as expression entries.
+        if !entries.insert(name)
+            || !(ir.nodes.iter().any(|n| n.name == *name)
+                || ir.choices.iter().any(|c| c.name == *name))
+        {
+            errors.push(ValidationError::InvalidRewriteEntry { rule: name.clone() });
+        }
+    }
     let names: BTreeSet<&str> = ir.templates.iter().map(|t| t.name.as_str()).collect();
     let mut calls: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for t in &ir.templates {
@@ -988,6 +1001,34 @@ fn check_ctx_boundedness(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError
     }
     for p in &ir.pratts {
         check_params(&p.name, &p.ctx_params, errors);
+        for flag in p
+            .line_continuation
+            .iter()
+            .chain(p.precs.iter().filter_map(|op| op.unless.as_ref()))
+        {
+            if !p
+                .ctx_params
+                .iter()
+                .any(|ctx| &ctx.name == flag && ctx.ty == "bool")
+            {
+                errors.push(ValidationError::InvalidContextFlag {
+                    rule: p.name.clone(),
+                    flag: flag.clone(),
+                });
+            }
+        }
+    }
+    let names = ir
+        .nodes
+        .iter()
+        .map(|n| &n.ctx_params)
+        .chain(ir.choices.iter().map(|c| &c.ctx_params))
+        .chain(ir.pratts.iter().map(|p| &p.ctx_params))
+        .flatten()
+        .map(|p| &p.name)
+        .collect::<BTreeSet<_>>();
+    if names.len() > u8::BITS as usize {
+        errors.push(ValidationError::ContextOverflow);
     }
 }
 
@@ -1127,7 +1168,7 @@ mod tests {
             ctx_params: vec![],
             boundary: None,
             layout_block: Some(LayoutBlockAnnotation {
-                metric: LayoutMetricKind::CpythonDualTab8,
+                metric: LayoutMetricKind::DualTab8,
                 rule: LayoutRuleKind::StrictGreater,
                 close_on: vec![],
                 open: "MISSING_INDENT".into(),

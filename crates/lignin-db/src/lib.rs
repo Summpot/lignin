@@ -7,7 +7,8 @@ mod portable;
 pub mod project;
 pub mod rewrite;
 pub mod scc;
-mod signature;
+pub mod signature;
+pub mod typing;
 pub mod vfs;
 pub mod workspace;
 
@@ -32,18 +33,18 @@ pub use handle::{
     EvictableGreenHandle, FileHandleRegistry, LruSlotKey,
 };
 pub use project::{
-    CanonicalUnitKey, CompilationUnit, GoConfig, GoModInfo, GoProjectDiscoverer, ImportKind,
-    ImportRequest, ImportResolution, LigProjectDiscoverer, LigninConfig, PluginConfig,
-    ProjectDiscoverer, ProjectDiscovererHook, ProjectMapping, PythonConfig,
-    PythonProjectDiscoverer, TargetProfile, UnresolvedReason, WorkspaceLayout,
-    eval_go_build_constraint, matches_go_filename_constraints, parse_go_build_directives,
-    parse_go_mod, parse_go_vendor_modules, parse_go_work, parse_pth_file,
+    CanonicalUnitKey, CompilationUnit, Dependency, EmbeddedModule, ExportList, ImportRequest,
+    ImportResolution, LigninConfig, Module, PluginConfig, Project, ProjectContext,
+    ProjectDiscovererHook, ProjectFiles, ProjectLanguage, ProjectMapping, SingleFileProject,
+    StaticWorkspaceLanguage, Toolchain, UnitBuilder, UnresolvedReason, WorkspaceLayout,
 };
 pub use salsa::Cancelled;
 pub use scc::{
     CanonicalSccKey, MAX_CYCLE_ITERS, SccInterfaceResult, condense_sccs, resolve_scc_interfaces,
 };
-pub use vfs::{EncodingStatus, RootKind, Vfs, VfsFileEntry, VfsPath, VfsRevision, VfsSnapshot};
+pub use vfs::{
+    EncodingStatus, RootKind, SourceEncoding, Vfs, VfsFileEntry, VfsPath, VfsRevision, VfsSnapshot,
+};
 pub use workspace::{
     DatalogBridge, DatalogSession, ResolvedSpan, Workspace, WorkspaceSnapshot, WorkspaceTransaction,
 };

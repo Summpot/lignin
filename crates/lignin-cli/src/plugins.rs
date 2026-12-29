@@ -82,6 +82,7 @@ pub fn register(
                 match hook {
                     "project" => ws.register_project_hook(Arc::new(ProjectHook(
                         sandbox.load_project_hook(name, &bytes).map_err(error)?,
+                        ws.manifests(),
                     ))),
                     "member" => ws.register_member_hook(Arc::new(
                         sandbox.load_member_hook(name, &bytes).map_err(error)?,
@@ -111,19 +112,13 @@ pub fn register(
     Ok(())
 }
 
-pub const PROJECT_MANIFESTS: &[&str] = &[
-    "BUILD",
-    "BUILD.bazel",
-    "BUCK",
-    "compile_commands.json",
-    "go.mod",
-    "go.work",
-    "pyproject.toml",
-    "setup.cfg",
-];
+pub const PROJECT_MANIFESTS: &[&str] = &["BUILD", "BUILD.bazel", "BUCK", "compile_commands.json"];
 
 #[cfg(feature = "plugins")]
-struct ProjectHook(lignin_wasm::WasmtimeProjectHook);
+struct ProjectHook(
+    lignin_wasm::WasmtimeProjectHook,
+    std::collections::BTreeSet<&'static str>,
+);
 #[cfg(feature = "plugins")]
 impl lignin_db::ProjectDiscovererHook for ProjectHook {
     fn discover_project(
@@ -140,12 +135,15 @@ impl lignin_db::ProjectDiscovererHook for ProjectHook {
             }
             let path = entry.path.as_str();
             let name = path.rsplit('/').next().unwrap_or(path);
-            if PROJECT_MANIFESTS.contains(&name) {
+            if name == "lignin.toml" {
+                continue;
+            }
+            if PROJECT_MANIFESTS.contains(&name) || self.1.contains(name) {
                 let text = vfs
                     .load_or_verify_text(file)
                     .map_err(|e| format!("{path}: {e}"))?;
                 manifests.push((path.to_owned(), text.to_string()));
-            } else if name != "lignin.toml" {
+            } else {
                 paths.push(path.to_owned());
             }
         }

@@ -19,6 +19,7 @@ pub struct CompiledGrammarIr {
     pub rules: Vec<CompiledRule>,
     pub node_schemas: Vec<CompiledNodeSchema>,
     pub root_rule: Option<String>,
+    pub rewrite_entries: Vec<u16>,
     pub sem_tables: CompiledSemTables,
     pub nullable_rules: BTreeSet<String>,
     pub first_sets: BTreeMap<String, BTreeSet<u16>>,
@@ -130,6 +131,9 @@ pub enum PrattFixity {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledPrattPrec {
+    /// The parser rejects this operator when the context bit is set. Rewrites
+    /// use the same bit to decide whether to parenthesize its subtree.
+    pub unless_bit: Option<u8>,
     pub fixity: PrattFixity,
     pub bp: u32,
     pub op_name: String,
@@ -175,6 +179,7 @@ pub enum CompiledRuleBody {
     Sequence(Vec<CompiledSeqItem>),
     Choice(Vec<CompiledBranch>),
     Pratt {
+        line_continuation: Option<u8>,
         atoms: Vec<CompiledBranch>,
         precs: Vec<CompiledPrattPrec>,
     },
@@ -375,9 +380,8 @@ pub struct CompiledRewrite {
     pub slots: Vec<(u16, usize, u32, u8)>,
     pub operators: Vec<(u16, u32)>,
     pub expressions: Vec<u16>,
-    pub statement: Option<u16>,
+    pub entries: Vec<u16>,
     pub layout: bool,
-    pub asi: bool,
 }
 
 impl CompiledGrammarIr {
@@ -394,21 +398,6 @@ impl CompiledGrammarIr {
         }
     }
 
-    /// The parser and the rewrite guard must agree on every forbidden operator.
-    pub fn pratt_guard(&self, rule: &CompiledRule, triggers: &[u16]) -> Option<u8> {
-        for (flag, text) in [("no-struct-lit", "{"), ("no-in", "in"), ("no-if", "if")] {
-            if let Some(param) = rule.ctx_params.iter().find(|p| p.name == flag)
-                && self
-                    .tokens
-                    .iter()
-                    .any(|t| t.static_text.as_deref() == Some(text) && triggers.contains(&t.kind))
-            {
-                return Some(param.bit);
-            }
-        }
-        None
-    }
-
     pub fn context_rules(&self) -> Vec<(u16, u8, bool)> {
         let mut entries = Vec::new();
         for r in &self.rules {
@@ -416,8 +405,8 @@ impl CompiledGrammarIr {
                 entries.push((r.syntax_kind, 0, true));
             }
             if let CompiledRuleBody::Pratt { precs, .. } = &r.body {
-                for pr in precs.iter().filter(|pr| pr.fixity != PrattFixity::Prefix) {
-                    if let Some(bit) = self.pratt_guard(r, &self.pratt_triggers(pr)) {
+                for pr in precs {
+                    if let Some(bit) = pr.unless_bit {
                         entries.push((pr.op_kind, 1u8 << bit, false));
                     }
                 }
@@ -429,7 +418,7 @@ impl CompiledGrammarIr {
 
     pub fn rewrite_syntax(&self) -> CompiledRewrite {
         let mut info = CompiledRewrite {
-            asi: self.asi.is_some(),
+            entries: self.rewrite_entries.clone(),
             ..Default::default()
         };
         for schema in &self.node_schemas {
@@ -446,9 +435,6 @@ impl CompiledGrammarIr {
         }
         for rule in &self.rules {
             info.layout |= rule.layout_block.is_some();
-            if rule.name == "Stmt" {
-                info.statement = Some(rule.syntax_kind);
-            }
             if let Some(bp) = rule.binding_power {
                 info.operators.push((rule.syntax_kind, bp));
             }

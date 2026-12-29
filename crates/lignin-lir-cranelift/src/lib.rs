@@ -1008,7 +1008,7 @@ fn decode_metric(m: u32) -> LayoutMetric {
     match m {
         1 => LayoutMetric::Col1,
         2 => LayoutMetric::ByteCol,
-        _ => LayoutMetric::CpythonDualTab8,
+        _ => LayoutMetric::DualTab8,
     }
 }
 
@@ -2771,36 +2771,34 @@ impl DynamicLigLanguage {
     }
 }
 
-impl SyntaxDriver for DynamicLigLanguage {
+impl lignin_std::RewriteDriver for DynamicLigLanguage {
     fn rewrite_syntax(&self) -> lignin_std::driver::RewriteSyntax<'_> {
         let meta = &self.jit.rewrite;
         lignin_std::driver::RewriteSyntax {
             slots: &meta.slots,
             operators: &meta.operators,
             expressions: &meta.expressions,
-            statement: meta.statement,
-            asi: meta.asi,
+            entries: &meta.entries,
+            asi_triggers: &self.jit.asi_triggers,
             layout: meta.layout,
         }
     }
-    fn raw_first_len(&self, source: &str) -> usize {
-        if source.is_empty() {
-            return 0;
-        }
-        JitExecState::new(source, &self.jit, None, None, u64::MAX)
-            .raw_scan_at(0, 0)
-            .1
+    fn raw_tokens(&self, source: &str) -> Vec<lignin_std::RawToken> {
+        let st = JitExecState::new(source, &self.jit, None, None, u64::MAX);
+        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
     }
+    fn static_token_text(&self, kind: u16) -> Option<&str> {
+        self.jit.static_text(kind)
+    }
+}
+
+impl SyntaxDriver for DynamicLigLanguage {
     fn language_id(&self) -> LanguageId {
         self.language_id
     }
 
     fn digest(&self) -> Digest32 {
         self.grammar_digest
-    }
-
-    fn static_token_text(&self, kind: u16) -> Option<&str> {
-        self.jit.static_text(kind)
     }
 
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
@@ -2884,7 +2882,7 @@ mod tests {
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutEnter {
-                            metric: LirLayoutMetric::CpythonDualTab8,
+                            metric: LirLayoutMetric::DualTab8,
                             rule: LirLayoutRule::StrictGreater,
                             open_kind: 10,
                         },

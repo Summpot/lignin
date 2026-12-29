@@ -28,6 +28,18 @@ impl VfsPath {
         Self(cleaned.into())
     }
 
+    pub fn in_directory(&self, name: &str) -> bool {
+        self.as_str().rsplit_once('/').is_some_and(|(path, _)| {
+            path.split('/').any(|dir| {
+                if cfg!(windows) {
+                    dir.eq_ignore_ascii_case(name)
+                } else {
+                    dir == name
+                }
+            })
+        })
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -60,39 +72,13 @@ impl RootKind {
     pub fn is_external(self) -> bool {
         matches!(self, Self::Library | Self::Stdlib)
     }
+}
 
-    /// Classify the canonical disk path even when a caller targets a single file.
-    pub fn classify(self, path: &VfsPath, bytes: &[u8]) -> Self {
-        if self != Self::Workspace {
-            return self;
-        }
-        let directories = path.as_str().rsplit_once('/').map_or("", |(dir, _)| dir);
-        if directories.split('/').any(|dir| {
-            ["vendor", "site-packages", "dist-packages"]
-                .iter()
-                .any(|name| {
-                    if cfg!(windows) {
-                        dir.eq_ignore_ascii_case(name)
-                    } else {
-                        dir == *name
-                    }
-                })
-        }) {
-            return Self::Library;
-        }
-        if path.as_str().ends_with(".go")
-            && bytes
-                .split(|&b| b == b'\n')
-                .map(|line| line.trim_ascii())
-                .take_while(|line| !line.starts_with(b"package "))
-                .any(|line| {
-                    line.starts_with(b"// Code generated ") && line.ends_with(b" DO NOT EDIT.")
-                })
-        {
-            return Self::Generated;
-        }
-        self
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceEncoding {
+    #[default]
+    Utf8,
+    Latin1,
 }
 
 #[derive(Clone, Debug)]
@@ -103,6 +89,7 @@ pub struct VfsFileEntry {
     pub os_path: Option<PathBuf>,
     pub root_kind: RootKind,
     pub encoding: EncodingStatus,
+    source_encoding: SourceEncoding,
     pub content_hash: Digest32,
     pub text: Option<Arc<str>>,
     pub preprocessed: Option<Arc<PreprocessedSource>>,
@@ -171,44 +158,8 @@ impl VfsFileEntry {
     }
 }
 
-/// Detects non-UTF-8 Python encoding declarations such as `# coding=cp1252` in the first two
-/// lines (PEP 263).
-fn detect_non_utf8_coding_cookie(bytes: &[u8]) -> Option<String> {
-    let mut lines = bytes.split(|&b| b == b'\n').take(2);
-    for line in &mut lines {
-        let s = String::from_utf8_lossy(line);
-        let lower = s.trim_start().to_ascii_lowercase();
-        if !lower.starts_with('#') {
-            if lower.is_empty() {
-                continue;
-            }
-            break;
-        }
-        if let Some(idx) = lower.find("coding") {
-            let rest = lower[idx + 6..].trim_start();
-            let rest = rest
-                .strip_prefix(':')
-                .or_else(|| rest.strip_prefix('='))
-                .map(str::trim_start);
-            if let Some(r) = rest {
-                let enc: String = r
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                    .collect();
-                if !enc.is_empty() && !matches!(enc.as_str(), "utf-8" | "utf8" | "utf_8" | "ascii")
-                {
-                    return Some(enc);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn decode_bytes(path: &VfsPath, bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
-    if (path.as_str().ends_with(".py") || path.as_str().ends_with(".pyi"))
-        && detect_non_utf8_coding_cookie(bytes).is_some()
-    {
+fn decode_bytes(source_encoding: SourceEncoding, bytes: &[u8]) -> (Arc<str>, EncodingStatus) {
+    if source_encoding == SourceEncoding::Latin1 {
         // Decode as Latin-1 for analysis and mark the result as lossy to prevent writes.
         let s: String = bytes.iter().map(|&b| b as char).collect();
         return (Arc::from(s), EncodingStatus::LossyTranscoded);
@@ -292,7 +243,7 @@ impl VfsSnapshot {
         if actual != entry.content_hash {
             return Err(RematerializeError::ExternalDrift { file: file_id });
         }
-        let (decoded, _) = decode_bytes(&entry.path, &bytes);
+        let (decoded, _) = decode_bytes(entry.source_encoding, &bytes);
         Ok(decoded)
     }
 
@@ -363,18 +314,7 @@ fn parse_gitignore_rules(dir: &Path, base_prefix: &str, out: &mut Vec<IgnoreRule
 
 fn default_ignore_rules(root: &Path, extra_ignores: &[String]) -> Vec<IgnoreRule> {
     let mut rules = Vec::new();
-    for d in [
-        ".git",
-        "target",
-        ".lignin-cache",
-        "node_modules",
-        "vendor",
-        "site-packages",
-        "dist-packages",
-        ".venv",
-        "venv",
-        "__pycache__",
-    ] {
+    for d in [".git", "target", ".lignin-cache", "node_modules"] {
         rules.push(IgnoreRule {
             negated: false,
             base_prefix: String::new(),
@@ -543,8 +483,22 @@ impl Vfs {
         self.revision.0 += 1;
     }
 
+    fn intern_path(&mut self, path: &VfsPath) -> FileId {
+        if let Some(&existing) = self.by_path.get(path) {
+            return existing;
+        }
+        let id = FileId(self.next_file_id);
+        assert!(
+            id.builtin_language().is_none(),
+            "VFS file id space exhausted"
+        );
+        self.next_file_id += 1;
+        self.by_path.insert(path.clone(), id);
+        id
+    }
+
     pub fn set_file_bytes(&mut self, path: VfsPath, root_kind: RootKind, bytes: &[u8]) -> FileId {
-        self.set_file_bytes_with_os_path(path, None, root_kind, bytes)
+        self.set_file_bytes_with_os_path(path, None, root_kind, bytes, SourceEncoding::Utf8)
     }
 
     pub fn set_file_bytes_with_os_path(
@@ -553,20 +507,12 @@ impl Vfs {
         os_path: Option<PathBuf>,
         root_kind: RootKind,
         bytes: &[u8],
+        source_encoding: SourceEncoding,
     ) -> FileId {
         let hash = Digest32(*blake3::hash(bytes).as_bytes());
-        let (text, encoding) = decode_bytes(&path, bytes);
-        let root_kind = root_kind.classify(&path, bytes);
+        let (text, encoding) = decode_bytes(source_encoding, bytes);
 
-        let file_id = if let Some(&existing) = self.by_path.get(&path) {
-            existing
-        } else {
-            let id = FileId(self.next_file_id);
-            self.next_file_id += 1;
-            self.by_path.insert(path.clone(), id);
-            id
-        };
-
+        let file_id = self.intern_path(&path);
         self.entries.insert(
             file_id,
             VfsFileEntry {
@@ -576,6 +522,7 @@ impl Vfs {
                 os_path,
                 root_kind,
                 encoding,
+                source_encoding,
                 content_hash: hash,
                 preprocessed: None,
                 preprocess_faults: Arc::default(),
@@ -604,7 +551,13 @@ impl Vfs {
         let canon = std::fs::canonicalize(os_path)?;
         let bytes = std::fs::read(&canon)?;
         let vpath = VfsPath::from_os_path(&canon);
-        Ok(self.set_file_bytes_with_os_path(vpath, Some(canon), root_kind, &bytes))
+        Ok(self.set_file_bytes_with_os_path(
+            vpath,
+            Some(canon),
+            root_kind,
+            &bytes,
+            SourceEncoding::Utf8,
+        ))
     }
 
     /// Registers a disk file with its BLAKE3 digest and encoding, leaving `text` unset. A later
@@ -618,18 +571,9 @@ impl Vfs {
         let bytes = std::fs::read(&canon)?;
         let hash = Digest32(*blake3::hash(&bytes).as_bytes());
         let vpath = VfsPath::from_os_path(&canon);
-        let (_, encoding) = decode_bytes(&vpath, &bytes);
-        let root_kind = root_kind.classify(&vpath, &bytes);
+        let (_, encoding) = decode_bytes(SourceEncoding::Utf8, &bytes);
 
-        let file_id = if let Some(&existing) = self.by_path.get(&vpath) {
-            existing
-        } else {
-            let id = FileId(self.next_file_id);
-            self.next_file_id += 1;
-            self.by_path.insert(vpath.clone(), id);
-            id
-        };
-
+        let file_id = self.intern_path(&vpath);
         self.entries.insert(
             file_id,
             VfsFileEntry {
@@ -639,6 +583,7 @@ impl Vfs {
                 os_path: Some(canon),
                 root_kind,
                 encoding,
+                source_encoding: SourceEncoding::Utf8,
                 content_hash: hash,
                 preprocessed: None,
                 preprocess_faults: Arc::default(),
@@ -735,11 +680,12 @@ mod tests {
 
         let p_latin = VfsPath::new("legacy/old.py");
         let id_latin = vfs.set_file_bytes(p_latin, RootKind::Workspace, &[0xFF, 0xFE, b'x']);
-        let p_cookie = VfsPath::new("legacy/cookie.py");
-        let id_cookie = vfs.set_file_bytes(
-            p_cookie,
+        let latin = vfs.set_file_bytes_with_os_path(
+            VfsPath::new("legacy/latin.txt"),
+            None,
             RootKind::Workspace,
-            b"# -*- coding: latin-1 -*-\nx = 1\n",
+            b"\xe9",
+            SourceEncoding::Latin1,
         );
         vfs.set_file_str(p_utf8, RootKind::Workspace, "package main // v2\n");
         let snap2 = vfs.snapshot();
@@ -748,7 +694,8 @@ mod tests {
         assert_eq!(snap2.text(id_utf8).as_deref(), Some("package main // v2\n"));
         assert!(snap2.allows_rewrite(id_utf8));
         assert!(!snap2.allows_rewrite(id_latin));
-        assert!(!snap2.allows_rewrite(id_cookie));
+        assert!(!snap2.allows_rewrite(latin));
+        assert_eq!(snap2.text(latin).as_deref(), Some("\u{e9}"));
         assert!(snap1.check_content_hash(id_utf8, b"package main\n").is_ok());
         assert!(snap1.check_content_hash(id_utf8, b"drifted!").is_err());
     }

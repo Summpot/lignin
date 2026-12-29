@@ -7,8 +7,8 @@ pub mod traits;
 
 pub use ast::{AstList, AstNode, RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil};
 pub use driver::{
-    GeneratedParser, RewriteSyntax, StaticSyntaxAdapter, StaticSyntaxLanguage, SyntaxDriver,
-    TokenText,
+    GeneratedParser, RawToken, RewriteDriver, RewriteSyntax, StaticSyntaxAdapter,
+    StaticSyntaxLanguage, SyntaxDriver, TokenText,
 };
 pub use error::{SyntaxError, SyntaxResult};
 pub use layout::{

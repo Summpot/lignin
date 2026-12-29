@@ -13,6 +13,7 @@ pub struct SurfaceGrammarIr {
     pub choices: Vec<ChoiceForm>,
     pub pratts: Vec<PrattForm>,
     pub templates: Vec<TemplateForm>,
+    pub rewrite_entries: Vec<String>,
     pub trait_impls: Vec<TraitImplForm>,
     pub scopes: Vec<SemanticForm>,
     pub typings: Vec<SemanticForm>,
@@ -81,7 +82,7 @@ pub struct AsiForm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LayoutMetricKind {
     #[default]
-    CpythonDualTab8,
+    DualTab8,
     Col1,
     ByteCol,
 }
@@ -196,6 +197,8 @@ pub enum PeekPat {
 pub struct PrattForm {
     pub name: String,
     pub ctx_params: Vec<CtxParam>,
+    /// Boolean context permitting Pratt operators across a line break.
+    pub line_continuation: Option<String>,
     pub atoms: Vec<ChoiceBranch>,
     pub precs: Vec<PrattPrec>,
 }
@@ -205,6 +208,7 @@ pub struct PrattPrec {
     pub fixity: String,
     pub bp: u32,
     pub assoc: Option<String>,
+    pub unless: Option<String>,
     pub op_name: String,
     pub suffix: Option<String>,
     pub tokens: Vec<String>,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use lignin_base::{BoundaryId, CanonicalAstId, DeclId, FileId, LocalNodeIndex, NodeId, RuleId};
 use lignin_sem::{ExpansionMap, Namespace};
-use lignin_std::{SyntaxDriver, TemplateSigil};
+use lignin_std::{RewriteDriver, SyntaxDriver, TemplateSigil};
 use lignin_syntax::{
     DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, NodeHeader, NodeOrigin, OverlayBuilder,
     RewriteOriginMap, TaggedSlot, TokenData, TokenFlags, TriviaData, TriviaKind,
@@ -29,14 +29,6 @@ pub enum SourceEncodingGuard {
     #[default]
     Utf8,
     LossyTranscoded,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum NewlineFilterKind {
-    #[default]
-    None,
-    LexicalAsi,
-    LayoutBlock,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,239 +103,121 @@ pub const fn needs_parens(
     child_bp < slot_meta.min_bp || (child_ctx_hazard_mask & slot_meta.ctx_mask) != 0
 }
 
-/// Guard 2 checks for tokens that would merge, such as `return` and `x` or two `>` tokens.
-pub fn needs_token_separator(left: &str, right: &str) -> bool {
-    let (Some(lc), Some(rc)) = (left.chars().last(), right.chars().next()) else {
+/// Guard 2 checks whether the active lexer consumes both sides of the splice
+/// as a single token.
+pub fn needs_token_separator(syntax: &dyn RewriteDriver, left: &str, right: &str) -> bool {
+    if left.is_empty() || right.is_empty() {
         return false;
-    };
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    if is_word(lc) && is_word(rc) {
-        return true;
     }
-    matches!(
-        (lc, rc),
-        ('-', '-')
-            | ('+', '+')
-            | ('>', '>')
-            | ('<', '<')
-            | ('=', '=')
-            | ('/', '/')
-            | ('/', '*')
-            | ('!', '=')
-            | ('<', '=')
-            | ('>', '=')
-            | ('&', '&')
-            | ('|', '|')
-            | (':', '=')
-            | ('.', '.')
-            | ('<', '-')
-            | ('-', '>')
-            | ('*', '*')
-    )
+    let seam = left.len();
+    syntax
+        .raw_tokens(&format!("{left}{right}"))
+        .iter()
+        .any(|token| token.range.start < seam && seam < token.range.end)
 }
 
-/// Guard 2 also checks whether an inserted newline could change Go semicolon insertion or Python
-/// block layout.
+/// Check a line break against the grammar's layout and ASI declarations.
 pub fn check_newline_hazard(
-    filter: NewlineFilterKind,
+    syntax: &dyn RewriteDriver,
     left_ctx: &str,
     inserted: &str,
-    _right_ctx: &str,
     inside_parens: bool,
 ) -> NewlineGuardResult {
-    if !inserted.contains('\n') || inside_parens {
+    let prefix = left_ctx.trim_end();
+    if inside_parens || prefix.is_empty() || !inserted.contains('\n') {
         return NewlineGuardResult::Safe;
     }
-    match filter {
-        NewlineFilterKind::None => NewlineGuardResult::Safe,
-        NewlineFilterKind::LexicalAsi => {
-            let last_tok = left_ctx.split_whitespace().last().unwrap_or("");
-            if matches!(last_tok, "return" | "break" | "continue" | "fallthrough") {
-                return NewlineGuardResult::Reject(format!(
-                    "LexicalAsi hazard: newline after `{last_tok}` would insert an illegal semicolon"
-                ));
-            }
-            if inserted.starts_with('\n')
-                && !last_tok.is_empty()
-                && (last_tok.ends_with(')')
-                    || last_tok.ends_with(']')
-                    || last_tok.ends_with('}')
-                    || last_tok.ends_with("++")
-                    || last_tok.ends_with("--")
-                    || last_tok
-                        .chars()
-                        .last()
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
-            {
-                NewlineGuardResult::WrapInParens
-            } else {
-                NewlineGuardResult::Safe
-            }
-        }
-        NewlineFilterKind::LayoutBlock => {
-            if !left_ctx.trim().is_empty() {
-                NewlineGuardResult::WrapInParens
-            } else {
-                NewlineGuardResult::Safe
-            }
-        }
+    let rules = syntax.rewrite_syntax();
+    if rules.layout {
+        return NewlineGuardResult::WrapInParens;
     }
+    if rules.asi_triggers.is_empty()
+        || !inserted
+            .trim_start_matches([' ', '\t', '\r'])
+            .starts_with('\n')
+    {
+        return NewlineGuardResult::Safe;
+    }
+    let tokens = syntax.raw_tokens(prefix);
+    let Some(last) = tokens
+        .last()
+        .filter(|t| rules.asi_triggers.contains(&t.kind))
+    else {
+        return NewlineGuardResult::Safe;
+    };
+    if let Some(word) = syntax.static_token_text(last.kind)
+        && word.starts_with(char::is_alphabetic)
+    {
+        return NewlineGuardResult::Reject(format!(
+            "LexicalAsi hazard: newline after '{word}' would insert an illegal semicolon"
+        ));
+    }
+    NewlineGuardResult::WrapInParens
 }
 
-/// Guard 3 shifts relative indentation while preserving lines inside Python triple-quoted strings
-/// and Go raw strings. Left shifts stop at column zero.
-pub fn reindent_snippet(snippet: &str, target_indent: &str, delta_spaces: isize) -> String {
+/// Guard 3 shifts leading whitespace only at token boundaries. Lines starting
+/// inside a multiline literal or comment keep their original bytes.
+pub fn reindent_snippet(
+    syntax: &dyn RewriteDriver,
+    snippet: &str,
+    target_indent: &str,
+    delta_spaces: isize,
+) -> String {
     let mut out = String::with_capacity(snippet.len() + 32);
-    let mut in_triple_double = false;
-    let mut in_triple_single = false;
-    let mut in_backtick = false;
-    let lines: Vec<&str> = snippet.split('\n').collect();
-    for (idx, line) in lines.iter().enumerate() {
-        if idx > 0 {
-            out.push('\n');
+    let mut multiline = syntax
+        .raw_tokens(snippet)
+        .into_iter()
+        .filter(|token| {
+            let text = &snippet[token.range.clone()];
+            text.contains('\n') && !text.trim().is_empty()
+        })
+        .peekable();
+    let mut offset = 0;
+    for line in snippet.split_inclusive('\n') {
+        while multiline.peek().is_some_and(|t| t.range.end <= offset) {
+            multiline.next();
         }
-        let in_raw = in_triple_double || in_triple_single || in_backtick;
-        if in_raw {
-            out.push_str(line);
-        } else if line.trim().is_empty() {
-            // Leave blank lines free of trailing whitespace.
-        } else if idx == 0 {
-            out.push_str(target_indent);
-            out.push_str(line.trim_start_matches([' ', '\t']));
-        } else if delta_spaces >= 0 {
-            out.push_str(&" ".repeat(delta_spaces as usize));
+        let inside = multiline.peek().is_some_and(|t| t.range.start < offset);
+        let body = line.trim_end_matches(['\r', '\n']);
+        if inside {
             out.push_str(line);
         } else {
-            let strip = (-delta_spaces) as usize;
-            let leading = line.bytes().take_while(|&b| b == b' ').count();
-            let remove = leading.min(strip);
-            out.push_str(&line[remove..]);
-        }
-
-        // Track multiline delimiters, skipping escapes, short strings and line comments.
-        let bytes = line.as_bytes();
-        let mut i = 0usize;
-        let mut in_single = false;
-        let mut in_double = false;
-        while i < bytes.len() {
-            if in_triple_double {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i..].starts_with(b"\"\"\"") {
-                    in_triple_double = false;
-                    i += 3;
-                    continue;
-                }
-                i += 1;
-            } else if in_triple_single {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i..].starts_with(b"'''") {
-                    in_triple_single = false;
-                    i += 3;
-                    continue;
-                }
-                i += 1;
-            } else if in_backtick {
-                if bytes[i] == b'`' {
-                    in_backtick = false;
-                }
-                i += 1;
-            } else if in_double {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'"' {
-                    in_double = false;
-                }
-                i += 1;
-            } else if in_single {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == b'\'' {
-                    in_single = false;
-                }
-                i += 1;
-            } else {
-                if bytes[i] == b'#' || bytes[i..].starts_with(b"//") {
-                    break;
-                }
-                if bytes[i..].starts_with(b"\"\"\"") {
-                    in_triple_double = true;
-                    i += 3;
-                } else if bytes[i..].starts_with(b"'''") {
-                    in_triple_single = true;
-                    i += 3;
-                } else if bytes[i] == b'`' {
-                    in_backtick = true;
-                    i += 1;
-                } else if bytes[i] == b'"' {
-                    in_double = true;
-                    i += 1;
-                } else if bytes[i] == b'\'' {
-                    in_single = true;
-                    i += 1;
+            if !body.trim().is_empty() {
+                if offset == 0 {
+                    out.push_str(target_indent);
+                    out.push_str(body.trim_start_matches([' ', '\t']));
                 } else {
-                    i += 1;
+                    let spaces = body.bytes().take_while(|&b| b == b' ').count();
+                    let shifted = spaces.saturating_add_signed(delta_spaces);
+                    if target_indent.starts_with('\t') {
+                        out.extend(std::iter::repeat_n('\t', shifted / 4));
+                        out.extend(std::iter::repeat_n(' ', shifted % 4));
+                    } else {
+                        out.extend(std::iter::repeat_n(' ', shifted));
+                    }
+                    out.push_str(&body[spaces..]);
                 }
             }
+            out.push_str(&line[body.len()..]);
         }
+        offset += line.len();
     }
     out
 }
 
-/// Applies guard 3 using the target scope's indentation depth and style.
+/// Apply the target scope's indentation depth and style.
 pub fn reindent_to_frame(
+    syntax: &dyn RewriteDriver,
     snippet: &str,
     target: LayoutIndentFrame,
     source_leading_cols: usize,
 ) -> String {
-    let target_indent = target.render();
     let target_cols = match target.style {
         IndentStyle::Spaces(w) => w * target.depth,
         IndentStyle::Tabs => target.depth * 4,
     };
     let delta = target_cols as isize - source_leading_cols as isize;
-    let mut out = reindent_snippet(snippet, &target_indent, delta);
-    if target.style == IndentStyle::Tabs {
-        // Convert groups of four leading spaces to tabs outside multiline strings.
-        let mut converted = String::with_capacity(out.len());
-        let mut in_raw = false;
-        for (i, line) in out.split('\n').enumerate() {
-            if i > 0 {
-                converted.push('\n');
-            }
-            if in_raw {
-                converted.push_str(line);
-            } else {
-                let sp = line.bytes().take_while(|&b| b == b' ').count();
-                let tabs = sp / 4;
-                let rem = sp % 4;
-                for _ in 0..tabs {
-                    converted.push('\t');
-                }
-                for _ in 0..rem {
-                    converted.push(' ');
-                }
-                converted.push_str(&line[sp..]);
-            }
-            let toggles = (line.matches("\"\"\"").count() % 2 == 1)
-                || (line.matches("'''").count() % 2 == 1)
-                || (line.bytes().filter(|&b| b == b'`').count() % 2 == 1);
-            if toggles {
-                in_raw = !in_raw;
-            }
-        }
-        out = converted;
-    }
-    out
+    reindent_snippet(syntax, snippet, &target.render(), delta)
 }
 
 /// Only exact expression fragments have a meaningful root binding power. Use the
@@ -390,7 +264,7 @@ fn template_slots(
         .expressions
         .iter()
         .copied()
-        .chain(rules.statement)
+        .chain(rules.entries.iter().copied())
         .chain([0])
     {
         let Ok(template) = syntax.parse_template_fragment(RuleId(rule), body, Some(sigil)) else {
@@ -441,9 +315,8 @@ pub fn render_native_template(
         parse_expression(syntax, value).is_some_and(|(child, bp)| {
             let right = &body[range.end..];
             needs_parens(bp, child.header().ctx_hazard_mask(), slot)
-                || needs_token_separator(&body[..range.start], value)
-                || (!right.is_empty()
-                    && check_token_fusion(value, right, Some(&|s| syntax.raw_first_len(s))))
+                || needs_token_separator(syntax, &body[..range.start], value)
+                || needs_token_separator(syntax, value, right)
         })
     }))
 }
@@ -696,87 +569,21 @@ pub enum RewriteError {
 pub type HygieneVerifier<'a> =
     &'a dyn Fn(&GreenSubtree, &LocalAstIdMap, &RewriteOriginMap) -> Result<(), Vec<HygieneError>>;
 
-pub struct RewriteContext<'a, 's> {
+pub struct RewriteContext<'a> {
     pub file_id: FileId,
     pub boundary_id: BoundaryId,
     pub file_path: &'a str,
     pub root: &'a GreenSubtree,
     pub ast_ids: &'a LocalAstIdMap,
-    pub static_text: &'a dyn Fn(u16) -> Option<&'s str>,
+    pub syntax: &'a dyn RewriteDriver,
     pub encoding: SourceEncodingGuard,
-    pub newline_filter: NewlineFilterKind,
     pub target_indent: Option<&'a dyn Fn(LocalNodeIndex) -> Option<LayoutIndentFrame>>,
     pub slot_metas: BTreeMap<(LocalNodeIndex, usize), SlotRewriteMeta>,
-    /// Binding power of each replacement expression, keyed by target node. Missing values are
-    /// inferred from the text.
+    /// Parsed binding powers. Unclassified fragments are parenthesized in
+    /// slots that require a positive minimum binding power.
     pub node_bps: BTreeMap<LocalNodeIndex, u32>,
     pub expansion_map: Option<&'a ExpansionMap>,
     pub hygiene_verifier: Option<HygieneVerifier<'a>>,
-    /// Optional stateless lexer probe. Given concatenated fragments, it returns the first token's
-    /// length in bytes.
-    pub raw_lex_probe: Option<&'a dyn Fn(&str) -> usize>,
-}
-
-/// Infers missing `node_bps` entries from operators outside parentheses at the top level.
-fn infer_replacement_bp(text: &str) -> u32 {
-    let t = text.trim();
-    if t.starts_with('(') && t.ends_with(')') {
-        return u32::MAX;
-    }
-    let bytes = t.as_bytes();
-    let mut depth = 0i32;
-    let mut min_bp = u32::MAX;
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = (depth - 1).max(0),
-            _ if depth == 0 => {
-                if bytes[i..].starts_with(b"||") {
-                    min_bp = min_bp.min(10);
-                    i += 2;
-                    continue;
-                } else if bytes[i..].starts_with(b"&&") {
-                    min_bp = min_bp.min(20);
-                    i += 2;
-                    continue;
-                } else if bytes[i..].starts_with(b"==")
-                    || bytes[i..].starts_with(b"!=")
-                    || bytes[i..].starts_with(b"<=")
-                    || bytes[i..].starts_with(b">=")
-                {
-                    min_bp = min_bp.min(30);
-                    i += 2;
-                    continue;
-                } else if matches!(bytes[i], b'+' | b'-') && i > 0 {
-                    min_bp = min_bp.min(40);
-                } else if matches!(bytes[i], b'*' | b'/' | b'%') && i > 0 {
-                    min_bp = min_bp.min(50);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    min_bp
-}
-
-fn check_token_fusion(left: &str, right: &str, probe: Option<&dyn Fn(&str) -> usize>) -> bool {
-    if let Some(lex_first_len) = probe {
-        let mut last = left;
-        while !last.is_empty() {
-            let end = lex_first_len(last);
-            if end == last.len() {
-                let joined = format!("{last}{right}");
-                return lex_first_len(&joined) > end;
-            }
-            if end == 0 || !last.is_char_boundary(end) {
-                break;
-            }
-            last = &last[end..];
-        }
-    }
-    needs_token_separator(left, right)
 }
 
 fn subtree_has_macro_descendant(
@@ -1125,14 +932,15 @@ fn attach_outer_trivia<'s>(
     }
 }
 
-fn build_parent_with_slot_edits<'s>(
+fn build_parent_with_slot_edits(
     arena: &Arc<GreenArena>,
     parent_nid: NodeId,
     deleted: &BTreeSet<usize>,
     inserts_before: &BTreeMap<usize, Vec<GreenSubtree>>,
     inserts_after: &BTreeMap<usize, Vec<GreenSubtree>>,
-    static_text: &dyn Fn(u16) -> Option<&'s str>,
+    syntax: &dyn RewriteDriver,
 ) -> GreenSubtree {
+    let static_text = &|kind| syntax.static_token_text(kind);
     let orig_slots = arena.node_slots(parent_nid);
     let mut new_parts: Vec<GreenSubtree> = Vec::new();
     let mut has_comma_sep = false;
@@ -1214,7 +1022,7 @@ fn build_parent_with_slot_edits<'s>(
             && !piece.is_empty()
             && !previous.ends_with(char::is_whitespace)
             && !piece.starts_with(char::is_whitespace)
-            && needs_token_separator(&previous, &piece)
+            && needs_token_separator(syntax, &previous, &piece)
         {
             parts.push(build_synthetic_text_node(" ", 0x0FE1, 0x0FE0));
             len += 1;
@@ -1256,7 +1064,7 @@ fn build_parent_with_slot_edits<'s>(
 /// Applies a `RewritePlan` from the leaves up, checks all four guards, compacts the overlay once
 /// and returns a unified diff.
 pub fn execute_rewrite_plan(
-    ctx: &RewriteContext<'_, '_>,
+    ctx: &RewriteContext<'_>,
     plan: &RewritePlan,
 ) -> Result<RewriteResult, RewriteError> {
     if ctx.encoding == SourceEncodingGuard::LossyTranscoded {
@@ -1265,7 +1073,8 @@ pub fn execute_rewrite_plan(
         ));
     }
 
-    let old_source = ctx.root.text(ctx.static_text);
+    let static_text = &|kind| ctx.syntax.static_token_text(kind);
+    let old_source = ctx.root.text(static_text);
     let mut seen_targets: BTreeSet<CanonicalAstId> = BTreeSet::new();
     for act in &plan.actions {
         let target = act.target();
@@ -1347,20 +1156,15 @@ pub fn execute_rewrite_plan(
                     && let Some(parent_local) = ctx.ast_ids.local_of(parent_nid)
                     && let Some(&meta) = ctx.slot_metas.get(&(parent_local, slot_idx))
                 {
-                    let rep_txt_for_bp = rep.text(ctx.static_text);
-                    let child_bp = ctx
-                        .node_bps
-                        .get(&target.local)
-                        .copied()
-                        .unwrap_or_else(|| infer_replacement_bp(&rep_txt_for_bp));
+                    let child_bp = ctx.node_bps.get(&target.local).copied().unwrap_or(0);
                     let hazard = rep.arena.nodes[rep.node.0 as usize].ctx_hazard_mask();
                     if needs_parens(child_bp, hazard, meta) {
-                        rep = wrap_subtree_in_parens(&rep, ctx.static_text);
+                        rep = wrap_subtree_in_parens(&rep, static_text);
                     }
                 }
 
                 // Guard 3. Align indentation with the target.
-                let mut rep_text = rep.text(ctx.static_text);
+                let mut rep_text = rep.text(static_text);
                 if let Some(frame) = ctx.target_indent.and_then(|get| get(target.local))
                     && rep_text.contains('\n')
                 {
@@ -1370,7 +1174,7 @@ pub fn execute_rewrite_plan(
                         .take_while(|&b| matches!(b, b' ' | b'\t'))
                         .map(|b| if b == b'\t' { 4 } else { 1 })
                         .sum();
-                    rep_text = reindent_to_frame(&rep_text, frame, source_cols)
+                    rep_text = reindent_to_frame(ctx.syntax, &rep_text, frame, source_cols)
                         .trim_start_matches([' ', '\t'])
                         .to_owned();
                     let hdr = rep.arena.nodes[rep.node.0 as usize];
@@ -1385,13 +1189,13 @@ pub fn execute_rewrite_plan(
                     let left_txt = if slot_idx > 0 {
                         match slots[slot_idx - 1].decode() {
                             DecodedSlot::LocalToken(t) => {
-                                ctx.root.arena.token_str(t, ctx.static_text).to_string()
+                                ctx.root.arena.token_str(t, static_text).to_string()
                             }
                             DecodedSlot::LocalNode(c) => GreenSubtree {
                                 arena: Arc::clone(&ctx.root.arena),
                                 node: NodeId(c),
                             }
-                            .text(ctx.static_text),
+                            .text(static_text),
                             _ => String::new(),
                         }
                     } else {
@@ -1400,13 +1204,13 @@ pub fn execute_rewrite_plan(
                     let right_txt = if slot_idx + 1 < slots.len() {
                         match slots[slot_idx + 1].decode() {
                             DecodedSlot::LocalToken(t) => {
-                                ctx.root.arena.token_str(t, ctx.static_text).to_string()
+                                ctx.root.arena.token_str(t, static_text).to_string()
                             }
                             DecodedSlot::LocalNode(c) => GreenSubtree {
                                 arena: Arc::clone(&ctx.root.arena),
                                 node: NodeId(c),
                             }
-                            .text(ctx.static_text),
+                            .text(static_text),
                             _ => String::new(),
                         }
                     } else {
@@ -1420,13 +1224,7 @@ pub fn execute_rewrite_plan(
                     } else {
                         left_txt.rsplit('\n').next().unwrap_or("")
                     };
-                    match check_newline_hazard(
-                        ctx.newline_filter,
-                        line_prefix,
-                        &adjusted,
-                        &right_txt,
-                        false,
-                    ) {
+                    match check_newline_hazard(ctx.syntax, line_prefix, &adjusted, false) {
                         NewlineGuardResult::Safe => {}
                         NewlineGuardResult::WrapInParens => {
                             adjusted = format!("({adjusted})");
@@ -1439,7 +1237,7 @@ pub fn execute_rewrite_plan(
                         && !left_txt.is_empty()
                         && !left_txt.ends_with([' ', '\t', '\r', '\n'])
                         && !adjusted.starts_with([' ', '\t', '\r', '\n'])
-                        && check_token_fusion(&left_txt, &adjusted, ctx.raw_lex_probe)
+                        && needs_token_separator(ctx.syntax, &left_txt, &adjusted)
                     {
                         adjusted.insert(0, ' ');
                     }
@@ -1447,7 +1245,7 @@ pub fn execute_rewrite_plan(
                         && !right_txt.is_empty()
                         && !adjusted.ends_with([' ', '\t', '\r', '\n'])
                         && !right_txt.starts_with([' ', '\t', '\r', '\n'])
-                        && check_token_fusion(&adjusted, &right_txt, ctx.raw_lex_probe)
+                        && needs_token_separator(ctx.syntax, &adjusted, &right_txt)
                     {
                         adjusted.push(' ');
                     }
@@ -1458,7 +1256,7 @@ pub fn execute_rewrite_plan(
                 }
 
                 // Inherit the target's surrounding trivia.
-                rep = attach_outer_trivia(&rep, &lead, &trail, ctx.static_text);
+                rep = attach_outer_trivia(&rep, &lead, &trail, static_text);
                 overlay.replace(target.local, rep, *allow_rebind);
             }
             RewriteAction::Delete { target } => {
@@ -1531,7 +1329,7 @@ pub fn execute_rewrite_plan(
                 &pe.deleted,
                 &pe.inserts_before,
                 &pe.inserts_after,
-                ctx.static_text,
+                ctx.syntax,
             );
             overlay.replace(parent_local, rebuilt, false);
         }
@@ -1539,7 +1337,7 @@ pub fn execute_rewrite_plan(
 
     // Compact the complete overlay in one linear pass.
     let (compacted, ast_ids, origin_map) =
-        compact_with_origin_map(ctx.root, ctx.ast_ids, &overlay, ctx.static_text);
+        compact_with_origin_map(ctx.root, ctx.ast_ids, &overlay, static_text);
 
     // Guard 4. Check bindings after the rewrite using the origin map.
     if let Some(verifier) = ctx.hygiene_verifier
@@ -1548,7 +1346,7 @@ pub fn execute_rewrite_plan(
         return Err(RewriteError::Hygiene(errs));
     }
 
-    let new_source = compacted.text(ctx.static_text);
+    let new_source = compacted.text(static_text);
     let unified_diff = generate_unified_diff(ctx.file_path, &old_source, &new_source);
     Ok(RewriteResult {
         compacted,
@@ -1657,42 +1455,78 @@ mod tests {
         assert!(!needs_parens(60, 0, meta));
     }
 
-    #[test]
-    fn guard_2_token_fusion_and_go_asi_newline() {
-        assert!(needs_token_separator("return", "x"));
-        assert!(needs_token_separator("-", "-a"));
-        assert!(needs_token_separator(">", ">"));
-        assert!(needs_token_separator(":", "="));
-        assert!(!needs_token_separator("(", "x"));
+    // A small synthetic lexer with its own operator, ASI keyword and literal.
+    struct TestLexer;
+    impl RewriteDriver for TestLexer {
+        fn rewrite_syntax(&self) -> lignin_std::RewriteSyntax<'_> {
+            lignin_std::RewriteSyntax {
+                asi_triggers: &[1, 2],
+                ..Default::default()
+            }
+        }
 
+        fn static_token_text(&self, kind: u16) -> Option<&str> {
+            (kind == 1).then_some("yield")
+        }
+
+        fn raw_tokens(&self, source: &str) -> Vec<lignin_std::RawToken> {
+            lignin_std::driver::scan_raw_tokens(source, |start| {
+                let tail = &source[start..];
+                if tail.starts_with("[[")
+                    && let Some(n) = tail.find("]]")
+                {
+                    (2, start + n + 2)
+                } else if tail.starts_with("~^") {
+                    (3, start + 2)
+                } else {
+                    let end = tail
+                        .find(|c: char| !c.is_alphanumeric())
+                        .unwrap_or(tail.len());
+                    if end > 0 {
+                        (u16::from(&tail[..end] == "yield"), start + end)
+                    } else {
+                        (0, start + tail.chars().next().unwrap().len_utf8())
+                    }
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn guard_2_uses_the_active_lexers_operators_and_asi_triggers() {
+        assert!(needs_token_separator(&TestLexer, "~", "^x"));
+        assert!(!needs_token_separator(&TestLexer, ">", ">"));
         assert!(matches!(
-            check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", false),
+            check_newline_hazard(&TestLexer, "x yield  ", "\nx", false),
             NewlineGuardResult::Reject(_)
         ));
         assert_eq!(
-            check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", true),
+            check_newline_hazard(&TestLexer, "yield", "\nx", true),
             NewlineGuardResult::Safe
+        );
+        assert_eq!(
+            check_newline_hazard(&TestLexer, "return", "\nx", false),
+            NewlineGuardResult::Safe
+        );
+        assert_eq!(
+            check_newline_hazard(&TestLexer, "[[x]]", "\nx", false),
+            NewlineGuardResult::WrapInParens
         );
     }
 
     #[test]
-    fn guard_3_reindent_preserves_python_triple_and_go_raw_strings() {
-        let py = "def f():\n    s = \"\"\"\nkeep_col_0\n\"\"\"\n    return s";
-        let py_out = reindent_snippet(py, "    ", 4);
-        assert!(py_out.contains("\nkeep_col_0\n"));
-        assert!(py_out.starts_with("    def f():"));
-
-        let go = "s := `\nraw_col_0\n`\nreturn s";
-        let go_out = reindent_to_frame(
-            go,
+    fn guard_3_preserves_multiline_tokens_and_line_endings() {
+        let snippet = "[[a\r\n    b\r\n]]\r\nend\r\n";
+        let result = reindent_to_frame(
+            &TestLexer,
+            snippet,
             LayoutIndentFrame {
                 style: IndentStyle::Tabs,
                 depth: 1,
             },
             0,
         );
-        assert!(go_out.contains("\nraw_col_0\n"));
-        assert!(go_out.starts_with("\ts := `"));
+        assert_eq!(result, "\t[[a\r\n    b\r\n]]\r\n\tend\r\n");
     }
 
     #[test]
@@ -1781,15 +1615,13 @@ mod tests {
             file_path: "x.py",
             root: &orig.subtree,
             ast_ids: &orig.ast_ids,
-            static_text: &no_static,
+            syntax: &TestLexer,
             encoding: SourceEncodingGuard::LossyTranscoded,
-            newline_filter: NewlineFilterKind::None,
             target_indent: None,
             slot_metas: BTreeMap::new(),
             node_bps: BTreeMap::new(),
             expansion_map: None,
             hygiene_verifier: None,
-            raw_lex_probe: None,
         };
         let plan = RewritePlan {
             actions: vec![RewriteAction::Replace {
@@ -1885,15 +1717,13 @@ mod tests {
             file_path: "main.go",
             root: &orig.subtree,
             ast_ids: &orig.ast_ids,
-            static_text: &no_static,
+            syntax: &TestLexer,
             encoding: SourceEncodingGuard::Utf8,
-            newline_filter: NewlineFilterKind::LexicalAsi,
             target_indent: None,
             slot_metas,
             node_bps: BTreeMap::new(),
             expansion_map: None,
             hygiene_verifier: None,
-            raw_lex_probe: None,
         };
         let plan = RewritePlan {
             actions: vec![RewriteAction::Replace {

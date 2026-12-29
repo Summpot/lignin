@@ -26,7 +26,7 @@ use crate::handle::{
     ArenaBudgetLru, EvictableAstIdMapHandle, EvictableBodySemHandle, EvictableGreenHandle,
     FileHandleRegistry,
 };
-use crate::project::{ImportKind, ImportRequest, ImportResolution, WorkspaceLayout};
+use crate::project::{ImportRequest, ImportResolution, WorkspaceLayout};
 use crate::scc::{CanonicalSccKey, SccInterfaceResult, condense_sccs};
 use crate::vfs::VfsSnapshot;
 
@@ -45,6 +45,39 @@ pub struct LanguageBundle {
     pub semantic: Option<Arc<dyn SemanticDriver>>,
     pub facts: Option<Arc<dyn FactProjector>>,
     pub cfg_kinds: CfgSyntaxKinds,
+    pub project: &'static dyn crate::ProjectLanguage,
+    pub typing: Option<&'static dyn crate::typing::TypeLanguage>,
+}
+
+impl LanguageBundle {
+    /// Register just the parser, e.g. for syntax-only workspace measurements.
+    pub fn syntax_only<L: lignin_std::StaticSyntaxLanguage>() -> Self {
+        Self {
+            language_id: L::ID,
+            syntax: Arc::new(lignin_std::StaticSyntaxAdapter::<L>::default()),
+            semantic: None,
+            facts: None,
+            cfg_kinds: Default::default(),
+            project: &crate::SingleFileProject,
+            typing: None,
+        }
+    }
+
+    pub fn of<L: crate::StaticWorkspaceLanguage>() -> Self {
+        let facts = L::fact_projector();
+        Self {
+            semantic: Some(Arc::new(lignin_sem::TableDrivenSemanticDriver::new(
+                facts.tables.clone(),
+                L::SCOPE,
+                lignin_std::TokenText::Static(L::static_token_text),
+            ))),
+            facts: Some(Arc::new(facts)),
+            cfg_kinds: L::cfg_kinds(),
+            project: L::PROJECT,
+            typing: L::TYPING,
+            ..Self::syntax_only::<L>()
+        }
+    }
 }
 
 pub struct DbSharedState {
@@ -69,6 +102,21 @@ pub struct DbSharedState {
 }
 
 impl DbSharedState {
+    pub(crate) fn project(&self, language: LanguageId) -> &'static dyn crate::ProjectLanguage {
+        self.languages.read()[&language].project
+    }
+
+    pub(crate) fn resolve_import(
+        &self,
+        layout: &WorkspaceLayout,
+        req: &ImportRequest<'_>,
+    ) -> ImportResolution {
+        let Some(origin) = layout.units.get(&req.origin_unit) else {
+            return ImportResolution::Unresolved(crate::UnresolvedReason::NotFound);
+        };
+        layout.resolve_import(self.project(origin.language), req)
+    }
+
     pub fn new(vfs: VfsSnapshot, lru_budget_bytes: usize) -> Self {
         Self {
             vfs: ArcSwap::from_pointee(vfs),
@@ -548,51 +596,50 @@ pub fn file_import_edges_query(
 ) -> Arc<[ImportResolution]> {
     let fid = *skel.file_id(db);
     let wl = layout.layout(db);
-    let origin_unit = wl
+    let Some(origin_unit) = wl
         .units
         .values()
-        .find(|u| u.files.contains(&fid) || u.test_overlay_files.contains(&fid))
+        .find(|u| u.files.contains(&fid) || u.overlay_files.contains(&fid))
         .map(|u| u.id)
-        .unwrap_or(UnitId(0));
+    else {
+        return Arc::from([]);
+    };
+    let project = db.shared().project(*skel.language(db));
     let mut out = Vec::new();
     for raw in skel.raw_imports(db).iter() {
         let req = ImportRequest {
-            origin_file: fid,
             origin_unit,
-            specifier: raw.specifier.to_string(),
-            specifier_sym: db.shared().interner.intern(&raw.specifier),
+            specifier: &raw.specifier,
             relative_level: raw.relative_level,
-            kind: ImportKind::Module,
         };
-        out.push(wl.resolve_import(&req));
+        out.push(wl.resolve_import(project, &req));
     }
-    if *skel.language(db) == LanguageId::PYTHON {
-        for import in skel
-            .signatures(db)
-            .iter()
-            .filter_map(|row| row.import.as_ref())
-        {
-            let Some(name) = &import.item else { continue };
-            let module = if import.module.is_empty() {
-                name.clone()
-            } else {
-                format!("{}.{name}", import.module)
-            };
-            let edge = wl.resolve_import(&ImportRequest {
-                origin_file: fid,
+    for import in skel
+        .signatures(db)
+        .iter()
+        .filter_map(|row| row.import.as_ref())
+    {
+        let Some(module) = import
+            .item
+            .as_deref()
+            .and_then(|item| project.child_module(&import.module, item))
+        else {
+            continue;
+        };
+        let edge = wl.resolve_import(
+            project,
+            &ImportRequest {
                 origin_unit,
-                specifier_sym: db.shared().interner.intern(&module),
-                specifier: module,
+                specifier: &module,
                 relative_level: import.relative_level,
-                kind: ImportKind::Module,
-            });
-            if matches!(
-                edge,
-                ImportResolution::Unit(_) | ImportResolution::StubShadowed { .. }
-            ) && !out.contains(&edge)
-            {
-                out.push(edge);
-            }
+            },
+        );
+        if matches!(
+            edge,
+            ImportResolution::Unit(_) | ImportResolution::StubShadowed { .. }
+        ) && !out.contains(&edge)
+        {
+            out.push(edge);
         }
     }
     out.into()
@@ -1048,16 +1095,18 @@ pub(crate) fn project_active_facts(
     if active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p)) {
         let cfg = boundary_cfg_query(db, block);
         lignin_ql::project_cfg_facts(&cfg, active, &mut sink);
-        if let Some(lang) = db.shared().languages.read().get(&lang) {
-            lignin_ql::fact::project_resource_facts(
-                &cfg,
-                &sub,
-                &ids,
-                lang.syntax.as_ref(),
-                &lang.cfg_kinds,
-                active,
-                &mut sink,
-            );
+        if let Some(lang) = db.shared().languages.read().get(&lang)
+            && let Some(rule) = lang
+                .facts
+                .as_ref()
+                .and_then(|f| f.projection_config().resources)
+        {
+            lignin_ql::resource::ResourceProjection {
+                syntax: lang.syntax.as_ref(),
+                kinds: &lang.cfg_kinds,
+                rule,
+            }
+            .project(cfg, &sub, &ids, active, &mut sink);
         }
     }
     if active.0.iter().any(|&p| lignin_ql::is_sem_predicate(p)) {

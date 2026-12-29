@@ -402,7 +402,27 @@ pub fn load_slice_into_engine(
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProjectionConfig {
     pub list_containers: &'static [&'static str],
+    pub list_wrappers: &'static [&'static str],
+    pub argument_first: &'static [&'static str],
+    pub argument_last: &'static [&'static str],
+    pub resources: Option<crate::resource::ResourceRule>,
     pub protected_import_tokens: &'static [&'static str],
+}
+
+impl ProjectionConfig {
+    pub fn argument_child(
+        &self,
+        kind: &str,
+        mut children: impl DoubleEndedIterator<Item = NodeId>,
+    ) -> Option<NodeId> {
+        if self.argument_first.contains(&kind) {
+            children.next()
+        } else if self.argument_last.contains(&kind) {
+            children.next_back()
+        } else {
+            None
+        }
+    }
 }
 
 pub trait FactProjector: Send + Sync + 'static {
@@ -431,6 +451,10 @@ pub trait StaticQueryLanguage: lignin_sem::StaticSemanticLanguage {
     const NODE_FIELDS: StaticNodeFields;
     const PROJECTION: ProjectionConfig = ProjectionConfig {
         list_containers: &[],
+        list_wrappers: &[],
+        argument_first: &[],
+        argument_last: &[],
+        resources: None,
         protected_import_tokens: &[],
     };
 
@@ -699,21 +723,14 @@ impl FactProjector for TableDrivenFactProjector {
                                     break;
                                 }
                                 let name = self.schema.get(&kind).map(|s| s.0.as_str());
-                                if key == call_arg
-                                    && !matches!(
-                                        name,
-                                        Some(
-                                            "ArgItem"
-                                                | "CallArg"
-                                                | "TypeOrExpr"
-                                                | "NormalExpr"
-                                                | "Expr"
-                                        ) | None
-                                    )
-                                {
-                                    break;
-                                }
-                                let Some(child) = children(item).next() else {
+                                let mut candidates = children(item);
+                                let child = if key == call_arg {
+                                    self.config
+                                        .argument_child(name.unwrap_or_default(), candidates)
+                                } else {
+                                    candidates.next()
+                                };
+                                let Some(child) = child else {
                                     break;
                                 };
                                 item = child;
@@ -914,11 +931,9 @@ impl FactProjector for TableDrivenFactProjector {
                             }
                             break;
                         }
-                        if !self
-                            .schema
-                            .get(&head.kind)
-                            .is_some_and(|(name, _)| name == "ArgList")
-                        {
+                        if !self.schema.get(&head.kind).is_some_and(|(name, _)| {
+                            self.config.list_wrappers.contains(&name.as_str())
+                        }) {
                             break;
                         }
                     }
@@ -1198,196 +1213,13 @@ pub fn project_sem_facts(
     }
 }
 
-fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticValue {
+pub(crate) fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticValue {
     if let Some(&local) = cfg.node_to_local.get(&cid) {
         SessionAgnosticValue::LocalNode(local)
     } else {
         // Reserve the high bit for synthetic entry, exit and merge nodes. The boundary in
         // `SessionAstId` keeps their IDs distinct across functions.
         SessionAgnosticValue::LocalNode(LocalNodeIndex(0x8000_0000 | cid.0))
-    }
-}
-
-/// Project common file ownership operations. Tokens exclude comments and layout markers.
-/// An acquisition's identity is its statement, so reusing a variable never merges openings.
-pub fn project_resource_facts(
-    cfg: &BodyCfg,
-    tree: &GreenSubtree,
-    ids: &lignin_syntax::LocalAstIdMap,
-    syntax: &dyn lignin_std::SyntaxDriver,
-    kinds: &lignin_sem::CfgSyntaxKinds,
-    active: &CanonicalPredicateSet,
-    out: &mut SessionAgnosticFactSink,
-) {
-    let [open, close, escape, failed] =
-        ["acquire_ok", "closes_res", "escapes_res", "acquire_failed"].map(|p| pred_key(p, 2));
-    if ![open, close, escape, failed]
-        .iter()
-        .any(|k| active.contains(*k))
-    {
-        return;
-    }
-    let arena = &tree.arena;
-    let mut resources = BTreeMap::new();
-    let mut errors = BTreeMap::new();
-    let mut tokens = Vec::new();
-    let mut stack = Vec::new();
-    let mut by_source: Vec<_> = cfg
-        .node_to_local
-        .iter()
-        .map(|(&cid, &local)| (local, cid))
-        .collect();
-    by_source.sort_unstable();
-    let branches: BTreeMap<_, _> = cfg
-        .branch_edges
-        .iter()
-        .filter(|e| matches!(e.kind, CfgBranchKind::True | CfgBranchKind::False))
-        .map(|e| ((e.from, e.kind == CfgBranchKind::True), e.to))
-        .collect();
-    for (local, cid) in by_source {
-        let Some(node) = ids.node_of(local) else {
-            continue;
-        };
-        let kind = arena.nodes[node.0 as usize].kind;
-        let branch = kinds.branch_kinds.contains(&kind);
-        let ret = kinds.return_kinds.contains(&kind);
-        let finalizer = kinds.finally_kinds.contains(&kind);
-        let scoped = kinds.scoped_cleanup_kinds.contains(&kind);
-        let deferred = kinds.unconditional_cleanup_kinds.contains(&kind);
-        if !branch
-            && !scoped
-            && !ret
-            && !finalizer
-            && !deferred
-            && !kinds.stmt_kinds.contains(&kind)
-        {
-            continue;
-        }
-        tokens.clear();
-        stack.extend(arena.node_slots(node).iter().rev().copied());
-        while let Some(slot) = stack.pop() {
-            match slot.decode() {
-                DecodedSlot::LocalNode(n) => {
-                    let k = arena.nodes[n as usize].kind;
-                    if (branch || scoped) && kinds.block_kinds.contains(&k) {
-                        stack.clear();
-                        break;
-                    }
-                    if finalizer
-                        && (kinds.branch_kinds.contains(&k) || kinds.loop_kinds.contains(&k))
-                    {
-                        continue;
-                    }
-                    stack.extend(arena.node_slots(NodeId(n)).iter().rev().copied());
-                }
-                DecodedSlot::LocalToken(t) => {
-                    let text = arena.token_str(t, |k| syntax.static_token_text(k));
-                    if !text.is_empty() {
-                        tokens.push(text);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let here = cfg_node_value(cfg, cid);
-        let mut emit = |key, a, b| {
-            if active.contains(key) {
-                out.push(key, SessionAgnosticRow(smallvec![a, b]));
-            }
-        };
-        if branch {
-            for w in tokens.windows(3) {
-                if w[2] == "nil"
-                    && matches!(w[1], "!=" | "==")
-                    && let Some(&res) = errors.get(w[0])
-                    && let Some(&dest) = branches.get(&(cid, w[1] == "!="))
-                {
-                    emit(
-                        failed,
-                        cfg_node_value(cfg, dest),
-                        SessionAgnosticValue::LocalNode(res),
-                    );
-                }
-            }
-            continue;
-        }
-        if scoped {
-            for w in tokens.windows(2) {
-                if matches!(w[0], "with" | ",")
-                    && let Some(&res) = resources.get(w[1])
-                {
-                    emit(close, here.clone(), SessionAgnosticValue::LocalNode(res));
-                }
-            }
-            continue;
-        }
-        if ret {
-            for (i, t) in tokens.iter().enumerate().skip(1) {
-                if matches!(tokens[i - 1], "return" | "," | "(")
-                    && !matches!(tokens.get(i + 1), Some(&"." | &"(" | &"["))
-                    && let Some(&res) = resources.get(t)
-                {
-                    emit(escape, here.clone(), SessionAgnosticValue::LocalNode(res));
-                }
-            }
-        } else if let Some(i) = tokens.iter().position(|t| matches!(*t, ":=" | "=")) {
-            let lhs = &tokens[..i];
-            let rhs = &tokens[i + 1..];
-            let value = rhs.strip_suffix(&[";"]).unwrap_or(rhs);
-            let mut value = value;
-            while let ["(", inner @ .., ")"] = value {
-                value = inner;
-            }
-            // A member store transfers the handle itself. An expression computed
-            // from the handle, such as a read or a property, retains ownership.
-            if tokens[i] == "="
-                && let [receiver @ .., ".", member] = lhs
-                && !receiver.is_empty()
-                && !member.is_empty()
-                && !receiver.contains(&",")
-                && let [binding] = value
-                && let Some(&res) = resources.get(binding)
-            {
-                emit(escape, here.clone(), SessionAgnosticValue::LocalNode(res));
-                continue;
-            }
-            if lhs.contains(&".") {
-                continue;
-            }
-            let name = if lhs.first() == Some(&"var") {
-                lhs.get(1)
-            } else {
-                lhs.first()
-            };
-            if let Some(&name) = name
-                && name != "_"
-                && (rhs.starts_with(&["open", "("])
-                    || (rhs.starts_with(&["os", "."])
-                        && matches!(
-                            rhs.get(2),
-                            Some(&"Open" | &"OpenFile" | &"Create" | &"CreateTemp")
-                        )
-                        && rhs.get(3) == Some(&"(")))
-            {
-                resources.insert(name, local);
-                if let Some(&err) = lhs.get(2)
-                    && lhs.get(1) == Some(&",")
-                    && err != "_"
-                {
-                    errors.insert(err, local);
-                }
-                emit(open, here.clone(), here.clone());
-            }
-        }
-        for w in tokens.windows(4) {
-            if w[1] == "."
-                && matches!(w[2], "close" | "Close")
-                && w[3] == "("
-                && let Some(&res) = resources.get(w[0])
-            {
-                emit(close, here.clone(), SessionAgnosticValue::LocalNode(res));
-            }
-        }
     }
 }
 

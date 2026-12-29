@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use lignin_base::{BoundaryId, DeclId, LanguageId};
+use lignin_base::{BoundaryId, DeclId};
 use lignin_db::{RootKind, Workspace, condense_sccs, materialize_green, resolve_scc_interfaces};
 use lignin_lang_go::GoLanguage;
 use lignin_lang_python::PythonLanguage;
@@ -329,12 +329,12 @@ fn gate8_wasm32_language_pack_typeshed_and_sync_js_hook_bridge() {
     assert_eq!(sem.language_name, "lig");
     assert!(!sem.trait_impls.is_empty());
 
-    let mut host = WasmHostSession::new();
-    assert!(host.typeshed_stubs.len() >= 16);
-    assert!(host.typeshed_stubs.contains_key("builtins.pyi"));
-    assert!(host.typeshed_stubs.contains_key("os.pyi"));
-    assert!(host.typeshed_stubs.contains_key("io.pyi"));
-    assert!(host.typeshed_stubs.contains_key("asyncio.pyi"));
+    let mut host = WasmHostSession::default();
+    for path in ["builtins.pyi", "os.pyi", "io.pyi", "asyncio.pyi"] {
+        assert!(lignin_bundled::embedded_source("python", path).is_some());
+    }
+    assert!(lignin_bundled::embedded_source("go", "builtins.pyi").is_none());
+    assert!(lignin_bundled::embedded_source("lig", "std/layout.lig").is_some());
     host.register_language_pack("lig", &wasm_bytes).unwrap();
 
     let sg = ScopeGraph::new();
@@ -530,9 +530,9 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
         std::fs::write(&tmp, &initial).unwrap();
 
         let mut ws = Workspace::new();
-        ws.register_language(lignin_bundled::bundle::<GoLanguage>());
+        ws.register_language(lignin_db::LanguageBundle::of::<GoLanguage>());
         let fid = ws
-            .add_disk_file(&tmp, RootKind::Workspace, LanguageId::GO)
+            .add_disk_file(&tmp, RootKind::Workspace, lignin_bundled::GO)
             .unwrap();
         let snap0 = ws.snapshot();
         let bid = *snap0
@@ -557,7 +557,7 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
 
         // Retry at new revision succeeds with exact mutated source
         let fid2 = ws
-            .add_disk_file(&tmp, RootKind::Workspace, LanguageId::GO)
+            .add_disk_file(&tmp, RootKind::Workspace, lignin_bundled::GO)
             .unwrap();
         assert_eq!(
             ws.snapshot().vfs.text(fid2).as_deref(),
@@ -627,7 +627,7 @@ fn preprocessor_projects_original_lines_survives_eviction_and_blocks_rewrites() 
     let fid = ws.add_file(
         lignin_db::VfsPath::new("source.py"),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         raw,
     );
     let snap = ws.snapshot();
@@ -690,7 +690,7 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
     let file = ws.add_file(
         lignin_db::VfsPath::new("macro.py"),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         raw,
     );
     let snap = ws.snapshot();
@@ -721,7 +721,7 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
     .unwrap();
     let result = lignin_db::rewrite::plan(
         &mut ws,
-        &[(file, "macro.py".into(), LanguageId::PYTHON)],
+        &[(file, "macro.py".into(), lignin_bundled::PYTHON)],
         &rewrite,
     );
     assert!(result.err().unwrap().contains("macro"));
@@ -783,7 +783,7 @@ fn wit_source_and_macro_components_return_real_fragments() {
     let file = ws.add_file(
         lignin_db::VfsPath::new("program.py"),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         "!\nmacro()\nother()\n",
     );
     let snap = ws.snapshot();
@@ -881,7 +881,7 @@ fn gate8_workspace_hooks_receive_receiver_arguments_and_module_interfaces() {
     let capture = Arc::new(Capture::default());
     ws.register_member_hook(capture.clone());
     ws.register_type_hook(capture.clone());
-    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,LanguageId::PYTHON,
+    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,lignin_bundled::PYTHON,
         "class User:\n    pass\nclass Other:\n    pass\ndef f(x: User, y: Other):\n    x.foo(y, x)\n    x.bar(x, y)\n");
     ws.discover_virtual_project();
     let active = CanonicalPredicateSet(
@@ -939,13 +939,13 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path.clone(),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         "def f(x):\n    x.spin()\n",
     );
     ws.add_file(
         lignin_db::VfsPath::new("other.py"),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         "ok = 1\n",
     );
     let active = CanonicalPredicateSet([pred_key("plugin_fault", 2)].into());
@@ -969,7 +969,7 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path,
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         "def f(x):\n    pass\n",
     );
     let retry = ws.snapshot().pull_dirty_slices(RevisionToken(0), &active);
@@ -989,7 +989,7 @@ fn gate9_concurrent_module_queries_share_a_bounded_workspace_cycle() {
             ws.add_file(
                 lignin_db::VfsPath::new(format!("part{i}.py")),
                 RootKind::Workspace,
-                LanguageId::PYTHON,
+                lignin_bundled::PYTHON,
                 &format!(
                     "from part{next} import func{next}\ndef func{i}():\n    return func{next}()\n"
                 ),

@@ -147,6 +147,7 @@
   (node Module
     (field body (* Stmt)))
 
+  (rewrite-entry Stmt)
   (choice Stmt
     FuncDef
     ClassDef
@@ -206,7 +207,7 @@
     (tok IDENT "match") (field subject ExprList) ":" (field body MatchSuite))
 
   (node MatchSuite
-    (@layout-block :metric      cpython-dual-tab8
+    (@layout-block :metric      dual-tab8
                    :rule        strict-greater
                    :open        INDENT
                    :close       DEDENT
@@ -415,7 +416,7 @@
     SingleLineSuite)
 
   (node BlockSuite
-    (@layout-block :metric      cpython-dual-tab8
+    (@layout-block :metric      dual-tab8
                    :rule        strict-greater
                    :open        INDENT
                    :close       DEDENT
@@ -459,6 +460,7 @@
 
   (pratt Expr
     (:ctx (allow-nl bool false) (no-in bool false) (no-if bool false))
+    (:line-continuation allow-nl)
     (atom
       NameExpr
       NUMBER
@@ -494,10 +496,10 @@
       (infix   50 :assoc left BitOrExpr "|")
       (postfix 40 :assoc chain (NotInExpr NotInTail))
       (postfix 40 :assoc chain (IsExpr IsTail))
-      (infix   40 :assoc chain CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
+      (infix   40 :assoc chain :unless no-in CmpExpr "==" "!=" "<" "<=" ">" ">=" "in")
       (infix   30 :assoc left AndExpr "and")
       (infix   20 :assoc left OrExpr "or")
-      (postfix 10 :assoc right (TernaryExpr TernaryTail))
+      (postfix 10 :assoc right :unless no-if (TernaryExpr TernaryTail))
       (infix    8 :assoc right NamedExpr ":=")))
 
   (node StrAtom

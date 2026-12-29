@@ -6,10 +6,6 @@ use lignin_base::{
     BoundaryId, CanonicalAstId, ConcurrentInterner, DeclId, Digest32, FileId, LocalNodeIndex,
     ScopeId, SymbolId,
 };
-use smallvec::SmallVec;
-
-pub const GO_UNIVERSE_FILE: FileId = FileId(u32::MAX - 1);
-pub const PYTHON_BUILTINS_FILE: FileId = FileId(u32::MAX - 2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(
@@ -114,7 +110,7 @@ pub enum Resolution {
 /// Synthetic declarations reachable from the root of a file or package.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltinScope {
-    pub file: FileId,
+    pub language: lignin_base::LanguageId,
     pub edge: EdgeLabel,
     pub types: &'static [(&'static str, &'static [&'static str])],
     pub values: &'static [&'static str],
@@ -126,13 +122,16 @@ pub struct ScopeLanguageConfig {
     pub language_name: &'static str,
     pub root_tag: ScopeTag,
     pub skip_class_lex_for_nested_fn: bool,
-    pub binds_assignments: bool,
+    pub module_assignments: bool,
+    pub ignored_binding: Option<&'static str>,
+    pub parse_assignment: fn(crate::AssignmentSite) -> Option<crate::Assignment>,
+    pub rhs_hint: fn(&str) -> UnresolvedTypeHint,
     pub auto_deref_wrappers: &'static [crate::types::WrapperKind],
     /// Allowed (state, edge, next state) triples. Missing transitions reject the path.
     pub transitions: &'static [(u8, EdgeLabel, u8)],
     /// States that may be traversed but cannot supply declarations.
     pub transit_states: &'static [u8],
-    pub builtins: Option<&'static BuiltinScope>,
+    pub builtins: Option<BuiltinScope>,
     pub parse_import: fn(crate::ImportSite<'_>) -> Option<crate::ParsedImport>,
     pub parse_guard: fn(&str) -> Option<crate::NarrowingGuard<'_>>,
 }
@@ -142,7 +141,16 @@ impl ScopeLanguageConfig {
         language_name: "",
         root_tag: ScopeTag::Module,
         skip_class_lex_for_nested_fn: false,
-        binds_assignments: false,
+        module_assignments: false,
+        ignored_binding: None,
+        parse_assignment: |site| {
+            Some(crate::Assignment {
+                lhs: site.lhs,
+                rhs: site.rhs,
+                ..Default::default()
+            })
+        },
+        rhs_hint: crate::driver::numeric_hint,
         auto_deref_wrappers: &[],
         transitions: &[
             (0, EdgeLabel::Lex, 0),
@@ -207,16 +215,6 @@ pub enum BuiltinTypeKind {
     None,
 }
 
-/// Interpretation of a Go `IndexOrTypeArgsExpr` such as `f[T]`, `f[*T]` or `f[pkg.T]`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GoIndexDisambiguation {
-    GenericInstantiation(DeclId),
-    IndexExpr(DeclId),
-    Ambiguous(Vec<DeclId>),
-    DynamicUnknown,
-    Unresolved,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeGraph {
     pub next_scope_id: u32,
@@ -250,8 +248,7 @@ impl ScopeGraph {
         id
     }
 
-    /// Adds a Go receiver method from another file or a Python `self` attribute discovered in
-    /// Layer 2b to the type's `assoc_scope`. The edge label identifies the access kind.
+    /// Attach an out-of-line method or inferred field to a type's associated scope.
     pub fn inject_open_member_decl(
         &mut self,
         type_decl: DeclId,
@@ -266,9 +263,8 @@ impl ScopeGraph {
         Some(did)
     }
 
-    /// Follows `TARGET_HOST` edges out of Python comprehensions to find the binding scope of an
-    /// assignment expression (`:=`).
-    pub fn resolve_walrus_host(&self, start: ScopeId) -> ScopeId {
+    /// Follow target-host edges to the enclosing scope that owns a binding.
+    pub fn resolve_target_host(&self, start: ScopeId) -> ScopeId {
         let mut cur = start;
         let mut seen = BTreeSet::new();
         while seen.insert(cur) {
@@ -291,7 +287,7 @@ impl ScopeGraph {
     ) -> Option<(EdgeLabel, ScopeId)> {
         let spec = config.builtins?;
         let scope = self.new_tagged_scope(config.root_tag);
-        let synthetic_file = spec.file;
+        let synthetic_file = FileId::builtins(spec.language);
         let mut idx = 0u32;
         for &(name, methods) in spec.types {
             let sym = interner.intern(name);
@@ -370,37 +366,6 @@ impl ScopeGraph {
             }
         }
         pkg
-    }
-
-    /// Uses `EntityKind` to distinguish indexing from type arguments in Go 1.18 and later.
-    pub fn disambiguate_go_index_or_type_args(
-        &self,
-        scope: ScopeId,
-        callee: SymbolId,
-        cfg: &ScopeLanguageConfig,
-    ) -> GoIndexDisambiguation {
-        let type_res = self.resolve_in_scope(scope, Namespace::Type, callee, cfg, None);
-        if let Resolution::Exact(did) = type_res {
-            return GoIndexDisambiguation::GenericInstantiation(did);
-        }
-        match self.resolve_in_scope(scope, Namespace::Value, callee, cfg, None) {
-            Resolution::Exact(did) => {
-                if let Some(d) = self.decls.get(&did) {
-                    if d.meta.entity_kind == EntityKind::Type {
-                        GoIndexDisambiguation::GenericInstantiation(did)
-                    } else {
-                        GoIndexDisambiguation::IndexExpr(did)
-                    }
-                } else {
-                    GoIndexDisambiguation::Unresolved
-                }
-            }
-            Resolution::Ambiguous(ds) => GoIndexDisambiguation::Ambiguous(ds),
-            Resolution::DynamicUnknown => GoIndexDisambiguation::DynamicUnknown,
-            Resolution::Unresolved | Resolution::PluginFault(_) => {
-                GoIndexDisambiguation::Unresolved
-            }
-        }
     }
 
     pub fn add_edge(&mut self, from: ScopeId, label: EdgeLabel, to: ScopeId) {
@@ -645,9 +610,13 @@ pub struct UnresolvedAttrContribution {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "archive",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
+)]
 pub enum UnresolvedTypeHint {
     ParamRef(u16),
-    UnresolvedCtorPath(SmallVec<[SymbolId; 4]>),
+    Constructor(Box<str>),
     ExplicitAnnotation(Box<str>),
     BuiltinLiteral(BuiltinTypeKind),
     Dynamic,

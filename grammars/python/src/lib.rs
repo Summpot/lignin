@@ -1,12 +1,21 @@
 //! Layer 3 Python 3 frontend. The generated Rust sources in `src/generated/` let this crate build
 //! without a build script or a dependency on the grammar compiler.
 
+#[cfg(feature = "workspace")]
+pub mod project;
+#[cfg(feature = "workspace")]
+mod signature;
+#[cfg(feature = "workspace")]
+mod typing;
+
 pub mod generated;
 pub use generated::{ast, sem_tables};
 pub mod typeshed;
 pub use typeshed::embedded_typeshed_stubs;
 #[cfg(feature = "sem")]
 mod cfg;
+#[cfg(feature = "ql")]
+mod query;
 #[cfg(feature = "sem")]
 mod semantic;
 
@@ -20,7 +29,7 @@ pub struct PythonLanguage;
 impl StaticSyntaxLanguage for PythonLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::Module;
-    const ID: LanguageId = LanguageId::PYTHON;
+    const ID: LanguageId = LanguageId(1);
     const EXTENSIONS: &'static [&'static str] = &["py", "pyi"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
@@ -50,6 +59,10 @@ impl lignin_ql::StaticQueryLanguage for PythonLanguage {
             "BlockSuite",
             "SingleLineSuite",
         ],
+        argument_first: &["Expr", ""],
+        argument_last: &["ArgItem"],
+        list_wrappers: &["ArgList"],
+        resources: Some(query::resources),
         protected_import_tokens: &[],
     };
 }
@@ -60,4 +73,10 @@ pub fn parse_python(source: &str) -> LigninFileTree {
 
 pub fn parse_python_root(source: &str) -> Option<ast::Module> {
     PythonLanguage::parse_root(source)
+}
+
+#[cfg(feature = "workspace")]
+impl lignin_db::StaticWorkspaceLanguage for PythonLanguage {
+    const PROJECT: &'static dyn lignin_db::ProjectLanguage = &Self;
+    const TYPING: Option<&'static dyn lignin_db::typing::TypeLanguage> = Some(&Self);
 }

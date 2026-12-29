@@ -10,11 +10,19 @@ define_id!(FileId, u32);
 define_id!(UnitId, u32);
 define_id!(LanguageId, u16);
 
-/// Stable identifiers for the built-in languages, also used in project layouts.
-impl LanguageId {
-    pub const LIG: Self = Self(0);
-    pub const PYTHON: Self = Self(1);
-    pub const GO: Self = Self(2);
+impl FileId {
+    /// Reserve one synthetic file per language below the all-ones sentinel.
+    pub const fn builtins(language: LanguageId) -> Self {
+        Self(u32::MAX - 1 - language.0 as u32)
+    }
+
+    pub const fn builtin_language(self) -> Option<LanguageId> {
+        if self.0 >= Self::builtins(LanguageId(u16::MAX)).0 && self.0 != u32::MAX {
+            Some(LanguageId((u32::MAX - 1 - self.0) as u16))
+        } else {
+            None
+        }
+    }
 }
 
 define_id!(RuleId, u16);

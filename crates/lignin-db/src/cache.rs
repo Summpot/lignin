@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use lignin_base::{
     BoundaryId, CanonicalAstId, CanonicalPredicateKey, ConcurrentInterner, DeclId, Digest32,
-    LocalNodeIndex, RuleId, StructuralDigest128,
+    FileId, LocalNodeIndex, RuleId, StructuralDigest128,
 };
 #[cfg(test)]
 use lignin_ql::SessionAgnosticRow;
@@ -86,20 +86,18 @@ pub struct L2SccInterfaceKey {
     pub lignin_version: u32,
     pub scc_members_l1_merkle: Digest32,
     pub tier_b_plugin_digest: Digest32,
-    pub scc_unit_layout_hash: u64,
     pub scc_macro_context_hash: Digest32,
     pub external_upstream_interface_hash: Digest32,
 }
 
 impl L2SccInterfaceKey {
-    pub fn to_bytes(self) -> [u8; 140] {
-        let mut out = [0u8; 140];
+    pub fn to_bytes(self) -> [u8; 132] {
+        let mut out = [0u8; 132];
         out[0..4].copy_from_slice(&self.lignin_version.to_le_bytes());
         out[4..36].copy_from_slice(&self.scc_members_l1_merkle.0);
         out[36..68].copy_from_slice(&self.tier_b_plugin_digest.0);
-        out[68..76].copy_from_slice(&self.scc_unit_layout_hash.to_le_bytes());
-        out[76..108].copy_from_slice(&self.scc_macro_context_hash.0);
-        out[108..140].copy_from_slice(&self.external_upstream_interface_hash.0);
+        out[68..100].copy_from_slice(&self.scc_macro_context_hash.0);
+        out[100..132].copy_from_slice(&self.external_upstream_interface_hash.0);
         out
     }
 }
@@ -189,8 +187,7 @@ pub struct L1FileHeader {
 #[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SerializedFile {
     Local(u32),
-    GoUniverse,
-    PythonBuiltins,
+    Builtins(u16),
 }
 
 #[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -442,12 +439,9 @@ pub fn pack_fact_slice_envelope(
                 SessionAgnosticValue::LocalNode(ln) => SerializedFactValue::LocalNode(ln.0),
                 SessionAgnosticValue::CanonicalAst(cid) => {
                     SerializedFactValue::CanonicalAst(SerializedAstId {
-                        local_file: match cid.file {
-                            lignin_sem::scope::GO_UNIVERSE_FILE => SerializedFile::GoUniverse,
-                            lignin_sem::scope::PYTHON_BUILTINS_FILE => {
-                                SerializedFile::PythonBuiltins
-                            }
-                            file => SerializedFile::Local(intern_file(file)),
+                        local_file: match cid.file.builtin_language() {
+                            Some(language) => SerializedFile::Builtins(language.0),
+                            None => SerializedFile::Local(intern_file(cid.file)),
                         },
                         boundary: cid.boundary.0,
                         local: cid.local.0,
@@ -571,8 +565,9 @@ pub fn relocate_fact_slice_envelope(
                 }
                 SerializedFactValue::CanonicalAst(sast) => {
                     let fid = match sast.local_file {
-                        SerializedFile::GoUniverse => lignin_sem::scope::GO_UNIVERSE_FILE,
-                        SerializedFile::PythonBuiltins => lignin_sem::scope::PYTHON_BUILTINS_FILE,
+                        SerializedFile::Builtins(id) => {
+                            FileId::builtins(lignin_base::LanguageId(id))
+                        }
                         SerializedFile::Local(i) => *file_remap.get(i as usize)?,
                     };
                     SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
@@ -1087,12 +1082,12 @@ mod tests {
                 )),
                 SessionAgnosticValue::Sym(sym1),
                 SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
-                    lignin_sem::scope::GO_UNIVERSE_FILE,
+                    FileId::builtins(lignin_base::LanguageId(37)),
                     BoundaryId::ROOT,
                     LocalNodeIndex(5)
                 )),
                 SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
-                    lignin_sem::scope::PYTHON_BUILTINS_FILE,
+                    FileId::builtins(lignin_base::LanguageId(u16::MAX)),
                     BoundaryId::ROOT,
                     LocalNodeIndex(5)
                 )),
@@ -1146,8 +1141,8 @@ mod tests {
             other => panic!("unexpected value: {other:?}"),
         }
         for (i, file) in [
-            lignin_sem::scope::GO_UNIVERSE_FILE,
-            lignin_sem::scope::PYTHON_BUILTINS_FILE,
+            FileId::builtins(lignin_base::LanguageId(37)),
+            FileId::builtins(lignin_base::LanguageId(u16::MAX)),
         ]
         .into_iter()
         .enumerate()

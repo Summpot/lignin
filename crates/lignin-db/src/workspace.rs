@@ -930,7 +930,7 @@ impl<'a> WorkspaceTransaction<'a> {
         language_id: LanguageId,
         content: impl Into<String>,
     ) {
-        let lang = (!dependencies::is_manifest(&path)).then_some(language_id);
+        let lang = (!self.ws.is_manifest(&path)).then_some(language_id);
         self.pending.push((path, root_kind, lang, content.into()));
     }
 
@@ -949,7 +949,7 @@ impl<'a> WorkspaceTransaction<'a> {
         for file in self.removed {
             manifests |= previous
                 .entry(file)
-                .is_some_and(|e| dependencies::is_manifest(&e.path));
+                .is_some_and(|e| self.ws.is_manifest(&e.path));
             self.ws.forget(file);
         }
         let mut ids = Vec::with_capacity(self.pending.len());
@@ -958,10 +958,9 @@ impl<'a> WorkspaceTransaction<'a> {
             let os_path = previous
                 .file_id(&path)
                 .and_then(|f| previous.entry(f)?.os_path.clone());
-            let fid =
-                self.ws
-                    .vfs
-                    .set_file_bytes_with_os_path(path, os_path, rk, content.as_bytes());
+            let fid = self
+                .ws
+                .store_source(path, os_path, rk, lang, content.as_bytes());
             if let Some(lang) = lang {
                 final_inputs.insert(fid, lang);
             } else {
@@ -1087,7 +1086,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0011;
+const CACHE_VERSION: u32 = 0x0001_0012;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -1346,12 +1345,11 @@ impl Workspace {
         &mut self,
         root: &std::path::Path,
         metadata: &[std::path::PathBuf],
-        profile: &crate::TargetProfile,
     ) -> std::io::Result<()> {
         for path in metadata {
             self.vfs.set_disk_file(path, RootKind::Workspace)?;
         }
-        let layout = self.discover_layout(root, profile)?;
+        let layout = self.discover_layout(root)?;
         self.set_workspace_layout(layout);
         Ok(())
     }
@@ -1359,9 +1357,8 @@ impl Workspace {
     fn discover_layout(
         &mut self,
         root: &std::path::Path,
-        profile: &crate::TargetProfile,
     ) -> std::io::Result<crate::WorkspaceLayout> {
-        let (vfs, mut layout) = self.project_layout(root, profile, true)?;
+        let (vfs, mut layout) = self.project_layout(root, true)?;
         let config = vfs
             .file_id(&VfsPath::new("lignin.toml"))
             .and_then(|id| vfs.text(id));
@@ -1517,10 +1514,13 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|sem| sem.scope_config().language_name == tables.language_name)
         });
-        let config = profile
+        let mut config = profile
             .and_then(|lang| lang.semantic.as_ref())
             .map(|sem| *sem.scope_config())
             .unwrap_or(lignin_sem::ScopeLanguageConfig::DEFAULT);
+        if let Some(builtins) = &mut config.builtins {
+            builtins.language = language_id;
+        }
         let projection = profile
             .and_then(|lang| lang.facts.as_ref())
             .map(|facts| facts.projection_config())
@@ -1545,6 +1545,8 @@ impl Workspace {
                 tables, syntax, schema, projection,
             ))),
             cfg_kinds,
+            typing: profile.and_then(|lang| lang.typing),
+            project: profile.map_or(&crate::SingleFileProject as _, |lang| lang.project),
         });
     }
 
@@ -1578,7 +1580,7 @@ impl Workspace {
         language_id: LanguageId,
         content: &str,
     ) -> FileId {
-        let fid = self.vfs.set_file_str(path, root_kind, content);
+        let fid = self.store_source(path, None, root_kind, Some(language_id), content.as_bytes());
         self.ingest(fid, language_id, None, &mut Vec::new());
         self.publish();
         fid
@@ -1637,9 +1639,7 @@ impl Workspace {
         let mut ids = Vec::with_capacity(paths.len());
         let mut pending = Vec::with_capacity(paths.len());
         for (path, canon, lang, bytes) in sources {
-            let fid = self
-                .vfs
-                .set_file_bytes_with_os_path(path, Some(canon), root_kind, &bytes);
+            let fid = self.store_source(path, Some(canon), root_kind, Some(lang), &bytes);
             self.vfs
                 .preprocess(fid, &self.shared.preprocess_hooks.read());
             let entry = self.vfs.entry(fid).unwrap();
@@ -1690,7 +1690,7 @@ impl Workspace {
         grammar_digest: Digest32,
         lignin_version: u32,
     ) -> (FileId, bool) {
-        let fid = self.vfs.set_file_str(path, root_kind, content);
+        let fid = self.store_source(path, None, root_kind, Some(language_id), content.as_bytes());
         let mut headers = Vec::new();
         let hit = self.ingest(
             fid,

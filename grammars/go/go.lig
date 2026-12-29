@@ -224,6 +224,7 @@
     (@recover :until (RBRACE) :consume false)
     "{" (field stmts (* Stmt)) "}")
 
+  (rewrite-entry Stmt)
   (choice Stmt
     Block
     IfStmt
@@ -384,7 +385,7 @@
       (postfix 90 (CallExpr CallArgs))
       (postfix 90 (IndexOrTypeArgsExpr IndexOrTypeArgs))
       (postfix 90 (SelectorOrTypeAssertExpr SelectorOrTypeAssert))
-      (postfix 90 (CompositeLitExpr CompositeBody))
+      (postfix 90 :unless no-struct-lit (CompositeLitExpr CompositeBody))
       (infix   60 :assoc left MulExpr "*" "/" "%" "<<" ">>" "&" "&^")
       (infix   50 :assoc left AddExpr "+" "-" "|" "^")
       (infix   40 :assoc left CmpExpr "==" "!=" "<" "<=" ">" ">=")

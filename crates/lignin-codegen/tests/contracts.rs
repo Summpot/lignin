@@ -43,6 +43,84 @@ fn expression_binding_powers_require_explicit_unsigned_values() {
 }
 
 #[test]
+fn layout_queries_use_the_declared_column_metric() {
+    let source = r#"(grammar demo
+        (lexer (virtual-token OPEN CLOSE END) (mode default (token A "a")))
+        (node Block (@layout-block :metric col-1 :open OPEN :close CLOSE)
+            (+ Line))
+        (node Line A (virtual END :anchor before-trivia :when (at-layout-close))))"#;
+    let (_, parser, _) = compile_codegen(source).unwrap();
+    assert!(parser.contains("layout_check(LayoutMetric::Col1"));
+    assert!(!parser.contains("LayoutMetric::DualTab8"));
+}
+
+#[test]
+fn template_entries_are_explicit_and_resolve_to_parser_rules() {
+    check(
+        "(node File A) (rewrite-entry Missing)",
+        Some("invalid or duplicate rewrite entry"),
+    );
+    check(
+        "(node File A) (rewrite-entry File) (rewrite-entry File)",
+        Some("invalid or duplicate rewrite entry"),
+    );
+    check(
+        "(node File A) (rewrite-entry)",
+        Some("requires one parser rule"),
+    );
+    let source = r#"(grammar demo (lexer (mode default (token A "a") (token B "b")))
+        (node File Stmt) (node Stmt A) (choice Action A B) (rewrite-entry Action))"#;
+    let ir = lignin_codegen::lower_source(source, None).unwrap().compiled;
+    let action = ir.rules.iter().find(|r| r.name == "Action").unwrap();
+    assert_eq!(ir.rewrite_syntax().entries, [action.syntax_kind]);
+}
+
+#[test]
+fn pratt_context_flags_are_explicit_and_checked() {
+    check(
+        "(node File Expr) (pratt Expr (:ctx (stopped bool false)) (:line-continuation stopped) (atom A) (prec (infix 40 :unless stopped :assoc left Op B)))",
+        None,
+    );
+    check(
+        "(node File Expr) (pratt Expr (atom A) (prec (infix 40 :unless missing Op B)))",
+        Some("declared boolean context flag"),
+    );
+    check(
+        "(node File Expr) (pratt Expr (:line-continuation missing) (atom A))",
+        Some("declared boolean context flag"),
+    );
+    check(
+        "(node File Expr) (pratt Expr (atom A) (prec (infix 40 :unless)))",
+        Some("expected a context flag"),
+    );
+    check(
+        "(node File Expr) (pratt Expr (atom A) (prec (infix 40 :unless x :unless y Op B)))",
+        Some("duplicate operator option"),
+    );
+}
+
+#[test]
+fn pratt_guards_depend_on_declarations_instead_of_context_names() {
+    let source = r#"(grammar demo
+        (lexer (mode default (token A "a") (token IN "in")))
+        (node File Expr)
+        (pratt Expr (:ctx (no-in bool false)) (atom A)
+            (prec (infix 40 Join IN))))"#;
+    let compile = |s: &str| lignin_codegen::lower_source(s, None).unwrap().compiled;
+    assert!(compile(source).context_rules().is_empty());
+    let guarded = source
+        .replace("no-in", "stop")
+        .replace("40 Join", "40 :unless stop Join");
+    for fixity in ["prefix", "infix"] {
+        let ir = compile(&guarded.replace("infix", fixity));
+        let rules = ir.context_rules();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].1, 1);
+        assert!(!rules[0].2);
+    }
+}
+
+#[test]
 fn nested_and_nullable_choices() {
     check("(node File (alt A B))", None);
     check("(node File (alt A (seq A B)))", Some("check 1"));

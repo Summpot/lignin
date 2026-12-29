@@ -1,26 +1,30 @@
 //! The built-in frontends shared by the CLI, host bindings and workspace tools.
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 use lignin_base::LanguageId;
-use lignin_db::{LanguageBundle, Workspace};
-use lignin_ql::StaticQueryLanguage;
-use lignin_sem::TableDrivenSemanticDriver;
-use lignin_std::{StaticSyntaxAdapter, StaticSyntaxLanguage};
+use lignin_db::{LanguageBundle, StaticWorkspaceLanguage, Workspace};
+use lignin_std::StaticSyntaxLanguage;
+
+pub const LIG: LanguageId = lignin_lang_lig::LigLanguage::ID;
+pub const PYTHON: LanguageId = lignin_lang_python::PythonLanguage::ID;
+pub const GO: LanguageId = lignin_lang_go::GoLanguage::ID;
 
 pub struct Language {
     pub id: LanguageId,
     pub name: &'static str,
     pub extensions: &'static [&'static str],
+    project: &'static dyn lignin_db::ProjectLanguage,
     build: fn() -> LanguageBundle,
 }
 
 impl Language {
-    const fn of<L: StaticQueryLanguage>() -> Self {
+    const fn of<L: StaticWorkspaceLanguage>() -> Self {
         Self {
             id: L::ID,
             name: L::SEM_TABLES.language_name,
             extensions: L::EXTENSIONS,
-            build: bundle::<L>,
+            project: L::PROJECT,
+            build: LanguageBundle::of::<L>,
         }
     }
 }
@@ -30,6 +34,17 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_python::PythonLanguage>(),
     Language::of::<lignin_lang_go::GoLanguage>(),
 ];
+
+pub fn embedded_source(language: &str, path: &str) -> Option<&'static str> {
+    LANGUAGES
+        .iter()
+        .find(|l| l.name == language)?
+        .project
+        .stdlib()
+        .iter()
+        .find(|file| file.path == path)
+        .map(|file| file.source)
+}
 
 pub fn by_name(name: &str) -> Option<LanguageId> {
     LANGUAGES.iter().find(|l| l.name == name).map(|l| l.id)
@@ -56,36 +71,10 @@ pub fn plugin_id(index: usize) -> Option<LanguageId> {
     ))
 }
 
-/// Register just the parser, e.g. for syntax-only workspace measurements.
-pub fn syntax_only<L: StaticSyntaxLanguage>() -> LanguageBundle {
-    LanguageBundle {
-        language_id: L::ID,
-        syntax: Arc::new(StaticSyntaxAdapter::<L>::default()),
-        semantic: None,
-        facts: None,
-        cfg_kinds: Default::default(),
-    }
-}
-
-pub fn bundle<L: StaticQueryLanguage>() -> LanguageBundle {
-    let facts = L::fact_projector();
-    LanguageBundle {
-        semantic: Some(Arc::new(TableDrivenSemanticDriver::new(
-            facts.tables.clone(),
-            L::SCOPE,
-            lignin_std::TokenText::Static(L::static_token_text),
-        ))),
-        facts: Some(Arc::new(facts)),
-        cfg_kinds: L::cfg_kinds(),
-        ..syntax_only::<L>()
-    }
-}
-
 pub fn workspace() -> Workspace {
     let mut ws = Workspace::new();
     for language in LANGUAGES {
         ws.register_language((language.build)());
     }
-    ws.register_typeshed(lignin_lang_python::embedded_typeshed_stubs());
     ws
 }

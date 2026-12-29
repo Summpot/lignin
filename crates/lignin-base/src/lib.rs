@@ -14,11 +14,6 @@ pub use interner::{ConcurrentInterner, TypeDigestInterner};
 pub use parallel::{DefaultParallelRuntime, ParallelRuntime, par_for_each, par_map, par_map_with};
 pub use text::{LineCol, LineIndex, TextRange, TextSize};
 
-pub const LIG_STD_MODULES: &[(&str, &str)] = &[
-    ("std/traits", include_str!("std/traits.lig")),
-    ("std/layout", include_str!("std/layout.lig")),
-];
-
 /// Resolved node kinds and slots used while collecting facts for an erased body.
 /// AOT parsers borrow string literals. JIT and Wasm parser tables own their strings.
 #[derive(Clone, Debug, PartialEq, Eq)]

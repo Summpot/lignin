@@ -1,5 +1,4 @@
-//! Tier B plugin digest verification, WebAssembly language pack inspection, embedded typeshed
-//! stubs and synchronous JavaScript hooks.
+//! Tier B plugin digest verification, WebAssembly pack inspection and synchronous JavaScript hooks.
 
 use std::collections::BTreeMap;
 
@@ -347,32 +346,14 @@ impl<B: JsHookBridge> TypeReductionHook for BridgedTypeHook<B> {
     }
 }
 
-/// WebAssembly host with embedded typeshed stubs, language packs and pinned plugin digests.
+/// WebAssembly host with language packs and pinned plugin digests.
+#[derive(Default)]
 pub struct WasmHostSession {
-    pub typeshed_stubs: BTreeMap<&'static str, &'static str>,
     pub language_packs: BTreeMap<String, WasmLanguagePackInfo>,
     pub pinned_plugin_digests: BTreeMap<String, Digest32>,
 }
 
-impl Default for WasmHostSession {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl WasmHostSession {
-    pub fn new() -> Self {
-        let mut stubs = BTreeMap::new();
-        for &(name, content) in lignin_lang_python::embedded_typeshed_stubs() {
-            stubs.insert(name, content);
-        }
-        Self {
-            typeshed_stubs: stubs,
-            language_packs: BTreeMap::new(),
-            pinned_plugin_digests: BTreeMap::new(),
-        }
-    }
-
     pub fn register_language_pack(
         &mut self,
         name: impl Into<String>,

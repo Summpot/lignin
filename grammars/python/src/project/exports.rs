@@ -1,6 +1,4 @@
-use std::sync::Arc;
-
-pub(crate) type ExportList = Arc<[Box<str>]>;
+use lignin_db::ExportList;
 
 /// Read only module-level literal assignments. Ignore comments, docstrings,
 /// nested scopes and continuation lines. Never evaluate user expressions.

@@ -127,7 +127,7 @@ impl Linker {
         Ok(ir)
     }
     fn module(&mut self, origin: Option<&Path>, path: &str) -> Result<Exports, String> {
-        let embedded = lignin_base::LIG_STD_MODULES
+        let embedded = lignin_grammar_ir::LIG_STD_MODULES
             .iter()
             .find(|(name, _)| *name == path);
         let id = if embedded.is_some() {

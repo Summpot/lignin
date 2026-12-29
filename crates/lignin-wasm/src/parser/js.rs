@@ -5,7 +5,7 @@ use js_sys::{
     WebAssembly::{Instance, Module},
 };
 use lignin_base::{Diagnostic, DiagnosticCode, Digest32, LanguageId, RuleId, TextRange, TextSize};
-use lignin_std::{SyntaxDriver, TemplateError, TemplateGreenArena, TemplateSigil};
+use lignin_std::{RewriteDriver, SyntaxDriver, TemplateError, TemplateGreenArena, TemplateSigil};
 use lignin_syntax::{
     BoundaryReparseResult, BoundaryReuseCtx, BoundaryTermination, HostRuntime, LigninFileTree,
     ParseBoundaryState, TreeSink, TreeSinkConfig,
@@ -155,6 +155,7 @@ pub struct JsParser {
     digest: Digest32,
     pub schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
     rewrite: lignin_grammar_ir::compiled::CompiledRewrite,
+    asi_triggers: Vec<u16>,
     static_kinds: BTreeMap<u16, String>,
 }
 
@@ -168,6 +169,7 @@ impl JsParser {
     pub fn new(bytes: &[u8], semantics: &lignin_std::OwnedSemFactTables) -> Result<Self, JsValue> {
         let mut tables = read_tables(bytes).map_err(JsValue::from)?;
         let rewrite = std::mem::take(&mut tables.rewrite);
+        let asi_triggers = tables.asi_triggers.clone();
         let schema = std::mem::take(&mut tables.schema);
         let static_kinds = std::mem::take(&mut tables.static_kinds);
         let instance = Rc::new(ParserInstance::new(
@@ -189,6 +191,7 @@ impl JsParser {
             digest: Digest32(Sha256::digest(bytes).into()),
             schema,
             rewrite,
+            asi_triggers,
             static_kinds,
         })
     }
@@ -236,40 +239,40 @@ fn failed_parse(source: &str) -> LigninFileTree {
     }
 }
 
-impl SyntaxDriver for JsParser {
+impl RewriteDriver for JsParser {
     fn rewrite_syntax(&self) -> lignin_std::driver::RewriteSyntax<'_> {
         let meta = &self.rewrite;
         lignin_std::driver::RewriteSyntax {
             slots: &meta.slots,
             operators: &meta.operators,
             expressions: &meta.expressions,
-            statement: meta.statement,
-            asi: meta.asi,
+            entries: &meta.entries,
+            asi_triggers: &self.asi_triggers,
             layout: meta.layout,
         }
     }
-    fn raw_first_len(&self, source: &str) -> usize {
-        if source.is_empty() {
-            return 0;
-        }
+    fn raw_tokens(&self, source: &str) -> Vec<lignin_std::RawToken> {
         let Ok(instance) = self.instance() else {
-            return 0;
+            return Vec::new();
         };
         let mut state = instance.state.borrow_mut();
         let Some(st) = state.as_mut() else {
-            return 0;
+            return Vec::new();
         };
         st.reset(source, u64::MAX, None);
-        st.raw_scan_at(0, 0).1
+        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
     }
+    fn static_token_text(&self, kind: u16) -> Option<&str> {
+        self.static_kinds.get(&kind).map(String::as_str)
+    }
+}
+
+impl SyntaxDriver for JsParser {
     fn language_id(&self) -> LanguageId {
         self.language
     }
     fn digest(&self) -> Digest32 {
         self.digest
-    }
-    fn static_token_text(&self, kind: u16) -> Option<&str> {
-        self.static_kinds.get(&kind).map(String::as_str)
     }
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
         self.parse(source, reuse)

@@ -6,6 +6,18 @@ the original module bytes, their hexadecimal SHA-256 digest and a fuel budget
 as a JavaScript `bigint`. Each call runs synchronously. A trap or an invalid
 response becomes a `plugin_fault` on the affected access.
 
+## Embedded sources
+
+Use `LanguageHost.embedded_source(language, path)` to read a source bundled
+with a frontend. The path is relative to that frontend's embedded root.
+An unknown language or path returns `undefined`.
+
+```js
+const host = new LanguageHost();
+const builtins = host.embedded_source("python", "builtins.pyi");
+const traits = host.embedded_source("lig", "std/traits.lig");
+```
+
 ## Exports
 
 The guest exports one unshared 32-bit `memory` with a declared maximum of

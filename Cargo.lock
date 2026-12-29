@@ -1201,8 +1201,6 @@ dependencies = [
  "lignin-lang-go",
  "lignin-lang-lig",
  "lignin-lang-python",
- "lignin-ql",
- "lignin-sem",
  "lignin-std",
  "lignin-syntax",
 ]
@@ -1345,11 +1343,14 @@ dependencies = [
 name = "lignin-lang-go"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "lignin-base",
+ "lignin-db",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",
+ "serde",
 ]
 
 [[package]]
@@ -1357,6 +1358,8 @@ name = "lignin-lang-lig"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
+ "lignin-db",
+ "lignin-grammar-ir",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
@@ -1367,11 +1370,15 @@ dependencies = [
 name = "lignin-lang-python"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "lignin-base",
+ "lignin-db",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -1440,7 +1447,6 @@ dependencies = [
  "lignin-std",
  "lignin-syntax",
  "rkyv",
- "smallvec",
 ]
 
 [[package]]
@@ -1473,7 +1479,6 @@ dependencies = [
  "lignin-bundled",
  "lignin-ffi",
  "lignin-grammar-ir",
- "lignin-lang-python",
  "lignin-sem",
  "lignin-std",
  "lignin-syntax",

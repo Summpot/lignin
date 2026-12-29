@@ -2,10 +2,18 @@
 use lignin_sem::{BuiltinScope, EdgeLabel::*, ScopeLanguageConfig, ScopeTag, WrapperKind};
 use lignin_sem::{ImportSite, NarrowingGuard, ParsedImport};
 
+use lignin_sem::driver::numeric_hint;
+use lignin_sem::{
+    Assignment, AssignmentBinding, AssignmentSite, BuiltinTypeKind, UnresolvedTypeHint,
+};
+
 pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     language_name: crate::sem_tables::SEM_FACT_TABLES.language_name,
     root_tag: ScopeTag::Package,
     parse_import,
+    parse_assignment,
+    ignored_binding: Some("_"),
+    rhs_hint,
     parse_guard,
     auto_deref_wrappers: &[WrapperKind::Ptr],
     // LEX* PKG? UNIVERSE? or LEX* IMP EXP. Never resolve inside the import edge.
@@ -18,9 +26,9 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
         (1, Universe, 3),
     ],
     transit_states: &[2],
-    builtins: Some(&BuiltinScope {
+    builtins: Some(BuiltinScope {
         edge: Universe,
-        file: lignin_sem::scope::GO_UNIVERSE_FILE,
+        language: <crate::GoLanguage as lignin_std::StaticSyntaxLanguage>::ID,
         types: &[
             ("bool", &[]),
             ("byte", &[]),
@@ -81,4 +89,40 @@ fn parse_guard(expr: &str) -> Option<NarrowingGuard<'_>> {
     }
     let ty = expr.strip_prefix("case")?;
     (!ty.contains(',')).then_some(NarrowingGuard::Case(ty.trim()))
+}
+
+fn parse_assignment(site: AssignmentSite) -> Option<Assignment> {
+    let suffix = site.rhs.trim_end_matches(';').trim();
+    let (rhs, binding) = if let Some(value) = suffix.strip_prefix(":=") {
+        (value, AssignmentBinding::Local)
+    } else {
+        (suffix.split_once('=')?.1, AssignmentBinding::Existing)
+    };
+    Some(Assignment {
+        lhs: site.lhs,
+        rhs: rhs.trim().to_owned(),
+        binding,
+        ..Default::default()
+    })
+}
+
+fn rhs_hint(text: &str) -> UnresolvedTypeHint {
+    match text {
+        "true" | "false" => UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bool),
+        "nil" => UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::None),
+        _ if text.starts_with(['"', '`']) => {
+            UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Str)
+        }
+        _ if text.starts_with('\'') => UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Int),
+        _ => {
+            if let Some((name, _)) = text.split_once(['(', '{']) {
+                let name = match name.trim().strip_prefix('&') {
+                    Some(inner) => format!("*{inner}").into_boxed_str(),
+                    None => name.trim().into(),
+                };
+                return UnresolvedTypeHint::Constructor(name);
+            }
+            numeric_hint(text)
+        }
+    }
 }

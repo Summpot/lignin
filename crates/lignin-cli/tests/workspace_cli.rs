@@ -153,7 +153,7 @@ fn cached_query_and_pipeline_across_files_and_nested_blocks() {
         "query.ligq",
         r#"(import "calls")
 (query (match ?f (FunctionDecl name: "wanted")) (emit-diagnostic :kind "function" :node ?f))
-(query (match ?r (py::ReturnStmt)) (emit-diagnostic :kind "py" :node ?r))"#,
+(query (match ?r (python::ReturnStmt)) (emit-diagnostic :kind "py" :node ?r))"#,
     );
     let args = ["query", "query.ligq", ".", "--cache-dir", ".lignin-cache"];
     let result = p.ok(&args);
@@ -213,6 +213,25 @@ fn may_leak_cross_language() {
     let result = p.ok(&["query", "leak.ligq", "."]);
     assert!(result.contains("4 hits"), "{result}");
     for line in ["m.go:8:2", "m.go:13:2", "m.go:28:2", "m.py:2:5"] {
+        assert!(
+            result.contains(&format!("{line}: [resource-leak]")),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn resource_operations_are_language_specific() {
+    let p = Project::new();
+    p.put("leak.ligq", r#"(import "std/may-leak")"#);
+    p.put("m.go", "package p\nfunc f() {\n a := open(path)\n b, err := os.Open(path)\n if err != nil { return }\n b.close()\n}\n");
+    p.put(
+        "m.py",
+        "def f():\n    a = os.Open(path)\n    b = open(path)\n    b.Close()\n",
+    );
+    let result = p.ok(&["query", "leak.ligq", "."]);
+    assert!(result.contains("2 hits"), "{result}");
+    for line in ["m.go:4:2", "m.py:3:5"] {
         assert!(
             result.contains(&format!("{line}: [resource-leak]")),
             "{result}"
@@ -455,13 +474,12 @@ fn captures_obey_each_template_slots_precedence() {
                 "{name} {input} {template}"
             );
         }
-        let ns = if lang == "go" { "go" } else { "py" };
         p.put(name, format!("{head}twice(a + b){tail}"));
         p.put(
             "inline.ligq",
             format!(
                 r#"(rewrite inline
-                (when (match ?n ({ns}::ReturnStmt))
+                (when (match ?n ({lang}::ReturnStmt))
                       (match ?call (CallExpr callee: "twice" args: (?x))))
                 (replace ?n ({lang}-stmt "return $?x * 2")))"#
             ),
@@ -584,7 +602,7 @@ fn cleanup_uses_import_bindings_and_preserves_side_effects() {
 fn python_relative_import_aliases_bind_individually() {
     let p = Project::new();
     p.put("f.py","from .helpers import (original as renamed, second)\ndef use():\n    return renamed(second())\n");
-    p.put("refs.ligq",r#"(query (resolves_to ?r ?d) (match ?d (py::ImportAlias)) (emit-diagnostic :kind "alias" :node ?r))"#);
+    p.put("refs.ligq",r#"(query (resolves_to ?r ?d) (match ?d (python::ImportAlias)) (emit-diagnostic :kind "alias" :node ?r))"#);
     let result = p.ok(&["query", "refs.ligq", "f.py"]);
     assert!(result.contains("2 hits"), "{result}");
 }
@@ -722,7 +740,7 @@ fn multiline_rewrite_follows_each_targets_indentation() {
     );
     p.put(
         "audit.ligq",
-        r#"(rewrite audit (when (match ?s (py::ReturnStmt))) (replace ?s "audit()
+        r#"(rewrite audit (when (match ?s (python::ReturnStmt))) (replace ?s "audit()
 $?s"))"#,
     );
     p.ok(&["rewrite", "audit.ligq", "f.py", "--apply"]);

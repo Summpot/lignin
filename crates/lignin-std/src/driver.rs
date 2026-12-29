@@ -9,20 +9,20 @@ use lignin_syntax::{
 
 use crate::ast::{AstNode, RawSyntaxKind, TemplateError, TemplateGreenArena, TemplateSigil};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RewriteSyntax<'a> {
     pub slots: &'a [(u16, usize, u32, u8)],
     pub operators: &'a [(u16, u32)],
     pub expressions: &'a [u16],
-    pub statement: Option<u16>,
+    pub entries: &'a [u16],
     pub layout: bool,
-    pub asi: bool,
+    pub asi_triggers: &'a [u16],
 }
 
 /// One set of typed entry points emitted alongside each Rust parser.
 pub struct GeneratedParser {
     pub digest: Digest32,
-    pub raw_first_len: fn(&str) -> usize,
+    pub raw_tokens: fn(&str) -> Vec<RawToken>,
     pub parse_file: fn(&str) -> LigninFileTree,
     pub parse_file_with_reuse: fn(&str, &BoundaryTable, u32, isize) -> LigninFileTree,
     pub parse_interface: fn(&str, BoundaryTermination) -> LigninFileTree,
@@ -68,14 +68,40 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     }
 }
 
-pub trait SyntaxDriver: Send + Sync + 'static {
+/// A default-mode token before layout filtering or semicolon insertion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawToken {
+    pub kind: u16,
+    pub range: std::ops::Range<usize>,
+}
+
+/// Walk a fragment with one scanner instance. End offsets are absolute.
+pub fn scan_raw_tokens(source: &str, scan: impl Fn(usize) -> (u16, usize)) -> Vec<RawToken> {
+    let mut tokens = Vec::new();
+    let mut start = 0;
+    while start < source.len() {
+        let (kind, end) = scan(start);
+        if end <= start || !source.is_char_boundary(end) {
+            break;
+        }
+        tokens.push(RawToken {
+            kind,
+            range: start..end,
+        });
+        start = end;
+    }
+    tokens
+}
+
+pub trait RewriteDriver: Send + Sync {
     fn rewrite_syntax(&self) -> RewriteSyntax<'_>;
-    fn raw_first_len(&self, source: &str) -> usize;
+    fn raw_tokens(&self, source: &str) -> Vec<RawToken>;
+    fn static_token_text(&self, kind: u16) -> Option<&str>;
+}
+
+pub trait SyntaxDriver: RewriteDriver + 'static {
     fn language_id(&self) -> LanguageId;
     fn digest(&self) -> Digest32;
-    fn static_token_text(&self, _kind: u16) -> Option<&str> {
-        None
-    }
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree;
     fn parse_interface(&self, source: &str) -> LigninFileTree {
         self.parse_file(source, None)
@@ -120,23 +146,25 @@ impl<L: StaticSyntaxLanguage> Default for StaticSyntaxAdapter<L> {
     }
 }
 
-impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
+impl<L: StaticSyntaxLanguage> RewriteDriver for StaticSyntaxAdapter<L> {
     fn rewrite_syntax(&self) -> RewriteSyntax<'_> {
         L::REWRITE_SYNTAX
     }
-    fn raw_first_len(&self, source: &str) -> usize {
-        (L::PARSER.raw_first_len)(source)
+    fn raw_tokens(&self, source: &str) -> Vec<RawToken> {
+        (L::PARSER.raw_tokens)(source)
     }
+    fn static_token_text(&self, kind: u16) -> Option<&str> {
+        L::static_token_text(kind)
+    }
+}
+
+impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
     fn language_id(&self) -> LanguageId {
         L::ID
     }
 
     fn digest(&self) -> Digest32 {
         L::PARSER.digest
-    }
-
-    fn static_token_text(&self, kind: u16) -> Option<&str> {
-        L::static_token_text(kind)
     }
 
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {

@@ -102,15 +102,13 @@ impl WorkspaceSnapshot {
         };
         let layout = input.layout(&self.db);
         let mut anchor_hashes = BTreeMap::new();
-        for (name, &stub) in layout
-            .stub_by_name
-            .iter()
-            .chain(&layout.third_party_stubs)
-            .chain(&layout.stdlib_stubs)
+        for (implementation, stub) in layout
+            .modules
+            .values()
+            .flat_map(|index| index.values())
+            .filter_map(|m| m.implementation.map(|id| (id, m)))
+            .flat_map(|(id, m)| m.interfaces.values().map(move |&stub| (id, stub)))
         {
-            let Some(&implementation) = layout.by_name.get(name) else {
-                continue;
-            };
             let mut locations = BTreeMap::new();
             for &file in layout.units[&implementation].files.iter() {
                 let Some(sk) = self.file_skeleton_input(file) else {
@@ -157,7 +155,7 @@ impl WorkspaceSnapshot {
         for (&id, unit) in &layout.units {
             let mut members = Vec::new();
             let edges = index.dependencies.entry(id).or_default();
-            for &file in unit.files.iter().chain(unit.test_overlay_files.iter()) {
+            for &file in unit.files.iter().chain(unit.overlay_files.iter()) {
                 index.files.insert(file, id);
                 let Some(sk) = self.file_skeleton_input(file) else {
                     continue;
@@ -203,14 +201,14 @@ impl WorkspaceSnapshot {
                     for meta in sk.boundary_metas(&self.db).iter() {
                         if let Some(block) = self.boundary_block_input(file, meta.boundary_id) {
                             for spec in block.local_imports(&self.db).iter() {
-                                check(&layout.resolve_import(&crate::ImportRequest {
-                                    origin_unit: id,
-                                    origin_file: file,
-                                    specifier: spec.specifier.to_string(),
-                                    specifier_sym: shared.interner.intern(&spec.specifier),
-                                    relative_level: spec.relative_level,
-                                    kind: crate::ImportKind::Module,
-                                }));
+                                check(&shared.resolve_import(
+                                    layout,
+                                    &crate::ImportRequest {
+                                        origin_unit: id,
+                                        specifier: &spec.specifier,
+                                        relative_level: spec.relative_level,
+                                    },
+                                ));
                             }
                         }
                     }
@@ -278,7 +276,7 @@ impl WorkspaceSnapshot {
                 contexts.extend(
                     unit.files
                         .iter()
-                        .chain(unit.test_overlay_files.iter())
+                        .chain(unit.overlay_files.iter())
                         .filter_map(|file| index.contexts.get(file).copied()),
                 );
                 let (local, external): (BTreeSet<_>, BTreeSet<_>) = index.dependencies[&id]
@@ -298,7 +296,6 @@ impl WorkspaceSnapshot {
                 lignin_version: CACHE_VERSION,
                 scc_members_l1_merkle: digest_set(signatures.values().map(|v| v.0)),
                 tier_b_plugin_digest: plugin,
-                scc_unit_layout_hash: layout.target_profile.layout_hash(),
                 scc_macro_context_hash: if contexts.is_empty() {
                     Digest32::default()
                 } else {
@@ -311,10 +308,7 @@ impl WorkspaceSnapshot {
                 .iter()
                 .flat_map(|u| {
                     let unit = &layout.units[u];
-                    unit.files
-                        .iter()
-                        .chain(unit.test_overlay_files.iter())
-                        .copied()
+                    unit.files.iter().chain(unit.overlay_files.iter()).copied()
                 })
                 .filter_map(|file| self.file_skeleton_input(file).map(|sk| (file, sk)))
                 .collect();
@@ -481,14 +475,14 @@ impl Interfaces {
             snap.boundary_block_input(file, bid),
         ) {
             for spec in block.local_imports(&snap.db).iter() {
-                let resolution = layout.resolve_import(&crate::ImportRequest {
-                    origin_unit: unit,
-                    origin_file: file,
-                    specifier: spec.specifier.to_string(),
-                    specifier_sym: snap.db.shared().interner.intern(&spec.specifier),
-                    relative_level: spec.relative_level,
-                    kind: crate::ImportKind::Module,
-                });
+                let resolution = snap.db.shared().resolve_import(
+                    layout,
+                    &crate::ImportRequest {
+                        origin_unit: unit,
+                        specifier: &spec.specifier,
+                        relative_level: spec.relative_level,
+                    },
+                );
                 if let Some(id) = imported_unit(&resolution) {
                     deps.insert(layout.units[&id].canonical_name.clone(), self.hashes[&id]);
                 }
@@ -499,6 +493,26 @@ impl Interfaces {
 }
 
 impl Interfaces {
+    pub(super) fn is_exported(
+        &self,
+        snap: &WorkspaceSnapshot,
+        unit: &crate::CompilationUnit,
+        name: &str,
+        wildcard: bool,
+    ) -> bool {
+        let policy = snap.db.shared().project(unit.language);
+        if !wildcard {
+            return policy.is_exported(name, false, None);
+        }
+        let public = self.exports.entry(unit.id).or_insert_with(|| {
+            unit.files.iter().find_map(|&f| {
+                let text = snap.vfs.load_analysis_text(f).ok()?;
+                policy.explicit_exports(&text)
+            })
+        });
+        policy.is_exported(name, true, public.as_deref())
+    }
+
     fn imported_declaration(
         &self,
         snap: &WorkspaceSnapshot,
@@ -509,44 +523,17 @@ impl Interfaces {
     ) -> Option<CanonicalAstId> {
         let layout = snap.layout()?;
         let origin = *self.files.get(&source)?;
-        let target = imported_unit(&layout.resolve_import(&crate::ImportRequest {
-            origin_unit: origin,
-            origin_file: source,
-            specifier: spec.specifier.to_string(),
-            specifier_sym: snap.db.shared().interner.intern(&spec.specifier),
-            relative_level: spec.relative_level,
-            kind: crate::ImportKind::Module,
-        }))?;
+        let target = imported_unit(&snap.db.shared().resolve_import(
+            layout,
+            &crate::ImportRequest {
+                origin_unit: origin,
+                specifier: &spec.specifier,
+                relative_level: spec.relative_level,
+            },
+        ))?;
         let unit = layout.units.get(&target)?;
-        if star {
-            let name = snap.db.shared().interner.resolve(name);
-            let public = self.exports.entry(target).or_insert_with(|| {
-                let Some(text) = unit
-                    .files
-                    .iter()
-                    .find_map(|&f| snap.vfs.load_analysis_text(f).ok())
-                else {
-                    return unit.public_all.clone();
-                };
-                crate::project::extract_python_all(&text)
-            });
-            if !public.as_ref().map_or_else(
-                || !name.starts_with('_'),
-                |items| items.iter().any(|s| s.as_ref() == name.as_ref()),
-            ) {
-                return None;
-            }
-        }
-        if unit.language == LanguageId::GO
-            && !snap
-                .db
-                .shared()
-                .interner
-                .resolve(name)
-                .chars()
-                .next()?
-                .is_uppercase()
-        {
+        let text = snap.db.shared().interner.resolve(name);
+        if !self.is_exported(snap, unit, &text, star) {
             return None;
         }
         let mut matches = BTreeSet::new();
@@ -617,11 +604,10 @@ impl Interfaces {
             snap.module_interface(file)
         };
         let mut package = BTreeMap::<_, BTreeSet<_>>::new();
-        if *block.language(db) == LanguageId::GO
-            && let Some(unit) = self
-                .files
-                .get(&file)
-                .and_then(|id| snap.layout()?.units.get(id))
+        if let Some(unit) = self
+            .files
+            .get(&file)
+            .and_then(|id| snap.layout()?.units.get(id))
         {
             for &other in unit.files.iter().filter(|&&id| id != file) {
                 if let Some(sk) = snap.file_skeleton_input(other) {

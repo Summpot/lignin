@@ -4,11 +4,18 @@ use lignin_sem::{BuiltinScope, EdgeLabel::*, ScopeLanguageConfig};
 use lignin_sem::{ImportSite, NarrowingGuard, ParsedImport};
 use lignin_syntax::DecodedSlot;
 
+use lignin_sem::driver::numeric_hint;
+use lignin_sem::{
+    Assignment, AssignmentBinding, AssignmentSite, BuiltinTypeKind, UnresolvedTypeHint,
+};
+
 pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     language_name: crate::sem_tables::SEM_FACT_TABLES.language_name,
     skip_class_lex_for_nested_fn: true,
-    binds_assignments: true,
+    module_assignments: true,
     parse_import,
+    parse_assignment,
+    rhs_hint,
     parse_guard,
     // Functions skip enclosing classes. Comprehensions use the host of the target.
     transitions: &[
@@ -28,9 +35,9 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
         (1, Builtin, 3),
         (2, Builtin, 3),
     ],
-    builtins: Some(&BuiltinScope {
+    builtins: Some(BuiltinScope {
         edge: Builtin,
-        file: lignin_sem::scope::PYTHON_BUILTINS_FILE,
+        language: <crate::PythonLanguage as lignin_std::StaticSyntaxLanguage>::ID,
         types: &[
             (
                 "object",
@@ -214,4 +221,66 @@ fn parse_guard(expr: &str) -> Option<NarrowingGuard<'_>> {
         name: binding.trim(),
         ty: ty.trim(),
     })
+}
+
+fn parse_assignment(site: AssignmentSite) -> Option<Assignment> {
+    if site.source_first {
+        let target = site.lhs.strip_prefix("as")?.trim();
+        if !lignin_sem::driver::identifier(target) {
+            return None;
+        }
+        return Some(Assignment {
+            lhs: target.to_owned(),
+            rhs: site.rhs,
+            binding: AssignmentBinding::Local,
+            context_manager: true,
+            ..Default::default()
+        });
+    }
+    let suffix = site.rhs.trim_end_matches(';').trim();
+    let (annotation, rhs, binding) = if let Some(rhs) = suffix.strip_prefix(":=") {
+        (None, rhs, AssignmentBinding::TargetHost)
+    } else if let Some(rhs) = suffix.strip_prefix('=') {
+        (None, rhs, AssignmentBinding::Local)
+    } else if let Some(typed) = suffix.strip_prefix(':') {
+        let (annotation, rhs) = typed.split_once('=').unwrap_or((typed, ""));
+        (
+            Some(annotation.trim().to_owned()),
+            rhs,
+            AssignmentBinding::Local,
+        )
+    } else {
+        (None, suffix.split_once('=')?.1, AssignmentBinding::Existing)
+    };
+    Some(Assignment {
+        lhs: site.lhs,
+        rhs: rhs.trim().to_owned(),
+        annotation,
+        binding,
+        context_manager: false,
+    })
+}
+
+fn rhs_hint(text: &str) -> UnresolvedTypeHint {
+    match text {
+        "True" | "False" => UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bool),
+        "None" => UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::None),
+        _ if text
+            .strip_prefix(['b', 'B'])
+            .is_some_and(|s| s.starts_with(['"', '\''])) =>
+        {
+            UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bytes)
+        }
+        _ if text.starts_with(['"', '\'']) => {
+            UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Str)
+        }
+        _ => {
+            if let Some((callee, _)) = text.split_once('(')
+                && !callee.trim().is_empty()
+            {
+                return UnresolvedTypeHint::Constructor(callee.trim().into());
+            }
+            numeric_hint(text)
+        }
+    }
 }

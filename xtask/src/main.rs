@@ -205,16 +205,17 @@ fn main() {
     (mode inner :extends default
       (token INNER_ID #rx"[a-z]+")))
   (node BlockSuite
-    (@layout-block :metric cpython-dual-tab8 :rule strict-greater :open INDENT :close DEDENT :on-misalign converge-top)
+    (@layout-block :metric dual-tab8 :rule strict-greater :open INDENT :close DEDENT :on-misalign converge-top)
     (field stmts (+ IDENT)))
   (node FuncDef
     (@boundary :mode erased :target body :anchor name)
     (@contributes-interface)
     (field name IDENT) "(" (with-lex-mode inner IDENT) ")" ":" (field body BlockSuite))
   (pratt Expr
-    (:ctx (no-struct-lit bool false))
+    (:ctx (restricted bool false) (multiline bool false))
+    (:line-continuation multiline)
     (atom IDENT)
-    (prec (infix 40 :assoc left AddOp "+")))
+    (prec (infix 40 :assoc left :unless restricted AddOp "+")))
   (template stmt-end ()
     (alt ";" (virtual NEWLINE :anchor before-trivia :when (or (has-preceding-newline) (at-eof) (at-layout-close)))))
   (impl FunctionDecl :for FuncDef
@@ -233,10 +234,11 @@ fn main() {
                 println!("Full-syntax parity (Stage 0 == Stage 1): OK");
             }
 
-            // Check the feature combinations for build dependency cycles.
-            stages::check_static_default(&root).expect_io("default build dependency check failed");
+            // Check dependency direction separately from the unified workspace build.
+            stages::check_dependency_boundaries(&root, &packages)
+                .expect_io("dependency check failed");
             let check_all = std::process::Command::new("cargo")
-                .args(["check", "--workspace", "--all-features"])
+                .args(["check", "--locked", "--workspace", "--all-features"])
                 .current_dir(&root)
                 .status()
                 .expect_io("could not run cargo check --all-features");
@@ -247,7 +249,7 @@ fn main() {
             for name in packages {
                 let pkg = format!("lignin-lang-{name}");
                 let check_no_def = std::process::Command::new("cargo")
-                    .args(["check", "-p", &pkg, "--no-default-features"])
+                    .args(["check", "--locked", "-p", &pkg, "--no-default-features"])
                     .current_dir(&root)
                     .status()
                     .expect_io("could not run cargo check --no-default-features");

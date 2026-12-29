@@ -1,6 +1,9 @@
 //! Layer 3 frontend for the `.lig` bootstrap language. Checking the generated Rust sources into
 //! `src/generated/` keeps the grammar compiler out of the build dependency graph.
 
+#[cfg(feature = "workspace")]
+pub mod project;
+
 pub mod generated;
 pub use generated::{ast, sem_tables};
 
@@ -14,7 +17,7 @@ pub struct LigLanguage;
 impl StaticSyntaxLanguage for LigLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::SourceFile;
-    const ID: LanguageId = LanguageId::LIG;
+    const ID: LanguageId = LanguageId(0);
     const EXTENSIONS: &'static [&'static str] = &["lig"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
@@ -41,4 +44,9 @@ pub fn parse_lig(source: &str) -> LigninFileTree {
 
 pub fn parse_lig_root(source: &str) -> Option<ast::SourceFile> {
     LigLanguage::parse_root(source)
+}
+
+#[cfg(feature = "workspace")]
+impl lignin_db::StaticWorkspaceLanguage for LigLanguage {
+    const PROJECT: &'static dyn lignin_db::ProjectLanguage = &Self;
 }

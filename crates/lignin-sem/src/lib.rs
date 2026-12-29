@@ -9,8 +9,8 @@ pub use cfg::{
     EulerInterval,
 };
 pub use driver::{
-    ImportSite, NarrowingGuard, ParsedImport, SemanticBuildCtx, SemanticDriver,
-    StaticSemanticLanguage, TableDrivenSemanticDriver,
+    Assignment, AssignmentBinding, AssignmentSite, ImportSite, NarrowingGuard, ParsedImport,
+    SemanticBuildCtx, SemanticDriver, StaticSemanticLanguage, TableDrivenSemanticDriver,
 };
 pub use hooks::{
     ExpansionEntry, ExpansionMap, HookControl, HookResolution, LocalSemanticView,
@@ -19,9 +19,9 @@ pub use hooks::{
 };
 pub use scope::{
     BodyScopeGraph, BoundaryInterfaceSummary, BuiltinScope, BuiltinTypeKind, Decl, DeclMeta,
-    EdgeLabel, EntityKind, GoIndexDisambiguation, ModuleInterfaceGraph, Namespace,
-    RawModuleInterface, Ref, Resolution, ResolvedBody, ScopeEdge, ScopeGraph, ScopeLanguageConfig,
-    ScopeTag, UnresolvedAttrContribution, UnresolvedTypeHint, Visibility,
+    EdgeLabel, EntityKind, ModuleInterfaceGraph, Namespace, RawModuleInterface, Ref, Resolution,
+    ResolvedBody, ScopeEdge, ScopeGraph, ScopeLanguageConfig, ScopeTag, UnresolvedAttrContribution,
+    UnresolvedTypeHint, Visibility,
 };
 pub use types::{
     EffectiveTypeMember, FunctorBudget, MAX_FUNCTOR_NEW_TERMS_PER_SCC_EVAL, MAX_FUNCTOR_TYPE_DEPTH,

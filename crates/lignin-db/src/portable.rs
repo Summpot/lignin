@@ -6,26 +6,16 @@ use lignin_base::{
     BoundaryId, CanonicalAstId, ConcurrentInterner, Digest32, FileId, LocalNodeIndex, ScopeId,
 };
 use lignin_sem::{
-    BoundaryInterfaceSummary, BuiltinTypeKind, DeclMeta, EdgeLabel, EntityKind,
-    ModuleInterfaceGraph, Namespace, ScopeGraph, ScopeTag, UnresolvedAttrContribution,
-    UnresolvedTypeHint, Visibility,
+    BoundaryInterfaceSummary, DeclMeta, EdgeLabel, EntityKind, ModuleInterfaceGraph, Namespace,
+    ScopeGraph, ScopeTag, UnresolvedAttrContribution, UnresolvedTypeHint, Visibility,
 };
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
-enum Hint {
-    Param(u16),
-    Path(Vec<String>),
-    Annotation(String),
-    Literal(BuiltinTypeKind),
-    Dynamic,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 pub struct Contribution {
     name: String,
-    hint: Hint,
+    hint: UnresolvedTypeHint,
     local: u32,
 }
 
@@ -39,18 +29,7 @@ pub(crate) fn contributions(
         .map(|c| Contribution {
             name: strings.resolve(c.attr_name).to_string(),
             local: c.site.local.0,
-            hint: match &c.rhs_hint {
-                UnresolvedTypeHint::ParamRef(p) => Hint::Param(*p),
-                UnresolvedTypeHint::UnresolvedCtorPath(parts) => Hint::Path(
-                    parts
-                        .iter()
-                        .map(|&s| strings.resolve(s).to_string())
-                        .collect(),
-                ),
-                UnresolvedTypeHint::ExplicitAnnotation(s) => Hint::Annotation(s.to_string()),
-                UnresolvedTypeHint::BuiltinLiteral(t) => Hint::Literal(*t),
-                UnresolvedTypeHint::Dynamic => Hint::Dynamic,
-            },
+            hint: c.rhs_hint.clone(),
         })
         .collect()
 }
@@ -70,17 +49,7 @@ pub(crate) fn summary(
             .map(|row| UnresolvedAttrContribution {
                 attr_name: strings.intern(&row.name),
                 site: CanonicalAstId::new(file, boundary, LocalNodeIndex(row.local)),
-                rhs_hint: match &row.hint {
-                    Hint::Param(p) => UnresolvedTypeHint::ParamRef(*p),
-                    Hint::Path(parts) => UnresolvedTypeHint::UnresolvedCtorPath(
-                        parts.iter().map(|s| strings.intern(s)).collect(),
-                    ),
-                    Hint::Annotation(s) => {
-                        UnresolvedTypeHint::ExplicitAnnotation(s.as_str().into())
-                    }
-                    Hint::Literal(t) => UnresolvedTypeHint::BuiltinLiteral(*t),
-                    Hint::Dynamic => UnresolvedTypeHint::Dynamic,
-                },
+                rhs_hint: row.hint.clone(),
             })
             .collect(),
     })
@@ -89,8 +58,7 @@ pub(crate) fn summary(
 #[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 enum Source {
     Path(String),
-    GoUniverse,
-    PythonBuiltins,
+    Builtins(u16),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
@@ -141,10 +109,9 @@ impl Module {
                 scope: scope.0,
                 ns,
                 name: symbols.resolve(name).to_string(),
-                file: match ast.file {
-                    lignin_sem::scope::GO_UNIVERSE_FILE => Source::GoUniverse,
-                    lignin_sem::scope::PYTHON_BUILTINS_FILE => Source::PythonBuiltins,
-                    f => Source::Path(vfs.entry(f)?.path.as_str().to_string()),
+                file: match ast.file.builtin_language() {
+                    Some(language) => Source::Builtins(language.0),
+                    None => Source::Path(vfs.entry(ast.file)?.path.as_str().to_string()),
                 },
                 boundary: ast.boundary.0,
                 local: ast.local.0,
@@ -220,8 +187,7 @@ impl Module {
                 canonical_ast_id: CanonicalAstId::new(
                     match &b.file {
                         Source::Path(p) => vfs.file_id(&VfsPath::new(p))?,
-                        Source::GoUniverse => lignin_sem::scope::GO_UNIVERSE_FILE,
-                        Source::PythonBuiltins => lignin_sem::scope::PYTHON_BUILTINS_FILE,
+                        Source::Builtins(id) => FileId::builtins(lignin_base::LanguageId(*id)),
                     },
                     BoundaryId(b.boundary),
                     LocalNodeIndex(b.local),

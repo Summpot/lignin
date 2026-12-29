@@ -11,16 +11,16 @@ use lignin_lang_go::{GoLanguage, ast as go_ast, parse_go};
 use lignin_lang_python::{PythonLanguage, ast as py_ast, parse_python};
 use lignin_ql::{
     BoundaryInternTable, DatalogEngine, FactProjector, FactTuple, FactValue, IndentStyle,
-    LayoutIndentFrame, NewlineFilterKind, NewlineGuardResult, RewriteAction, RewriteContext,
-    RewriteError, RewritePlan, STDLIB_MAY_LEAK_LIGQ, SessionAgnosticFactSink,
-    ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, StaticQueryLanguage,
-    check_newline_hazard, execute_rewrite_plan, load_slice_into_engine, needs_parens,
-    needs_token_separator, parse_ligq, plan_active_predicates, pred_key, project_cfg_facts,
-    reindent_snippet, reindent_to_frame,
+    LayoutIndentFrame, NewlineGuardResult, RewriteAction, RewriteContext, RewriteError,
+    RewritePlan, STDLIB_MAY_LEAK_LIGQ, SessionAgnosticFactSink, ShadowSemanticOverlay,
+    SlotRewriteMeta, SourceEncodingGuard, StaticQueryLanguage, check_newline_hazard,
+    execute_rewrite_plan, load_slice_into_engine, needs_parens, needs_token_separator, parse_ligq,
+    plan_active_predicates, pred_key, project_cfg_facts, reindent_snippet, reindent_to_frame,
 };
 use lignin_sem::{
     BodyCfg, CfgEdge, CfgEdgeKind, CfgNodeId, SemanticBuildCtx, StaticSemanticLanguage,
 };
+use lignin_std::StaticSyntaxAdapter;
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, NodeOrigin, RewriteOriginMap};
 use smallvec::smallvec;
 
@@ -494,20 +494,38 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
     assert!(needs_parens(40, 0, mul_meta));
 
     // Guard 2: Token fusion & Go ASI newline hazard
-    assert!(needs_token_separator("return", "x"));
-    assert!(needs_token_separator("-", "-a"));
+    let go = StaticSyntaxAdapter::<GoLanguage>::default();
+    let python = StaticSyntaxAdapter::<PythonLanguage>::default();
+    assert!(needs_token_separator(&go, "return", "x"));
+    assert!(needs_token_separator(&go, "-", "-a"));
+    assert!(needs_token_separator(&go, ">", ">"));
+    assert!(needs_token_separator(&go, ":", "="));
+    assert!(!needs_token_separator(&go, "(", "x"));
     assert!(matches!(
-        check_newline_hazard(NewlineFilterKind::LexicalAsi, "return", "\nx", "", false),
+        check_newline_hazard(&go, "return", "\nx", false),
         NewlineGuardResult::Reject(_)
     ));
+    assert_eq!(
+        check_newline_hazard(&go, "if", "\nx", false),
+        NewlineGuardResult::Safe
+    );
+    assert_eq!(
+        check_newline_hazard(&go, "x", "\nx", false),
+        NewlineGuardResult::WrapInParens
+    );
+    assert_eq!(
+        check_newline_hazard(&go, "return", "call(\nx)", false),
+        NewlineGuardResult::Safe
+    );
 
     // Guard 3: Python triple-quoted & Go backtick raw-string indentation preservation
     let py_snippet = "def h():\n    s = \"\"\"\ncol0\n\"\"\"\n    return s\n";
-    let py_reindented = reindent_snippet(py_snippet, "    ", 4);
+    let py_reindented = reindent_snippet(&python, py_snippet, "    ", 4);
     assert!(py_reindented.contains("\ncol0\n"));
 
     let go_snippet = "s := `\nraw0\n`\nreturn s";
     let go_reindented = reindent_to_frame(
+        &go,
         go_snippet,
         LayoutIndentFrame {
             style: IndentStyle::Tabs,
@@ -548,9 +566,8 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
         file_path: "main.go",
         root: &go_tree.live_root,
         ast_ids: &go_ids,
-        static_text: &go_ast::static_token_text,
+        syntax: &go,
         encoding: SourceEncodingGuard::Utf8,
-        newline_filter: NewlineFilterKind::LexicalAsi,
         target_indent: None,
         slot_metas: BTreeMap::new(),
         node_bps: BTreeMap::new(),
@@ -560,7 +577,6 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
                                  om: &RewriteOriginMap| {
             bad.verify_hygiene(om)
         }),
-        raw_lex_probe: None,
     };
     let plan = RewritePlan {
         actions: vec![RewriteAction::Replace {

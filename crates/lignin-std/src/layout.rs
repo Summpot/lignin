@@ -14,7 +14,7 @@ pub struct LayoutFacts {
 /// How `(@layout-block :metric ...)` measures indentation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LayoutMetric {
-    CpythonDualTab8,
+    DualTab8,
     Col1,
     ByteCol,
 }
@@ -33,8 +33,8 @@ pub enum MisalignPolicy {
     ErrorOnly,
 }
 
-/// Measures indentation at two tab widths. CPython uses 8 and 1 to detect ambiguous mixtures of
-/// tabs and spaces that cause a `TabError`.
+/// Compare columns at the selected tab width and at width one to detect
+/// ambiguous mixtures of tabs and spaces.
 #[inline]
 pub fn visual_cols_dual(slice: &str, tab_width: u32) -> LayoutFrame {
     let tw = if tab_width == 0 { 8 } else { tab_width };
@@ -59,7 +59,7 @@ pub fn visual_cols_dual(slice: &str, tab_width: u32) -> LayoutFrame {
 #[inline]
 pub fn measure_layout_col(slice: &str, metric: LayoutMetric) -> LayoutFrame {
     match metric {
-        LayoutMetric::CpythonDualTab8 => visual_cols_dual(slice, 8),
+        LayoutMetric::DualTab8 => visual_cols_dual(slice, 8),
         LayoutMetric::Col1 => {
             let c = slice.chars().count() as u32;
             LayoutFrame {
@@ -118,7 +118,7 @@ fn check_layout_enter_frame(
     match rule {
         LayoutRule::StrictGreater => {
             if frame.col_primary > parent.col_primary {
-                let err = if matches!(metric, LayoutMetric::CpythonDualTab8)
+                let err = if matches!(metric, LayoutMetric::DualTab8)
                     && frame.col_secondary <= parent.col_secondary
                 {
                     Some("inconsistent use of tabs and spaces in indentation")
@@ -167,7 +167,7 @@ pub fn check_layout_next(
     };
     let cols = measure_layout_col(indent_slice, metric);
     if cols.col_primary > top.col_primary {
-        let err = if matches!(metric, LayoutMetric::CpythonDualTab8)
+        let err = if matches!(metric, LayoutMetric::DualTab8)
             && cols.col_secondary <= top.col_secondary
         {
             Some("inconsistent use of tabs and spaces in indentation")
@@ -176,7 +176,7 @@ pub fn check_layout_next(
         };
         (LayoutCheckOutcome::Continue, err)
     } else if cols.col_primary == top.col_primary {
-        let err = if matches!(metric, LayoutMetric::CpythonDualTab8)
+        let err = if matches!(metric, LayoutMetric::DualTab8)
             && cols.col_secondary != top.col_secondary
         {
             Some("inconsistent use of tabs and spaces in indentation")
@@ -185,7 +185,7 @@ pub fn check_layout_next(
         };
         (LayoutCheckOutcome::Continue, err)
     } else if cols.col_primary <= prev.col_primary {
-        let err = if matches!(metric, LayoutMetric::CpythonDualTab8)
+        let err = if matches!(metric, LayoutMetric::DualTab8)
             && cols.col_primary == prev.col_primary
             && cols.col_secondary != prev.col_secondary
         {
@@ -212,43 +212,76 @@ mod tests {
     fn dual_column_width_and_layout_checks() {
         assert_eq!(
             visual_cols_dual("    ", 8),
-            LayoutFrame { col_primary: 4, col_secondary: 4 }
+            LayoutFrame {
+                col_primary: 4,
+                col_secondary: 4
+            }
         );
         assert_eq!(
             visual_cols_dual("\t", 8),
-            LayoutFrame { col_primary: 8, col_secondary: 1 }
+            LayoutFrame {
+                col_primary: 8,
+                col_secondary: 1
+            }
         );
         assert_eq!(
             visual_cols_dual("  \t", 8),
-            LayoutFrame { col_primary: 8, col_secondary: 3 }
+            LayoutFrame {
+                col_primary: 8,
+                col_secondary: 3
+            }
         );
-        let f = LayoutFrame { col_primary: 12, col_secondary: 5 };
+        let f = LayoutFrame {
+            col_primary: 12,
+            col_secondary: 5,
+        };
         assert_eq!(LayoutFrame::unpack(f.pack()), f);
 
         let (entered, err) = check_layout_enter(
-            LayoutMetric::CpythonDualTab8,
+            LayoutMetric::DualTab8,
             LayoutRule::StrictGreater,
             LayoutFrame::default(),
             "    ",
         );
-        assert_eq!(entered, Some(LayoutFrame { col_primary: 4, col_secondary: 4 }));
+        assert_eq!(
+            entered,
+            Some(LayoutFrame {
+                col_primary: 4,
+                col_secondary: 4
+            })
+        );
         assert!(err.is_none());
 
         let stack = [
-            LayoutFrame { col_primary: 0, col_secondary: 0 },
-            LayoutFrame { col_primary: 4, col_secondary: 4 },
+            LayoutFrame {
+                col_primary: 0,
+                col_secondary: 0,
+            },
+            LayoutFrame {
+                col_primary: 4,
+                col_secondary: 4,
+            },
         ];
         let (act, err) = check_layout_next(
-            LayoutMetric::CpythonDualTab8,
+            LayoutMetric::DualTab8,
             MisalignPolicy::ConvergeTop,
             &stack,
             "  ",
         );
-        assert_eq!(act, LayoutCheckOutcome::ConvergeTop(LayoutFrame { col_primary: 2, col_secondary: 2 }));
-        assert_eq!(err, Some("unindent does not match any outer indentation level"));
+        assert_eq!(
+            act,
+            LayoutCheckOutcome::ConvergeTop(LayoutFrame {
+                col_primary: 2,
+                col_secondary: 2
+            })
+        );
+        assert_eq!(
+            err,
+            Some("unindent does not match any outer indentation level")
+        );
 
         let (act2, err2) = check_layout_next(
-            LayoutMetric::CpythonDualTab8,
+            LayoutMetric::DualTab8,
             MisalignPolicy::ConvergeTop,
             &stack,
             "",

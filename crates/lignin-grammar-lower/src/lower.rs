@@ -6,11 +6,10 @@ use lignin_grammar_ir::{
     AluOp, BoundaryMode, ChoiceBranchKind, CmpOp, CompiledAsi, CompiledBranch, CompiledCtxParam,
     CompiledGrammarIr, CompiledLayoutBlock, CompiledNodeField, CompiledNodeSchema,
     CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledSeqItem,
-    CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutMetricKind, LayoutRuleKind,
-    LexModeAction, LirExpr, LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy,
-    LirModule, LirStmt, LirType, MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction,
-    RuleItem, SimdScanHint, SurfaceGrammarIr, TemplateForm, TokenPattern, VirtualWhenFlags,
-    assert_lir_well_formed,
+    CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutRuleKind, LexModeAction, LirExpr,
+    LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType,
+    MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SimdScanHint,
+    SurfaceGrammarIr, TemplateForm, TokenPattern, VirtualWhenFlags, assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -81,7 +80,7 @@ pub fn lower_grammar(
     let ctx_bit_by_name: BTreeMap<String, u8> = ctx_names
         .into_iter()
         .enumerate()
-        .map(|(i, n)| (n, (i & 7) as u8))
+        .map(|(i, n)| (n, i as u8))
         .collect();
 
     // Token kinds start at 1. Kind 0 represents EOF or an empty slot.
@@ -740,6 +739,7 @@ pub fn lower_grammar(
             }
 
             compiled_precs.push(CompiledPrattPrec {
+                unless_bit: pr.unless.as_ref().map(|name| ctx_bit_by_name[name]),
                 fixity,
                 bp: pr.bp,
                 op_name: pr.op_name.clone(),
@@ -769,6 +769,10 @@ pub fn lower_grammar(
             is_ctx_reset: false,
             ctx_hazard_mask: 0,
             body: CompiledRuleBody::Pratt {
+                line_continuation: p
+                    .line_continuation
+                    .as_ref()
+                    .map(|name| ctx_bit_by_name[name]),
                 atoms,
                 precs: compiled_precs,
             },
@@ -850,7 +854,7 @@ pub fn lower_grammar(
                         }
                     }
                 }
-                CompiledRuleBody::Pratt { atoms, precs } => {
+                CompiledRuleBody::Pratt { atoms, precs, .. } => {
                     for a in atoms {
                         if token_kind_by_name.contains_key(&a.target_rule) {
                             add.insert(a.target_kind);
@@ -937,7 +941,7 @@ pub fn lower_grammar(
                         }
                     }
                 }
-                CompiledRuleBody::Pratt { atoms, precs } => {
+                CompiledRuleBody::Pratt { atoms, precs, .. } => {
                     let mut pratt_follow = parent_follow.clone();
                     for pr in precs {
                         if pr.fixity != PrattFixity::Prefix {
@@ -981,6 +985,11 @@ pub fn lower_grammar(
         rules,
         node_schemas,
         root_rule: root_rule.clone(),
+        rewrite_entries: ir
+            .rewrite_entries
+            .iter()
+            .map(|name| rule_kind_by_name[name])
+            .collect(),
         sem_tables,
         nullable_rules,
         first_sets,
@@ -2069,6 +2078,7 @@ fn resolve_boundary_target_kind(
 
 struct LirEmitCtx<'a> {
     compiled: &'a CompiledGrammarIr,
+    guard_metric: LirLayoutMetric,
     ctx_bits: &'a BTreeMap<String, u8>,
     strings: Vec<String>,
     tables: Vec<Vec<u32>>,
@@ -2187,7 +2197,7 @@ impl<'a> LirEmitCtx<'a> {
             return LirExpr::Cmp(
                 CmpOp::Eq,
                 Box::new(LirExpr::LayoutCheck {
-                    metric: LirLayoutMetric::CpythonDualTab8,
+                    metric: self.guard_metric,
                     misalign: LirMisalignPolicy::ErrorOnly,
                     close_on_table: None,
                 }),
@@ -2417,8 +2427,16 @@ fn lower_covers(
 }
 
 fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8>) -> LirModule {
+    // Guards and virtual tokens can query layout outside the rule that
+    // opens a block. Use the grammar's declared metric for these queries.
+    let guard_metric = compiled
+        .rules
+        .iter()
+        .find_map(|r| r.layout_block.as_ref().map(|b| b.metric))
+        .unwrap_or_default();
     let mut ctx = LirEmitCtx {
         compiled,
+        guard_metric: guard_metric.into(),
         ctx_bits,
         strings: Vec::new(),
         tables: Vec::new(),
@@ -2507,11 +2525,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 });
                 let btarget = r.boundary_target.as_ref();
                 if let Some(lb) = &r.layout_block {
-                    let metric = match lb.metric {
-                        LayoutMetricKind::CpythonDualTab8 => LirLayoutMetric::CpythonDualTab8,
-                        LayoutMetricKind::Col1 => LirLayoutMetric::Col1,
-                        LayoutMetricKind::ByteCol => LirLayoutMetric::ByteCol,
-                    };
+                    let metric = lb.metric.into();
                     let rule = match lb.rule {
                         LayoutRuleKind::StrictGreater => LirLayoutRule::StrictGreater,
                         LayoutRuleKind::AlignFirstToken => LirLayoutRule::AlignFirstToken,
@@ -2603,7 +2617,11 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
             CompiledRuleBody::Choice(branches) => {
                 emit_choice_branches(branches, r.syntax_kind, &mut body, &mut locals, &mut ctx);
             }
-            CompiledRuleBody::Pratt { atoms, precs } => {
+            CompiledRuleBody::Pratt {
+                atoms,
+                precs,
+                line_continuation,
+            } => {
                 let bp_fn_name = format!("{fname}_bp");
                 // Wrapper `parse_<name>()` calls `parse_<name>_bp(0)`
                 body.push(LirStmt::Call {
@@ -2617,6 +2635,21 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 bp_body.push(LirStmt::LocalSet(marker_local, LirExpr::EventMark));
 
                 // 1. Guarded multi-token atoms -> Prefix operators -> Remaining atoms
+                let guarded_atoms: Vec<_> = atoms
+                    .iter()
+                    .filter(|b| b.peek.len() >= 2)
+                    .cloned()
+                    .collect();
+                let plain_atoms: Vec<_> =
+                    atoms.iter().filter(|b| b.peek.len() < 2).cloned().collect();
+                let mut atom_body = Vec::new();
+                emit_choice_branches(
+                    &plain_atoms,
+                    r.syntax_kind,
+                    &mut atom_body,
+                    &mut bp_locals,
+                    &mut ctx,
+                );
                 let mut prefix_arms = Vec::new();
                 for pr in precs.iter().filter(|p| p.fixity == PrattFixity::Prefix) {
                     let arm_body = vec![
@@ -2635,6 +2668,19 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         },
                         LirStmt::FinishNode,
                     ];
+                    let arm_body = if let Some(bit) = pr.unless_bit {
+                        vec![LirStmt::If {
+                            cond: LirExpr::Alu(
+                                AluOp::And,
+                                Box::new(LirExpr::CtxMaskGet),
+                                Box::new(LirExpr::Const32(1u32 << bit)),
+                            ),
+                            then_body: atom_body.clone(),
+                            else_body: arm_body,
+                        }]
+                    } else {
+                        arm_body
+                    };
                     for &tk in &pr.tokens {
                         if !prefix_arms
                             .iter()
@@ -2644,21 +2690,6 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         }
                     }
                 }
-                let guarded_atoms: Vec<_> = atoms
-                    .iter()
-                    .filter(|b| b.peek.len() >= 2)
-                    .cloned()
-                    .collect();
-                let plain_atoms: Vec<_> =
-                    atoms.iter().filter(|b| b.peek.len() < 2).cloned().collect();
-                let mut atom_body = Vec::new();
-                emit_choice_branches(
-                    &plain_atoms,
-                    r.syntax_kind,
-                    &mut atom_body,
-                    &mut bp_locals,
-                    &mut ctx,
-                );
                 let mut prefix_or_atom = Vec::new();
                 if prefix_arms.is_empty() {
                     prefix_or_atom.extend(atom_body);
@@ -2702,8 +2733,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 let loop_lbl = ctx.alloc_label();
                 let mut loop_inner = Vec::new();
 
-                // If `allow-nl` ctx flag is declared on this pratt rule, stop at preceding newline when allow-nl == false
-                if let Some(allow_nl_param) = r.ctx_params.iter().find(|p| p.name == "allow-nl") {
+                if let Some(bit) = line_continuation {
                     let nl_disallowed = LirExpr::Alu(
                         AluOp::And,
                         Box::new(LirExpr::Cmp(
@@ -2711,7 +2741,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                             Box::new(LirExpr::Alu(
                                 AluOp::And,
                                 Box::new(LirExpr::CtxMaskGet),
-                                Box::new(LirExpr::Const32(1u32 << allow_nl_param.bit)),
+                                Box::new(LirExpr::Const32(1u32 << bit)),
                             )),
                             Box::new(LirExpr::Const32(0)),
                         )),
@@ -2780,8 +2810,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         op_then.push(LirStmt::Br(loop_lbl));
                     }
 
-                    let ctx_guard_bit = compiled.pratt_guard(r, &trigger_tokens);
-                    let op_body = if let Some(gbit) = ctx_guard_bit {
+                    let op_body = if let Some(gbit) = pr.unless_bit {
                         vec![LirStmt::If {
                             cond: LirExpr::Alu(
                                 AluOp::And,
@@ -3283,7 +3312,7 @@ fn emit_seq_item_lir(
                     let lc = LirExpr::Cmp(
                         CmpOp::Eq,
                         Box::new(LirExpr::LayoutCheck {
-                            metric: LirLayoutMetric::CpythonDualTab8,
+                            metric: ctx.guard_metric,
                             misalign: LirMisalignPolicy::ErrorOnly,
                             close_on_table: None,
                         }),

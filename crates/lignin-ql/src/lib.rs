@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod fact;
 pub mod lang;
+pub mod resource;
 pub mod rewrite;
 
 pub use engine::{
@@ -23,10 +24,9 @@ pub use lang::{
     parse_ligq, parse_ligq_with_resolver,
 };
 pub use rewrite::{
-    HygieneError, HygieneVerifier, IndentStyle, LayoutIndentFrame, NewlineFilterKind,
-    NewlineGuardResult, RewriteAction, RewriteContext, RewriteError, RewritePlan, RewriteResult,
-    ShadowSemanticOverlay, SlotRewriteMeta, SourceEncodingGuard, build_rewrite_plan_from_engine,
-    check_newline_hazard, execute_rewrite_plan, generate_unified_diff, needs_parens,
-    needs_token_separator, reindent_snippet, reindent_to_frame, render_native_template,
-    run_rewrite_pipeline,
+    HygieneError, HygieneVerifier, IndentStyle, LayoutIndentFrame, NewlineGuardResult,
+    RewriteAction, RewriteContext, RewriteError, RewritePlan, RewriteResult, ShadowSemanticOverlay,
+    SlotRewriteMeta, SourceEncodingGuard, build_rewrite_plan_from_engine, check_newline_hazard,
+    execute_rewrite_plan, generate_unified_diff, needs_parens, needs_token_separator,
+    reindent_snippet, reindent_to_frame, render_native_template, run_rewrite_pipeline,
 };

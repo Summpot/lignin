@@ -13,4 +13,3 @@ lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true
 blake3.workspace = true
-smallvec.workspace = true

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use lignin_base::{LanguageId, TextRange, TextSize};
+use lignin_base::{TextRange, TextSize};
 use lignin_bundled::{LANGUAGES, by_extension, by_name, extensions, plugin_id, workspace};
 use lignin_db::{RootKind, VfsPath};
 
@@ -36,7 +36,7 @@ fn language_ids_and_extensions_are_unambiguous() {
     }
     assert_eq!(registered.len(), ids.len());
     assert_eq!(mappings.len(), exts.len());
-    assert_eq!(by_extension("pyi"), Some(LanguageId::PYTHON));
+    assert_eq!(by_extension("pyi"), Some(lignin_bundled::PYTHON));
     assert_eq!(by_extension("unregistered"), None);
     assert_eq!(by_name("unregistered"), None);
     assert!(!ids.contains(&plugin_id(0).unwrap()));
@@ -49,12 +49,12 @@ fn only_grammars_with_member_writes_invalidate_the_interface() {
     for (path, lang, src) in [
         (
             "pkg/test.go",
-            LanguageId::GO,
+            lignin_bundled::GO,
             "package p\ntype T struct { x int }\nfunc f(that, self, this *T) {\n    that.x = 1\n}\n",
         ),
         (
             "pkg/test.py",
-            LanguageId::PYTHON,
+            lignin_bundled::PYTHON,
             "class T:\n    def f(self, that, this):\n        before = 0\n        that.x = 1\n        after = 2\n",
         ),
     ] {
@@ -67,7 +67,7 @@ fn only_grammars_with_member_writes_invalidate_the_interface() {
             ws.edit_file(id, edit, receiver);
             let snap = ws.snapshot();
             let tree = snap.tree(id).unwrap();
-            let expected = lang == LanguageId::PYTHON && receiver == "self";
+            let expected = lang == lignin_bundled::PYTHON && receiver == "self";
             // A local parse always runs. Only a change to the interface requires a full parse.
             assert_eq!(
                 ws.parse_count() - original_count,
@@ -100,8 +100,8 @@ fn only_grammars_with_member_writes_invalidate_the_interface() {
 #[test]
 fn syntax_only_registration_needs_no_semantics() {
     use lignin_lang_go::GoLanguage;
-    let bundle = lignin_bundled::syntax_only::<GoLanguage>();
-    assert_eq!(bundle.language_id, LanguageId::GO);
+    let bundle = lignin_db::LanguageBundle::syntax_only::<GoLanguage>();
+    assert_eq!(bundle.language_id, lignin_bundled::GO);
     assert!(bundle.semantic.is_none() && bundle.facts.is_none());
     let tree = bundle.syntax.parse_file("package p\n", None);
     assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);

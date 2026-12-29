@@ -11,7 +11,6 @@ use lignin_std::{
     StaticSyntaxLanguage, TokenText,
 };
 use lignin_syntax::{DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, RawImportSpec};
-use smallvec::SmallVec;
 
 use crate::scope::{
     BodyScopeGraph, BoundaryInterfaceSummary, BuiltinTypeKind, DeclMeta, EdgeLabel, EntityKind,
@@ -206,14 +205,31 @@ fn strip_quotes(s: &str) -> &str {
     }
 }
 
-struct Assignment {
-    lhs: String,
-    rhs: String,
-    annotation: Option<String>,
-    binds: bool,
+/// Text selected by an assign-flow rule. The source can precede its target.
+pub struct AssignmentSite {
+    pub lhs: String,
+    pub rhs: String,
+    pub source_first: bool,
 }
 
-fn identifier(s: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssignmentBinding {
+    #[default]
+    Existing,
+    Local,
+    TargetHost,
+}
+
+#[derive(Default)]
+pub struct Assignment {
+    pub lhs: String,
+    pub rhs: String,
+    pub annotation: Option<String>,
+    pub binding: AssignmentBinding,
+    pub context_manager: bool,
+}
+
+pub fn identifier(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
         && chars.all(|c| c == '_' || c.is_alphanumeric())
@@ -240,55 +256,30 @@ impl Assignment {
     }
 }
 
-fn assignment(
-    arena: &GreenArena,
-    node: NodeId,
-    left: u16,
-    right: u16,
-    text: &TokenText,
-) -> Option<Assignment> {
-    let slots = arena.node_slots(node);
-    let tail = text_at_slot(arena, node, right as usize, text)?;
-    let lhs = text_at_slot(arena, node, left as usize, text)?;
-    // A context manager binds the target after its source expression.
-    if right < left {
-        let target = lhs.strip_prefix("as")?.trim();
-        if !identifier(target) {
-            return None;
+impl TableDrivenSemanticDriver {
+    fn assignment(
+        &self,
+        arena: &GreenArena,
+        node: NodeId,
+        left: u16,
+        right: u16,
+    ) -> Option<Assignment> {
+        let lhs = text_at_slot(arena, node, left as usize, &self.tokens)?;
+        let mut rhs = text_at_slot(arena, node, right as usize, &self.tokens)?;
+        let source_first = right < left;
+        if !source_first {
+            for i in right as usize + 1..arena.node_slots(node).len() {
+                if let Some(part) = text_at_slot(arena, node, i, &self.tokens) {
+                    rhs.push_str(&part);
+                }
+            }
         }
-        return Some(Assignment {
-            lhs: target.to_owned(),
-            rhs: tail,
-            annotation: None,
-            binds: true,
-        });
+        (self.scope_config.parse_assignment)(AssignmentSite {
+            lhs,
+            rhs,
+            source_first,
+        })
     }
-    let mut suffix = tail;
-    for i in right as usize + 1..slots.len() {
-        if let Some(part) = text_at_slot(arena, node, i, text) {
-            suffix.push_str(&part);
-        }
-    }
-    let suffix = suffix.trim_end_matches(';').trim();
-    let (annotation, rhs, binds) = if let Some(rhs) = suffix
-        .strip_prefix(":=")
-        .or_else(|| suffix.strip_prefix('='))
-    {
-        (None, rhs, true)
-    } else if let Some(typed) = suffix.strip_prefix(':') {
-        let (annotation, rhs) = typed.split_once('=').unwrap_or((typed, ""));
-        (Some(annotation.trim().to_owned()), rhs, true)
-    } else if let Some((_, rhs)) = suffix.split_once('=') {
-        (None, rhs, false)
-    } else {
-        return None;
-    };
-    Some(Assignment {
-        lhs,
-        rhs: rhs.trim().to_owned(),
-        annotation,
-        binds,
-    })
 }
 
 fn parse_ns(s: &str) -> Namespace {
@@ -333,7 +324,7 @@ fn classify_rhs_hint(
     rhs_text: &str,
     param_names: &[String],
     annotation_text: Option<&str>,
-    interner: &ConcurrentInterner,
+    hint: fn(&str) -> UnresolvedTypeHint,
 ) -> UnresolvedTypeHint {
     if let Some(ann) = annotation_text {
         let a = ann.trim();
@@ -349,22 +340,11 @@ fn classify_rhs_hint(
     if let Some(pos) = param_names.iter().position(|p| p == t) {
         return UnresolvedTypeHint::ParamRef(pos as u16);
     }
-    // 2. Recognize built-in literals.
-    match t {
-        "True" | "False" | "true" | "false" => {
-            return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bool);
-        }
-        "None" | "nil" => {
-            return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::None);
-        }
-        _ => {}
-    }
-    if t.starts_with("b\"") || t.starts_with("b'") || t.starts_with("B\"") || t.starts_with("B'") {
-        return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Bytes);
-    }
-    if t.starts_with('"') || t.starts_with('\'') || t.starts_with('`') {
-        return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Str);
-    }
+    hint(t)
+}
+
+/// Classify common decimal literals. Other spellings are interpreted by language policies.
+pub fn numeric_hint(t: &str) -> UnresolvedTypeHint {
     let num_candidate = t.strip_prefix('-').unwrap_or(t);
     if !num_candidate.is_empty()
         && num_candidate
@@ -380,25 +360,6 @@ fn classify_rhs_hint(
             .all(|b| b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'e' || b == b'E')
     {
         return UnresolvedTypeHint::BuiltinLiteral(BuiltinTypeKind::Float);
-    }
-    // 3. Recognize constructor paths such as `Repo(...)` or `pkg.User(...)`.
-    if let Some(paren_pos) = t.find('(') {
-        let callee = t[..paren_pos].trim();
-        if !callee.is_empty()
-            && callee
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-        {
-            let mut segs: SmallVec<[SymbolId; 4]> = SmallVec::new();
-            for seg in callee.split('.') {
-                if !seg.is_empty() {
-                    segs.push(interner.intern(seg));
-                }
-            }
-            if !segs.is_empty() {
-                return UnresolvedTypeHint::UnresolvedCtorPath(segs);
-            }
-        }
     }
     UnresolvedTypeHint::Dynamic
 }
@@ -419,7 +380,7 @@ impl TableDrivenSemanticDriver {
         arena: &GreenArena,
         node: NodeId,
     ) -> Vec<(SymbolId, CanonicalAstId)> {
-        if !self.scope_config.binds_assignments {
+        if !self.scope_config.module_assignments {
             return Vec::new();
         }
         let kind = arena.nodes[node.0 as usize].kind;
@@ -433,10 +394,12 @@ impl TableDrivenSemanticDriver {
             let OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } = rule.action else {
                 continue;
             };
-            let Some(write) = assignment(arena, node, lhs_slot, rhs_slot, &self.tokens) else {
+            let Some(write) = self.assignment(arena, node, lhs_slot, rhs_slot) else {
                 continue;
             };
-            if !write.binds || !write.lhs.split(',').all(|n| identifier(n.trim())) {
+            if write.binding == AssignmentBinding::Existing
+                || !write.lhs.split(',').all(|n| identifier(n.trim()))
+            {
                 continue;
             }
             let Some(DecodedSlot::LocalNode(lhs)) = arena
@@ -784,7 +747,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                     continue;
                 }
                 if let OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } = &rule.action
-                    && let Some(write) = assignment(arena, nid, *lhs_slot, *rhs_slot, &self.tokens)
+                    && let Some(write) = self.assignment(arena, nid, *lhs_slot, *rhs_slot)
                     && let Some(field) = write.member_field(&self.tables, hdr.kind, *lhs_slot)
                     && let Some(local) = ctx.ast_ids.local_of(nid)
                 {
@@ -794,7 +757,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             &write.rhs,
                             &param_names,
                             write.annotation.as_deref(),
-                            ctx.interner,
+                            self.scope_config.rhs_hint,
                         ),
                         site: CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
                     });
@@ -817,8 +780,12 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                             None
                         }
                     });
-                    let rhs_hint =
-                        classify_rhs_hint(&rhs_txt, &param_names, ann_txt.as_deref(), ctx.interner);
+                    let rhs_hint = classify_rhs_hint(
+                        &rhs_txt,
+                        &param_names,
+                        ann_txt.as_deref(),
+                        self.scope_config.rhs_hint,
+                    );
                     contributions.push(UnresolvedAttrContribution {
                         attr_name: ctx.interner.intern(&attr),
                         rhs_hint,
@@ -843,7 +810,6 @@ impl SemanticDriver for TableDrivenSemanticDriver {
     ) -> BodyScopeGraph {
         let mut graph = ScopeGraph::new();
         let skip_class = self.scope_config.skip_class_lex_for_nested_fn;
-        let binds_assignments = self.scope_config.binds_assignments;
         let entry_port = graph.new_tagged_scope(ScopeTag::Function);
         let mut stub_entry_scopes = BTreeMap::new();
         let mut members = BTreeMap::new();
@@ -1182,17 +1148,11 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                         }
                     }
                     OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } => {
-                        let Some(write) =
-                            assignment(arena, nid, *lhs_slot, *rhs_slot, &self.tokens)
-                        else {
+                        let Some(write) = self.assignment(arena, nid, *lhs_slot, *rhs_slot) else {
                             continue;
                         };
-                        let named = binds_assignments
-                            && text_at_slot(arena, nid, *rhs_slot as usize, &self.tokens)
-                                .as_deref()
-                                == Some(":=");
-                        let bind_scope = if named {
-                            graph.resolve_walrus_host(non_comp)
+                        let bind_scope = if write.binding == AssignmentBinding::TargetHost {
+                            graph.resolve_target_host(non_comp)
                         } else {
                             node_scope
                         };
@@ -1209,16 +1169,11 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                                     name: ctx.interner.intern(write.lhs.trim()),
                                     annotation: write.annotation.clone(),
                                     rhs: write.rhs.clone(),
-                                    context_manager: rhs_slot < lhs_slot,
+                                    context_manager: write.context_manager,
                                 },
                             );
                         }
-                        let is_short = || {
-                            text_at_slot(arena, nid, *rhs_slot as usize, &self.tokens)
-                                .is_some_and(|t| t.starts_with(":="))
-                        };
-                        if !write.binds
-                            || (!binds_assignments && !is_short())
+                        if write.binding == AssignmentBinding::Existing
                             || !write.lhs.split(',').all(|name| identifier(name.trim()))
                         {
                             continue;
@@ -1247,7 +1202,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                                 && let Some(local) = ctx.ast_ids.local_of(node)
                             {
                                 let symbol = ctx.interner.intern(&name);
-                                if (name != "_" || binds_assignments)
+                                if self.scope_config.ignored_binding != Some(name.as_str())
                                     && !name_jumps.contains_key(&symbol)
                                     && graph
                                         .lookup_local(bind_scope, Namespace::Value, symbol)

@@ -3,7 +3,7 @@ mod guards;
 use crate::{DatalogSession, LigninDb, Workspace, WorkspaceSnapshot};
 use lignin_base::{BoundaryId, CanonicalAstId, FileId, LanguageId, TextRange, TextSize};
 use lignin_ql::{
-    LigqProgram, NewlineFilterKind, PipelineStep, RewriteContext, RewritePlan, SourceEncodingGuard,
+    LigqProgram, PipelineStep, RewriteContext, RewritePlan, SourceEncodingGuard,
     build_rewrite_plan_from_engine, execute_rewrite_plan, generate_unified_diff,
 };
 use lignin_syntax::{GreenSubtree, LigninFileTree, LocalAstIdMap};
@@ -56,14 +56,6 @@ fn rewrite_file(
     origins: &mut guards::Origins,
 ) -> Result<String, String> {
     let syntax = snap.db.shared().languages.read()[&lang].syntax.clone();
-    let rules = syntax.rewrite_syntax();
-    let newline_filter = if rules.layout {
-        NewlineFilterKind::LayoutBlock
-    } else if rules.asi {
-        NewlineFilterKind::LexicalAsi
-    } else {
-        NewlineFilterKind::None
-    };
     let mut blocks: Vec<_> = tree.boundaries.entries.iter().collect();
     blocks.sort_by_key(|e| e.lex_range.len().0);
     let mut changes = BTreeMap::new();
@@ -90,22 +82,19 @@ fn rewrite_file(
             let expansion = snap.expansion(file, bid);
             let frames = guards::indent_frames(snap, &*syntax, &plan);
             let indentation = |local| frames.get(&local).copied();
-            let probe = |s: &str| syntax.raw_first_len(s);
             let ctx = RewriteContext {
                 file_id: file,
                 boundary_id: bid,
                 file_path: &path.to_string_lossy(),
                 root: &root,
                 ast_ids: &ast_ids,
-                static_text: &|kind| syntax.static_token_text(kind),
+                syntax: &*syntax,
                 encoding: SourceEncodingGuard::Utf8,
-                newline_filter,
                 target_indent: Some(&indentation),
                 slot_metas: guards::slot_guards(&*syntax, &root, &ast_ids),
                 node_bps: guards::parse_replacements(&*syntax, &mut plan),
                 expansion_map: expansion.as_ref().map(|e| &e.protected_calls),
                 hygiene_verifier: None,
-                raw_lex_probe: Some(&probe),
             };
             let result = execute_rewrite_plan(&ctx, &plan).map_err(|e| e.to_string())?;
             origins.record(file, &result, &root, &ast_ids, syntax.as_ref());

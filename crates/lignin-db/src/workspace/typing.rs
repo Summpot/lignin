@@ -1,14 +1,16 @@
 //! Resolve signature and body type evidence against canonical declarations.
 //! Type ids belong to the workspace interner. Fact rows retain AST identities.
 use super::*;
+use crate::typing::{TypeLanguage, TypeSyntax};
 use lignin_base::{DeclId, LocalNodeIndex, SymbolId, TypeTermId};
 use lignin_ql::{SessionAgnosticRow as Row, SessionAgnosticValue as V, pred_key};
-use lignin_sem::{FunctorBudget, TypeInterner, TypeTerm as Ty, WrapperKind};
+use lignin_sem::{FunctorBudget, TypeInterner, TypeTerm as Ty};
 use smallvec::smallvec;
 type Ast = CanonicalAstId;
 
 #[derive(Default)]
 pub(super) struct TypeIndex {
+    languages: BTreeMap<FileId, &'static dyn TypeLanguage>,
     names: BTreeMap<FileId, BTreeMap<String, DeclId>>,
     declarations: BTreeMap<DeclId, Ast>,
     params: BTreeMap<DeclId, Vec<DeclId>>,
@@ -23,32 +25,6 @@ pub(super) struct TypeIndex {
 }
 fn declaration(file: FileId, local: u32) -> Ast {
     Ast::new(file, BoundaryId::ROOT, LocalNodeIndex(local))
-}
-fn split_args(s: &str) -> Vec<&str> {
-    split_outer(s, ',')
-}
-fn split_outer(s: &str, separator: char) -> Vec<&str> {
-    if s.trim().is_empty() {
-        return Vec::new();
-    }
-    let mut args = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (i, c) in s.char_indices() {
-        match c {
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => depth = depth.saturating_sub(1),
-            c if c == separator && depth == 0 => {
-                args.push(s[start..i].trim());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    if start < s.len() {
-        args.push(s[start..].trim());
-    }
-    args
 }
 fn base(t: &Ty) -> Option<DeclId> {
     match t {
@@ -68,65 +44,48 @@ impl TypeIndex {
         if depth >= lignin_sem::MAX_TYPE_TERM_DEPTH {
             return Ty::Dynamic;
         }
-        let text = text.trim().trim_matches(['\'', '"']);
-        if text.contains('|') {
-            let alternatives = split_outer(text, '|');
-            if alternatives.len() > 1 {
-                if alternatives.len() == 2 && alternatives.contains(&"None") {
-                    let other = alternatives.iter().find(|&&s| s != "None").unwrap_or(&"");
-                    return Ty::Wrapper {
-                        kind: WrapperKind::Optional,
-                        inner: Box::new(self.parse(file, other, variables, depth + 1)),
-                    };
-                }
-                return Ty::Union(
-                    alternatives
-                        .into_iter()
-                        .map(|s| self.parse(file, s, variables, depth + 1))
-                        .collect(),
-                );
-            }
-        }
-        if let Some(inner) = text.strip_prefix('*') {
-            return Ty::Wrapper {
-                kind: WrapperKind::Ptr,
-                inner: Box::new(self.parse(file, inner, variables, depth + 1)),
-            };
-        }
-        if let Some(&v) = variables.get(text) {
-            return Ty::TypeParam(v);
-        }
-        let (name, args) = text.split_once('[').map_or((text, ""), |(name, rest)| {
-            (name, rest.trim_end().strip_suffix(']').unwrap_or(""))
-        });
-        if matches!(name.trim(), "Optional" | "typing.Optional") {
-            return Ty::Wrapper {
-                kind: WrapperKind::Optional,
-                inner: Box::new(self.parse(file, args, variables, depth + 1)),
-            };
-        }
-        if matches!(name.trim(), "Union" | "typing.Union") {
-            return Ty::Union(
-                split_args(args)
-                    .iter()
-                    .map(|arg| self.parse(file, arg, variables, depth + 1))
-                    .collect(),
-            );
-        }
-        let Some(&type_decl) = self.names.get(&file).and_then(|ns| ns.get(name.trim())) else {
+        let Some(lang) = self.languages.get(&file) else {
             return Ty::Dynamic;
         };
-        let args = split_args(args)
-            .into_iter()
-            .map(|arg| self.parse(file, arg, variables, depth + 1))
-            .collect();
-        Ty::Nominal { type_decl, args }
+        let resolve = |text| self.parse(file, text, variables, depth + 1);
+        match lang.parse_type(text) {
+            TypeSyntax::Wrapper(kind, inner) => Ty::Wrapper {
+                kind,
+                inner: Box::new(resolve(inner)),
+            },
+            TypeSyntax::Union(members) => Ty::Union(members.into_iter().map(resolve).collect()),
+            TypeSyntax::Named(name, arguments) => {
+                if arguments.is_empty()
+                    && let Some(&v) = variables.get(name)
+                {
+                    return Ty::TypeParam(v);
+                }
+                let Some(&type_decl) = self.names.get(&file).and_then(|ns| ns.get(name)) else {
+                    return Ty::Dynamic;
+                };
+                Ty::Nominal {
+                    type_decl,
+                    args: arguments.into_iter().map(resolve).collect(),
+                }
+            }
+        }
     }
+
+    fn separator(&self, file: FileId) -> &'static str {
+        self.languages
+            .get(&file)
+            .map_or("", |lang| lang.expressions().member_separator)
+    }
+
     fn ty(&self, file: FileId, text: &str) -> Ty {
         self.parse(file, text, &BTreeMap::new(), 0)
     }
-    fn instantiate(&self, file: FileId, name: &str, raw: &str) -> Option<(Ast, Ty, Vec<Ty>)> {
-        let terms = split_args(raw);
+    fn instantiate(
+        &self,
+        file: FileId,
+        name: &str,
+        terms: Vec<&str>,
+    ) -> Option<(Ast, Ty, Vec<Ty>)> {
         if terms.is_empty() {
             return None;
         }
@@ -221,6 +180,9 @@ impl TypeIndex {
         };
         let mut variables = BTreeMap::<DeclId, BTreeMap<String, DeclId>>::new();
         for (&file, sk) in snap.file_skeleton_inputs.iter() {
+            if let Some(policy) = db.shared().languages.read()[sk.language(db)].typing {
+                index.languages.insert(file, policy);
+            }
             for row in sk.signatures(db).iter().filter(|s| s.is_type) {
                 let id = key(file, row.local, "");
                 index
@@ -251,14 +213,14 @@ impl TypeIndex {
                 };
                 for row in sk.signatures(db).iter() {
                     let Some(import) = &row.import else { continue };
-                    let edge = layout.resolve_import(&crate::ImportRequest {
-                        origin_unit,
-                        origin_file: file,
-                        specifier: import.module.clone(),
-                        specifier_sym: strings.intern(&import.module),
-                        relative_level: import.relative_level,
-                        kind: crate::ImportKind::Module,
-                    });
+                    let edge = db.shared().resolve_import(
+                        layout,
+                        &crate::ImportRequest {
+                            origin_unit,
+                            specifier: &import.module,
+                            relative_level: import.relative_level,
+                        },
+                    );
                     let Some(unit) =
                         interfaces::imported_unit(&edge).and_then(|u| layout.units.get(&u))
                     else {
@@ -276,8 +238,7 @@ impl TypeIndex {
                             {
                                 continue;
                             }
-                            if unit.language == LanguageId::GO
-                                && !item.name.starts_with(char::is_uppercase)
+                            if !interfaces.is_exported(snap, unit, &item.name, row.name.is_empty())
                             {
                                 continue;
                             }
@@ -286,7 +247,7 @@ impl TypeIndex {
                             } else if row.name.is_empty() {
                                 item.name.clone()
                             } else {
-                                format!("{}.{}", row.name, item.name)
+                                format!("{}{}{}", row.name, index.separator(file), item.name)
                             };
                             if item.is_type {
                                 if let Some(&id) =
@@ -384,16 +345,7 @@ impl TypeIndex {
                             .insert(strings.intern(name), (key(file, *local, ""), ty));
                     }
                 }
-                let ret = if let Some(type_decl) = owner
-                    && matches!(row.result.trim_matches(['\'', '"']), "Self" | "typing.Self")
-                {
-                    Ty::Nominal {
-                        type_decl,
-                        args: Box::new([]),
-                    }
-                } else {
-                    index.parse(file, &row.result, &vars, 0)
-                };
+                let ret = index.parse(file, &row.result, &vars, 0);
                 let callable = if row.is_property {
                     ret
                 } else {
@@ -434,16 +386,7 @@ impl TypeIndex {
                                     .map(|p| index.parse(file, &p.1, &vars, 0))
                                     .unwrap_or(Ty::Dynamic),
                                 Hint::ExplicitAnnotation(s) => index.parse(file, s, &vars, 0),
-                                Hint::UnresolvedCtorPath(parts) => index.parse(
-                                    file,
-                                    &parts
-                                        .iter()
-                                        .map(|&s| strings.resolve(s).to_string())
-                                        .collect::<Vec<_>>()
-                                        .join("."),
-                                    &vars,
-                                    0,
-                                ),
+                                Hint::Constructor(name) => index.parse(file, name, &vars, 0),
                                 _ => Ty::Dynamic,
                             };
                             index.member(owner, c.attr_name, c.site, ty);
@@ -620,72 +563,6 @@ impl Evidence {
         }
         slice
     }
-}
-
-fn write_source(
-    tree: &crate::signature::Tree<'_>,
-    node: lignin_base::NodeId,
-    context_manager: bool,
-) -> Option<lignin_base::NodeId> {
-    let mut source = if context_manager {
-        tree.children(node).next()?
-    } else {
-        tree.children(node).next_back()?
-    };
-    while matches!(
-        tree.kind(source),
-        "" | "ExprList"
-            | "Expr"
-            | "ParenExpr"
-            | "ParenInner"
-            | "NormalExpr"
-            | "SimpleOrAssignStmtTail"
-            | "SimpleOrExprTail"
-    ) {
-        let mut children = tree.children(source);
-        let child = children.next()?;
-        if children.next().is_some() {
-            return None;
-        }
-        source = child;
-    }
-    Some(source)
-}
-
-fn argument_sites(
-    tree: &crate::signature::Tree<'_>,
-    node: lignin_base::NodeId,
-    call: Ast,
-) -> Vec<Option<Ast>> {
-    let Some(mut list) = tree.child(node, "op") else {
-        return Vec::new();
-    };
-    while !tree.arena.nodes[list.0 as usize].is_list() {
-        let Some(child) = tree.children(list).next() else {
-            return Vec::new();
-        };
-        list = child;
-    }
-    tree.children(list)
-        .map(|mut arg| {
-            while matches!(
-                tree.kind(arg),
-                "ArgItem" | "CallArg" | "TypeOrExpr" | "NormalExpr" | "Expr" | ""
-            ) {
-                let Some(child) = (if tree.kind(arg) == "ArgItem" {
-                    tree.children(arg).next_back()
-                } else {
-                    tree.children(arg).next()
-                }) else {
-                    break;
-                };
-                arg = child;
-            }
-            tree.ids
-                .local_of(arg)
-                .map(|local| Ast::new(call.file, call.boundary, local))
-        })
-        .collect()
 }
 
 struct MemberLookup<'a> {
@@ -888,6 +765,7 @@ impl TypeIndex {
             let Some(sem) = lang.semantic.as_ref() else {
                 return out;
             };
+            let syntax = lang.typing.map(TypeLanguage::expressions);
             let cfg = sem.scope_config();
             let binding = |scope, name| {
                 use lignin_sem::{Namespace, Resolution};
@@ -984,7 +862,7 @@ impl TypeIndex {
                         .rev()
                         .map(|s| s.as_ref())
                         .collect::<Vec<&str>>()
-                        .join(".");
+                        .join(self.separator(file));
                     if let Some(&owner) = names.get(&name) {
                         type_receivers.insert(receiver, owner);
                     }
@@ -1062,25 +940,17 @@ impl TypeIndex {
                 {
                     tracker.record_reassignment(write.scope, key);
                     shadowed.insert(write.name);
-                    let source = write_source(&tree, node, write.context_manager).and_then(ast);
+                    let source = syntax
+                        .and_then(|s| s.write_source(&tree, node, write.context_manager))
+                        .and_then(ast);
                     let mut ty = if let Some(annotation) = &write.annotation {
                         self.ty(file, annotation)
                     } else if let Some(inferred) = source.and_then(|s| values.get(&s)) {
                         inferred.clone()
-                    } else if let Some((name, _)) = write.rhs.split_once('(') {
-                        self.ty(file, name)
-                    } else if cfg.language_name == "go"
-                        && let Some((name, _)) = write.rhs.split_once('{')
+                    } else if let lignin_sem::UnresolvedTypeHint::Constructor(text) =
+                        (cfg.rhs_hint)(&write.rhs)
                     {
-                        let ty = self.ty(file, name.trim_start_matches('&'));
-                        if name.starts_with('&') {
-                            Ty::Wrapper {
-                                kind: WrapperKind::Ptr,
-                                inner: Box::new(ty),
-                            }
-                        } else {
-                            ty
-                        }
+                        self.ty(file, &text)
                     } else {
                         let sym = strings.intern(write.rhs.trim());
                         binding(write.scope, sym)
@@ -1089,8 +959,10 @@ impl TypeIndex {
                             .cloned()
                             .unwrap_or(Ty::Dynamic)
                     };
-                    if write.context_manager {
-                        ty = self.context_value(&ty, strings.intern("__enter__"));
+                    if write.context_manager
+                        && let Some(method) = syntax.and_then(|s| s.context_method)
+                    {
+                        ty = self.context_value(&ty, strings.intern(method));
                     }
                     if ty != Ty::Dynamic
                         && let Some(decl) = graph.graph.decls.get(&key)
@@ -1101,39 +973,28 @@ impl TypeIndex {
                     }
                     locals.insert(key, ty);
                 }
-                if matches!(
-                    tree.kind(node),
-                    "IndexOrTypeArgsExpr" | "IndexListExpr" | "SubscriptExpr"
-                ) && let (Some(lhs), Some(op)) =
-                    (tree.child(node, "lhs"), tree.child(node, "op"))
-                    && matches!(
-                        tree.kind(lhs),
-                        "NameExpr" | "SelectorOrTypeAssertExpr" | "AttrExpr"
+                if let Some(policy) = lang.typing
+                    && let Some(syntax) = syntax
+                    && syntax.index_kinds.contains(&tree.kind(node))
+                    && let Some(arguments) = syntax.type_arguments
+                    && let (Some(lhs), Some(op)) = (
+                        tree.child(node, syntax.index_target),
+                        tree.child(node, syntax.index_operand),
                     )
+                    && syntax.type_targets.contains(&tree.kind(lhs))
                 {
                     let head = tree.tokens(lhs).concat();
-                    let first = strings.intern(head.split('.').next().unwrap_or(&head));
+                    let first =
+                        strings.intern(head.split(syntax.member_separator).next().unwrap_or(&head));
                     let shadow = shadowed.contains(&first)
                         || parameters.is_some_and(|p| p.contains_key(&first));
-                    let visible = ast(lhs).and_then(|id| refs.get(&id));
-                    let local_index = cfg.language_name == "go"
-                        && visible.is_some_and(|r| {
-                            use lignin_sem::GoIndexDisambiguation::*;
-                            match graph
-                                .graph
-                                .disambiguate_go_index_or_type_args(r.scope, r.name, cfg)
-                            {
-                                IndexExpr(d) => graph.graph.decls.get(&d).is_none_or(|d| {
-                                    !self.generic_functions.contains(&d.canonical_ast_id)
-                                }),
-                                Ambiguous(_) | DynamicUnknown => true,
-                                _ => false,
-                            }
-                        });
+                    let local_index = ast(lhs).and_then(|id| refs.get(&id)).is_some_and(|r| {
+                        policy.resolves_as_index(&graph.graph, r, cfg, &self.generic_functions)
+                    });
                     if !shadow && !local_index {
                         let text = tree.tokens(op).concat();
-                        if let Some(raw) = text.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
-                            && let Some((target, ty, args)) = self.instantiate(file, &head, raw)
+                        if let Some(terms) = arguments(&text)
+                            && let Some((target, ty, args)) = self.instantiate(file, &head, terms)
                         {
                             out.bindings.insert(site, target);
                             values.insert(site, ty);
@@ -1148,8 +1009,11 @@ impl TypeIndex {
                 }
                 if let Some(&callee) = graph.calls.get(&site) {
                     let arguments = |values: &BTreeMap<Ast, Ty>| {
-                        argument_sites(&tree, node, site)
+                        syntax
+                            .map(|s| s.arguments(&tree, node))
+                            .unwrap_or_default()
                             .into_iter()
+                            .map(ast)
                             .map(|arg| {
                                 arg.and_then(|id| values.get(&id))
                                     .cloned()
@@ -1180,10 +1044,7 @@ impl TypeIndex {
                     if callable.is_none()
                         && let Some(c) = ids.node_of(callee.local)
                         && !graph.members.contains_key(&callee)
-                        && !matches!(
-                            tree.kind(c),
-                            "IndexOrTypeArgsExpr" | "IndexListExpr" | "SubscriptExpr"
-                        )
+                        && !syntax.is_some_and(|s| s.index_kinds.contains(&tree.kind(c)))
                     {
                         let name = tree.tokens(c).concat();
                         let sym = strings.intern(&name);

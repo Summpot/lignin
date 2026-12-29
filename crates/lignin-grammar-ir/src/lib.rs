@@ -22,3 +22,15 @@ pub use lir::{
 };
 pub use sexpr::{DecodeError, SExprView};
 pub use surface::*;
+
+/// Standard modules of the grammar language, available during bootstrap.
+pub const LIG_STD_MODULES: &[(&str, &str)] = &[
+    (
+        "std/traits",
+        include_str!("../../../grammars/lig/std/traits.lig"),
+    ),
+    (
+        "std/layout",
+        include_str!("../../../grammars/lig/std/layout.lig"),
+    ),
+];

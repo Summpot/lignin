@@ -155,7 +155,7 @@ fn build_all_27_ops_module() -> LirModule {
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutEnter {
-                            metric: LirLayoutMetric::CpythonDualTab8,
+                            metric: LirLayoutMetric::DualTab8,
                             rule: LirLayoutRule::StrictGreater,
                             open_kind: 98,
                         },
@@ -163,7 +163,7 @@ fn build_all_27_ops_module() -> LirModule {
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutCheck {
-                            metric: LirLayoutMetric::CpythonDualTab8,
+                            metric: LirLayoutMetric::DualTab8,
                             misalign: LirMisalignPolicy::ConvergeTop,
                             close_on_table: Some(0),
                         },
@@ -360,7 +360,7 @@ fn build_layout_overflow_module() -> LirModule {
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutEnter {
-                            metric: LirLayoutMetric::CpythonDualTab8,
+                            metric: LirLayoutMetric::DualTab8,
                             rule: LirLayoutRule::StrictGreater,
                             open_kind: 10,
                         },
@@ -404,7 +404,7 @@ fn build_misaligned_rollback_module() -> LirModule {
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutEnter {
-                        metric: LirLayoutMetric::CpythonDualTab8,
+                        metric: LirLayoutMetric::DualTab8,
                         rule: LirLayoutRule::StrictGreater,
                         open_kind: 10,
                     },
@@ -416,7 +416,7 @@ fn build_misaligned_rollback_module() -> LirModule {
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutEnter {
-                        metric: LirLayoutMetric::CpythonDualTab8,
+                        metric: LirLayoutMetric::DualTab8,
                         rule: LirLayoutRule::StrictGreater,
                         open_kind: 10,
                     },
@@ -429,7 +429,7 @@ fn build_misaligned_rollback_module() -> LirModule {
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutCheck {
-                        metric: LirLayoutMetric::CpythonDualTab8,
+                        metric: LirLayoutMetric::DualTab8,
                         misalign: LirMisalignPolicy::ConvergeTop,
                         close_on_table: None,
                     },

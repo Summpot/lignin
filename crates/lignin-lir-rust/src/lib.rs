@@ -58,7 +58,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     out.push_str(
         r#"pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
     digest: GRAMMAR_DIGEST,
-    raw_first_len,
+    raw_tokens,
     parse_file,
     parse_file_with_reuse,
     parse_interface,
@@ -1178,10 +1178,9 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
 
     out.push_str(
-        r#"/// Byte length of the first raw lexer token, before layout and ASI.
-pub fn raw_first_len(source: &str) -> usize {
-    if source.is_empty() { return 0; }
-    ParseState::new_with_cap(source, None, 0).raw_scan_at(0, 0).1
+        r#"pub fn raw_tokens(source: &str) -> Vec<lignin_std::RawToken> {
+    let st = ParseState::new_with_cap(source, None, 0);
+    lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0))
 }
 
 "#,
@@ -1655,7 +1654,7 @@ fn emit_finalize_inner(out: &mut String, st: &str, source: &str) {
 
 fn emit_metric(m: LirLayoutMetric) -> &'static str {
     match m {
-        LirLayoutMetric::CpythonDualTab8 => "LayoutMetric::CpythonDualTab8",
+        LirLayoutMetric::DualTab8 => "LayoutMetric::DualTab8",
         LirLayoutMetric::Col1 => "LayoutMetric::Col1",
         LirLayoutMetric::ByteCol => "LayoutMetric::ByteCol",
     }

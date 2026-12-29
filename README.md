@@ -93,9 +93,12 @@ Each directory under `grammars/` is a Cargo package. For example, the
 | File | Responsibility |
 | --- | --- |
 | `python.lig` | Lexer, grammar, universal traits and semantic actions |
-| `src/lib.rs` | Typed entry points, file extensions, interface parsing and query configuration |
+| `src/lib.rs` | Language ID, extensions, parser entry points and feature registration |
 | `src/cfg.rs` | Control-flow roles that supplement the grammar traits |
 | `src/semantic.rs` | Scope paths, built-ins, import bindings and type guards |
+| `src/query.rs` | Resource acquisition, ownership and close events for queries |
+| `src/project.rs` and `src/project/` | Project settings, module names, import search order, exports and file encoding |
+| `src/signature.rs` and `src/typing.rs` | Signature extraction, annotation syntax and expression roles |
 | `src/typeshed.rs` | Embedded Python stubs |
 | `src/generated/` | Checked-in parser, typed AST and semantic tables |
 | `tests/` | Parser, incremental and semantic regression tests |
@@ -107,21 +110,79 @@ and `crates/lignin-ffi-node/lignin.d.ts`. If generated sources are missing, run
 the handwritten reader. The grammar digest covers the entire file, including
 comments.
 
-The `sem` feature enables semantic analysis and `ql` adds query projection.
-Both are on by default. To work on one frontend, run its tests with and
-without the optional layers.
+The default features are `sem` for semantic analysis and `ql` for query
+projection. The optional `workspace` feature adds project discovery and
+type analysis. A syntax-only build needs none of these features.
 
 ```sh
 cargo test --locked -p lignin-lang-python --no-default-features
 cargo test --locked -p lignin-lang-python
+cargo test --locked -p lignin-lang-python --features workspace
 cargo xtask verify-fixpoint
 ```
 
-[lignin-bundled](crates/lignin-bundled/src/lib.rs) registers the static
-frontends for the CLI, host bindings and workspace tools. When adding a
-frontend, give it a unique `LanguageId`, register its package in the Cargo
-workspace and add it to `LANGUAGES`. The bootstrap reader discovers packages
-by their manifests. `verify-fixpoint` checks the registry against that list.
+### Register a language
+
+To use one frontend, enable its `workspace` feature and register it directly.
+
+```rust
+use lignin_db::{LanguageBundle, Workspace};
+use lignin_lang_python::PythonLanguage;
+
+let mut ws = Workspace::new();
+ws.register_language(LanguageBundle::of::<PythonLanguage>());
+```
+
+[`StaticWorkspaceLanguage`](crates/lignin-db/src/project.rs) associates a
+frontend with its project rules and optional
+[`TypeLanguage`](crates/lignin-db/src/typing.rs) implementation. The database
+manages file identity, snapshots, dependencies, caching and the shared type
+solver. Only registered languages supply manifests, toolchain probes and
+embedded sources. Each project reads its own `lignin.toml` table and groups
+the files assigned to its language ID. Module lookup uses that ID and the
+canonical module name, so a Python stub cannot shadow a Go package.
+
+[`lignin-bundled`](crates/lignin-bundled/src/lib.rs) registers the frontends
+for the CLI, host bindings and workspace tools. To bundle another frontend,
+give it a unique `LanguageId`, register its package in the Cargo workspace
+and add it to `LANGUAGES`. The bootstrap reader discovers packages by their
+manifests. `verify-fixpoint` checks the registry against that list and
+checks the Cargo dependency graph. The core builds without bundled
+frontends, and each frontend can build independently of the others.
+
+A dynamically loaded grammar can reuse the project and typing rules of a
+registered frontend with the same grammar name. Numeric syntax kinds are
+shared only when grammar digests match. A new grammar name gets one unit
+per file by default.
+
+### Expression and rewrite rules
+
+A Pratt rule can declare a boolean flag for line continuation and disable
+individual precedence entries in a context. For example, this rule stops at
+a line break unless `multiline` is set, and leaves `IN` for the caller when
+`target` is set.
+
+```lisp
+(pratt Expr
+  (:ctx (multiline bool false) (target bool false))
+  (:line-continuation multiline)
+  (atom Name)
+  (prec (infix 40 :unless target Membership IN)))
+```
+
+Pratt rules and the root rule are template parser entry points. Add a
+`(rewrite-entry Stmt)` declaration to try a statement rule after expressions
+and before the root. Node patterns in `.ligq` use the declared grammar
+name, for example `python::ReturnStmt`.
+
+For indentation-sensitive grammars, `@layout-block` supports `dual-tab8`,
+`col-1` and `byte-col`. The first declared block supplies the metric for
+standalone `at-layout-close` checks.
+
+The grammar can use up to eight distinct context names. The parser and
+rewrite guards use the same context masks and binding powers. Rewrites
+use the active lexer's token ranges and semicolon insertion triggers to
+check token boundaries and preserve indentation inside multiline tokens.
 
 ### Incremental summaries
 

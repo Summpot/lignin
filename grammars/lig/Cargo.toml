@@ -8,6 +8,7 @@ license.workspace = true
 default = ["sem", "ql"]
 sem = ["dep:lignin-sem"]
 ql = ["sem", "dep:lignin-ql"]
+workspace = ["ql", "dep:lignin-db", "dep:lignin-grammar-ir"]
 
 [dependencies]
 lignin-base.workspace = true
@@ -15,3 +16,5 @@ lignin-syntax.workspace = true
 lignin-std.workspace = true
 lignin-sem = { workspace = true, optional = true }
 lignin-ql = { workspace = true, optional = true }
+lignin-db = { workspace = true, optional = true }
+lignin-grammar-ir = { workspace = true, optional = true }

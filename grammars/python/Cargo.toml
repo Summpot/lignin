@@ -8,6 +8,7 @@ license.workspace = true
 default = ["sem", "ql"]
 sem = ["dep:lignin-sem"]
 ql = ["sem", "dep:lignin-ql"]
+workspace = ["ql", "dep:lignin-db", "dep:blake3", "dep:serde", "dep:toml"]
 
 [dependencies]
 lignin-base.workspace = true
@@ -15,3 +16,7 @@ lignin-syntax.workspace = true
 lignin-std.workspace = true
 lignin-sem = { workspace = true, optional = true }
 lignin-ql = { workspace = true, optional = true }
+lignin-db = { workspace = true, optional = true }
+blake3 = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }

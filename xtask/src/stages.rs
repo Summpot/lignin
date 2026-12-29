@@ -107,19 +107,25 @@ debug = 0
     Ok(())
 }
 
-pub fn check_static_default(root: &Path) -> io::Result<()> {
+fn check_dependencies(
+    root: &Path,
+    package: &str,
+    features: &[&str],
+    forbidden: impl Fn(&str) -> bool,
+) -> io::Result<()> {
     let tree = Command::new("cargo")
         .current_dir(root)
         .args([
             "tree",
             "--locked",
             "-p",
-            "lignin-cli",
+            package,
             "--prefix",
             "none",
             "--edges",
             "normal,build",
         ])
+        .args(features)
         .output()?;
     if !tree.status.success() {
         return Err(io::Error::other(
@@ -131,17 +137,32 @@ pub fn check_static_default(root: &Path) -> io::Result<()> {
         .lines()
         .filter_map(|line| line.split_whitespace().next())
     {
-        if matches!(
+        if name != package && forbidden(name) {
+            return Err(io::Error::other(format!(
+                "unexpected dependency of {package} {features:?}: {name}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn check_dependency_boundaries(root: &Path, languages: &[String]) -> io::Result<()> {
+    check_dependencies(root, "lignin-cli", &[], |name| {
+        matches!(
             name,
             "mimalloc" | "libmimalloc-sys" | "lignin-wasm" | "lignin-lir-cranelift" | "lignin-ffi"
         ) || name.starts_with("wasmtime")
             || name.starts_with("cranelift-")
-        {
-            return Err(io::Error::other(format!(
-                "unexpected CLI default dependency: {name}"
-            )));
-        }
+    })?;
+    let frontend = |name: &str| name == "lignin-bundled" || name.starts_with("lignin-lang-");
+    check_dependencies(root, "lignin-db", &["--all-features"], frontend)?;
+    for language in languages {
+        let package = format!("lignin-lang-{language}");
+        check_dependencies(root, &package, &["--no-default-features"], |name| {
+            frontend(name) || matches!(name, "lignin-db" | "lignin-ql" | "lignin-sem")
+        })?;
+        check_dependencies(root, &package, &["--features", "workspace"], frontend)?;
     }
-    println!("Static CLI default dependency closure verified");
+    println!("Verified default CLI, core and frontend dependency boundaries");
     Ok(())
 }

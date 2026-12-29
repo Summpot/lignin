@@ -1,7 +1,7 @@
 //! Process-isolated scans of the versioned mixed-language benchmark workspace.
 use crate::{ExpectIo, read_source};
-use lignin_base::{LanguageId, TextRange, TextSize};
-use lignin_db::{DatalogSession, DiskCache, RootKind, TargetProfile, Vfs};
+use lignin_base::{TextRange, TextSize};
+use lignin_db::{DatalogSession, DiskCache, RootKind, Vfs};
 use std::{io::Write, path::Path, time::Instant};
 
 pub fn scan(dir: &Path, mode: &str, edits: usize) {
@@ -26,8 +26,7 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         .add_disk_files(&paths, RootKind::Workspace)
         .expect_io(dir.display());
     let workspace_parses = ws.parse_count();
-    ws.discover_project(dir, &[], &TargetProfile::default())
-        .expect_io(dir.display());
+    ws.discover_project(dir, &[]).expect_io(dir.display());
     let before_query = ws.parse_count();
     let interface_parses = before_query - workspace_parses;
     eprintln!(
@@ -128,7 +127,7 @@ pub fn bindings(path: &Path) {
     let file = ws.add_file(
         lignin_db::VfsPath::new("base64.py"),
         RootKind::Workspace,
-        LanguageId::PYTHON,
+        lignin_bundled::PYTHON,
         &source,
     );
     let snapshot = ws.snapshot();
@@ -152,12 +151,7 @@ pub fn bindings(path: &Path) {
         ids.iter().any(|(_, d)| d.file == file),
         "base64 must have local bindings"
     );
-    let builtin = |id: lignin_base::CanonicalAstId| {
-        matches!(
-            id.file,
-            lignin_sem::scope::PYTHON_BUILTINS_FILE | lignin_sem::scope::GO_UNIVERSE_FILE
-        )
-    };
+    let builtin = |id: lignin_base::CanonicalAstId| id.file.builtin_language().is_some();
     let concrete = ids
         .iter()
         .flat_map(|&(r, d)| [r, d])
