@@ -28,12 +28,8 @@ fn local_and_full_parses_agree_on_writes_and_import_levels() {
             .collect();
         assert_eq!(imports, [(0, "os"), (0, "sys"), (2, "pkg.sub"), (1, "")]);
         let slice = &src[entry.lex_range.start.0 as usize..entry.lex_range.end.0 as usize];
-        let body = (PythonLanguage::PARSER.parse_boundary)(
-            entry.rule_id,
-            slice,
-            &entry.entry_state,
-            entry.termination,
-        );
+        let body =
+            (PythonLanguage::PARSER.parse_boundary)(entry.rule_id, slice, &entry.entry_state);
         assert!(body.diagnostics.is_empty(), "{stmt} {:?}", body.diagnostics);
         assert_eq!(body.has_member_write, expected, "{stmt}");
         assert_eq!(body.local_imports, entry.local_imports, "{stmt}");

@@ -27,13 +27,13 @@
   (node Object
     (@recover :until (RBRACE) :consume false)
     "{" (field members (? Members)) "}")
-  (node Members (field first Pair) (field rest (* (seq "," Pair))))
+  (node Members (@reparse-list rest) (field first Pair) (field rest (* (seq "," Pair))))
   (node Pair (field key STRING) ":" (field value Value))
 
   (node Array
     (@recover :until (RBRACK) :consume false)
     "[" (field elements (? Elements)) "]")
-  (node Elements (field first Value) (field rest (* (seq "," Value))))
+  (node Elements (@reparse-list rest) (field first Value) (field rest (* (seq "," Value))))
 
   (node StringValue (field value STRING))
   (node NumberValue (field value NUMBER))

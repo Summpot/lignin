@@ -1263,6 +1263,23 @@ impl<'a> WasmEmitter<'a> {
                 self.func.instruction(&Instruction::I64Const(*v as i64));
                 LirType::U64
             }
+            LirExpr::AndThen(a, b) | LirExpr::OrElse(a, b) => {
+                let is_or = matches!(expr, LirExpr::OrElse(..));
+                self.emit_expr(a);
+                if is_or {
+                    self.func.instruction(&Instruction::I32Eqz);
+                }
+                self.func
+                    .instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                self.emit_expr(b);
+                self.func.instruction(&Instruction::I32Const(0));
+                self.func.instruction(&Instruction::I32Ne);
+                self.func.instruction(&Instruction::Else);
+                self.func
+                    .instruction(&Instruction::I32Const(i32::from(is_or)));
+                self.func.instruction(&Instruction::End);
+                LirType::U32
+            }
             LirExpr::Alu(op, a, b) => {
                 let at = self.emit_expr(a);
                 if at == LirType::U32 {

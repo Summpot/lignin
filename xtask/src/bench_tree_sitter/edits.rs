@@ -12,6 +12,7 @@ use tree_sitter::{Parser, Tree};
 pub struct Edits {
     pub timing: Measurement,
     pub lignin_leaf_edits: usize,
+    pub lignin_list_edits: usize,
 }
 
 // Keep the same syntax operations as Workspace::edit_file, without source
@@ -39,7 +40,7 @@ impl Live<'_> {
             Arc::make_mut(&mut self.tree.boundaries).replace_leaf(updated);
             return true;
         }
-        let reuse = BoundaryReuseCtx::new(&self.tree, edit.range.end.0, edit.delta_bytes());
+        let reuse = BoundaryReuseCtx::new(&self.tree, edit.range, edit.delta_bytes());
         self.tree = (self.frontend.parse)(source, reuse.as_ref());
         false
     }
@@ -51,6 +52,9 @@ impl Live<'_> {
         if !self.frontend.clean(&self.tree, source)
             || !self.frontend.clean(&full, source)
             || self.tree.live_root.arena.structural_digest != full.live_root.arena.structural_digest
+            || self.tree.erased_skeleton.arena.structural_digest
+                != full.erased_skeleton.arena.structural_digest
+            || !crate::verify_lir::same_identities(&self.tree, &full)
         {
             return Err(format!(
                 "{name}: incremental Lignin tree differs from clean full parse"
@@ -98,6 +102,7 @@ pub fn measure(
     }
     let mut timings = Timings::default();
     let mut leaf_edits = 0;
+    let mut list_edits = 0;
     for change in changes.iter().cycle().take(pairs) {
         for (edit, next) in change.steps(source) {
             let mut leaf = false;
@@ -112,11 +117,19 @@ pub fn measure(
                 },
             );
             leaf_edits += usize::from(leaf);
+            list_edits += usize::from(
+                live.tree
+                    .boundaries
+                    .list
+                    .as_ref()
+                    .is_some_and(|l| l.reparsed_items.is_some()),
+            );
         }
     }
     live.verify(source, parser, &ts)?;
     Ok(Edits {
         timing: timings.summarize(None),
         lignin_leaf_edits: leaf_edits,
+        lignin_list_edits: list_edits,
     })
 }

@@ -25,9 +25,9 @@ use lignin_std::{
     visual_cols_dual,
 };
 use lignin_syntax::{
-    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, BranchCheckpoint,
-    FlatEvent, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState,
-    ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BranchCheckpoint, FlatEvent,
+    HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ScanCacheEntry,
+    TrapCode, TreeSink, TreeSinkConfig, TriviaKind, simd,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -144,7 +144,11 @@ impl<'a> JitExecState<'a> {
         fuel: u64,
     ) -> Self {
         let mut rt = HostRuntime::new().with_fuel(fuel);
-        rt.events.reserve((source.len() / 16).max(256));
+        rt.events.reserve(if entry_state.is_some() {
+            256
+        } else {
+            (source.len() / 16).max(256)
+        });
         if let Some(es) = entry_state {
             rt.lex_mode = es.lex_mode.0;
             rt.ctx_mask = es.ctx_mask;
@@ -2290,6 +2294,30 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
         match expr {
             LirExpr::Const32(v) => self.i32_const(*v as i64),
             LirExpr::Const64(v) => self.i64_const(*v as i64),
+            LirExpr::AndThen(a, b) | LirExpr::OrElse(a, b) => {
+                let left = self.emit_expr(a);
+                let rhs = self.builder.create_block();
+                let done = self.builder.create_block();
+                let result = self.builder.append_block_param(done, types::I32);
+                if matches!(expr, LirExpr::AndThen(..)) {
+                    let zero = self.i32_const(0);
+                    self.builder
+                        .ins()
+                        .brif(left, rhs, &[], done, &[zero.into()]);
+                } else {
+                    let one = self.i32_const(1);
+                    self.builder.ins().brif(left, done, &[one.into()], rhs, &[]);
+                }
+                self.builder.switch_to_block(rhs);
+                self.builder.seal_block(rhs);
+                let right = self.emit_expr(b);
+                let truth = self.builder.ins().icmp_imm_u(IntCC::NotEqual, right, 0);
+                let value = self.builder.ins().uextend(types::I32, truth);
+                self.builder.ins().jump(done, &[value.into()]);
+                self.builder.switch_to_block(done);
+                self.builder.seal_block(done);
+                result
+            }
             LirExpr::Alu(op, a, b) => {
                 let av = self.emit_expr(a);
                 let bv = self.emit_expr(b);
@@ -2656,7 +2684,6 @@ impl CraneliftJitModule {
         rule_id: RuleId,
         slice: &str,
         entry_state: &ParseBoundaryState,
-        termination: BoundaryTermination,
         fuel: u64,
     ) -> BoundaryReparseResult {
         let mut st = JitExecState::new(slice, self, Some(entry_state), None, fuel);
@@ -2686,15 +2713,6 @@ impl CraneliftJitModule {
             &st.rt.events,
             &self.sem_fact_tables.boundary_rules,
         );
-        let actual_term = match popped_col {
-            Some(col) => BoundaryTermination::LayoutDedent { body_min_col: col },
-            None if matches!(termination, BoundaryTermination::SingleLineSuite)
-                && !consumed.contains('\n') =>
-            {
-                BoundaryTermination::SingleLineSuite
-            }
-            None => BoundaryTermination::ExplicitDelimiter,
-        };
         let built = TreeSink::build(
             slice,
             &st.rt.events,
@@ -2707,7 +2725,7 @@ impl CraneliftJitModule {
             ast_ids: Arc::new(built.ast_ids),
             new_end,
             exit_state,
-            termination: actual_term,
+            read_through: TextSize(slice.len() as u32),
             popped_col,
             has_member_write,
             local_imports,
@@ -2801,7 +2819,7 @@ impl SyntaxDriver for DynamicLigLanguage {
 
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
         let fuel = 1_000_000u64.saturating_add(128 * source.len() as u64);
-        let r = reuse.map(|ctx| (ctx.boundaries.as_ref(), ctx.edit_old_end, ctx.delta));
+        let r = reuse.map(|ctx| (ctx.previous.boundaries.as_ref(), ctx.range.end.0, ctx.delta));
         self.jit.run_with_reuse(source, r, fuel).tree
     }
 
@@ -2810,11 +2828,9 @@ impl SyntaxDriver for DynamicLigLanguage {
         rule_id: RuleId,
         slice: &str,
         entry_state: &ParseBoundaryState,
-        termination: BoundaryTermination,
     ) -> BoundaryReparseResult {
         let fuel = 1_000_000u64.saturating_add(128 * slice.len() as u64);
-        self.jit
-            .run_boundary(rule_id, slice, entry_state, termination, fuel)
+        self.jit.run_boundary(rule_id, slice, entry_state, fuel)
     }
 
     fn parse_template_fragment(

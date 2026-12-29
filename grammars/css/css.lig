@@ -41,7 +41,7 @@
       (token HASH #rx"#([a-zA-Z0-9_-]|[^\x00-\x7f]|\\.)+")
       (token IDENT #rx"-?([_a-zA-Z]|[^\x00-\x7f]|\\.|-)([-a-zA-Z0-9_]|[^\x00-\x7f]|\\.)*")))
 
-  (node Stylesheet (field items (* Item)))
+  (node Stylesheet (@reparse-list items) (field items (* Item)))
   (rewrite-entry Item)
   (rewrite-entry SelectorList)
   (rewrite-entry Value)

@@ -30,6 +30,10 @@ pub enum LowerError {
     BindingPower(String),
     #[error("invalid cover grammar: {0}")]
     Cover(String),
+    #[error(
+        "invalid @reparse-list {node}.{field}: expected a direct repetition of a rule, optionally preceded by a separator token"
+    )]
+    ReparseList { node: String, field: String },
     #[error("unresolved grammar import `{0}`")]
     UnresolvedImport(String),
     #[error("regex error for token `{token}`: {message}")]
@@ -338,6 +342,7 @@ pub fn lower_grammar(
     // Lower rule bodies and build the AST schema.
     let mut rules = Vec::new();
     let mut node_schemas = Vec::new();
+    let mut reparse_lists = BTreeMap::new();
 
     for n in &ir.nodes {
         let sk = rule_kind_by_name[&n.name];
@@ -365,6 +370,42 @@ pub fn lower_grammar(
             }
             collect_schema_fields(&compiled_item, layout_slots + index, &tokens, &mut fields);
             seq_items.push(compiled_item);
+        }
+
+        if let Some(field) = &n.reparse_list {
+            let invalid = || LowerError::ReparseList {
+                node: n.name.clone(),
+                field: field.clone(),
+            };
+            let mut candidates = seq_items.iter().filter_map(|it| match it {
+                CompiledSeqItem::Field { name, item } if name == field => Some(item.as_ref()),
+                _ => None,
+            });
+            let Some(CompiledSeqItem::RepeatZero { item, list_kind }) = candidates.next() else {
+                return Err(invalid());
+            };
+            if candidates.next().is_some()
+                || n.boundary.is_some()
+                || n.layout_block.is_some()
+                || n.covers
+                    .iter()
+                    .any(|c| c.first().map(String::as_str) != Some("matching"))
+            {
+                return Err(invalid());
+            }
+            let width = match item.as_ref() {
+                CompiledSeqItem::Rule { .. } => 1,
+                CompiledSeqItem::Seq(items)
+                    if matches!(
+                        items.as_slice(),
+                        [CompiledSeqItem::Token { .. }, CompiledSeqItem::Rule { .. }]
+                    ) =>
+                {
+                    2
+                }
+                _ => return Err(invalid()),
+            };
+            reparse_lists.insert(*list_kind, width);
         }
 
         let recover_until = n
@@ -986,6 +1027,7 @@ pub fn lower_grammar(
         rules,
         node_schemas,
         root_rule: root_rule.clone(),
+        reparse_lists,
         rewrite_entries: ir
             .rewrite_entries
             .iter()
@@ -2101,6 +2143,27 @@ struct LirEmitCtx<'a> {
     next_label: u32,
 }
 
+/// Context guards can also check layout, which can emit diagnostics.
+/// Only skip a right operand made of read-only tests.
+fn combine_guard(op: AluOp, left: LirExpr, right: LirExpr) -> LirExpr {
+    fn read_only(expr: &LirExpr) -> bool {
+        match expr {
+            LirExpr::Const32(_) | LirExpr::CtxMaskGet | LirExpr::Peek(_) => true,
+            LirExpr::Cmp(_, a, b)
+            | LirExpr::Alu(_, a, b)
+            | LirExpr::AndThen(a, b)
+            | LirExpr::OrElse(a, b) => read_only(a) && read_only(b),
+            _ => false,
+        }
+    }
+    let (a, b) = (Box::new(left), Box::new(right));
+    match op {
+        AluOp::And if read_only(&b) => LirExpr::AndThen(a, b),
+        AluOp::Or if read_only(&b) => LirExpr::OrElse(a, b),
+        _ => LirExpr::Alu(op, a, b),
+    }
+}
+
 impl<'a> LirEmitCtx<'a> {
     fn intern_str(&mut self, s: &str) -> u32 {
         if let Some(pos) = self.strings.iter().position(|x| x == s) {
@@ -2130,38 +2193,16 @@ impl<'a> LirEmitCtx<'a> {
                 Box::new(LirExpr::Const32(0)),
             );
         }
-        if let Some(inner) = trimmed
-            .strip_prefix("(or ")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let parts = split_top_sexpr_args(inner);
-            let mut acc: Option<LirExpr> = None;
-            for p in parts {
-                let pe = self.lower_ctx_cond(p);
-                acc = Some(match acc {
-                    None => pe,
-                    Some(prev) => LirExpr::Alu(AluOp::Or, Box::new(prev), Box::new(pe)),
-                });
-            }
-            if let Some(e) = acc {
-                return e;
-            }
-        }
-        if let Some(inner) = trimmed
-            .strip_prefix("(and ")
-            .and_then(|s| s.strip_suffix(')'))
-        {
-            let parts = split_top_sexpr_args(inner);
-            let mut acc: Option<LirExpr> = None;
-            for p in parts {
-                let pe = self.lower_ctx_cond(p);
-                acc = Some(match acc {
-                    None => pe,
-                    Some(prev) => LirExpr::Alu(AluOp::And, Box::new(prev), Box::new(pe)),
-                });
-            }
-            if let Some(e) = acc {
-                return e;
+        for (prefix, op) in [("(or ", AluOp::Or), ("(and ", AluOp::And)] {
+            if let Some(inner) = trimmed
+                .strip_prefix(prefix)
+                .and_then(|s| s.strip_suffix(')'))
+                && let Some(expr) = split_top_sexpr_args(inner)
+                    .into_iter()
+                    .map(|part| self.lower_ctx_cond(part))
+                    .reduce(|a, b| combine_guard(op, a, b))
+            {
+                return expr;
             }
         }
         if let Some(inner) = trimmed
@@ -2576,11 +2617,9 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                         else_body: Vec::new(),
                     });
                     LirStmt::If {
-                        cond: LirExpr::Alu(
-                            AluOp::And,
+                        cond: LirExpr::AndThen(
                             Box::new(LirExpr::LocalGet(matched)),
-                            Box::new(LirExpr::Alu(
-                                AluOp::And,
+                            Box::new(LirExpr::AndThen(
                                 Box::new(LirExpr::Peek(PeekQuery::TextEq {
                                     lookahead: 0,
                                     str_id: ctx.intern_str(delimiter),
@@ -2827,8 +2866,7 @@ fn build_parser_lir(compiled: &CompiledGrammarIr, ctx_bits: &BTreeMap<String, u8
                 let mut loop_inner = Vec::new();
 
                 if let Some(bit) = line_continuation {
-                    let nl_disallowed = LirExpr::Alu(
-                        AluOp::And,
+                    let nl_disallowed = LirExpr::AndThen(
                         Box::new(LirExpr::Cmp(
                             CmpOp::Eq,
                             Box::new(LirExpr::Alu(
@@ -3184,8 +3222,7 @@ fn emit_choice_branches(
                     &mut ctx.strings,
                 );
                 if let Some(cc) = ctx_c {
-                    cond =
-                        LirExpr::Alu(AluOp::And, Box::new(cond), Box::new(ctx.lower_ctx_cond(cc)));
+                    cond = combine_guard(AluOp::And, cond, ctx.lower_ctx_cond(cc));
                 }
                 inner = vec![LirStmt::If {
                     cond,
@@ -3212,7 +3249,7 @@ fn emit_choice_branches(
                 &mut ctx.strings,
             );
             if let Some(cc) = ctx_c {
-                cond = LirExpr::Alu(AluOp::And, Box::new(cond), Box::new(ctx.lower_ctx_cond(cc)));
+                cond = combine_guard(AluOp::And, cond, ctx.lower_ctx_cond(cc));
             }
             fallback = vec![LirStmt::If {
                 cond,
@@ -3425,7 +3462,7 @@ fn emit_seq_item_lir(
                         Box::new(LirExpr::Const32(*pk as u32)),
                     );
                     cond = Some(match cond {
-                        Some(prev) => LirExpr::Alu(AluOp::Or, Box::new(prev), Box::new(pc)),
+                        Some(prev) => LirExpr::OrElse(Box::new(prev), Box::new(pc)),
                         None => pc,
                     });
                 }
@@ -3710,8 +3747,7 @@ fn build_peek_cond_from(
                     strings.push(text.clone());
                     id
                 };
-                LirExpr::Alu(
-                    AluOp::And,
+                LirExpr::AndThen(
                     Box::new(LirExpr::Cmp(
                         CmpOp::Eq,
                         Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: la })),
@@ -3726,7 +3762,7 @@ fn build_peek_cond_from(
         };
         cond = Some(match cond {
             None => term,
-            Some(prev) => LirExpr::Alu(AluOp::And, Box::new(prev), Box::new(term)),
+            Some(prev) => LirExpr::AndThen(Box::new(prev), Box::new(term)),
         });
     }
     cond.unwrap_or(LirExpr::Const32(1))
@@ -3826,4 +3862,19 @@ pub fn to_snake_case(s: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn only_read_only_guards_can_be_skipped() {
+    let check = LirExpr::LayoutCheck {
+        metric: LirLayoutMetric::DualTab8,
+        misalign: LirMisalignPolicy::ConvergeTop,
+        close_on_table: None,
+    };
+    let nested = combine_guard(AluOp::Or, check, LirExpr::Const32(1));
+    assert!(matches!(nested, LirExpr::OrElse(..)));
+    assert!(matches!(
+        combine_guard(AluOp::And, LirExpr::Const32(0), nested),
+        LirExpr::Alu(AluOp::And, ..)
+    ));
 }

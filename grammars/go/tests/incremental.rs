@@ -12,12 +12,7 @@ fn ordinary_identifiers_do_not_contribute_to_the_interface() {
     assert!(!entry.has_member_write);
     assert!(entry.local_imports.is_empty());
     let slice = &src[entry.lex_range.start.0 as usize..entry.lex_range.end.0 as usize];
-    let body = (GoLanguage::PARSER.parse_boundary)(
-        entry.rule_id,
-        slice,
-        &entry.entry_state,
-        entry.termination,
-    );
+    let body = (GoLanguage::PARSER.parse_boundary)(entry.rule_id, slice, &entry.entry_state);
     assert!(body.diagnostics.is_empty(), "{:?}", body.diagnostics);
     assert!(!body.has_member_write);
     assert!(body.local_imports.is_empty());

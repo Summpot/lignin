@@ -144,7 +144,7 @@
       (token FSTR_SPEC_LBRACE "{")
       (token FSTR_SPEC_TEXT   #rx"[^{}]+")))
 
-  (node Module
+  (node Module (@reparse-list body)
     (field body (* Stmt)))
 
   (rewrite-entry Stmt)

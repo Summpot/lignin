@@ -28,6 +28,21 @@ use lignin_wasm::parser::run_wasm_module;
 use std::path::Path;
 use wasmtime::{Engine, Linker, Module, Store};
 
+#[test]
+fn short_circuit_verifier_checks_skipped_operands() {
+    for expr in [
+        LirExpr::AndThen(Box::new(LirExpr::Const32(0)), Box::new(LirExpr::Const64(1))),
+        LirExpr::OrElse(Box::new(LirExpr::Const32(1)), Box::new(LirExpr::Const64(0))),
+    ] {
+        let mut module = build_all_27_ops_module();
+        assert_lir_well_formed(&module).unwrap();
+        module.functions[0]
+            .body
+            .insert(0, LirStmt::LocalSet(0, expr));
+        assert!(assert_lir_well_formed(&module).is_err());
+    }
+}
+
 fn build_all_27_ops_module() -> LirModule {
     LirModule {
         language_name: "verify27".into(),
@@ -289,6 +304,41 @@ fn build_all_27_ops_module() -> LirModule {
                         code: 1002,
                         msg_id: 1,
                     },
+                    // Skipped operands must not switch modes. Nonzero operands
+                    // normalize to 1, while bitwise AND still returns a mask.
+                    LirStmt::LocalSet(
+                        0,
+                        LirExpr::AndThen(
+                            Box::new(LirExpr::Const32(0)),
+                            Box::new(LirExpr::LexModeOp(LexModeAction::Set(1))),
+                        ),
+                    ),
+                    LirStmt::LocalSet(
+                        2,
+                        LirExpr::OrElse(
+                            Box::new(LirExpr::Const32(4)),
+                            Box::new(LirExpr::LexModeOp(LexModeAction::Set(1))),
+                        ),
+                    ),
+                    LirStmt::If {
+                        cond: LirExpr::Cmp(
+                            CmpOp::Ne,
+                            Box::new(LirExpr::OrElse(
+                                Box::new(LirExpr::LocalGet(0)),
+                                Box::new(LirExpr::AndThen(
+                                    Box::new(LirExpr::LocalGet(2)),
+                                    Box::new(LirExpr::Alu(
+                                        AluOp::And,
+                                        Box::new(LirExpr::Const32(6)),
+                                        Box::new(LirExpr::Const32(2)),
+                                    )),
+                                )),
+                            )),
+                            Box::new(LirExpr::Const32(1)),
+                        ),
+                        then_body: vec![LirStmt::LexModeSet(0)],
+                        else_body: vec![],
+                    },
                 ],
             },
             LirFunction {
@@ -442,7 +492,7 @@ fn build_misaligned_rollback_module() -> LirModule {
     }
 }
 
-fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
+pub(crate) fn same_identities(a: &LigninFileTree, b: &LigninFileTree) -> bool {
     a.skeleton_ast_ids.local_to_node == b.skeleton_ast_ids.local_to_node
         && a.skeleton_ast_ids.node_to_local == b.skeleton_ast_ids.node_to_local
         && a.boundaries.entries.len() == b.boundaries.entries.len()
@@ -497,7 +547,11 @@ fn all_backends_reuse_only_matching_suffix_blocks() {
             let end = (text.find(old).unwrap() + old.len()) as u32;
             let delta = new.len() as isize - old.len() as isize;
             text = text.replacen(old, new, 1);
-            let reuse = BoundaryReuseCtx::new(&previous, end, delta).unwrap();
+            let range = lignin_base::TextRange::new(
+                lignin_base::TextSize(end - old.len() as u32),
+                lignin_base::TextSize(end),
+            );
+            let reuse = BoundaryReuseCtx::new(&previous, range, delta).unwrap();
             let (host, tree) = run_wasm_module(&wasm, &text, 2_000_000, Some(&reuse)).unwrap();
             assert_eq!(host.rt.reused_boundaries.len(), 1);
             let full = syntax.parse_file(&text, None);

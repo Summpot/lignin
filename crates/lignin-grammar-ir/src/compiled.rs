@@ -19,6 +19,8 @@ pub struct CompiledGrammarIr {
     pub rules: Vec<CompiledRule>,
     pub node_schemas: Vec<CompiledNodeSchema>,
     pub root_rule: Option<String>,
+    /// Restartable list kind to number of direct slots per iteration.
+    pub reparse_lists: BTreeMap<u16, u8>,
     pub rewrite_entries: Vec<u16>,
     pub sem_tables: CompiledSemTables,
     pub nullable_rules: BTreeSet<String>,

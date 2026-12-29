@@ -7,8 +7,8 @@ use js_sys::{
 use lignin_base::{Diagnostic, DiagnosticCode, Digest32, RuleId, TextRange, TextSize};
 use lignin_std::{RewriteDriver, SyntaxDriver, TemplateError, TemplateGreenArena, TemplateSigil};
 use lignin_syntax::{
-    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTermination, HostRuntime, LigninFileTree,
-    ParseBoundaryState, TreeSink, TreeSinkConfig,
+    BoundaryReparseResult, BoundaryReuseCtx, HostRuntime, LigninFileTree, ParseBoundaryState,
+    TreeSink, TreeSinkConfig,
 };
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -283,7 +283,6 @@ impl SyntaxDriver for JsParser {
         rule_id: RuleId,
         slice: &str,
         entry: &ParseBoundaryState,
-        termination: BoundaryTermination,
     ) -> BoundaryReparseResult {
         let parsed = self.instance().and_then(|instance| {
             instance.run(slice, rule_id, Some(entry), None, |st| {
@@ -313,21 +312,12 @@ impl SyntaxDriver for JsParser {
                     Box::new([]),
                 )
             });
-        let termination = match popped_col {
-            Some(body_min_col) => BoundaryTermination::LayoutDedent { body_min_col },
-            None if termination == BoundaryTermination::SingleLineSuite
-                && !slice.contains('\n') =>
-            {
-                termination
-            }
-            None => BoundaryTermination::ExplicitDelimiter,
-        };
         BoundaryReparseResult {
             new_end: tree.live_root.text_len(),
             subtree: tree.live_root,
             ast_ids: tree.skeleton_ast_ids,
             exit_state,
-            termination,
+            read_through: TextSize(slice.len() as u32),
             popped_col,
             has_member_write,
             local_imports,

@@ -102,7 +102,7 @@
       (token CARET_EQ "^=")
       (token SHL_EQ "<<=")))
 
-  (node SourceFile (field items (* Stmt)))
+  (node SourceFile (@reparse-list items) (field items (* Stmt)))
   (rewrite-entry Stmt)
   (rewrite-entry Item)
   (rewrite-entry Type)

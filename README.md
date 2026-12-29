@@ -266,6 +266,38 @@ rewrite guards use the same context masks and binding powers. Rewrites
 use the active lexer's token ranges and semicolon insertion triggers to
 check token boundaries and preserve indentation inside multiline tokens.
 
+### Incremental syntax
+
+When a change stays inside a function body, Lignin first tries to reparse
+that body alone. Its extent, exit state, termination and interface summary
+must still agree with the surrounding tree. Otherwise the generated Rust
+parser can reparse a run of items in a list.
+
+Use `(@reparse-list field)` on a node whose named field repeats complete,
+independently parseable items. The field must be a direct `(* Rule)` or
+`(* (seq "," Rule))` repetition, where the separator can be any token.
+For example, the Rust and JSON grammars use these forms.
+
+```lisp
+(node SourceFile (@reparse-list items) (field items (* Stmt)))
+(node Elements (@reparse-list rest)
+  (field first Value) (field rest (* (seq "," Value))))
+```
+
+The parser indexes at most one list per file, preferring the longest
+eligible repetition with at least eight items. It records item positions,
+parser state and the furthest byte inspected by lookahead. On an edit it
+runs the same grammar loop over the affected items and their neighbors.
+It checks both ends before splicing the trees and updating boundary and
+AST IDs. The local parse saves work on unchanged items, though copying and
+hashing the flat tree arrays still takes time proportional to their size.
+
+Edits near the ends of the list, ambiguous declaration identities, nested
+boundaries and failed checks use the file parser, which can still skip
+unchanged bodies. The Cranelift and Wasm backends use this file-level
+reuse path. All three backends short-circuit read-only lookahead guards
+and preserve layout checks that can report diagnostics.
+
 ### Incremental summaries
 
 The grammar selects the fields that can affect a function's interface and
@@ -391,10 +423,12 @@ inverses (200 timings). The output shows median and p95 microseconds.
 
 Inputs and edit coordinates are prepared before timing. Tree-sitter updates
 the old tree with [`Tree::edit`](https://docs.rs/tree-sitter/latest/tree_sitter/struct.Tree.html#method.edit)
-and passes it to `Parser::parse`. Lignin patches a leaf when possible.
-Otherwise it reparses the file and reuses eligible boundaries. `leaf`
-counts successful local patches. Before timing, each edit and undo is checked against a fresh
-parse by the same engine. The timings exclude file I/O, source-buffer edits,
+and passes it to `Parser::parse`. Of the `total` edits, `leaf` counts
+single-body patches and `list` counts successful list reparses. The
+remainder went through the file parser. Before timing, each edit and undo
+is checked against a fresh parse by the same engine. Lignin checks both
+structural digests, AST IDs and boundary metadata.
+The timings exclude file I/O, source-buffer edits,
 workspace publication, semantic analysis and validation. Each parser produces
 its own tree representation. Lignin also builds its erased skeleton and AST
 ID maps. The Rust benchmark uses mimalloc and the Tree-sitter C library uses

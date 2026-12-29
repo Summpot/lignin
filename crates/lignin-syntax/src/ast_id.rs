@@ -79,6 +79,16 @@ pub enum BoundaryTermination {
     SingleLineSuite,
 }
 
+impl BoundaryTermination {
+    pub(crate) fn from_end(single_line: bool, popped_col: Option<u32>) -> Self {
+        match popped_col {
+            Some(body_min_col) => Self::LayoutDedent { body_min_col },
+            None if single_line => Self::SingleLineSuite,
+            None => Self::ExplicitDelimiter,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RawImportSpec {
     pub specifier: Box<str>,
@@ -102,6 +112,8 @@ pub struct BoundaryEntry {
 
 #[derive(Clone, Debug, Default)]
 pub struct BoundaryTable {
+    /// Restart points for a flat syntax list, independent of semantic boundaries.
+    pub list: Option<Arc<crate::incremental::ListIndex>>,
     pub entries: Box<[BoundaryEntry]>,
 }
 

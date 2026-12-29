@@ -3,7 +3,7 @@ use std::marker::PhantomData;
 
 use lignin_base::{Digest32, RuleId};
 use lignin_syntax::{
-    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, LigninFileTree,
+    BoundaryReparseResult, BoundaryReuseCtx, BoundaryTermination, LigninFileTree,
     ParseBoundaryState, SyntaxNode,
 };
 
@@ -25,10 +25,10 @@ pub struct GeneratedParser {
     pub digest: Digest32,
     pub raw_tokens: fn(&str) -> Vec<RawToken>,
     pub parse_file: fn(&str) -> LigninFileTree,
-    pub parse_file_with_reuse: fn(&str, &BoundaryTable, u32, isize) -> LigninFileTree,
+    pub parse_file_with_reuse: fn(&str, &BoundaryReuseCtx) -> LigninFileTree,
     pub parse_interface: fn(&str, BoundaryTermination) -> LigninFileTree,
-    pub parse_boundary:
-        fn(RuleId, &str, &ParseBoundaryState, BoundaryTermination) -> BoundaryReparseResult,
+    /// Parse one body at the start of the supplied suffix with full lookahead.
+    pub parse_boundary: fn(RuleId, &str, &ParseBoundaryState) -> BoundaryReparseResult,
     pub parse_template_fragment:
         fn(RuleId, &str, Option<&TemplateSigil>) -> Result<TemplateGreenArena, TemplateError>,
 }
@@ -47,9 +47,7 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
 
     fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
         match reuse {
-            Some(r) => {
-                (Self::PARSER.parse_file_with_reuse)(source, &r.boundaries, r.edit_old_end, r.delta)
-            }
+            Some(r) => (Self::PARSER.parse_file_with_reuse)(source, r),
             None => (Self::PARSER.parse_file)(source),
         }
     }
@@ -113,7 +111,6 @@ pub trait SyntaxDriver: RewriteDriver + 'static {
         rule_id: RuleId,
         slice: &str,
         entry_state: &ParseBoundaryState,
-        termination: BoundaryTermination,
     ) -> BoundaryReparseResult;
     fn parse_template_fragment(
         &self,
@@ -178,9 +175,8 @@ impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
         rule_id: RuleId,
         slice: &str,
         entry_state: &ParseBoundaryState,
-        termination: BoundaryTermination,
     ) -> BoundaryReparseResult {
-        (L::PARSER.parse_boundary)(rule_id, slice, entry_state, termination)
+        (L::PARSER.parse_boundary)(rule_id, slice, entry_state)
     }
 
     fn parse_template_fragment(

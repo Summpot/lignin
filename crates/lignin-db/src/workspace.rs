@@ -1039,7 +1039,7 @@ impl<'a> WorkspaceTransaction<'a> {
                         return PreparedSource::Patched(next);
                     }
                 }
-                let reuse = BoundaryReuseCtx::new(tree, edit.range.end.0, edit.delta_bytes());
+                let reuse = BoundaryReuseCtx::new(tree, edit.range, edit.delta_bytes());
                 PreparedSource::Parsed(None, bundle.syntax.parse_file(source, reuse.as_ref()))
             });
         let mut headers = Vec::new();
@@ -1095,7 +1095,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0015;
+const CACHE_VERSION: u32 = 0x0001_0016;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -2268,7 +2268,7 @@ impl Workspace {
             let reuse = self
                 .trees
                 .get(&file_id)
-                .and_then(|tree| BoundaryReuseCtx::new(tree, range.end.0, edit.delta_bytes()));
+                .and_then(|tree| BoundaryReuseCtx::new(tree, range, edit.delta_bytes()));
             self.shared.parse_counter.fetch_add(1, Ordering::Relaxed);
             let tree = bundle.syntax.parse_file(&source, reuse.as_ref());
             let header = self.header(file_id, &bundle, &tree);
@@ -2285,9 +2285,9 @@ impl Workspace {
         edit: &lignin_syntax::TextEdit,
     ) -> Option<lignin_syntax::BoundaryEntry> {
         tree.boundaries
-            .reparse_leaf(source, edit, |rule, slice, entry, term| {
+            .reparse_leaf(source, edit, |rule, suffix, entry| {
                 shared.parse_counter.fetch_add(1, Ordering::Relaxed);
-                bundle.syntax.parse_boundary(rule, slice, entry, term)
+                bundle.syntax.parse_boundary(rule, suffix, entry)
             })
     }
 

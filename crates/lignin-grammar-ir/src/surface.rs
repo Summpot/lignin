@@ -153,6 +153,8 @@ pub struct NodeForm {
     pub ctx_params: Vec<CtxParam>,
     pub boundary: Option<BoundaryAnnotation>,
     pub layout_block: Option<LayoutBlockAnnotation>,
+    /// List field whose iterations may be reparsed independently.
+    pub reparse_list: Option<String>,
     pub contributes_interface: bool,
     pub recover: Option<RecoverAnnotation>,
     pub validate_lhs: Option<ValidateLhsAnnotation>,

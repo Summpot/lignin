@@ -7,6 +7,8 @@ mod bench_report;
 #[cfg(feature = "tree-sitter")]
 mod bench_tree_sitter;
 mod bindings;
+#[cfg(test)]
+mod list_edits;
 mod stages;
 mod verify_corpus;
 mod verify_lir;

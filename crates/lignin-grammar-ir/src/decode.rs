@@ -475,6 +475,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
     let mut boundary = None;
     let mut binding_power = None;
     let mut layout_block = None;
+    let mut reparse_list = None;
     let mut contributes_interface = false;
     let mut recover = None;
     let mut validate_lhs = None;
@@ -522,6 +523,21 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
                     layout_block = Some(decode_layout_block(expr, &list[1..])?);
                     continue;
                 }
+                Some("@reparse-list") => {
+                    let [_, field] = list else {
+                        return Err(DecodeError::new(
+                            expr.span(),
+                            "expected (@reparse-list field)",
+                        ));
+                    };
+                    let field = field
+                        .as_symbol()
+                        .ok_or_else(|| DecodeError::new(expr.span(), "expected list field name"))?;
+                    if reparse_list.replace(field.to_owned()).is_some() {
+                        return Err(DecodeError::new(expr.span(), "duplicate @reparse-list"));
+                    }
+                    continue;
+                }
                 Some("@contributes-interface") => {
                     contributes_interface = true;
                     continue;
@@ -561,6 +577,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
         ctx_params,
         boundary,
         layout_block,
+        reparse_list,
         contributes_interface,
         recover,
         validate_lhs,

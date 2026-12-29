@@ -70,6 +70,7 @@
     (guard (peek "(" "virtual" SYMBOL) VirtualRule)
     (guard (peek "(" "prec") List)
     (guard (peek "(" "@boundary") List)
+    (guard (peek "(" "@reparse-list") List)
     (guard (peek "(" "@binding-power") List)
     (guard (peek "(" "@contributes-interface") List)
     (guard (peek "(" "@recover") List)

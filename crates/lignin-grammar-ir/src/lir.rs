@@ -167,6 +167,10 @@ pub enum LirExpr {
     Const32(u32),
     Const64(u64),
     Alu(AluOp, Box<LirExpr>, Box<LirExpr>),
+    /// Logical U32 operations. Nonzero is true, the result is 0 or 1,
+    /// and the right operand is evaluated only if the left is inconclusive.
+    AndThen(Box<LirExpr>, Box<LirExpr>),
+    OrElse(Box<LirExpr>, Box<LirExpr>),
     Cmp(CmpOp, Box<LirExpr>, Box<LirExpr>),
     LocalGet(u16),
     Widen(Box<LirExpr>),
@@ -707,6 +711,21 @@ fn verify_expr(
                 });
                 None
             }
+        }
+        LirExpr::AndThen(a, b) | LirExpr::OrElse(a, b) => {
+            for operand in [a, b] {
+                if let Some(found) =
+                    verify_expr(module, funcs, fname, local_types, max_mode, operand, errors)
+                    && found != LirType::U32
+                {
+                    errors.push(LirVerifyError::TypeMismatch {
+                        func: fname.to_string(),
+                        expected: LirType::U32,
+                        found,
+                    });
+                }
+            }
+            Some(LirType::U32)
         }
         LirExpr::Alu(_, a, b) => {
             let ta = verify_expr(module, funcs, fname, local_types, max_mode, a, errors);

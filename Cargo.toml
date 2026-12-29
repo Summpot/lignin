@@ -43,7 +43,8 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 unicode-ident = "1"
 mimalloc = { version = "0.1", default-features = false }
-blake3 = { version = "1.8", features = ["pure"] }
+# Keep AArch64 cross-builds free of a target C compiler while enabling native x86 acceleration.
+blake3 = { version = "1.8", features = ["no_neon"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 smallvec = "1.15"
 memchr = "2.8"

@@ -117,7 +117,11 @@ impl WasmExecState {
         self.boundary_stack.clear();
         self.anchor_counts.clear();
         self.reuse = reuse.map(|ctx| {
-            lignin_syntax::Tier2ReuseIndex::new(ctx.boundaries.clone(), ctx.edit_old_end, ctx.delta)
+            lignin_syntax::Tier2ReuseIndex::new(
+                ctx.previous.boundaries.clone(),
+                ctx.range.end.0,
+                ctx.delta,
+            )
         });
     }
     pub fn finish(&mut self) -> LigninFileTree {

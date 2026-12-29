@@ -324,13 +324,14 @@ fn display(row: &ResultRow) {
         if let Some(edits) = scenario {
             let times = &edits.timing;
             println!(
-                "  {label:<6} p50 {:>8.2} / {:>8.2} us   p95 {:>8.2} / {:>8.2} us   {:>6.2}x   leaf {}/{}",
+                "  {label:<6} p50 {:>8.2} / {:>8.2} us   p95 {:>8.2} / {:>8.2} us   {:>6.2}x   leaf {}  list {}  total {}",
                 times.lignin.median_us,
                 times.tree_sitter.median_us,
                 times.lignin.p95_us,
                 times.tree_sitter.p95_us,
                 times.tree_sitter_over_lignin_time,
                 edits.lignin_leaf_edits,
+                edits.lignin_list_edits,
                 times.lignin.samples_ns.len()
             );
         }
@@ -441,7 +442,9 @@ fn all_paired_parsers_accept_and_reverse_their_edits() {
         assert_eq!(value.timing.lignin.samples_ns.len(), 4);
         assert_eq!(value.timing.tree_sitter.samples_ns.len(), 4);
         assert_eq!(row.tail.unwrap().timing.lignin.samples_ns.len(), 4);
-        assert_eq!(row.item.unwrap().lignin_leaf_edits, 0);
+        let item = row.item.unwrap();
+        assert_eq!(item.lignin_leaf_edits, 0);
+        assert_eq!(item.lignin_list_edits, 4, "{}", f.parser.name);
         if f.parser.name == "python" {
             assert_eq!(value.lignin_leaf_edits, 4);
         }

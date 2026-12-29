@@ -208,7 +208,7 @@
     (? (seq EnumConstant (* (guard (not (or (peek "," "}") (peek "," ";"))) (seq "," EnumConstant))) (? ",")))
     (? (seq ";" (* Member))) "}")
   (node EnumConstant (* Annotation) (field name IDENT) (? Arguments) (? ClassBody))
-  (node ClassBody
+  (node ClassBody (@reparse-list members)
     (@recover :until (RBRACE) :consume false)
     "{" (field members (* Member)) "}")
   (choice Member

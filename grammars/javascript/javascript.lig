@@ -129,7 +129,7 @@
     (mode line
       (token COMMENT_TEXT #rx"[^\r\n]+")))
 
-  (node Program (field statements (* Stmt)))
+  (node Program (@reparse-list statements) (field statements (* Stmt)))
   (rewrite-entry Stmt)
 
   (template end ()

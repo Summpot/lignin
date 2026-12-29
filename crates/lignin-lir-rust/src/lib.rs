@@ -35,6 +35,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind}};"
     );
     let _ = writeln!(out, "use lignin_syntax::simd;");
+    let _ = writeln!(out, "use lignin_syntax::incremental::ListTrace;");
     let _ = writeln!(out, "use super::ast::static_token_text;");
     let _ = writeln!(out);
 
@@ -81,7 +82,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         }
         let _ = writeln!(
             out,
-            "fn dfa_step_mode(mode: u16, source: &str, pos: usize) -> (u16, usize) {{"
+            "fn dfa_step_mode(mode: u16, source: &str, pos: usize) -> (u16, usize, usize) {{"
         );
         let _ = writeln!(out, "    match mode {{");
         for m in &compiled.modes {
@@ -218,7 +219,18 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     if has_delimited {
         let _ = writeln!(
             out,
-            "fn try_lex_delimited(bytes: &[u8], pos: usize) -> Option<(u16, usize)> {{"
+            "fn try_lex_delimited(bytes: &[u8], pos: usize, read: &std::cell::Cell<usize>) -> Option<(u16, usize)> {{"
+        );
+        let prefix_limit = compiled
+            .tokens
+            .iter()
+            .filter_map(|t| t.delimited.as_ref())
+            .map(|d| d.open_prefix.len().max(d.close_quote.len()))
+            .max()
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "    read.set(read.get().max((pos + {prefix_limit}).min(bytes.len())));"
         );
         for dt in &compiled.tokens {
             if let Some(d) = &dt.delimited {
@@ -246,7 +258,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                     let _ = writeln!(out, "            }}");
                     let _ = writeln!(
                         out,
-                        "            if depth == 0 {{ return Some(({}, i)); }}",
+                        "            read.set(read.get().max(i)); if depth == 0 {{ return Some(({}, i)); }}",
                         dt.kind
                     );
                     let _ = writeln!(out, "        }}");
@@ -264,6 +276,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                         let _ = writeln!(out, "                i += 1;");
                         let _ = writeln!(out, "            }}");
                     }
+                    let _ = writeln!(out, "            read.set(read.get().max(i));");
                     let minimum = if min_c == 0 {
                         String::new()
                     } else {
@@ -294,12 +307,13 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                     let _ = writeln!(out, "                    if h == hashes {{");
                     let _ = writeln!(
                         out,
-                        "                        return Some(({}, j));",
+                        "                        read.set(read.get().max(j)); return Some(({}, j));",
                         dt.kind
                     );
                     let _ = writeln!(out, "                    }}");
                     let _ = writeln!(out, "                    i += 1;");
                     let _ = writeln!(out, "                }}");
+                    let _ = writeln!(out, "                read.set(bytes.len());");
                     let _ = writeln!(out, "            }}");
                     let _ = writeln!(out, "        }}");
                 }
@@ -373,6 +387,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    source: &'a str,");
     let _ = writeln!(out, "    bytes: &'a [u8],");
     let _ = writeln!(out, "    pos: usize,");
+    let _ = writeln!(out, "    read_through: std::cell::Cell<usize>,");
+    let _ = writeln!(out, "    list: Option<ListTrace>,");
     let _ = writeln!(out, "    rt: HostRuntime,");
     let _ = writeln!(out, "    diags: Vec<Diagnostic>,");
     let _ = writeln!(
@@ -423,6 +439,8 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            source,");
     let _ = writeln!(out, "            bytes: source.as_bytes(),");
     let _ = writeln!(out, "            pos: 0,");
+    let _ = writeln!(out, "            read_through: std::cell::Cell::new(0),");
+    let _ = writeln!(out, "            list: None,");
     let _ = writeln!(out, "            rt,");
     let _ = writeln!(out, "            diags: Vec::new(),");
     let _ = writeln!(out, "            boundary_stack: Vec::new(),");
@@ -445,7 +463,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     if has_delimited {
         let _ = writeln!(
             out,
-            "        if let Some((k, end)) = try_lex_delimited(self.bytes, pos) {{"
+            "        if let Some((k, end)) = try_lex_delimited(self.bytes, pos, &self.read_through) {{"
         );
         let _ = writeln!(out, "            return (k, end);");
         let _ = writeln!(out, "        }}");
@@ -453,12 +471,19 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     if has_multi_mode {
         let _ = writeln!(
             out,
-            "        let (acc, end) = dfa_step_mode(mode, self.source, pos);"
+            "        let (acc, end, through) = dfa_step_mode(mode, self.source, pos);"
         );
     } else {
         let _ = writeln!(out, "        let _ = mode;");
-        let _ = writeln!(out, "        let (acc, end) = dfa_step_(self.source, pos);");
+        let _ = writeln!(
+            out,
+            "        let (acc, end, through) = dfa_step_(self.source, pos);"
+        );
     }
+    let _ = writeln!(
+        out,
+        "        self.read_through.set(self.read_through.get().max(through));"
+    );
     let _ = writeln!(out, "        if acc != 0 && end > pos {{");
     let _ = writeln!(out, "            (acc, end)");
     let _ = writeln!(out, "        }} else {{");
@@ -935,6 +960,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             boundary_is_erased(owner).then_some((parent, owner, key))
         }) else { return false; };
         self.pos = end;
+        self.read_through.set(self.read_through.get().max(reuse.skipped_read_through(end, self.bytes.len())));
         self.last_scan = ScanCacheEntry::EMPTY;
         true
     }
@@ -942,6 +968,17 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
 
     // Hash the parent, declaration anchor and occurrence with domain-separated BLAKE3-64.
+    out.push_str(
+        r#"    fn independent_anchors(&self) -> bool {
+        // Unnamed interface containers need no ID in the finished tree.
+        // Their occurrence only matters if a child uses one as its parent.
+        self.anchor_counts.iter().all(|((parent, owner, _), &count)| {
+            *parent == BoundaryId::ROOT && (count == 1 || !boundary_is_erased(*owner))
+        })
+    }
+
+"#,
+    );
     // Inserting a function with a different anchor leaves later boundary IDs unchanged.
     let _ = writeln!(out, "    fn enter_boundary(&mut self, rule_id: u16) {{");
     let _ = writeln!(
@@ -1077,6 +1114,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         .map(|f| (f.name.as_str(), (f.params.as_slice(), f.ret)))
         .collect();
 
+    let mut list_kinds = std::collections::BTreeSet::new();
     // Emit each LIR function with its parameters, return type, checkpoint slots and fuel checks.
     for f in &lir.functions {
         let uses_cp = stmt_list_uses_cp(&f.body);
@@ -1124,6 +1162,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             );
         }
         let ctx = EmitCtx {
+            lists: &compiled.reparse_lists,
             strings: &lir.strings,
             var_tys: &var_tys,
             func_sigs: &func_sigs,
@@ -1136,6 +1175,34 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         }
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
+        // Use the very same loop and FIRST dispatch for a restart window.
+        for nodes in f.body.windows(3) {
+            if let [
+                LirStmt::StartNode {
+                    kind,
+                    is_list: true,
+                    ..
+                },
+                LirStmt::Loop { label, body },
+                LirStmt::FinishNode,
+            ] = nodes
+                && let Some(width) = compiled.reparse_lists.get(kind)
+                && list_kinds.insert(*kind)
+            {
+                let _ = writeln!(
+                    out,
+                    "fn parse_list_{kind}(st: &mut ParseState<'_>, stop: usize) -> ListTrace {{"
+                );
+                let _ = writeln!(
+                    out,
+                    "    let mut trace = ListTrace::new({kind}, {width}, &st.rt, st.boundary_stack.is_empty());"
+                );
+                emit_stmt(&mut out, &nodes[0], 1, &ctx);
+                emit_loop(&mut out, *label, body, 1, &ctx, true);
+                emit_stmt(&mut out, &nodes[2], 1, &ctx);
+                let _ = writeln!(out, "    trace\n}}\n");
+            }
+        }
     }
 
     // Configure the tree sink with context reset and left-hand side validation callbacks.
@@ -1190,15 +1257,42 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "pub fn parse_file_with_reuse(source: &str, old_table: &BoundaryTable, edit_old_end: u32, delta: isize) -> LigninFileTree {{"
+        "pub fn parse_file_with_reuse(source: &str, reuse: &lignin_syntax::BoundaryReuseCtx) -> LigninFileTree {{"
     );
+    if !list_kinds.is_empty() {
+        out.push_str(
+            r#"    if let Some(window) = reuse.list_window(source) {
+        let mut st = ParseState::new_with_cap(source, None, 512);
+        st.pos = window.begin(&mut st.rt);
+        st.reuse = Some(window.reuse_index());
+        let trace = match window.kind() {
+"#,
+        );
+        for kind in &list_kinds {
+            let _ = writeln!(
+                out,
+                "            {kind} => Some(parse_list_{kind}(&mut st, window.stop())),"
+            );
+        }
+        out.push_str(r#"            _ => None,
+        };
+        if let Some(trace) = trace
+            && st.diags.is_empty()
+            && st.independent_anchors()
+            && let Some(tree) = window.finish(source, trace, &st.rt, make_sink_config(BoundaryId::ROOT))
+        {
+            return tree;
+        }
+    }
+"#);
+    }
     let _ = writeln!(
         out,
         "    let mut st = ParseState::new_with_cap(source, None, (source.len() / 16).max(1024));"
     );
     let _ = writeln!(
         out,
-        "    st.reuse = Some(lignin_syntax::Tier2ReuseIndex::new(old_table, edit_old_end, delta));"
+        "    st.reuse = Some(lignin_syntax::Tier2ReuseIndex::new(&*reuse.previous.boundaries, reuse.range.end.0, reuse.delta));"
     );
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
     emit_finalize(&mut out, "st", "source");
@@ -1209,11 +1303,11 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     // local imports from `parse_boundary`.
     let _ = writeln!(
         out,
-        "pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryState, _termination: BoundaryTermination) -> lignin_syntax::BoundaryReparseResult {{"
+        "pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryState) -> lignin_syntax::BoundaryReparseResult {{"
     );
     let _ = writeln!(
         out,
-        "    let mut st = ParseState::new(slice, Some(entry_state));"
+        "    let mut st = ParseState::new_with_cap(slice, Some(entry_state), 256);"
     );
     let _ = writeln!(out, "    match rule_id.0 {{");
     let mut seen_rule_kinds = std::collections::BTreeSet::new();
@@ -1250,20 +1344,6 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "    let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(consumed_slice,&st.rt.events,super::sem_tables::SEM_FACT_TABLES.boundary_rules);"
     );
-    let _ = writeln!(out, "    let actual_term = match popped {{");
-    let _ = writeln!(
-        out,
-        "        Some(col) => BoundaryTermination::LayoutDedent {{ body_min_col: col }},"
-    );
-    let _ = writeln!(
-        out,
-        "        None if matches!(_termination, BoundaryTermination::SingleLineSuite) && !consumed_slice.contains('\\n') => BoundaryTermination::SingleLineSuite,"
-    );
-    let _ = writeln!(
-        out,
-        "        None => BoundaryTermination::ExplicitDelimiter,"
-    );
-    let _ = writeln!(out, "    }};");
     let _ = writeln!(
         out,
         "    let built = TreeSink::build(slice, &st.rt.events, make_sink_config(BoundaryId::ROOT));"
@@ -1275,7 +1355,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         ast_ids: Arc::new(built.ast_ids),
         new_end: consumed_end,
         exit_state,
-        termination: actual_term,
+        read_through: TextSize(st.read_through.get() as u32),
         popped_col: popped,
         has_member_write,
         local_imports,
@@ -1417,10 +1497,10 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     let _ = writeln!(out, "#[inline(always)]");
     let _ = writeln!(
         out,
-        "fn dfa_step_{pfx}(source: &str, pos: usize) -> (u16, usize) {{"
+        "fn dfa_step_{pfx}(source: &str, pos: usize) -> (u16, usize, usize) {{"
     );
     if num_states == 0 {
-        let _ = writeln!(out, "    let _ = (source, pos); (0, pos)");
+        let _ = writeln!(out, "    let _ = (source, pos); (0, pos, pos)");
     } else {
         let _ = writeln!(out, "    let bytes = source.as_bytes();");
         let _ = writeln!(out, "    let len = bytes.len();");
@@ -1494,14 +1574,23 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
             let _ = writeln!(out, "        }}");
         }
         let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "    (last_acc, last_end)");
+        let _ = writeln!(out, "    (last_acc, last_end, i)");
     }
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 }
 
 fn emit_finalize(out: &mut String, st: &str, source: &str) {
-    let _ = writeln!(out, "    finalize_tree({st}, {source})");
+    let _ = writeln!(
+        out,
+        "    let trace = {st}.list.take().filter(|_| {st}.interface.is_none() && {st}.independent_anchors());"
+    );
+    let _ = writeln!(out, "    let mut tree = finalize_tree({st}, {source});");
+    let _ = writeln!(
+        out,
+        "    if let Some(trace) = trace {{ trace.install(&mut tree); }}"
+    );
+    let _ = writeln!(out, "    tree");
 }
 
 fn emit_finish_events(out: &mut String, st: &str) {
@@ -1626,6 +1715,7 @@ fn emit_misalign(p: LirMisalignPolicy) -> &'static str {
 }
 
 struct EmitCtx<'a> {
+    lists: &'a std::collections::BTreeMap<u16, u8>,
     strings: &'a [String],
     var_tys: &'a [LirType],
     func_sigs: &'a std::collections::BTreeMap<&'a str, (&'a [LirType], Option<LirType>)>,
@@ -1657,9 +1747,62 @@ fn expr_type(expr: &LirExpr, ctx: &EmitCtx<'_>) -> LirType {
     }
 }
 
+fn emit_loop(
+    out: &mut String,
+    label: u32,
+    body: &[LirStmt],
+    indent: usize,
+    ctx: &EmitCtx<'_>,
+    record: bool,
+) {
+    let pad = "    ".repeat(indent);
+    let _ = writeln!(out, "{pad}'blk_{label}: loop {{");
+    if record {
+        let _ = writeln!(
+            out,
+            "{pad}    trace.record(st.pos, st.read_through.get(), &st.rt);"
+        );
+        let _ = writeln!(out, "{pad}    if st.pos >= stop {{ break 'blk_{label}; }}");
+    }
+    let _ = writeln!(
+        out,
+        "{pad}    if !st.rt.consume_fuel(1) {{ break 'blk_{label}; }}"
+    );
+    let _ = writeln!(out, "{pad}    let _prev_pos = st.pos;");
+    let _ = writeln!(out, "{pad}    let _prev_pk = st.rt.prev_kind;");
+    for s in body {
+        emit_stmt(out, s, indent + 1, ctx);
+    }
+    let _ = writeln!(
+        out,
+        "{pad}    if st.pos == _prev_pos && st.rt.prev_kind == _prev_pk {{ break 'blk_{label}; }}"
+    );
+    let _ = writeln!(out, "{pad}}}");
+}
+
 fn emit_stmt_slice(out: &mut String, stmts: &[LirStmt], indent: usize, ctx: &EmitCtx<'_>) {
     let mut i = 0usize;
     while i < stmts.len() {
+        if let [
+            LirStmt::StartNode {
+                kind,
+                is_list: true,
+                ..
+            },
+            LirStmt::Loop { .. },
+            LirStmt::FinishNode,
+            ..,
+        ] = &stmts[i..]
+            && ctx.lists.contains_key(kind)
+        {
+            let pad = "    ".repeat(indent);
+            let _ = writeln!(
+                out,
+                "{pad}parse_list_{kind}(st, usize::MAX).consider(&mut st.list);"
+            );
+            i += 3;
+            continue;
+        }
         if let LirStmt::BoundaryHook {
             op: BoundaryHookOp::Enter,
             rule_id,
@@ -1758,23 +1901,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                 let _ = writeln!(out, "{pad}{func_name}(st, {});", rendered.join(", "));
             }
         }
-        LirStmt::Loop { label, body } => {
-            let _ = writeln!(out, "{pad}'blk_{label}: loop {{");
-            let _ = writeln!(
-                out,
-                "{pad}    if !st.rt.consume_fuel(1) {{ break 'blk_{label}; }}"
-            );
-            let _ = writeln!(out, "{pad}    let _prev_pos = st.pos;");
-            let _ = writeln!(out, "{pad}    let _prev_pk = st.rt.prev_kind;");
-            for s in body {
-                emit_stmt(out, s, indent + 1, ctx);
-            }
-            let _ = writeln!(
-                out,
-                "{pad}    if st.pos == _prev_pos && st.rt.prev_kind == _prev_pk {{ break 'blk_{label}; }}"
-            );
-            let _ = writeln!(out, "{pad}}}");
-        }
+        LirStmt::Loop { label, body } => emit_loop(out, *label, body, indent, ctx, false),
         LirStmt::Br(label) => {
             let _ = writeln!(out, "{pad}break 'blk_{label};");
         }
@@ -1898,7 +2025,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
         LirStmt::Rollback { checkpoint_local } => {
             let _ = writeln!(
                 out,
-                "{pad}if let Some(Some(cp)) = _cp_slots.get({checkpoint_local}).copied() {{ st.pos = cp.rollback(&mut st.rt, &mut st.diags); }}"
+                "{pad}if let Some(Some(cp)) = _cp_slots.get({checkpoint_local}).copied() {{ st.pos = cp.rollback(&mut st.rt, &mut st.diags); st.list.take_if(|t| t.rolled_back(&st.rt)); }}"
             );
         }
         LirStmt::RecoveryOp {
@@ -2066,6 +2193,16 @@ fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
         ),
         LirExpr::Const32(v) => format!("{v}u32"),
         LirExpr::Const64(v) => format!("{v}u64"),
+        LirExpr::AndThen(a, b) | LirExpr::OrElse(a, b) => {
+            let op = if matches!(expr, LirExpr::AndThen(..)) {
+                "&&"
+            } else {
+                "||"
+            };
+            let left = emit_expr(a, ctx);
+            let right = emit_expr(b, ctx);
+            format!("((({left}) != 0 {op} ({right}) != 0) as u32)")
+        }
         LirExpr::Alu(op, a, b) => {
             let ty = rust_ty_str(expr_type(a, ctx));
             let ae = emit_expr(a, ctx);
@@ -2198,7 +2335,10 @@ fn stmt_list_used_locals(stmts: &[LirStmt]) -> std::collections::BTreeSet<u16> {
             LirExpr::LocalGet(i) => {
                 set.insert(*i);
             }
-            LirExpr::Alu(_, a, b) | LirExpr::Cmp(_, a, b) => {
+            LirExpr::Alu(_, a, b)
+            | LirExpr::AndThen(a, b)
+            | LirExpr::OrElse(a, b)
+            | LirExpr::Cmp(_, a, b) => {
                 visit_expr(a, set);
                 visit_expr(b, set);
             }

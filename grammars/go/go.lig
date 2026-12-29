@@ -102,7 +102,7 @@
       ;; Unicode identifiers follow the Go production `letter { letter | unicode_digit }`.
       (token IDENT #rx"[\p{XID_Start}_][\p{XID_Continue}]*")))
 
-  (node SourceFile
+  (node SourceFile (@reparse-list decls)
     (field package PackageClause)
     (field decls (* TopDecl)))
 

@@ -331,21 +331,77 @@ pub fn compute_structural_digest(
     boundary_stubs: &[BoundaryStubData],
 ) -> StructuralDigest128 {
     finish_arena_digest(
-        local_digest_state(nodes, slots, tokens, trivia, token_text, trivia_text),
+        write_local(nodes, slots, tokens, trivia, token_text, trivia_text),
         externals,
         boundary_stubs,
     )
 }
 
-pub(crate) fn local_digest_state(
+// Feed adjacent fields to BLAKE3 in large, aligned batches. A single
+// scratch buffer bounds extra space even when an arena spans megabytes.
+struct DigestWriter {
+    state: blake3::Hasher,
+    pending: Vec<u8>,
+}
+
+impl DigestWriter {
+    fn new(state: blake3::Hasher, size: usize) -> Self {
+        let capacity = if size < 1024 {
+            0
+        } else {
+            size.min(32 * 1024).next_power_of_two()
+        };
+        Self {
+            state,
+            pending: Vec::with_capacity(capacity),
+        }
+    }
+
+    #[inline]
+    fn update(&mut self, mut bytes: &[u8]) {
+        let batch = self.pending.capacity();
+        if batch == 0 {
+            self.state.update(bytes);
+            return;
+        }
+        let room = batch - self.pending.len();
+        if bytes.len() >= room {
+            self.pending.extend_from_slice(&bytes[..room]);
+            self.state.update(&self.pending);
+            self.pending.clear();
+            bytes = &bytes[room..];
+            if bytes.len() >= batch {
+                let whole = bytes.len() / batch * batch;
+                self.state.update(&bytes[..whole]);
+                bytes = &bytes[whole..];
+            }
+        }
+        self.pending.extend_from_slice(bytes);
+    }
+
+    fn finish(mut self) -> blake3::Hasher {
+        if !self.pending.is_empty() {
+            self.state.update(&self.pending);
+        }
+        self.state
+    }
+}
+
+fn write_local(
     nodes: &[NodeHeader],
     slots: &[TaggedSlot],
     tokens: &[TokenData],
     trivia: &[TriviaData],
     token_text: &str,
     trivia_text: &str,
-) -> blake3::Hasher {
-    let mut h = blake3::Hasher::new();
+) -> DigestWriter {
+    let bytes = size_of_val(nodes)
+        + size_of_val(slots)
+        + size_of_val(tokens)
+        + size_of_val(trivia)
+        + token_text.len()
+        + trivia_text.len();
+    let mut h = DigestWriter::new(blake3::Hasher::new(), bytes);
     h.update(b"lignin.green.v1\0");
     h.update(&(nodes.len() as u64).to_le_bytes());
     h.update(cast_slice(nodes));
@@ -368,8 +424,8 @@ pub(crate) fn local_digest_state(
     h
 }
 
-pub(crate) fn finish_arena_digest(
-    mut h: blake3::Hasher,
+fn finish_arena_digest(
+    mut h: DigestWriter,
     externals: &[GreenSubtree],
     boundary_stubs: &[BoundaryStubData],
 ) -> StructuralDigest128 {
@@ -385,13 +441,36 @@ pub(crate) fn finish_arena_digest(
         h.update(&stub.boundary_id.0.to_le_bytes());
         h.update(&stub.rule_id.0.to_le_bytes());
     }
-    let out = h.finalize();
+    let out = h.finish().finalize();
     let mut digest = [0u8; 16];
     digest.copy_from_slice(&out.as_bytes()[..16]);
     StructuralDigest128(digest)
 }
 
 impl GreenArena {
+    /// Only a leaf replacement has a reusable prefix. Full and list parses
+    /// keep the local arrays and references in one uninterrupted batch.
+    pub(crate) fn local_digest_state(&self) -> blake3::Hasher {
+        write_local(
+            &self.nodes,
+            &self.slots,
+            &self.tokens,
+            &self.trivia,
+            &self.token_text,
+            &self.trivia_text,
+        )
+        .finish()
+    }
+
+    pub(crate) fn finish_cached_digest(&self, state: blake3::Hasher) -> StructuralDigest128 {
+        let bytes = self.externals.len() * 20 + self.boundary_stubs.len() * 14;
+        finish_arena_digest(
+            DigestWriter::new(state, bytes),
+            &self.externals,
+            &self.boundary_stubs,
+        )
+    }
+
     /// Estimates local storage and overhead. External handles account for their own subtrees.
     pub fn allocated_bytes(&self) -> usize {
         let slices = [
@@ -543,6 +622,39 @@ impl GreenArena {
 }
 
 impl GreenSubtree {
+    /// Build a skeleton with the same local tokens as this live tree.
+    pub(crate) fn with_erased_bodies(
+        &self,
+        nodes: Box<[NodeHeader]>,
+        slots: Box<[TaggedSlot]>,
+        stubs: Box<[BoundaryStubData]>,
+    ) -> Self {
+        let arena = &self.arena;
+        let digest = compute_structural_digest(
+            &nodes,
+            &slots,
+            &arena.tokens,
+            &arena.trivia,
+            &arena.token_text,
+            &arena.trivia_text,
+            &[],
+            &stubs,
+        );
+        Self {
+            node: self.node,
+            arena: Arc::new(GreenArena {
+                structural_digest: digest,
+                nodes,
+                slots,
+                tokens: arena.tokens.clone(),
+                trivia: arena.trivia.clone(),
+                token_text: arena.token_text.clone(),
+                trivia_text: arena.trivia_text.clone(),
+                externals: Box::new([]),
+                boundary_stubs: stubs,
+            }),
+        }
+    }
     #[inline]
     pub fn header(&self) -> NodeHeader {
         self.arena.nodes[self.node.0 as usize]
@@ -572,5 +684,28 @@ impl GreenSubtree {
         F: Fn(u16) -> Option<&'s str>,
     {
         self.arena.write_node_text(self.node, out, &static_text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digest_batching_preserves_the_byte_stream() {
+        let input = (0..160_000).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let mut reference = blake3::Hasher::new();
+        reference.update(b"prefix").update(&input);
+        for size in [0, 1023, 1024, 1025, input.len()] {
+            for step in [37, 1024, 32767, 32768, 32769, input.len()] {
+                let mut state = blake3::Hasher::new();
+                state.update(b"prefix");
+                let mut writer = DigestWriter::new(state, size);
+                for part in input.chunks(step) {
+                    writer.update(part);
+                }
+                assert_eq!(writer.finish().finalize(), reference.finalize());
+            }
+        }
     }
 }

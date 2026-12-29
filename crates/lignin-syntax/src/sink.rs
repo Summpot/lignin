@@ -113,6 +113,9 @@ pub struct TreeSink<'a> {
     /// Closed nodes ending at the last real token. Trailing trivia still contributes to each
     /// node's `text_len`.
     last_closed_tail_nodes: Vec<NodeId>,
+    // Innermost still-open frame containing the last real token. New
+    // siblings may already be open when its trailing newline is assigned.
+    last_token_depth: usize,
     /// External subtrees and boundary stubs block trivia from attaching to earlier tokens.
     last_emitted_was_external: bool,
     /// Diagnostics emitted while closing nodes, including `@validate-lhs` errors.
@@ -168,6 +171,7 @@ impl<'a> TreeSink<'a> {
             tmp_virtuals: Vec::with_capacity(4),
             tmp_line_groups: Vec::with_capacity(4),
             last_closed_tail_nodes: Vec::with_capacity(8),
+            last_token_depth: 0,
             last_emitted_was_external: false,
             sink_diagnostics: Vec::new(),
         };
@@ -231,6 +235,7 @@ impl<'a> TreeSink<'a> {
                             let ext_hdr = ext_sub.header();
                             sink.externals.push(ext_sub);
                             sink.last_closed_tail_nodes.clear();
+                            sink.last_token_depth = 0;
                             sink.last_emitted_was_external = true;
                             if let Some(f) = sink.frames.last_mut() {
                                 sink.frame_slots.push(TaggedSlot::external(ext_idx));
@@ -336,6 +341,7 @@ impl<'a> TreeSink<'a> {
                         sink.frame_slots.push(TaggedSlot::local_token(idx));
                     }
                     sink.last_closed_tail_nodes.clear();
+                    sink.last_token_depth = 0;
                     sink.pending_virtuals.push(PendingVirtual {
                         kind: ev.kind() as u16,
                         before_trivia: ev.tag() == EventTag::VirtualBeforeTrivia,
@@ -351,20 +357,17 @@ impl<'a> TreeSink<'a> {
                     );
                 }
                 EventTag::Missing => {
-                    sink.last_closed_tail_nodes.clear();
                     if let Some(f) = sink.frames.last_mut() {
                         sink.frame_slots.push(TaggedSlot::missing_required());
                         f.low_flags |= (NodeFlags::HAS_ERROR | NodeFlags::IS_INCOMPLETE) as u8;
                     }
                 }
                 EventTag::Empty => {
-                    sink.last_closed_tail_nodes.clear();
                     if sink.frames.last().is_some() {
                         sink.frame_slots.push(TaggedSlot::empty());
                     }
                 }
                 EventTag::Bogus => {
-                    sink.last_closed_tail_nodes.clear();
                     let offset = ev.payload_a;
                     let len = ev.payload_b;
                     let slots_start = sink.frame_slots.len();
@@ -381,14 +384,14 @@ impl<'a> TreeSink<'a> {
                     sink.finish_node();
                 }
                 EventTag::BoundaryEnter => {
+                    // Any pending trivia and virtuals still precede the external.
+                    if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty() {
+                        sink.flush_trailing_at_eof();
+                    }
                     sink.last_closed_tail_nodes.clear();
+                    sink.last_token_depth = 0;
                     if ev.extra == u32::MAX {
                         if let Some(ext) = prebuilt_externals.get(ev.payload_a as usize) {
-                            // Ensure any trivia/virtuals accumulated BEFORE this External stay before it
-                            if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty()
-                            {
-                                sink.flush_trailing_at_eof();
-                            }
                             let ext_idx = sink.externals.len() as u32;
                             let ext_len = ext.text_len().0;
                             let ext_hdr = ext.header();
@@ -403,9 +406,6 @@ impl<'a> TreeSink<'a> {
                             }
                         }
                     } else {
-                        if !sink.pending_trivia.is_empty() || !sink.pending_virtuals.is_empty() {
-                            sink.flush_trailing_at_eof();
-                        }
                         let bid = ((ev.extra as u64) << 32) | (ev.payload_a as u64);
                         sink.boundary_stubs.push(BoundaryStubData {
                             boundary_id: BoundaryId(bid),
@@ -621,6 +621,7 @@ impl<'a> TreeSink<'a> {
                     let has_nested = inner_slice
                         .iter()
                         .any(|e| e.tag() == EventTag::BoundaryEnter);
+                    let nested_start = entries.len();
                     let (child_subtree, child_ast_ids) = if has_nested {
                         let mut sub_live = Vec::with_capacity(inner_slice.len());
                         let mut sub_erased = Vec::with_capacity(inner_slice.len());
@@ -671,6 +672,14 @@ impl<'a> TreeSink<'a> {
                             _ => {}
                         }
                     }
+                    // A reused child has boundary events but no token events.
+                    // Its first/last real token still count toward this body.
+                    for child in &entries[nested_start..] {
+                        if child.subtree.arena.tokens.iter().any(|t| !t.is_virtual()) {
+                            tok_min = tok_min.min(child.tight_range.start().0);
+                            tok_max = tok_max.max(child.tight_range.end().0);
+                        }
+                    }
                     let lex_range = if meta.end_pos >= meta.start_pos && meta.end_pos > 0 {
                         lignin_base::TextRange::new(
                             lignin_base::TextSize(meta.start_pos),
@@ -696,11 +705,8 @@ impl<'a> TreeSink<'a> {
                     } else {
                         lex_range
                     };
-                    let termination = match meta.popped_col {
-                        Some(col) => BoundaryTermination::LayoutDedent { body_min_col: col },
-                        None if meta.is_single_line => BoundaryTermination::SingleLineSuite,
-                        None => BoundaryTermination::ExplicitDelimiter,
-                    };
+                    let termination =
+                        BoundaryTermination::from_end(meta.is_single_line, meta.popped_col);
 
                     let ext_idx = prebuilt_externals.len() as u32;
                     prebuilt_externals.push(child_subtree.clone());
@@ -852,30 +858,7 @@ impl<'a> TreeSink<'a> {
             }
             nodes[i].text_len = nodes[i].text_len.checked_sub(lost)?;
         }
-        let digest = compute_structural_digest(
-            &nodes,
-            &slots,
-            &arena.tokens,
-            &arena.trivia,
-            &arena.token_text,
-            &arena.trivia_text,
-            &[],
-            &stubs,
-        );
-        Some(GreenSubtree {
-            node: live.node,
-            arena: Arc::new(GreenArena {
-                structural_digest: digest,
-                nodes,
-                slots,
-                tokens: arena.tokens.clone(),
-                trivia: arena.trivia.clone(),
-                token_text: arena.token_text.clone(),
-                trivia_text: arena.trivia_text.clone(),
-                externals: Box::new([]),
-                boundary_stubs: stubs.into_boxed_slice(),
-            }),
-        })
+        Some(live.with_erased_bodies(nodes, slots, stubs.into_boxed_slice()))
     }
 
     /// Builds the live tree, the erased skeleton used by Salsa and the boundary table.
@@ -929,6 +912,7 @@ impl<'a> TreeSink<'a> {
             erased_skeleton,
             skeleton_ast_ids,
             boundaries: Arc::new(BoundaryTable {
+                list: None,
                 entries: entries.into_boxed_slice(),
             }),
             diagnostics,
@@ -1006,7 +990,8 @@ impl<'a> TreeSink<'a> {
             frame.text_len,
             slots_end,
         ));
-        if frame.text_len > 0 || !self.last_closed_tail_nodes.is_empty() {
+        if self.last_token_depth > self.frames.len() {
+            self.last_token_depth = self.frames.len();
             self.last_closed_tail_nodes.push(node_id);
         }
         if let Some(parent) = self.frames.last_mut() {
@@ -1111,16 +1096,11 @@ impl<'a> TreeSink<'a> {
                     self.trivia.len() as u32,
                 );
             }
-            // Count trailing trivia in this frame and all closed nodes ending at `last_tok`.
-            for &nid in &self.last_closed_tail_nodes {
-                self.nodes[nid.0 as usize].text_len += tail_bytes;
-            }
-            if let Some(f) = self.frames.last_mut() {
-                f.text_len += tail_bytes;
-            }
+            self.add_trailing_len(tail_bytes);
             triv_cursor = split_at;
         }
         self.last_closed_tail_nodes.clear();
+        self.last_token_depth = self.frames.len();
         self.last_emitted_was_external = false;
 
         let triv_len = self.tmp_trivia.len();
@@ -1186,6 +1166,15 @@ impl<'a> TreeSink<'a> {
         tok_idx
     }
 
+    fn add_trailing_len(&mut self, len: u32) {
+        for &id in &self.last_closed_tail_nodes {
+            self.nodes[id.0 as usize].text_len += len;
+        }
+        if self.last_token_depth > 0 {
+            self.frames[self.last_token_depth - 1].text_len += len;
+        }
+    }
+
     fn flush_trailing_at_eof(&mut self) {
         core::mem::swap(&mut self.pending_trivia, &mut self.tmp_trivia);
         core::mem::swap(&mut self.pending_virtuals, &mut self.tmp_virtuals);
@@ -1249,12 +1238,7 @@ impl<'a> TreeSink<'a> {
                     self.virtual_lengths
                         .push(((self.tokens.len() - 1) as u32, tail_bytes));
                 } else {
-                    for &nid in &self.last_closed_tail_nodes {
-                        self.nodes[nid.0 as usize].text_len += tail_bytes;
-                    }
-                    if let Some(f) = self.frames.last_mut() {
-                        f.text_len += tail_bytes;
-                    }
+                    self.add_trailing_len(tail_bytes);
                 }
             } else {
                 let tok_idx = self.tokens.len() as u32;
@@ -1382,6 +1366,30 @@ mod tests {
             2 => Some(")"),
             _ => None,
         }
+    }
+
+    #[test]
+    fn trailing_newline_counts_only_toward_the_previous_sibling() {
+        let source = "a\r\n b\n";
+        let mut rt = HostRuntime::new();
+        rt.start_node(10, false, 0);
+        rt.start_node(11, false, 0);
+        rt.start_node(12, false, 0);
+        rt.push_token(20, 0, 1, true);
+        rt.finish_node();
+        rt.finish_node();
+        rt.push_empty();
+        rt.start_node(13, false, 0);
+        rt.push_trivia(TriviaKind::Newline as u8, 1, 2);
+        rt.push_trivia(TriviaKind::Space as u8, 3, 1);
+        rt.push_token(20, 4, 1, true);
+        rt.finish_node();
+        rt.push_trivia(TriviaKind::Newline as u8, 5, 1);
+        rt.finish_node();
+        let tree = TreeSink::build(source, &rt.events, TreeSinkConfig::simple(static_tok)).subtree;
+        assert_eq!(tree.text(static_tok), source);
+        let lengths: Vec<_> = tree.arena.nodes.iter().map(|n| n.text_len).collect();
+        assert_eq!(lengths, [3, 3, 3, 6]);
     }
 
     #[test]

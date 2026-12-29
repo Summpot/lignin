@@ -56,7 +56,7 @@
       (token TEXTAREA_END #rx"</[tT][eE][xX][tT][aA][rR][eE][aA][ \t\r\n\f]*>")
       (token TEXTAREA_TEXT #rx"[^<]+|<")))
 
-  (node Document (field children (* Child)))
+  (node Document (@reparse-list children) (field children (* Child)))
   (rewrite-entry Child)
   (choice Child
     (guard (peek LT SPACE) LessThan)
@@ -100,7 +100,7 @@
   (choice NormalElement (try SelfClosingElement) Element)
   (node SelfClosingElement "<" (field name (tag-name))
     (field attributes (with-lex-mode attributes (* Attribute))) (? SPACE) "/>")
-  (node Element
+  (node Element (@reparse-list children)
     (@cover matching open.name close.name ascii-insensitive)
     (field open StartTag) (field children (* Child)) (field close EndTag))
   (node VoidElement
