@@ -1,9 +1,11 @@
 use super::*;
+use lignin_base::LanguageId;
 use lignin_db::{ImportRequest, ImportResolution, LigninConfig, Vfs, VfsSnapshot, WorkspaceLayout};
-use lignin_std::StaticSyntaxLanguage;
 
-fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> WorkspaceLayout {
-    let lang = PythonLanguage::ID;
+fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> (LanguageId, WorkspaceLayout) {
+    let lang = lignin_db::Workspace::new()
+        .register::<PythonLanguage>()
+        .unwrap();
     let owners = vfs.files().map(|(&id, _)| (id, lang)).collect();
     let mut layout = WorkspaceLayout::default();
     let project = PythonLanguage
@@ -15,7 +17,7 @@ fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> WorkspaceLayout {
         })
         .unwrap();
     layout.discover(lang, project.as_ref(), vfs, &owners);
-    layout
+    (lang, layout)
 }
 
 #[test]
@@ -30,8 +32,8 @@ fn python_pep561_four_tier_and_lignin_toml() {
         "__all__ = [\"mod_a\"]\n",
     );
     let snap = vfs.snapshot();
-    let layout = discover(&snap, &LigninConfig::default());
-    let module = layout.module(PythonLanguage::ID, "pkg.mod_a").unwrap();
+    let (lang, layout) = discover(&snap, &LigninConfig::default());
+    let module = layout.module(lang, "pkg.mod_a").unwrap();
     let impl_uid = module.implementation.unwrap();
     let stub_uid = module.interface().unwrap();
     let res = layout.resolve_import(
@@ -66,11 +68,7 @@ fn python_pep561_four_tier_and_lignin_toml() {
         }
     ));
 
-    let id = layout
-        .module(PythonLanguage::ID, "pkg")
-        .unwrap()
-        .implementation
-        .unwrap();
+    let id = layout.module(lang, "pkg").unwrap().implementation.unwrap();
     let text = snap.text(layout.units[&id].files[0]).unwrap();
     assert_eq!(
         PythonLanguage.explicit_exports(&text).as_deref(),

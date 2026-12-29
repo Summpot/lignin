@@ -283,13 +283,8 @@ pub fn run_bench_report() {
     let full_ms = full_t0.elapsed().as_secs_f64() * 1000.0;
 
     let mut ws = Workspace::new();
-    ws.register_language(lignin_db::LanguageBundle::syntax_only::<GoLanguage>());
-    let fid = ws.add_file(
-        VfsPath::new("bench.go"),
-        RootKind::Workspace,
-        lignin_bundled::GO,
-        &big_go,
-    );
+    let lang = ws.register_syntax::<GoLanguage>().unwrap();
+    let fid = ws.add_file(VfsPath::new("bench.go"), RootKind::Workspace, lang, &big_go);
 
     // Tier 1: edit inside the first function body (alternating same-length replacements after initial shrink)
     let marker = "retryCount > maxRetryLimit";
@@ -355,11 +350,11 @@ pub fn run_bench_report() {
     let _ = parse_go(black_box(&big_go_50l));
     let f50_ms = f50_t0.elapsed().as_secs_f64() * 1000.0;
     let mut ws50 = Workspace::new();
-    ws50.register_language(lignin_db::LanguageBundle::syntax_only::<GoLanguage>());
+    let lang = ws50.register_syntax::<GoLanguage>().unwrap();
     let fid50 = ws50.add_file(
         VfsPath::new("bench50.go"),
         RootKind::Workspace,
-        lignin_bundled::GO,
+        lang,
         &big_go_50l,
     );
     let ins50 = big_go_50l.find("func HandleBatch_0").unwrap();
@@ -619,13 +614,8 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
     // 5. Tier 1 sanity check for Python
     let big_py = build_python_realistic_corpus(800);
     let mut ws_py = Workspace::new();
-    ws_py.register_language(lignin_db::LanguageBundle::syntax_only::<PythonLanguage>());
-    let pfid = ws_py.add_file(
-        VfsPath::new("bench.py"),
-        RootKind::Workspace,
-        lignin_bundled::PYTHON,
-        &big_py,
-    );
+    let lang = ws_py.register_syntax::<PythonLanguage>().unwrap();
+    let pfid = ws_py.add_file(VfsPath::new("bench.py"), RootKind::Workspace, lang, &big_py);
     let pmarker = "retry_limit > 5";
     let poff = big_py.find(pmarker).expect("py marker");
     let mut pt1_samples = Vec::with_capacity(20);
@@ -724,14 +714,14 @@ for(const [kind,parse] of [["builtin",builtin],["language pack",dynamic]]) {
     // 9. Salsa + Datalog incremental single-function local edit P99 (target <= 15 ms)
     {
         let mut ws_inc = Workspace::new();
-        ws_inc.register_language(lignin_db::LanguageBundle::of::<GoLanguage>());
+        let lang = ws_inc.register::<GoLanguage>().unwrap();
         let mut fids = Vec::new();
         for i in 0..40 {
             let src = build_go_realistic_corpus(10);
             fids.push(ws_inc.add_file(
                 VfsPath::new(format!("pkg/f{i}.go")),
                 RootKind::Workspace,
-                lignin_bundled::GO,
+                lang,
                 &src,
             ));
         }
@@ -868,7 +858,7 @@ pub fn bench_scan(dir: &Path) {
         let Some(lang) = path
             .extension()
             .and_then(|e| e.to_str())
-            .and_then(lignin_bundled::by_extension)
+            .and_then(|ext| ws.languages().by_extension(ext))
         else {
             continue;
         };

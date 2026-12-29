@@ -2,7 +2,6 @@ use crate::ast::SyntaxKind;
 use lignin_sem::{
     BuiltinScope, CfgSyntaxKinds, EdgeLabel::*, ImportSite, ParsedImport, ScopeLanguageConfig,
 };
-use lignin_std::StaticSyntaxLanguage;
 
 pub(super) fn cfg_kinds() -> CfgSyntaxKinds {
     use SyntaxKind::*;
@@ -26,7 +25,6 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     transitions: &[(0, Lex, 0), (0, Imp, 1), (1, Exp, 2), (0, Universe, 2)],
     builtins: Some(BuiltinScope {
         edge: Universe,
-        language: crate::JavascriptLanguage::ID,
         types: &[],
         values: &[
             "undefined",

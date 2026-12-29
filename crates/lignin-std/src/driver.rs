@@ -1,7 +1,7 @@
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use lignin_base::{Digest32, LanguageId, RuleId};
+use lignin_base::{Digest32, RuleId};
 use lignin_syntax::{
     BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, BoundaryTermination, LigninFileTree,
     ParseBoundaryState, SyntaxNode,
@@ -21,6 +21,7 @@ pub struct RewriteSyntax<'a> {
 
 /// One set of typed entry points emitted alongside each Rust parser.
 pub struct GeneratedParser {
+    pub name: &'static str,
     pub digest: Digest32,
     pub raw_tokens: fn(&str) -> Vec<RawToken>,
     pub parse_file: fn(&str) -> LigninFileTree,
@@ -35,7 +36,6 @@ pub struct GeneratedParser {
 pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     type SyntaxKind: RawSyntaxKind;
     type RootNode: AstNode<Lang = Self>;
-    const ID: LanguageId;
     const EXTENSIONS: &'static [&'static str];
     const PARSER: &'static GeneratedParser;
     const REWRITE_SYNTAX: RewriteSyntax<'static>;
@@ -103,7 +103,6 @@ pub trait RewriteDriver: Send + Sync {
 }
 
 pub trait SyntaxDriver: RewriteDriver + 'static {
-    fn language_id(&self) -> LanguageId;
     fn digest(&self) -> Digest32;
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree;
     fn parse_interface(&self, source: &str) -> LigninFileTree {
@@ -162,10 +161,6 @@ impl<L: StaticSyntaxLanguage> RewriteDriver for StaticSyntaxAdapter<L> {
 }
 
 impl<L: StaticSyntaxLanguage> SyntaxDriver for StaticSyntaxAdapter<L> {
-    fn language_id(&self) -> LanguageId {
-        L::ID
-    }
-
     fn digest(&self) -> Digest32 {
         L::PARSER.digest
     }

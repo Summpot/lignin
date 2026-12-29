@@ -28,7 +28,6 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     transit_states: &[2],
     builtins: Some(BuiltinScope {
         edge: Universe,
-        language: <crate::GoLanguage as lignin_std::StaticSyntaxLanguage>::ID,
         types: &[
             ("bool", &[]),
             ("byte", &[]),

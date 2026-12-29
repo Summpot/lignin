@@ -1,6 +1,6 @@
 //! Plan and validate coordinated rewrites against a workspace snapshot.
 mod guards;
-use crate::{DatalogSession, LigninDb, Workspace, WorkspaceSnapshot};
+use crate::{DatalogSession, Workspace, WorkspaceSnapshot};
 use lignin_base::{BoundaryId, CanonicalAstId, FileId, LanguageId, TextRange, TextSize};
 use lignin_ql::{
     LigqProgram, PipelineStep, RewriteContext, RewritePlan, SourceEncodingGuard,
@@ -13,7 +13,7 @@ pub type TargetFile = (FileId, std::path::PathBuf, LanguageId);
 
 fn binding(snap: &WorkspaceSnapshot, id: CanonicalAstId) -> Option<String> {
     let lang = snap.file_skeleton_input(id.file)?.language(&snap.db);
-    let syntax = snap.db.shared().languages.read().get(lang)?.syntax.clone();
+    let syntax = snap.languages().get(lang)?.syntax.clone();
     let text = |kind| syntax.static_token_text(kind);
     let expansion = snap.expansion(id.file, id.boundary);
     let stored;
@@ -55,7 +55,7 @@ fn rewrite_file(
     mut plans: BTreeMap<BoundaryId, RewritePlan>,
     origins: &mut guards::Origins,
 ) -> Result<String, String> {
-    let syntax = snap.db.shared().languages.read()[&lang].syntax.clone();
+    let syntax = snap.languages()[&lang].syntax.clone();
     let mut blocks: Vec<_> = tree.boundaries.entries.iter().collect();
     blocks.sort_by_key(|e| e.lex_range.len().0);
     let mut changes = BTreeMap::new();
@@ -137,7 +137,7 @@ fn stage(
         &|cid| binding(&snap, cid),
         &|file| {
             let lang = snap.file_skeleton_input(file)?.language(&snap.db);
-            Some(snap.db.shared().languages.read().get(lang)?.syntax.clone())
+            Some(snap.languages().get(lang)?.syntax.clone())
         },
     )
     .map_err(|e| e.to_string())?;

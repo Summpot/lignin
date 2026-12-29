@@ -1,6 +1,8 @@
 //! Owned, thread-safe entry points shared by native and WebAssembly language bindings.
 use lignin_base::diag::io_error;
-use lignin_base::{CanonicalAstId, FileId, LanguageId, LineIndex, TextRange, TextSize};
+use lignin_base::{
+    CanonicalAstId, FileId, LanguageId, LanguageKey, LineIndex, TextRange, TextSize,
+};
 use lignin_db::{DatalogSession, DiskCache, LigninDb, RootKind, VfsPath, Workspace};
 use lignin_ql::FactValue;
 use lignin_syntax::{GreenSubtree, SyntaxNode};
@@ -12,11 +14,11 @@ use std::{
     sync::Arc,
 };
 
-fn language(path: &str) -> Result<LanguageId, String> {
+fn language(ws: &Workspace, path: &str) -> Result<LanguageId, String> {
     Path::new(path)
         .extension()
         .and_then(|v| v.to_str())
-        .and_then(lignin_bundled::by_extension)
+        .and_then(|ext| ws.languages().by_extension(ext))
         .ok_or_else(|| format!("unsupported source path {path}"))
 }
 
@@ -42,17 +44,15 @@ pub fn parse_summary(tree: &lignin_syntax::LigninFileTree) -> Vec<u32> {
 }
 
 impl WorkspaceHandle {
-    pub fn parse_summary(&self, lang: LanguageId, text: &str) -> Result<Vec<u32>, String> {
-        let driver = self
-            .0
-            .lock()
-            .shared()
-            .languages
-            .read()
-            .get(&lang)
-            .ok_or("unknown language")?
-            .syntax
-            .clone();
+    pub fn parse_summary(&self, name: &str, text: &str) -> Result<Vec<u32>, String> {
+        let driver = {
+            let ws = self.0.lock();
+            let languages = ws.languages();
+            let id = languages
+                .id(&LanguageKey::frontend(name))
+                .ok_or("unknown language")?;
+            languages[&id].syntax.clone()
+        };
         let tree = driver.parse_file(text, None);
         Ok(parse_summary(&tree))
     }
@@ -65,24 +65,21 @@ impl WorkspaceHandle {
         path: &str,
         text: &str,
     ) -> Result<u32, String> {
-        let id = syntax.language_id();
-        if lignin_bundled::LANGUAGES.iter().any(|lang| lang.id == id)
-            || text.len() > u32::MAX as usize
-        {
-            return Err("invalid language ID or source length".into());
+        if text.len() > u32::MAX as usize {
+            return Err("source exceeds 32-bit offsets".into());
         }
         let mut ws = self.0.lock();
-        let installed = ws
-            .shared()
-            .languages
-            .read()
-            .get(&id)
-            .map(|l| l.syntax.digest());
-        match installed {
-            None => ws.register_table_language(syntax, Arc::new(tables.clone()), schema.clone()),
-            Some(digest) if digest != syntax.digest() => return Err("language ID conflict".into()),
-            _ => {}
-        }
+        let key = LanguageKey::wasm(syntax.digest());
+        let id = match ws.languages().id(&key) {
+            Some(id) => id,
+            None => ws.register_table_language(
+                key,
+                &[],
+                syntax,
+                Arc::new(tables.clone()),
+                schema.clone(),
+            )?,
+        };
         Ok(ws
             .add_file(VfsPath::new(path), RootKind::Workspace, id, text)
             .0)
@@ -121,33 +118,31 @@ impl WorkspaceHandle {
         Ok(())
     }
     pub fn add_file(&self, path: &str, text: &str) -> Result<u32, String> {
-        let lang = language(path)?;
+        let mut ws = self.0.lock();
+        let lang = language(&ws, path)?;
         if text.len() > u32::MAX as usize {
             return Err("source exceeds 32-bit offsets".into());
         }
-        Ok(self
-            .0
-            .lock()
+        Ok(ws
             .add_file(VfsPath::new(path), RootKind::Workspace, lang, text)
             .0)
     }
     pub fn add_disk_file(&self, path: &str) -> Result<u32, String> {
-        self.0
-            .lock()
-            .add_disk_file(Path::new(path), RootKind::Workspace, language(path)?)
+        let mut ws = self.0.lock();
+        let lang = language(&ws, path)?;
+        ws.add_disk_file(Path::new(path), RootKind::Workspace, lang)
             .map(|id| id.0)
             .map_err(|e| io_error(path, e))
     }
     pub fn transaction(&self, files: &str) -> Result<Vec<u32>, String> {
         let batch: BTreeMap<String, String> =
             serde_json::from_str(files).map_err(|e| e.to_string())?;
+        let mut ws = self.0.lock();
         let inputs = batch
             .into_iter()
-            .map(|(path, text)| Ok((language(&path)?, VfsPath::new(path), text)))
+            .map(|(path, text)| Ok((language(&ws, &path)?, VfsPath::new(path), text)))
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(self
-            .0
-            .lock()
+        Ok(ws
             .transaction(move |tx| {
                 for (lang, path, text) in inputs {
                     tx.set_file(path, RootKind::Workspace, lang, text);
@@ -191,6 +186,7 @@ impl SnapshotHandle {
         let fid = FileId(file);
         let input = snap.file_skeleton_input(fid).ok_or("unknown file")?;
         let lang = *input.language(&snap.db);
+        let bundle = &snap.languages()[&lang];
         let green = if let Some(tree) = snap.tree(fid) {
             tree.live_root.clone()
         } else {
@@ -198,15 +194,11 @@ impl SnapshotHandle {
                 .vfs
                 .load_analysis_text(fid)
                 .map_err(|e| e.to_string())?;
-            snap.db.shared().languages.read()[&lang]
-                .syntax
-                .parse_file(&text, None)
-                .live_root
+            bundle.syntax.parse_file(&text, None).live_root
         };
-        let bundle = snap.db.shared().languages.read()[&lang].clone();
         Ok(AstNodeHandle {
-            syntax: bundle.syntax,
-            facts: bundle.facts.ok_or("missing syntax schema")?,
+            syntax: bundle.syntax.clone(),
+            facts: bundle.facts.clone().ok_or("missing syntax schema")?,
             green,
             offset: 0,
         })

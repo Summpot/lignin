@@ -58,7 +58,7 @@ pub(crate) fn summary(
 #[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
 enum Source {
     Path(String),
-    Builtins(u16),
+    Builtins(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Archive, Serialize, Deserialize)]
@@ -101,6 +101,7 @@ impl Module {
         file: FileId,
         m: &ModuleInterfaceGraph,
         vfs: &VfsSnapshot,
+        languages: &crate::WorkspaceLanguages,
         symbols: &ConcurrentInterner,
     ) -> Option<Self> {
         let g = &m.graph;
@@ -109,8 +110,8 @@ impl Module {
                 scope: scope.0,
                 ns,
                 name: symbols.resolve(name).to_string(),
-                file: match ast.file.builtin_language() {
-                    Some(language) => Source::Builtins(language.0),
+                file: match languages.builtin_key(ast.file) {
+                    Some(key) => Source::Builtins(key.as_str().to_owned()),
                     None => Source::Path(vfs.entry(ast.file)?.path.as_str().to_string()),
                 },
                 boundary: ast.boundary.0,
@@ -167,6 +168,7 @@ impl Module {
     pub fn relocate(
         &self,
         vfs: &VfsSnapshot,
+        languages: &crate::WorkspaceLanguages,
         symbols: &ConcurrentInterner,
     ) -> Option<(FileId, std::sync::Arc<ModuleInterfaceGraph>)> {
         let file = vfs.file_id(&VfsPath::new(&self.path))?;
@@ -187,7 +189,7 @@ impl Module {
                 canonical_ast_id: CanonicalAstId::new(
                     match &b.file {
                         Source::Path(p) => vfs.file_id(&VfsPath::new(p))?,
-                        Source::Builtins(id) => FileId::builtins(lignin_base::LanguageId(*id)),
+                        Source::Builtins(key) => languages.builtin_file(key)?,
                     },
                     BoundaryId(b.boundary),
                     LocalNodeIndex(b.local),

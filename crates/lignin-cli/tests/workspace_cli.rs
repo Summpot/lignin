@@ -1750,3 +1750,41 @@ fn check_reports_missing_nodes_in_all_three_frontends() {
         );
     }
 }
+
+#[test]
+#[cfg(feature = "jit")]
+fn plugins_with_the_same_grammar_use_their_own_keys_and_extensions() {
+    let p = Project::new();
+    p.put(
+        "language.lig",
+        r#"(grammar sample (lexer (mode default (token A "a"))) (node File A))"#,
+    );
+    p.put("input.one", "a");
+    p.put("input.two", "a");
+    let plugin = |name: &str, extension: &str| {
+        format!(
+            "[[plugins]]\nname='{name}'\nkind='tier_a'\npath='language.lig'\nextensions=['{extension}']\n"
+        )
+    };
+    let first = plugin("first", ".one");
+    let second = plugin("second", "two");
+    for config in [format!("{first}{second}"), format!("{second}{first}")] {
+        p.put("lignin.toml", config);
+        p.ok(&["check", "input.one"]);
+        p.ok(&["check", "input.two"]);
+    }
+    for (extra, message) in [
+        (
+            plugin("first", "two"),
+            "duplicate language key plugin:first",
+        ),
+        (plugin("second", "one"), "duplicate extension one"),
+        (plugin("second", ".go"), "duplicate extension go"),
+    ] {
+        p.put("lignin.toml", format!("{first}{extra}"));
+        let output = p.run(&["check", "input.one"]);
+        assert!(!output.status.success());
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(err.contains(message), "{err}");
+    }
+}

@@ -83,6 +83,15 @@ if (wasm) {
         assert.deepEqual(host.parse(language,src), api.parse_summary(language,src));
         assert.equal(host.round_trip(language,src), src);
     }
+    // A pack's identity survives different host slots and local aliases.
+    const extra = new api.LanguageHost();
+    assert.equal(extra.load_language_pack("alias", pack), "lig");
+    const duplicates = new api.Workspace();
+    const first = duplicates.add_pack_file(host, "lig", "one.custom", "(a)");
+    const second = duplicates.add_pack_file(extra, "alias", "two.custom", "(b)");
+    extra.free();
+    assert.equal(duplicates.snapshot().root(first).text(), "(a)");
+    assert.equal(duplicates.snapshot().root(second).text(), "(b)");
     const inline = new api.Workspace();
     inline.add_pack_file(host, "go", "inline.custom-go", "package p\nfunc f(){ return 2 / twice(a + b) }\n");
     inline.add_pack_file(host, "python", "inline.custom-py", "def f():\n    return 2 / twice(a + b)\n");

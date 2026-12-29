@@ -530,10 +530,8 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
         std::fs::write(&tmp, &initial).unwrap();
 
         let mut ws = Workspace::new();
-        ws.register_language(lignin_db::LanguageBundle::of::<GoLanguage>());
-        let fid = ws
-            .add_disk_file(&tmp, RootKind::Workspace, lignin_bundled::GO)
-            .unwrap();
+        let go_id = ws.register::<GoLanguage>().unwrap();
+        let fid = ws.add_disk_file(&tmp, RootKind::Workspace, go_id).unwrap();
         let snap0 = ws.snapshot();
         let bid = *snap0
             .boundary_ids_for_file(fid)
@@ -556,9 +554,7 @@ fn gate9_multithreaded_external_drift_cancel_retry() {
         assert!(res.is_err(), "round {round} must cancel on ExternalDrift");
 
         // Retry at new revision succeeds with exact mutated source
-        let fid2 = ws
-            .add_disk_file(&tmp, RootKind::Workspace, lignin_bundled::GO)
-            .unwrap();
+        let fid2 = ws.add_disk_file(&tmp, RootKind::Workspace, go_id).unwrap();
         assert_eq!(
             ws.snapshot().vfs.text(fid2).as_deref(),
             Some(mutated.as_str())
@@ -623,11 +619,12 @@ fn preprocessor_projects_original_lines_survives_eviction_and_blocks_rewrites() 
     }
     let raw = "!header\n\ndef f(x):\n    return use(x)\n";
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     ws.register_preprocess_hook(Arc::new(StripHeader));
     let fid = ws.add_file(
         lignin_db::VfsPath::new("source.py"),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         raw,
     );
     let snap = ws.snapshot();
@@ -685,12 +682,13 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
         stack.extend(node.children(py::static_token_text));
     };
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     ws.register_macro_hook(Arc::new(Expand(replacement)));
     let raw = "def f():\n    return macro()\n";
     let file = ws.add_file(
         lignin_db::VfsPath::new("macro.py"),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         raw,
     );
     let snap = ws.snapshot();
@@ -719,11 +717,8 @@ fn macro_overlay_has_source_locations_without_mutating_the_raw_cst() {
         r#"(rewrite edit (when (match ?n (CallExpr))) (replace ?n "changed()"))"#,
     )
     .unwrap();
-    let result = lignin_db::rewrite::plan(
-        &mut ws,
-        &[(file, "macro.py".into(), lignin_bundled::PYTHON)],
-        &rewrite,
-    );
+    let result =
+        lignin_db::rewrite::plan(&mut ws, &[(file, "macro.py".into(), python_id)], &rewrite);
     assert!(result.err().unwrap().contains("macro"));
     assert_eq!(
         snap.tree(file)
@@ -778,12 +773,13 @@ fn wit_source_and_macro_components_return_real_fragments() {
         .load_macro_hook("expand", expander.as_bytes())
         .unwrap();
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     ws.register_preprocess_hook(Arc::new(pre));
     ws.register_macro_hook(Arc::new(hook));
     let file = ws.add_file(
         lignin_db::VfsPath::new("program.py"),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         "!\nmacro()\nother()\n",
     );
     let snap = ws.snapshot();
@@ -878,10 +874,11 @@ fn gate8_workspace_hooks_receive_receiver_arguments_and_module_interfaces() {
         }
     }
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     let capture = Arc::new(Capture::default());
     ws.register_member_hook(capture.clone());
     ws.register_type_hook(capture.clone());
-    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,lignin_bundled::PYTHON,
+    ws.add_file(lignin_db::VfsPath::new("types.py"),RootKind::Workspace,python_id,
         "class User:\n    pass\nclass Other:\n    pass\ndef f(x: User, y: Other):\n    x.foo(y, x)\n    x.bar(x, y)\n");
     ws.discover_virtual_project();
     let active = CanonicalPredicateSet(
@@ -928,6 +925,7 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     })
     .unwrap();
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     ws.register_member_hook(Arc::new(Started(tx)));
     ws.register_member_hook(Arc::new(
@@ -939,13 +937,13 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path.clone(),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         "def f(x):\n    x.spin()\n",
     );
     ws.add_file(
         lignin_db::VfsPath::new("other.py"),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         "ok = 1\n",
     );
     let active = CanonicalPredicateSet([pred_key("plugin_fault", 2)].into());
@@ -969,7 +967,7 @@ fn gate8_cancel_running_workspace_plugin_and_retry_without_fault_rows() {
     ws.add_file(
         path,
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        python_id,
         "def f(x):\n    pass\n",
     );
     let retry = ws.snapshot().pull_dirty_slices(RevisionToken(0), &active);
@@ -983,13 +981,14 @@ fn gate9_concurrent_module_queries_share_a_bounded_workspace_cycle() {
         pred_key,
     };
     let mut ws = lignin_bundled::workspace();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     let files = (0..15)
         .map(|i| {
             let next = (i + 1) % 15;
             ws.add_file(
                 lignin_db::VfsPath::new(format!("part{i}.py")),
                 RootKind::Workspace,
-                lignin_bundled::PYTHON,
+                python_id,
                 &format!(
                     "from part{next} import func{next}\ndef func{i}():\n    return func{next}()\n"
                 ),

@@ -8,23 +8,6 @@ macro_rules! define_id {
 
 define_id!(FileId, u32);
 define_id!(UnitId, u32);
-define_id!(LanguageId, u16);
-
-impl FileId {
-    /// Reserve one synthetic file per language below the all-ones sentinel.
-    pub const fn builtins(language: LanguageId) -> Self {
-        Self(u32::MAX - 1 - language.0 as u32)
-    }
-
-    pub const fn builtin_language(self) -> Option<LanguageId> {
-        if self.0 >= Self::builtins(LanguageId(u16::MAX)).0 && self.0 != u32::MAX {
-            Some(LanguageId((u32::MAX - 1 - self.0) as u16))
-        } else {
-            None
-        }
-    }
-}
-
 define_id!(RuleId, u16);
 define_id!(NodeId, u32);
 define_id!(LocalNodeIndex, u32);

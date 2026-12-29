@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use lignin_base::{
     BoundaryId, CanonicalAstId, CanonicalPredicateKey, ConcurrentInterner, DeclId, Digest32,
-    FileId, LocalNodeIndex, RuleId, StructuralDigest128,
+    LocalNodeIndex, RuleId, StructuralDigest128,
 };
 #[cfg(test)]
 use lignin_ql::SessionAgnosticRow;
@@ -42,18 +42,20 @@ pub(crate) struct CachedGrammar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct L1CoreKey {
     pub lignin_version: u32,
+    pub language_digest: Digest32,
     pub grammar_digest: Digest32,
     pub syntax_target_hash: u64,
     pub file_content_hash: Digest32,
 }
 
 impl L1CoreKey {
-    pub fn to_bytes(self) -> [u8; 76] {
-        let mut out = [0u8; 76];
+    pub fn to_bytes(self) -> [u8; 108] {
+        let mut out = [0u8; 108];
         out[0..4].copy_from_slice(&self.lignin_version.to_le_bytes());
         out[4..36].copy_from_slice(&self.grammar_digest.0);
         out[36..44].copy_from_slice(&self.syntax_target_hash.to_le_bytes());
         out[44..76].copy_from_slice(&self.file_content_hash.0);
+        out[76..108].copy_from_slice(&self.language_digest.0);
         out
     }
 
@@ -187,7 +189,8 @@ pub struct L1FileHeader {
 #[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SerializedFile {
     Local(u32),
-    Builtins(u16),
+    /// Index into local_strings containing the stable language key.
+    Builtins(u32),
 }
 
 #[derive(Archive, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,14 +384,16 @@ impl HydratedFileFactPack {
 }
 
 /// Packs session-independent fact slices into a `CachedArtifactEnvelope<FileFactSlicePack>` that
-/// can be loaded in another process.
-pub fn pack_fact_slice_envelope(
+/// can be loaded in another process. A reference with no registered language
+/// or VFS path cannot be relocated and makes the slice uncacheable.
+pub fn pack_fact_slice_envelope<T>(
     vfs: &VfsSnapshot,
+    languages: &lignin_base::LanguageRegistry<T>,
     interner: &ConcurrentInterner,
     type_interner: &TypeInterner,
     transitive_sccs: &[(CanonicalUnitKey, Digest32)],
     blocks: &[(BoundaryId, Vec<u16>, Arc<SessionAgnosticFactSlice>)],
-) -> CachedArtifactEnvelope<FileFactSlicePack> {
+) -> Option<CachedArtifactEnvelope<FileFactSlicePack>> {
     let mut file_map: BTreeMap<String, u32> = BTreeMap::new();
     let mut local_files: Vec<String> = Vec::new();
     let mut str_map: BTreeMap<String, u32> = BTreeMap::new();
@@ -396,19 +401,17 @@ pub fn pack_fact_slice_envelope(
     let mut type_map: BTreeMap<u32, u32> = BTreeMap::new();
     let mut local_type_terms: Vec<SerializedTypeTerm> = Vec::new();
 
-    let mut intern_file = |fid: lignin_base::FileId| -> u32 {
-        let p = vfs
-            .entry(fid)
-            .map(|e| e.path.as_str().to_string())
-            .unwrap_or_default();
-        if let Some(&i) = file_map.get(&p) {
-            i
-        } else {
-            let i = local_files.len() as u32;
-            local_files.push(p.clone());
-            file_map.insert(p, i);
-            i
+    let mut intern_file = |fid: lignin_base::FileId| -> Option<u32> {
+        let path = vfs.entry(fid)?.path.as_str();
+        if path.is_empty() {
+            return None;
         }
+        let index = file_map.entry(path.to_owned()).or_insert_with(|| {
+            let i = local_files.len() as u32;
+            local_files.push(path.to_owned());
+            i
+        });
+        Some(*index)
     };
     let mut intern_str = |s: &str| -> u32 {
         if let Some(&i) = str_map.get(s) {
@@ -439,9 +442,9 @@ pub fn pack_fact_slice_envelope(
                 SessionAgnosticValue::LocalNode(ln) => SerializedFactValue::LocalNode(ln.0),
                 SessionAgnosticValue::CanonicalAst(cid) => {
                     SerializedFactValue::CanonicalAst(SerializedAstId {
-                        local_file: match cid.file.builtin_language() {
-                            Some(language) => SerializedFile::Builtins(language.0),
-                            None => SerializedFile::Local(intern_file(cid.file)),
+                        local_file: match languages.builtin_key(cid.file) {
+                            Some(key) => SerializedFile::Builtins(intern_str(key.as_str())),
+                            None => SerializedFile::Local(intern_file(cid.file)?),
                         },
                         boundary: cid.boundary.0,
                         local: cid.local.0,
@@ -491,7 +494,7 @@ pub fn pack_fact_slice_envelope(
             });
         }
     }
-    CachedArtifactEnvelope {
+    Some(CachedArtifactEnvelope {
         type_declarations,
         local_files,
         local_units,
@@ -501,13 +504,14 @@ pub fn pack_fact_slice_envelope(
             transitive_sccs: ser_sccs,
             blocks: ser_blocks,
         },
-    }
+    })
 }
 
 /// Relocates archived facts in one pass using the current VFS, string interner and type interner.
-pub fn relocate_fact_slice_envelope(
+pub fn relocate_fact_slice_envelope<T>(
     env: &CachedArtifactEnvelope<FileFactSlicePack>,
     vfs: &VfsSnapshot,
+    languages: &lignin_base::LanguageRegistry<T>,
     interner: &ConcurrentInterner,
     type_interner: &TypeInterner,
 ) -> Option<HydratedFileFactPack> {
@@ -566,7 +570,7 @@ pub fn relocate_fact_slice_envelope(
                 SerializedFactValue::CanonicalAst(sast) => {
                     let fid = match sast.local_file {
                         SerializedFile::Builtins(id) => {
-                            FileId::builtins(lignin_base::LanguageId(id))
+                            languages.builtin_file(env.local_strings.get(id as usize)?)?
                         }
                         SerializedFile::Local(i) => *file_remap.get(i as usize)?,
                     };
@@ -1027,6 +1031,7 @@ impl DiskCache {
 mod tests {
     use super::*;
     use crate::vfs::{RootKind, Vfs};
+    use lignin_base::{FileId, LanguageKey, LanguageRegistry};
     use smallvec::smallvec;
 
     #[test]
@@ -1036,7 +1041,13 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let cache = DiskCache::open(&path).unwrap();
 
+        let a = LanguageKey::frontend("a");
+        let b = LanguageKey::plugin("b");
+        let mut languages = LanguageRegistry::default();
+        let a1 = languages.register(a.clone(), &[], ()).unwrap();
+        let b1 = languages.register(b.clone(), &[], ()).unwrap();
         let key = L1CoreKey {
+            language_digest: a.digest(),
             lignin_version: 1,
             grammar_digest: Digest32([1; 32]),
             syntax_target_hash: 0,
@@ -1066,7 +1077,7 @@ mod tests {
         let snap1 = vfs1.snapshot();
         let interner1 = ConcurrentInterner::new();
         let sym1 = interner1.intern("hello");
-        let mut types1 = TypeInterner::new();
+        let types1 = TypeInterner::new();
 
         let unit_c = CanonicalUnitKey("pkg.c".into());
         let old_c = Digest32([9; 32]);
@@ -1082,12 +1093,12 @@ mod tests {
                 )),
                 SessionAgnosticValue::Sym(sym1),
                 SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
-                    FileId::builtins(lignin_base::LanguageId(37)),
+                    FileId::builtins(a1),
                     BoundaryId::ROOT,
                     LocalNodeIndex(5)
                 )),
                 SessionAgnosticValue::CanonicalAst(CanonicalAstId::new(
-                    FileId::builtins(lignin_base::LanguageId(u16::MAX)),
+                    FileId::builtins(b1),
                     BoundaryId::ROOT,
                     LocalNodeIndex(5)
                 )),
@@ -1098,8 +1109,22 @@ mod tests {
             predicate: pred,
             rows: Default::default(),
         });
+        let unknown = LanguageRegistry::<()>::default();
+        assert!(
+            pack_fact_slice_envelope(
+                &snap1,
+                &unknown,
+                &interner1,
+                &types1,
+                &[],
+                &[(BoundaryId(1), vec![], slice_b1.clone())],
+            )
+            .is_none()
+        );
+
         let env = pack_fact_slice_envelope(
             &snap1,
+            &languages,
             &interner1,
             &types1,
             &[(unit_c.clone(), old_c)],
@@ -1107,7 +1132,8 @@ mod tests {
                 (BoundaryId(1), vec![0], slice_b1),
                 (BoundaryId(2), vec![], slice_b2),
             ],
-        );
+        )
+        .unwrap();
         let l2_key = L2BodyFactsKey {
             file_l1_core_hash: key.hash32(),
             own_scc_interface_hash: Digest32([0; 32]),
@@ -1127,8 +1153,17 @@ mod tests {
         let snap2 = vfs2.snapshot();
         let interner2 = ConcurrentInterner::new();
         let _dummy = interner2.intern("other");
+        let mut other = LanguageRegistry::default();
+        let b2 = other.register(b, &[], ()).unwrap();
+        // The old first slot now resolves to b. Unknown a must be a cache miss.
+        assert_eq!(a1, b2);
+        assert!(
+            relocate_fact_slice_envelope(&got_env, &snap2, &other, &interner2, &types1).is_none()
+        );
+        let a2 = other.register(a, &[], ()).unwrap();
+        assert_ne!(a1, a2);
         let relocated =
-            relocate_fact_slice_envelope(&got_env, &snap2, &interner2, &mut types1).unwrap();
+            relocate_fact_slice_envelope(&got_env, &snap2, &other, &interner2, &types1).unwrap();
 
         // Block 1 invalidated when C changes; Block 2 unaffected!
         assert!(!relocated.validate_block(BoundaryId(1), |u| (u == &unit_c).then_some(new_c)));
@@ -1140,12 +1175,9 @@ mod tests {
             SessionAgnosticValue::CanonicalAst(cid) => assert_eq!(cid.file, fa2),
             other => panic!("unexpected value: {other:?}"),
         }
-        for (i, file) in [
-            FileId::builtins(lignin_base::LanguageId(37)),
-            FileId::builtins(lignin_base::LanguageId(u16::MAX)),
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, file) in [FileId::builtins(a2), FileId::builtins(b2)]
+            .into_iter()
+            .enumerate()
         {
             assert_eq!(
                 valid_b1.rows.iter().next().unwrap()[i + 2],

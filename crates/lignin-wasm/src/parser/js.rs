@@ -4,7 +4,7 @@ use js_sys::{
     Function, Object, Reflect, Uint8Array,
     WebAssembly::{Instance, Module},
 };
-use lignin_base::{Diagnostic, DiagnosticCode, Digest32, LanguageId, RuleId, TextRange, TextSize};
+use lignin_base::{Diagnostic, DiagnosticCode, Digest32, RuleId, TextRange, TextSize};
 use lignin_std::{RewriteDriver, SyntaxDriver, TemplateError, TemplateGreenArena, TemplateSigil};
 use lignin_syntax::{
     BoundaryReparseResult, BoundaryReuseCtx, BoundaryTermination, HostRuntime, LigninFileTree,
@@ -147,11 +147,11 @@ impl ParserInstance {
 // JS objects stay on the owning Wasm thread. Snapshots retain the driver and
 // its slot independently of the LanguageHost that loaded the package.
 thread_local! {
-    static PARSERS: RefCell<BTreeMap<u16, Rc<ParserInstance>>> = const { RefCell::new(BTreeMap::new()) };
+    static PARSERS: RefCell<Vec<Option<Rc<ParserInstance>>>> = const { RefCell::new(Vec::new()) };
 }
 
 pub struct JsParser {
-    language: LanguageId,
+    instance_slot: usize,
     digest: Digest32,
     pub schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
     rewrite: lignin_grammar_ir::compiled::CompiledRewrite,
@@ -161,7 +161,9 @@ pub struct JsParser {
 
 impl Drop for JsParser {
     fn drop(&mut self) {
-        let _ = PARSERS.try_with(|parsers| parsers.borrow_mut().remove(&self.language.0));
+        let _ = PARSERS.try_with(|parsers| {
+            parsers.borrow_mut()[self.instance_slot] = None;
+        });
     }
 }
 
@@ -177,17 +179,18 @@ impl JsParser {
             tables,
             semantics.boundary_rules.clone(),
         )?);
-        let language = PARSERS.with(|parsers| {
+        let instance_slot = PARSERS.with(|parsers| {
             let mut parsers = parsers.borrow_mut();
-            let first = lignin_bundled::plugin_id(0).ok_or("language IDs exhausted")?;
-            let id = (first.0..=u16::MAX)
-                .find(|i| !parsers.contains_key(i))
-                .ok_or("language IDs exhausted")?;
-            parsers.insert(id, instance);
-            Ok::<_, JsValue>(LanguageId(id))
-        })?;
+            if let Some(slot) = parsers.iter().position(Option::is_none) {
+                parsers[slot] = Some(instance);
+                slot
+            } else {
+                parsers.push(Some(instance));
+                parsers.len() - 1
+            }
+        });
         Ok(Self {
-            language,
+            instance_slot,
             digest: Digest32(Sha256::digest(bytes).into()),
             schema,
             rewrite,
@@ -200,8 +203,8 @@ impl JsParser {
         PARSERS.with(|parsers| {
             parsers
                 .borrow()
-                .get(&self.language.0)
-                .cloned()
+                .get(self.instance_slot)
+                .and_then(Clone::clone)
                 .ok_or_else(|| JsValue::from("missing language instance"))
         })
     }
@@ -268,9 +271,6 @@ impl RewriteDriver for JsParser {
 }
 
 impl SyntaxDriver for JsParser {
-    fn language_id(&self) -> LanguageId {
-        self.language
-    }
     fn digest(&self) -> Digest32 {
         self.digest
     }

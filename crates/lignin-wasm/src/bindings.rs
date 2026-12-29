@@ -322,7 +322,6 @@ fn load_plugin(
 /// Full builtin parse with the live byte length, body count, diagnostic count and root digest.
 #[wasm_bindgen]
 pub fn parse_summary(language: &str, source: &str) -> Result<Vec<u32>, JsValue> {
-    let lang = lignin_bundled::by_name(language).ok_or("unknown language")?;
     thread_local! {static FRONTENDS:lignin_ffi::WorkspaceHandle=lignin_ffi::WorkspaceHandle::default();}
-    FRONTENDS.with(|ws| ws.parse_summary(lang, source).map_err(JsValue::from))
+    FRONTENDS.with(|ws| ws.parse_summary(language, source).map_err(JsValue::from))
 }

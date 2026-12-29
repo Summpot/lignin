@@ -25,16 +25,10 @@ pub(crate) fn expand(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<Expand
     if hooks.is_empty() {
         return Arc::new(result);
     }
-    let Some(lang) = db
-        .shared()
-        .languages
-        .read()
-        .get(block.language(db))
-        .cloned()
-    else {
+    let Some(lang) = db.shared().languages().get(block.language(db)).cloned() else {
         return Arc::new(result);
     };
-    let Some(sem) = lang.semantic else {
+    let Some(sem) = &lang.semantic else {
         return Arc::new(result);
     };
     let file = *block.file_id(db);

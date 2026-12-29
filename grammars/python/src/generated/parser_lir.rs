@@ -13,6 +13,7 @@ pub const GRAMMAR_HASH_HEX: &str = "0b0972ee76184f5fb2ce2471a76606a14b15393a9b1a
 
 pub const GRAMMAR_DIGEST: lignin_base::Digest32 = lignin_base::Digest32([11, 9, 114, 238, 118, 24, 79, 95, 178, 206, 36, 113, 167, 102, 6, 161, 75, 21, 57, 58, 155, 26, 126, 104, 197, 47, 167, 49, 170, 191, 4, 190]);
 pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
+    name: "python",
     digest: GRAMMAR_DIGEST,
     raw_tokens: |source| raw_tokens(source).collect(),
     parse_file,

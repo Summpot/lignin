@@ -42,6 +42,7 @@ pub trait SemanticDriver: Send + Sync + 'static {
 
     fn build_module_interface_graph(
         &self,
+        _language: lignin_base::LanguageId,
         ctx: &SemanticBuildCtx<'_>,
         erased_skeleton: &GreenSubtree,
     ) -> ModuleInterfaceGraph {
@@ -538,6 +539,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
 
     fn build_module_interface_graph(
         &self,
+        language: lignin_base::LanguageId,
         ctx: &SemanticBuildCtx<'_>,
         erased_skeleton: &GreenSubtree,
     ) -> ModuleInterfaceGraph {
@@ -546,7 +548,9 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         let root_scope = graph.new_tagged_scope(self.scope_config.root_tag);
         let export_scope = graph.new_tagged_scope(ScopeTag::Module);
         graph.add_edge(root_scope, EdgeLabel::Exp, export_scope);
-        if let Some((edge, scope)) = graph.populate_builtins(ctx.interner, &self.scope_config) {
+        if let Some((edge, scope)) =
+            graph.populate_builtins(language, ctx.interner, &self.scope_config)
+        {
             graph.add_edge(root_scope, edge, scope);
         }
 
@@ -1407,7 +1411,10 @@ mod tests {
         assert_eq!(iface.exports.len(), 1);
         assert_eq!(iface.imports.len(), 1);
 
-        let mod_graph = drv.build_module_interface_graph(&ctx, &out.subtree);
+        let language = lignin_base::LanguageRegistry::default()
+            .register(lignin_base::LanguageKey::frontend("test"), &[], ())
+            .unwrap();
+        let mod_graph = drv.build_module_interface_graph(language, &ctx, &out.subtree);
         assert!(!mod_graph.graph.decls.is_empty());
 
         let summary = drv.extract_boundary_summary(&ctx, &out.subtree).unwrap();

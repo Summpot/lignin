@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use lignin_base::{
     BoundaryId, CanonicalAstId, CanonicalPredicateKey, Diagnostic, DiagnosticCode, Digest32,
-    FileId, LanguageId, LineCol, LineIndex, NodeId, Severity, TextRange, TextSize,
+    FileId, LanguageId, LanguageKey, LineCol, LineIndex, NodeId, Severity, TextRange, TextSize,
 };
 use lignin_ql::{
     BoundaryInternTable, CanonicalPredicateSet, DatalogEngine, DirtySliceBatch, FactTuple,
@@ -343,6 +343,7 @@ type RevisionHistory = VecDeque<Arc<RevisionDelta>>;
 
 #[derive(Clone)]
 pub struct WorkspaceSnapshot {
+    languages: Arc<crate::WorkspaceLanguages>,
     history: Arc<RevisionHistory>,
     interfaces: Arc<OnceLock<interfaces::Interfaces>>,
     pub vfs: VfsSnapshot,
@@ -359,6 +360,11 @@ pub struct WorkspaceSnapshot {
 }
 
 impl WorkspaceSnapshot {
+    /// The registry at this revision, including the slot assignments used by its files.
+    pub fn languages(&self) -> &crate::WorkspaceLanguages {
+        &self.languages
+    }
+
     /// Cancels work on this database handle. Cloning the snapshot creates an independent handle.
     pub fn cancel_handle(&self) -> lignin_sem::HookControl {
         self.db.hook_control().clone()
@@ -375,9 +381,7 @@ impl WorkspaceSnapshot {
         ws.maintenance_threshold = usize::MAX;
         ws.vfs = Vfs::from_snapshot(&self.vfs);
         let shared = self.db.shared();
-        for language in shared.languages.read().values() {
-            ws.register_language(language.clone());
-        }
+        ws.publish_languages(self.languages.clone());
         ws.set_tier_b_plugin_digest(*shared.tier_b_plugin_digest.read());
         *ws.shared.member_hooks.write() = shared.member_hooks.read().clone();
         *ws.shared.type_hooks.write() = shared.type_hooks.read().clone();
@@ -501,14 +505,7 @@ impl WorkspaceSnapshot {
             let Some(sk) = self.file_skeleton_input(file) else {
                 continue;
             };
-            let Some(lang) = self
-                .db
-                .shared()
-                .languages
-                .read()
-                .get(sk.language(&self.db))
-                .cloned()
-            else {
+            let Some(lang) = self.languages.get(sk.language(&self.db)) else {
                 continue;
             };
             let text = self
@@ -730,6 +727,7 @@ impl WorkspaceSnapshot {
                         let pack = Arc::new(relocate_fact_slice_envelope(
                             &env,
                             &snap.vfs,
+                            snap.languages(),
                             &shared.interner,
                             &shared.types,
                         )?);
@@ -809,14 +807,17 @@ impl WorkspaceSnapshot {
                         projected.push((bid, indices, slice));
                     }
                 }
-                if dirty && (l1.is_some() || l2.is_some()) {
-                    let mut env = pack_fact_slice_envelope(
+                if dirty
+                    && (l1.is_some() || l2.is_some())
+                    && let Some(mut env) = pack_fact_slice_envelope(
                         &snap.vfs,
+                        snap.languages(),
                         &shared.interner,
                         &shared.types,
                         if semantic { &units } else { &[] },
                         &projected,
-                    );
+                    )
+                {
                     // The owner is implicit in a content-addressed pack, including identical source files.
                     for path in &mut env.local_files {
                         if snap.vfs.entry(fid).is_some_and(|e| e.path.as_str() == path) {
@@ -997,6 +998,7 @@ impl<'a> WorkspaceTransaction<'a> {
             });
             work.push((
                 file,
+                lang,
                 bundle,
                 new.analysis_text().unwrap().clone(),
                 new.content_hash,
@@ -1006,38 +1008,45 @@ impl<'a> WorkspaceTransaction<'a> {
         }
         let shared = &self.ws.shared;
         let cache = self.ws.disk_cache.as_deref();
-        let ready = lignin_base::par_map(&work, |(_, bundle, source, hash, processed, hot)| {
-            let cache = cache.filter(|_| !*processed);
-            let version = cache.map(|_| (bundle.syntax.digest(), CACHE_VERSION));
-            let Some((old, tree)) = hot else {
-                return prepare_source(bundle, source, *hash, cache, version);
-            };
-            let edit = difference(old, source);
-            if let Some(updated) = Workspace::reparse_block(shared, bundle, tree, source, &edit)
-                && let Some(previous) = tree.boundaries.find_by_id(updated.id)
-            {
-                let mut next = tree.clone();
-                if lignin_syntax::incremental::patch_live_root_external(
-                    &mut next.live_root,
-                    &previous.subtree,
-                    updated.subtree.clone(),
-                    &mut Default::default(),
-                )
-                .is_some()
+        let ready =
+            lignin_base::par_map(&work, |(_, lang, bundle, source, hash, processed, hot)| {
+                let cache = cache.filter(|_| !*processed);
+                let version = cache.map(|_| (bundle.syntax.digest(), CACHE_VERSION));
+                let Some((old, tree)) = hot else {
+                    return prepare_source(
+                        self.ws.languages.key(*lang),
+                        bundle,
+                        source,
+                        *hash,
+                        cache,
+                        version,
+                    );
+                };
+                let edit = difference(old, source);
+                if let Some(updated) = Workspace::reparse_block(shared, bundle, tree, source, &edit)
+                    && let Some(previous) = tree.boundaries.find_by_id(updated.id)
                 {
-                    Arc::make_mut(&mut next.boundaries).replace_leaf(updated);
-                    return PreparedSource::Patched(next);
+                    let mut next = tree.clone();
+                    if lignin_syntax::incremental::patch_live_root_external(
+                        &mut next.live_root,
+                        &previous.subtree,
+                        updated.subtree.clone(),
+                        &mut Default::default(),
+                    )
+                    .is_some()
+                    {
+                        Arc::make_mut(&mut next.boundaries).replace_leaf(updated);
+                        return PreparedSource::Patched(next);
+                    }
                 }
-            }
-            let reuse = BoundaryReuseCtx::new(tree, edit.range.end.0, edit.delta_bytes());
-            PreparedSource::Parsed(None, bundle.syntax.parse_file(source, reuse.as_ref()))
-        });
+                let reuse = BoundaryReuseCtx::new(tree, edit.range.end.0, edit.delta_bytes());
+                PreparedSource::Parsed(None, bundle.syntax.parse_file(source, reuse.as_ref()))
+            });
         let mut headers = Vec::new();
         // Keep the previous Salsa inputs immutable for the entire publication.
         let pin = self.ws.db.clone();
-        for ((fid, bundle, ..), source) in work.into_iter().zip(ready) {
-            self.ws
-                .commit_source(fid, bundle.language_id, source, &mut headers);
+        for ((fid, lang, ..), source) in work.into_iter().zip(ready) {
+            self.ws.commit_source(fid, lang, source, &mut headers);
         }
         if manifests
             || self.ws.workspace_layout_input.is_some()
@@ -1086,7 +1095,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0013;
+const CACHE_VERSION: u32 = 0x0001_0014;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -1141,6 +1150,7 @@ fn interface_digest(root: &GreenSubtree) -> [u8; 32] {
 }
 
 fn prepare_source(
+    language: &LanguageKey,
     bundle: &LanguageBundle,
     content: &str,
     hash: Digest32,
@@ -1148,6 +1158,7 @@ fn prepare_source(
     version: Option<(Digest32, u32)>,
 ) -> PreparedSource {
     let key = version.map(|(grammar_digest, lignin_version)| L1CoreKey {
+        language_digest: language.digest(),
         lignin_version,
         grammar_digest,
         syntax_target_hash: 0,
@@ -1189,7 +1200,7 @@ pub struct Workspace {
     vfs: Vfs,
     shared: Arc<DbSharedState>,
     db: LigninDatabase,
-    languages: BTreeMap<LanguageId, LanguageBundle>,
+    languages: Arc<crate::WorkspaceLanguages>,
     trees: Arc<BTreeMap<FileId, LigninFileTree>>,
     file_langs: BTreeMap<FileId, LanguageId>,
     skeletons: Arc<BTreeMap<FileId, EvictableGreenHandle>>,
@@ -1232,9 +1243,9 @@ impl Workspace {
             pending: Default::default(),
             live_digest: Default::default(),
             vfs,
+            languages: shared.languages.load_full(),
             shared,
             db,
-            languages: BTreeMap::new(),
             trees: Default::default(),
             file_langs: BTreeMap::new(),
             skeletons: Default::default(),
@@ -1386,12 +1397,47 @@ impl Workspace {
         self.workspace_layout_input
     }
 
-    pub fn register_language(&mut self, bundle: LanguageBundle) {
-        self.languages.insert(bundle.language_id, bundle.clone());
-        self.shared
-            .languages
-            .write()
-            .insert(bundle.language_id, bundle);
+    pub fn languages(&self) -> &crate::WorkspaceLanguages {
+        &self.languages
+    }
+
+    pub fn language<L: lignin_std::StaticSyntaxLanguage>(&self) -> Option<LanguageId> {
+        self.languages.id(&LanguageKey::frontend(L::PARSER.name))
+    }
+
+    pub fn register<L: crate::StaticWorkspaceLanguage>(&mut self) -> Result<LanguageId, String> {
+        self.register_language(
+            LanguageKey::frontend(L::PARSER.name),
+            L::EXTENSIONS,
+            LanguageBundle::of::<L>(),
+        )
+    }
+
+    pub fn register_syntax<L: lignin_std::StaticSyntaxLanguage>(
+        &mut self,
+    ) -> Result<LanguageId, String> {
+        self.register_language(
+            LanguageKey::frontend(L::PARSER.name),
+            L::EXTENSIONS,
+            LanguageBundle::syntax_only::<L>(),
+        )
+    }
+
+    pub fn register_language(
+        &mut self,
+        key: LanguageKey,
+        extensions: &[&str],
+        bundle: LanguageBundle,
+    ) -> Result<LanguageId, String> {
+        let mut next = (*self.languages).clone();
+        let id = next.register(key, extensions, Arc::new(bundle))?;
+        self.publish_languages(Arc::new(next));
+        Ok(id)
+    }
+
+    fn publish_languages(&mut self, languages: Arc<crate::WorkspaceLanguages>) {
+        self.shared.languages.store(languages.clone());
+        self.languages = languages;
     }
 
     /// Updates the combined Tier B plugin digest and invalidates cached interfaces.
@@ -1426,21 +1472,20 @@ impl Workspace {
     /// Compiles a Tier A `.lig` grammar to native code at runtime and registers it as a dynamic
     /// language package.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-    pub fn register_dynamic_lig_grammar(
-        &mut self,
-        language_id: LanguageId,
-        lig_source: &str,
-    ) -> Result<(), String> {
-        self.register_dynamic_lig_source(language_id, lig_source, None)
+    pub fn register_dynamic_lig_grammar(&mut self, lig_source: &str) -> Result<LanguageId, String> {
+        self.register_dynamic_lig_source(lig_source, None, None, &[])
     }
 
+    /// A named plugin keeps its identity across grammar revisions. Anonymous
+    /// sources use the grammar's declared name in the plugin namespace.
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     pub fn register_dynamic_lig_source(
         &mut self,
-        language_id: LanguageId,
         lig_source: &str,
         origin: Option<&std::path::Path>,
-    ) -> Result<(), String> {
+        plugin: Option<&str>,
+        extensions: &[&str],
+    ) -> Result<LanguageId, String> {
         let (bytes, surface) = lignin_grammar_lower::link_grammar(
             lig_source,
             origin,
@@ -1490,37 +1535,30 @@ impl Workspace {
         let schema = std::mem::take(&mut runtime.schema);
         let jit = lignin_lir_cranelift::compile_with_tables(&lir, runtime, semantics)
             .map_err(|e| format!("Cranelift JIT error: {e}"))?;
-        let syntax = Arc::new(lignin_lir_cranelift::DynamicLigLanguage::new(
-            language_id,
-            &bytes,
-            jit,
-        ));
+        let syntax = Arc::new(lignin_lir_cranelift::DynamicLigLanguage::new(&bytes, jit));
         let tables = syntax.sem_fact_tables().clone();
-        self.register_table_language(syntax, tables, schema);
-        Ok(())
+        let key = LanguageKey::plugin(plugin.unwrap_or(&tables.language_name));
+        self.register_table_language(key, extensions, syntax, tables, schema)
     }
 
     pub fn register_table_language(
         &mut self,
+        key: LanguageKey,
+        extensions: &[&str],
         syntax: Arc<dyn lignin_std::SyntaxDriver>,
         tables: Arc<lignin_std::OwnedSemFactTables>,
         schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
-    ) {
-        let language_id = syntax.language_id();
-        // Reuse a registered language's scope policy for dynamically compiled grammars.
-        // Kind numbers can only be shared by identical grammars.
-        let profile = self.languages.values().find(|lang| {
-            lang.semantic
-                .as_ref()
-                .is_some_and(|sem| sem.scope_config().language_name == tables.language_name)
-        });
-        let mut config = profile
+    ) -> Result<LanguageId, String> {
+        // Only a static frontend supplies the policy for its grammar. Another
+        // dynamic instance with the same grammar name cannot take its place.
+        let profile = self
+            .languages
+            .id(&LanguageKey::frontend(&tables.language_name))
+            .map(|id| &self.languages[&id]);
+        let config = profile
             .and_then(|lang| lang.semantic.as_ref())
             .map(|sem| *sem.scope_config())
             .unwrap_or(lignin_sem::ScopeLanguageConfig::DEFAULT);
-        if let Some(builtins) = &mut config.builtins {
-            builtins.language = language_id;
-        }
         let projection = profile
             .and_then(|lang| lang.facts.as_ref())
             .map(|facts| facts.projection_config())
@@ -1533,21 +1571,24 @@ impl Workspace {
         let cfg_kinds = matching
             .map(|lang| lang.cfg_kinds.clone())
             .unwrap_or_else(|| lignin_sem::CfgSyntaxKinds::from_owned(&tables));
-        self.register_language(LanguageBundle {
-            language_id,
-            syntax: syntax.clone(),
-            semantic: Some(Arc::new(lignin_sem::TableDrivenSemanticDriver::new(
-                tables.clone(),
-                config,
-                lignin_std::TokenText::Dynamic(syntax.clone()),
-            ))),
-            facts: Some(Arc::new(lignin_ql::TableDrivenFactProjector::from_owned(
-                tables, syntax, schema, projection,
-            ))),
-            cfg_kinds,
-            typing: profile.and_then(|lang| lang.typing),
-            project: profile.map_or(&crate::SingleFileProject as _, |lang| lang.project),
-        });
+        self.register_language(
+            key,
+            extensions,
+            LanguageBundle {
+                syntax: syntax.clone(),
+                semantic: Some(Arc::new(lignin_sem::TableDrivenSemanticDriver::new(
+                    tables.clone(),
+                    config,
+                    lignin_std::TokenText::Dynamic(syntax.clone()),
+                ))),
+                facts: Some(Arc::new(lignin_ql::TableDrivenFactProjector::from_owned(
+                    tables, syntax, schema, projection,
+                ))),
+                cfg_kinds,
+                typing: profile.and_then(|lang| lang.typing),
+                project: profile.map_or(&crate::SingleFileProject as _, |lang| lang.project),
+            },
+        )
     }
 
     pub fn shared(&self) -> &Arc<DbSharedState> {
@@ -1622,7 +1663,7 @@ impl Workspace {
         root_kind: RootKind,
     ) -> std::io::Result<Vec<FileId>> {
         for (_, lang) in paths {
-            if !self.languages.contains_key(lang) {
+            if self.languages.get(lang).is_none() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     format!("unregistered language {lang:?}"),
@@ -1660,6 +1701,7 @@ impl Workspace {
             let results = lignin_base::par_map(batch, |(_, lang, content, hash, processed)| {
                 let bundle = &languages[lang];
                 prepare_source(
+                    languages.key(*lang),
                     bundle,
                     content,
                     *hash,
@@ -1719,6 +1761,7 @@ impl Workspace {
             .preprocess(fid, &self.shared.preprocess_hooks.read());
         let entry = self.vfs.entry(fid).unwrap();
         let prepared = prepare_source(
+            self.languages.key(lang),
             &bundle,
             entry.analysis_text().unwrap(),
             entry.content_hash,
@@ -2307,6 +2350,7 @@ impl Workspace {
         let vfs = self.shared.vfs.load_full();
         let trees = self.trees.clone();
         WorkspaceSnapshot {
+            languages: self.languages.clone(),
             history: self.history.clone(),
             interfaces: self.interfaces.clone(),
             vfs: (*vfs).clone(),
@@ -2341,11 +2385,8 @@ fn tier_a_cache_survives_reopen_and_rebuilds_invalid_components() {
         let mut ws = Workspace::new();
         let cache = Arc::new(DiskCache::open(&path).unwrap());
         ws.attach_disk_cache(cache.clone());
-        ws.register_dynamic_lig_grammar(LanguageId(20), source)
-            .unwrap();
-        let tree = ws.languages[&LanguageId(20)]
-            .syntax
-            .parse_file("(list value)", None);
+        let id = ws.register_dynamic_lig_grammar(source).unwrap();
+        let tree = ws.languages[&id].syntax.parse_file("(list value)", None);
         assert!(tree.diagnostics.is_empty() && !tree.is_incomplete());
         cache
     };

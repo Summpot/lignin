@@ -1,24 +1,16 @@
-use lignin_base::LanguageId;
 use lignin_base::diag::io_error;
 use lignin_db::{PluginConfig, Workspace};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 #[cfg(feature = "plugins")]
 use std::sync::Arc;
-use std::{collections::BTreeMap, path::Path};
 
-pub fn register(
-    ws: &mut Workspace,
-    root: &Path,
-    plugins: &[PluginConfig],
-    extensions: &mut BTreeMap<String, LanguageId>,
-) -> Result<(), String> {
+pub fn register(ws: &mut Workspace, root: &Path, plugins: &[PluginConfig]) -> Result<(), String> {
     #[cfg(feature = "plugins")]
     let mut binaries = Vec::new();
-    #[cfg(not(feature = "jit"))]
-    let _ = &extensions;
     #[cfg(not(any(feature = "plugins", feature = "jit")))]
     let _ = &ws;
-    for (index, plugin) in plugins.iter().enumerate() {
+    for plugin in plugins {
         let path = root.join(&plugin.path);
         let bytes = std::fs::read(&path).map_err(|e| io_error(path.display(), e))?;
         if let Some(expected) = &plugin.digest {
@@ -30,8 +22,6 @@ pub fn register(
                 ));
             }
         }
-        #[cfg(not(feature = "jit"))]
-        let _ = index;
         match plugin.kind.as_str() {
             #[cfg(not(feature = "jit"))]
             "tier_a" => {
@@ -55,22 +45,20 @@ pub fn register(
                         ws.attach_disk_cache(cache);
                     }
                 }
-                let id = lignin_bundled::plugin_id(index).ok_or("too many language plugins")?;
                 let source =
                     std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-                ws.register_dynamic_lig_source(id, source, Some(&path))
-                    .map_err(|e| format!("{}: {e}", plugin.name))?;
-                let names = if plugin.extensions.is_empty() {
-                    std::slice::from_ref(&plugin.name)
+                let extensions = if plugin.extensions.is_empty() {
+                    vec![plugin.name.as_str()]
                 } else {
-                    &plugin.extensions
+                    plugin.extensions.iter().map(String::as_str).collect()
                 };
-                for name in names {
-                    let ext = name.trim_start_matches('.');
-                    if ext.is_empty() || extensions.insert(ext.to_owned(), id).is_some() {
-                        return Err(format!("invalid or duplicate extension {name}"));
-                    }
-                }
+                ws.register_dynamic_lig_source(
+                    source,
+                    Some(&path),
+                    Some(&plugin.name),
+                    &extensions,
+                )
+                .map_err(|e| format!("{}: {e}", plugin.name))?;
             }
             #[cfg(feature = "plugins")]
             "tier_b" => {

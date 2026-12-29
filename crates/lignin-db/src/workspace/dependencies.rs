@@ -82,13 +82,14 @@ impl Workspace {
     }
 
     fn mount_stdlib(&mut self) {
-        for (&lang, bundle) in &self.languages {
+        for (lang, bundle) in self.languages.iter() {
+            let provider = self.languages.key(lang).digest();
             for module in bundle.project.stdlib() {
                 let key = (lang, module.name.clone());
                 if self.project.builtins.contains_key(&key) {
                     continue;
                 }
-                let path = VfsPath::new(format!("@stdlib/{}/{}", lang.0, module.path));
+                let path = VfsPath::new(format!("@stdlib/{provider:x}/{}", module.path));
                 let file = self.vfs.set_file_str(path, RootKind::Stdlib, module.source);
                 self.project
                     .aliases
@@ -110,6 +111,7 @@ impl Workspace {
         self.vfs.mark_interface(file);
         let entry = self.vfs.entry(file).unwrap();
         let key = L1CoreKey {
+            language_digest: self.languages.key(lang).digest(),
             lignin_version: CACHE_VERSION | 0x8000_0000,
             grammar_digest: bundle.syntax.digest(),
             syntax_target_hash: 0,
@@ -209,7 +211,7 @@ impl Workspace {
         let projects = self
             .languages
             .iter()
-            .map(|(&lang, bundle)| Ok((lang, bundle.project.prepare(&context)?)))
+            .map(|(lang, bundle)| Ok((lang, bundle.project.prepare(&context)?)))
             .collect::<io::Result<BTreeMap<_, Box<dyn Project>>>>()?;
         if native {
             self.project.root = Some(root.to_path_buf());

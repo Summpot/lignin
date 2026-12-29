@@ -488,10 +488,7 @@ impl Vfs {
             return existing;
         }
         let id = FileId(self.next_file_id);
-        assert!(
-            id.builtin_language().is_none(),
-            "VFS file id space exhausted"
-        );
+        assert!(!id.is_builtin(), "VFS file id space exhausted");
         self.next_file_id += 1;
         self.by_path.insert(path.clone(), id);
         id

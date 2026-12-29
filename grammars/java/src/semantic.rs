@@ -2,7 +2,6 @@ use crate::ast::SyntaxKind;
 use lignin_sem::{
     BuiltinScope, CfgSyntaxKinds, EdgeLabel::*, ImportSite, ParsedImport, ScopeLanguageConfig,
 };
-use lignin_std::StaticSyntaxLanguage;
 
 pub(super) fn cfg_kinds() -> CfgSyntaxKinds {
     use SyntaxKind::*;
@@ -35,7 +34,6 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     ],
     builtins: Some(BuiltinScope {
         edge: Universe,
-        language: crate::JavaLanguage::ID,
         types: &[
             ("Object", &[]),
             ("String", &[]),

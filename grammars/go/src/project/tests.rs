@@ -1,9 +1,11 @@
 use super::*;
+use lignin_base::LanguageId;
 use lignin_db::{ImportRequest, ImportResolution, LigninConfig, Vfs, VfsSnapshot, WorkspaceLayout};
-use lignin_std::StaticSyntaxLanguage;
 
-fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> WorkspaceLayout {
-    let lang = GoLanguage::ID;
+fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> (LanguageId, WorkspaceLayout) {
+    let lang = lignin_db::Workspace::new()
+        .register::<GoLanguage>()
+        .unwrap();
     let owners = vfs.files().map(|(&id, _)| (id, lang)).collect();
     let mut layout = WorkspaceLayout::default();
     let project = GoLanguage
@@ -15,7 +17,7 @@ fn discover(vfs: &VfsSnapshot, config: &LigninConfig) -> WorkspaceLayout {
         })
         .unwrap();
     layout.discover(lang, project.as_ref(), vfs, &owners);
-    layout
+    (lang, layout)
 }
 
 #[test]
@@ -37,7 +39,7 @@ fn go_layout_hash_follows_owning_module_and_workspace_membership() {
         vfs.set_file_str(VfsPath::new(path), RootKind::Workspace, text);
     }
     let hashes = |vfs: &Vfs| {
-        let layout = discover(&vfs.snapshot(), &LigninConfig::default());
+        let (lang, layout) = discover(&vfs.snapshot(), &LigninConfig::default());
         [
             "example.com/a/lib",
             "example.com/a/lib_test",
@@ -45,11 +47,7 @@ fn go_layout_hash_follows_owning_module_and_workspace_membership() {
             "example.com/b",
         ]
         .map(|name| {
-            let id = layout
-                .module(GoLanguage::ID, name)
-                .unwrap()
-                .implementation
-                .unwrap();
+            let id = layout.module(lang, name).unwrap().implementation.unwrap();
             layout.units[&id].unit_layout_hash
         })
     };
@@ -105,13 +103,13 @@ tags = ["integration"]"#,
     )
     .unwrap();
     let profile = config.settings::<GoConfig>("go").unwrap().profile();
-    let layout = discover(&snap, &config);
+    let (lang, layout) = discover(&snap, &config);
     let app_uid = layout
-        .module(GoLanguage::ID, "acme/app")
+        .module(lang, "acme/app")
         .unwrap()
         .implementation
         .unwrap();
-    assert!(layout.module(GoLanguage::ID, "acme/app_test").is_some());
+    assert!(layout.module(lang, "acme/app_test").is_some());
 
     // Denied: cross-tree internal/
     let denied = layout.resolve_import(

@@ -19,7 +19,6 @@ mod query;
 #[cfg(feature = "sem")]
 mod semantic;
 
-use lignin_base::LanguageId;
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
 
@@ -29,7 +28,6 @@ pub struct PythonLanguage;
 impl StaticSyntaxLanguage for PythonLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::Module;
-    const ID: LanguageId = LanguageId(1);
     const EXTENSIONS: &'static [&'static str] = &["py", "pyi"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;

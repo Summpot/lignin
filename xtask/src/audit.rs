@@ -16,7 +16,7 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         .expect_io(dir.display())
         .into_iter()
         .filter_map(|path| {
-            let lang = lignin_bundled::by_extension(path.extension()?.to_str()?)?;
+            let lang = ws.languages().by_extension(path.extension()?.to_str()?)?;
             Some((path, lang))
         })
         .collect::<Vec<_>>();
@@ -127,7 +127,7 @@ pub fn bindings(path: &Path) {
     let file = ws.add_file(
         lignin_db::VfsPath::new("base64.py"),
         RootKind::Workspace,
-        lignin_bundled::PYTHON,
+        ws.language::<lignin_lang_python::PythonLanguage>().unwrap(),
         &source,
     );
     let snapshot = ws.snapshot();
@@ -151,7 +151,7 @@ pub fn bindings(path: &Path) {
         ids.iter().any(|(_, d)| d.file == file),
         "base64 must have local bindings"
     );
-    let builtin = |id: lignin_base::CanonicalAstId| id.file.builtin_language().is_some();
+    let builtin = |id: lignin_base::CanonicalAstId| id.file.is_builtin();
     let concrete = ids
         .iter()
         .flat_map(|&(r, d)| [r, d])

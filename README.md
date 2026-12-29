@@ -114,7 +114,7 @@ Each directory under `grammars/` is a Cargo package. For example, the
 | File | Responsibility |
 | --- | --- |
 | `python.lig` | Lexer, grammar, universal traits and semantic actions |
-| `src/lib.rs` | Language ID, extensions, parser entry points and feature registration |
+| `src/lib.rs` | Extensions, parser entry points and feature registration |
 | `src/cfg.rs` | Control-flow roles that supplement the grammar traits |
 | `src/semantic.rs` | Scope paths, built-ins, import bindings and type guards |
 | `src/query.rs` | Resource acquisition, ownership and close events for queries |
@@ -147,12 +147,29 @@ cargo xtask verify-fixpoint
 To use one frontend, enable its `workspace` feature and register it directly.
 
 ```rust
-use lignin_db::{LanguageBundle, Workspace};
+use lignin_db::Workspace;
 use lignin_lang_python::PythonLanguage;
 
 let mut ws = Workspace::new();
-ws.register_language(LanguageBundle::of::<PythonLanguage>());
+let python = ws.register::<PythonLanguage>().unwrap();
+assert_eq!(ws.language::<PythonLanguage>(), Some(python));
+assert_eq!(ws.languages().by_extension("pyi"), Some(python));
 ```
+
+The workspace's [`LanguageRegistry`](crates/lignin-base/src/language.rs)
+allocates a compact `LanguageId` at registration. Use the returned handle
+within that workspace. To identify the same language in another workspace,
+use `ws.languages().key(python)` and look it up with `other.languages().id(key)`.
+Registration rejects duplicate keys or extensions before publishing any changes.
+For parsing alone, use `ws.register_syntax::<PythonLanguage>()`.
+
+A `LanguageKey` identifies a provider across runs. Static frontends use the
+grammar name from the generated parser. Tier A plugins use their configured
+name, or the grammar name for anonymous sources. Wasm packs use their content
+digest. These namespaces let a plugin and a built-in frontend share a grammar
+without sharing module or builtin identities. Cache entries use stable keys
+and grammar digests. Relocation looks up builtin declarations in the receiving
+registry and treats missing providers as cache misses.
 
 [`StaticWorkspaceLanguage`](crates/lignin-db/src/project.rs) associates a
 frontend with its project rules and optional
@@ -165,12 +182,12 @@ canonical module name, so a Python stub cannot shadow a Go package.
 
 [`lignin-bundled`](crates/lignin-bundled/src/lib.rs) registers the frontends
 for the CLI, host bindings and workspace tools. To bundle another frontend,
-give it a unique `LanguageId`, register its package in the Cargo workspace
-and add it to `LANGUAGES`. Register the typed views in
+choose a unique grammar name and file extensions, register its package in
+the Cargo workspace and add it to `LANGUAGES`. Register the typed views in
 [`lignin-ffi`](crates/lignin-ffi/src/views.rs) and add a backend comparison in
 [`verify_lir`](xtask/src/verify_lir.rs). The bootstrap reader discovers
-packages by their manifests. `verify-fixpoint` checks the registry against that list and
-checks the Cargo dependency graph. The core builds without bundled
+packages by their manifests. `verify-fixpoint` checks the registry against
+that list and checks the Cargo dependency graph. The core builds without bundled
 frontends, and each frontend can build independently of the others.
 
 A dynamically loaded grammar can reuse the project and typing rules of a

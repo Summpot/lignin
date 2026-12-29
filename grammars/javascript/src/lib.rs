@@ -10,7 +10,6 @@ mod typing;
 pub mod generated;
 pub use generated::{ast, sem_tables};
 
-use lignin_base::LanguageId;
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
 
@@ -20,7 +19,6 @@ pub struct JavascriptLanguage;
 impl StaticSyntaxLanguage for JavascriptLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::Program;
-    const ID: LanguageId = LanguageId(4);
     const EXTENSIONS: &'static [&'static str] = &["js", "mjs", "cjs", "jsx"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;

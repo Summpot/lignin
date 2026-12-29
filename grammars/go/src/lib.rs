@@ -17,7 +17,6 @@ mod query;
 #[cfg(feature = "sem")]
 mod semantic;
 
-use lignin_base::LanguageId;
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
 
@@ -27,7 +26,6 @@ pub struct GoLanguage;
 impl StaticSyntaxLanguage for GoLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::SourceFile;
-    const ID: LanguageId = LanguageId(2);
     const EXTENSIONS: &'static [&'static str] = &["go"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;

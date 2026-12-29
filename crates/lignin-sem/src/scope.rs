@@ -110,7 +110,6 @@ pub enum Resolution {
 /// Synthetic declarations reachable from the root of a file or package.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltinScope {
-    pub language: lignin_base::LanguageId,
     pub edge: EdgeLabel,
     pub types: &'static [(&'static str, &'static [&'static str])],
     pub values: &'static [&'static str],
@@ -282,12 +281,13 @@ impl ScopeGraph {
 
     pub fn populate_builtins(
         &mut self,
+        language: lignin_base::LanguageId,
         interner: &ConcurrentInterner,
         config: &ScopeLanguageConfig,
     ) -> Option<(EdgeLabel, ScopeId)> {
         let spec = config.builtins?;
         let scope = self.new_tagged_scope(config.root_tag);
-        let synthetic_file = FileId::builtins(spec.language);
+        let synthetic_file = FileId::builtins(language);
         let mut idx = 0u32;
         for &(name, methods) in spec.types {
             let sym = interner.intern(name);

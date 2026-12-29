@@ -13,9 +13,7 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
-use lignin_base::{
-    BoundaryId, Diagnostic, DiagnosticCode, Digest32, LanguageId, RuleId, TextRange, TextSize,
-};
+use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, Digest32, RuleId, TextRange, TextSize};
 use lignin_grammar_ir::{
     AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr, LexModeAction,
     LirExpr, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp,
@@ -2720,20 +2718,18 @@ impl CraneliftJitModule {
 
 /// A Layer 4 language package compiled from a third-party `.lig` grammar at runtime.
 pub struct DynamicLigLanguage {
-    pub language_id: LanguageId,
     pub grammar_digest: Digest32,
     pub jit: Arc<CraneliftJitModule>,
 }
 
 impl DynamicLigLanguage {
-    pub fn new(language_id: LanguageId, source_bytes: &[u8], jit: CraneliftJitModule) -> Self {
+    pub fn new(source_bytes: &[u8], jit: CraneliftJitModule) -> Self {
         let mut hasher = Sha256::new();
         hasher.update(source_bytes);
         let out = hasher.finalize();
         let mut d = [0u8; 32];
         d.copy_from_slice(&out);
         Self {
-            language_id,
             grammar_digest: Digest32(d),
             jit: Arc::new(jit),
         }
@@ -2766,10 +2762,6 @@ impl lignin_std::RewriteDriver for DynamicLigLanguage {
 }
 
 impl SyntaxDriver for DynamicLigLanguage {
-    fn language_id(&self) -> LanguageId {
-        self.language_id
-    }
-
     fn digest(&self) -> Digest32 {
         self.grammar_digest
     }

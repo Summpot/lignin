@@ -144,24 +144,26 @@ fn interface_parsers_preserve_offsets_without_building_function_bodies() {
 #[test]
 fn body_edits_preserve_sibling_boundaries_and_match_a_fresh_parse() {
     use lignin_base::{TextRange, TextSize};
-    use lignin_bundled::{JAVA, JAVASCRIPT, workspace};
+    use lignin_bundled::workspace;
     use lignin_db::{RootKind, VfsPath};
     type Parse = fn(&str) -> lignin_syntax::LigninFileTree;
-    for (lang, path, source, parse) in [
+    for (path, source, parse) in [
         (
-            JAVA,
             "Calc.java",
             "class Calc { int f(int x) { return x + 1; } int g() { return 2; } }",
             lignin_lang_java::parse_java as Parse,
         ),
         (
-            JAVASCRIPT,
             "calc.js",
             "export function f(x) { return x + 1; }\nfunction g() { return 2; }",
             lignin_lang_javascript::parse_javascript as Parse,
         ),
     ] {
         let mut ws = workspace();
+        let lang = ws
+            .languages()
+            .by_extension(path.rsplit_once('.').unwrap().1)
+            .unwrap();
         let id = ws.add_file(VfsPath::new(path), RootKind::Workspace, lang, source);
         let before = ws.snapshot();
         let tree = before.tree(id).unwrap();

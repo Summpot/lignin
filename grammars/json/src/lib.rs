@@ -3,7 +3,6 @@
 pub mod generated;
 pub use generated::{ast, sem_tables};
 
-use lignin_base::LanguageId;
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
 
@@ -13,7 +12,6 @@ pub struct JsonLanguage;
 impl StaticSyntaxLanguage for JsonLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::Document;
-    const ID: LanguageId = LanguageId(3);
     const EXTENSIONS: &'static [&'static str] = &["json", "jsonc", "jsonl"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;

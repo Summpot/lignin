@@ -7,7 +7,6 @@ pub mod project;
 pub mod generated;
 pub use generated::{ast, sem_tables};
 
-use lignin_base::LanguageId;
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
 
@@ -17,7 +16,6 @@ pub struct LigLanguage;
 impl StaticSyntaxLanguage for LigLanguage {
     type SyntaxKind = ast::SyntaxKind;
     type RootNode = ast::SourceFile;
-    const ID: LanguageId = LanguageId(0);
     const EXTENSIONS: &'static [&'static str] = &["lig"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;

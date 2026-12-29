@@ -1,5 +1,5 @@
 use super::TargetFile;
-use crate::{DatalogSession, LigninDb, WorkspaceSnapshot, materialize_body_scope_graph};
+use crate::{DatalogSession, WorkspaceSnapshot, materialize_body_scope_graph};
 use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, ScopeId, SymbolId};
 use lignin_ql::{FactValue, RewriteAction, RewritePlan, SlotRewriteMeta};
 use lignin_sem::{BodyScopeGraph, Namespace, ScopeTag};
@@ -155,7 +155,7 @@ impl Origins {
         let old = before.tree(file).ok_or("missing source tree")?;
         let tree = after.tree(file).ok_or("missing post-state tree")?;
         let lang = *after.file_skeleton_input(file).unwrap().language(&after.db);
-        let syntax = after.db.shared().languages.read()[&lang].syntax.clone();
+        let syntax = after.languages()[&lang].syntax.clone();
         let a = &old.boundaries.entries;
         let b = &tree.boundaries.entries;
         if a.len() == b.len() {

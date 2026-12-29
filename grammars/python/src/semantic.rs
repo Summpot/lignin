@@ -37,7 +37,6 @@ pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     ],
     builtins: Some(BuiltinScope {
         edge: Builtin,
-        language: <crate::PythonLanguage as lignin_std::StaticSyntaxLanguage>::ID,
         types: &[
             (
                 "object",

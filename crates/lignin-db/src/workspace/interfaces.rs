@@ -162,7 +162,7 @@ impl WorkspaceSnapshot {
                 };
                 let mut h = blake3::Hasher::new();
                 h.update(&sk.interface_digest(&self.db).0);
-                if let Some(lang) = shared.languages.read().get(sk.language(&self.db)) {
+                if let Some(lang) = self.languages.get(sk.language(&self.db)) {
                     h.update(&lang.syntax.digest().0);
                 }
                 for meta in sk
@@ -233,7 +233,7 @@ impl WorkspaceSnapshot {
                 }
             }
             let mut h = blake3::Hasher::new();
-            h.update(&unit.language.0.to_le_bytes());
+            h.update(&self.languages.key(unit.language).digest().0);
             if let Some(hash) = anchor_hashes.get(&id) {
                 h.update(hash);
             }
@@ -320,7 +320,7 @@ impl WorkspaceSnapshot {
                     let modules = row
                         .modules
                         .iter()
-                        .map(|m| m.relocate(&self.vfs, &shared.interner))
+                        .map(|m| m.relocate(&self.vfs, self.languages(), &shared.interner))
                         .collect::<Option<BTreeMap<_, _>>>()?;
                     files
                         .iter()
@@ -360,7 +360,13 @@ impl WorkspaceSnapshot {
                         .modules
                         .iter()
                         .map(|(&f, m)| {
-                            crate::portable::Module::pack(f, m, &self.vfs, &shared.interner)
+                            crate::portable::Module::pack(
+                                f,
+                                m,
+                                &self.vfs,
+                                self.languages(),
+                                &shared.interner,
+                            )
                         })
                         .collect::<Option<Vec<_>>>()
                 {
@@ -573,13 +579,7 @@ impl Interfaces {
         {
             return slice;
         }
-        let Some(lang) = db
-            .shared()
-            .languages
-            .read()
-            .get(block.language(db))
-            .cloned()
-        else {
+        let Some(lang) = db.shared().languages().get(block.language(db)).cloned() else {
             return slice;
         };
         let Some(sem) = lang.semantic.as_ref() else {

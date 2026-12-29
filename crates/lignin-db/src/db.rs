@@ -40,7 +40,6 @@ pub struct SkeletonBoundaryMeta {
 
 #[derive(Clone)]
 pub struct LanguageBundle {
-    pub language_id: LanguageId,
     pub syntax: Arc<dyn SyntaxDriver>,
     pub semantic: Option<Arc<dyn SemanticDriver>>,
     pub facts: Option<Arc<dyn FactProjector>>,
@@ -53,7 +52,6 @@ impl LanguageBundle {
     /// Register just the parser, e.g. for syntax-only workspace measurements.
     pub fn syntax_only<L: lignin_std::StaticSyntaxLanguage>() -> Self {
         Self {
-            language_id: L::ID,
             syntax: Arc::new(lignin_std::StaticSyntaxAdapter::<L>::default()),
             semantic: None,
             facts: None,
@@ -80,11 +78,13 @@ impl LanguageBundle {
     }
 }
 
+pub type WorkspaceLanguages = lignin_base::LanguageRegistry<Arc<LanguageBundle>>;
+
 pub struct DbSharedState {
     pub vfs: ArcSwap<VfsSnapshot>,
     pub file_languages: parking_lot::RwLock<BTreeMap<FileId, LanguageId>>,
     pub types: Arc<lignin_sem::TypeInterner>,
-    pub languages: parking_lot::RwLock<BTreeMap<LanguageId, LanguageBundle>>,
+    pub(crate) languages: ArcSwap<WorkspaceLanguages>,
     pub registry: Arc<FileHandleRegistry>,
     materialization: [parking_lot::Mutex<()>; 64],
     pub lru: Arc<ArenaBudgetLru>,
@@ -102,8 +102,13 @@ pub struct DbSharedState {
 }
 
 impl DbSharedState {
+    /// A consistent view of all registered frontends. Only the workspace can publish a new one.
+    pub fn languages(&self) -> arc_swap::Guard<Arc<WorkspaceLanguages>> {
+        self.languages.load()
+    }
+
     pub(crate) fn project(&self, language: LanguageId) -> &'static dyn crate::ProjectLanguage {
-        self.languages.read()[&language].project
+        self.languages()[&language].project
     }
 
     pub(crate) fn resolve_import(
@@ -122,7 +127,7 @@ impl DbSharedState {
             vfs: ArcSwap::from_pointee(vfs),
             file_languages: parking_lot::RwLock::new(BTreeMap::new()),
             types: Arc::new(lignin_sem::TypeInterner::new()),
-            languages: parking_lot::RwLock::new(BTreeMap::new()),
+            languages: ArcSwap::from_pointee(WorkspaceLanguages::default()),
             registry: Arc::new(FileHandleRegistry::new()),
             materialization: std::array::from_fn(|_| parking_lot::Mutex::new(())),
             lru: Arc::new(ArenaBudgetLru::new(lru_budget_bytes)),
@@ -273,8 +278,7 @@ impl LigninDb for LigninDatabase {
         })?;
         let bundle = self
             .shared
-            .languages
-            .read()
+            .languages()
             .get(&lang_id)
             .cloned()
             .ok_or_else(|| {
@@ -445,8 +449,7 @@ pub fn boundary_interface_summary(
     let lang = *block.language(db);
     let sem = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone())?;
     let (sub, ids) = crate::expansion::analysis_block(db, block);
@@ -469,8 +472,7 @@ pub fn module_interface_query(
     let lang = *skel.language(db);
     let sem = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone());
     let Some(sem) = sem else {
@@ -504,8 +506,7 @@ pub fn materialize_body_scope_graph(
     let lang = *block.language(db);
     let Some(sem) = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone())
     else {
@@ -565,8 +566,7 @@ pub fn materialize_body_resolution(
     let lang = *block.language(db);
     let Some(sem) = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone())
     else {
@@ -754,13 +754,14 @@ pub fn resolve_scc_interfaces_query(
         }
         visible = next;
     }
+    let languages = db.shared().languages();
     let mut rows: Vec<_> = visible
         .iter()
         .map(|(id, deps)| {
             let unit = &wl.units[id];
             (
                 &unit.canonical_name,
-                unit.language,
+                languages.key(unit.language),
                 inputs[id].0,
                 deps.iter().map(|u| inputs[u].0).collect::<BTreeSet<_>>(),
             )
@@ -768,10 +769,10 @@ pub fn resolve_scc_interfaces_query(
         .collect();
     rows.sort();
     let mut h = blake3::Hasher::new();
-    h.update(b"lignin.interface.v2\0");
+    h.update(b"lignin.interface.v3\0");
     for (name, language, digest, deps) in rows {
         h.update(name.0.as_bytes());
-        h.update(&language.0.to_le_bytes());
+        h.update(&language.digest().0);
         h.update(&digest.0);
         h.update(&(deps.len() as u64).to_le_bytes());
         for dep in deps {
@@ -875,8 +876,7 @@ pub fn module_interface_graph_query(
     let lang = *skel.language(db);
     let sem = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone());
     let Some(sem) = sem else {
@@ -890,7 +890,7 @@ pub fn module_interface_graph_query(
         ast_ids: &ids,
         interner: &db.shared().interner,
     };
-    Arc::new(sem.build_module_interface_graph(&ctx, &erased))
+    Arc::new(sem.build_module_interface_graph(*skel.language(db), &ctx, &erased))
 }
 
 /// Layer 2b merges the file scopes of a Go package into a shared `PKG` scope.
@@ -902,9 +902,9 @@ pub fn package_scope_graph_query(
 ) -> Arc<ScopeGraph> {
     let mut merged = ScopeGraph::new();
     let builtins = skels.first().and_then(|sk| {
-        let languages = db.shared().languages.read();
+        let languages = db.shared().languages();
         let sem = languages.get(sk.language(db))?.semantic.as_ref()?;
-        merged.populate_builtins(&db.shared().interner, sem.scope_config())
+        merged.populate_builtins(*sk.language(db), &db.shared().interner, sem.scope_config())
     });
     let mut file_roots = Vec::with_capacity(skels.len());
     for &sk in skels.iter() {
@@ -947,8 +947,7 @@ pub fn body_scope_graph_query(
     let lang = *block.language(db);
     let sem = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone());
     let Some(sem) = sem else {
@@ -982,8 +981,7 @@ pub fn body_semantic_resolution_query(
     let lang = *block.language(db);
     let sem = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.semantic.clone());
     let Some(sem) = sem else {
@@ -1023,8 +1021,7 @@ pub fn boundary_cfg_query(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<B
     let lang = *block.language(db);
     let kinds = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .map(|b| b.cfg_kinds.clone())
         .unwrap_or_default();
@@ -1065,8 +1062,7 @@ pub(crate) fn project_active_facts(
     let lang = *block.language(db);
     let projector = db
         .shared()
-        .languages
-        .read()
+        .languages()
         .get(&lang)
         .and_then(|b| b.facts.clone());
     let Some(projector) = projector else {
@@ -1095,7 +1091,7 @@ pub(crate) fn project_active_facts(
     if active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p)) {
         let cfg = boundary_cfg_query(db, block);
         lignin_ql::project_cfg_facts(&cfg, active, &mut sink);
-        if let Some(lang) = db.shared().languages.read().get(&lang)
+        if let Some(lang) = db.shared().languages().get(&lang)
             && let Some(rule) = lang
                 .facts
                 .as_ref()
@@ -1135,8 +1131,7 @@ pub(crate) fn project_active_facts(
             .collect();
         let effective = db
             .shared()
-            .languages
-            .read()
+            .languages()
             .get(&lang)
             .and_then(|b| b.semantic.as_ref())
             .map(|sem| lignin_sem::build_effective_type_members(&graph.graph, sem.scope_config()))

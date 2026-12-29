@@ -180,7 +180,7 @@ impl TypeIndex {
         };
         let mut variables = BTreeMap::<DeclId, BTreeMap<String, DeclId>>::new();
         for (&file, sk) in snap.file_skeleton_inputs.iter() {
-            if let Some(policy) = db.shared().languages.read()[sk.language(db)].typing {
+            if let Some(policy) = db.shared().languages()[sk.language(db)].typing {
                 index.languages.insert(file, policy);
             }
             for row in sk.signatures(db).iter().filter(|s| s.is_type) {
@@ -726,10 +726,12 @@ impl TypeIndex {
             crate::materialize_body_scope_graph(db, block, &body_scope_graph_query(db, block));
         // Builtins have a language-wide identity but no source declaration.
         // Keep them distinct from user declarations even when the names match.
+        let languages = db.shared().languages();
+        let language = languages.key(*block.language(db));
         for (&local, &name) in &graph.literal_types {
             let key = format!(
                 "\0builtin\0{}\0{}",
-                block.language(db).0,
+                language.as_str(),
                 strings.resolve(name)
             );
             let type_decl = types.declaration((
@@ -753,13 +755,7 @@ impl TypeIndex {
         }
         if !refs.is_empty() || !graph.members.is_empty() || !graph.calls.is_empty() {
             let (sub, ids) = crate::expansion::analysis_block(db, block);
-            let Some(lang) = db
-                .shared()
-                .languages
-                .read()
-                .get(block.language(db))
-                .cloned()
-            else {
+            let Some(lang) = languages.get(block.language(db)) else {
                 return out;
             };
             let Some(sem) = lang.semantic.as_ref() else {
@@ -889,7 +885,7 @@ impl TypeIndex {
             let tree = crate::signature::Tree {
                 arena: &sub.arena,
                 ids: &ids,
-                lang: &lang,
+                lang,
             };
             let ast = |node| {
                 ids.local_of(node)

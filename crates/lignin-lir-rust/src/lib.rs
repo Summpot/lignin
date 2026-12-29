@@ -55,9 +55,13 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "pub const GRAMMAR_DIGEST: lignin_base::Digest32 = lignin_base::Digest32({bytes:?});"
     );
+    let _ = writeln!(
+        out,
+        "pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {{\n    name: {:?},",
+        compiled.language_name
+    );
     out.push_str(
-        r#"pub static PARSER: lignin_std::GeneratedParser = lignin_std::GeneratedParser {
-    digest: GRAMMAR_DIGEST,
+        r#"    digest: GRAMMAR_DIGEST,
     raw_tokens: |source| raw_tokens(source).collect(),
     parse_file,
     parse_file_with_reuse,

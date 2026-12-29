@@ -121,8 +121,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => LigninConfig::default(),
         Err(e) => fail(io_error(config_file.display(), e)),
     };
-    let mut extensions = lignin_bundled::extensions();
-    plugins::register(ws, root, &config.plugins, &mut extensions).unwrap_or_else(|e| fail(e));
+    plugins::register(ws, root, &config.plugins).unwrap_or_else(|e| fail(e));
     let mut paths = Vec::new();
     if target.is_dir() {
         let mut roots: Vec<_> = config.roots.iter().map(|r| root.join(r)).collect();
@@ -177,7 +176,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
         .into_iter()
         .filter_map(|path| {
             let ext = path.extension()?.to_str()?;
-            let lang = *extensions.get(ext)?;
+            let lang = ws.languages().by_extension(ext)?;
             Some((path, lang))
         })
         .collect();

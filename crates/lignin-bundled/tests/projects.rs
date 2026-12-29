@@ -1,5 +1,5 @@
 use lignin_base::FileId;
-use lignin_bundled::{GO, PYTHON, workspace};
+use lignin_bundled::workspace;
 use lignin_db::{
     ImportResolution, RootKind, VfsPath, Workspace, WorkspaceSnapshot, file_import_edges_query,
 };
@@ -14,22 +14,24 @@ fn edges(ws: &Workspace, snapshot: &WorkspaceSnapshot, file: FileId) -> Vec<Impo
 #[test]
 fn same_name_implementations_and_interfaces_stay_in_their_own_language() {
     let mut ws = workspace();
+    let go_id = ws.language::<GoLanguage>().unwrap();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
     let files = ws.transaction(|tx| {
         tx.set_manifest(VfsPath::new("go.mod"), "module shared\n");
         for (path, lang, src) in [
-            ("lib.go", GO, "package shared\nfunc Open() {}\n"),
-            ("cmd/main.go", GO, "package main\nimport \"shared\"\n"),
-            ("shared.py", PYTHON, "def open(): pass\n"),
-            ("shared.pyi", PYTHON, "def open() -> None: ...\n"),
-            ("main.py", PYTHON, "import shared\n"),
+            ("lib.go", go_id, "package shared\nfunc Open() {}\n"),
+            ("cmd/main.go", go_id, "package main\nimport \"shared\"\n"),
+            ("shared.py", python_id, "def open(): pass\n"),
+            ("shared.pyi", python_id, "def open() -> None: ...\n"),
+            ("main.py", python_id, "import shared\n"),
         ] {
             tx.set_file(VfsPath::new(path), RootKind::Workspace, lang, src);
         }
     });
     let snap = ws.snapshot();
     let layout = snap.layout().unwrap();
-    let go = layout.module(GO, "shared").unwrap();
-    let py = layout.module(PYTHON, "shared").unwrap();
+    let go = layout.module(go_id, "shared").unwrap();
+    let py = layout.module(python_id, "shared").unwrap();
     let package = go.implementation.unwrap();
     let implementation = py.implementation.unwrap();
     let stub = py.interface().unwrap();
@@ -53,27 +55,27 @@ fn same_name_implementations_and_interfaces_stay_in_their_own_language() {
 #[test]
 fn only_registered_languages_contribute_project_rules_and_virtual_roots() {
     let mut ws = Workspace::new();
-    ws.register_language(lignin_db::LanguageBundle::of::<GoLanguage>());
+    let go_id = ws.register::<GoLanguage>().unwrap();
     assert!(ws.manifests().contains("go.mod"));
     assert!(!ws.manifests().contains("pyproject.toml"));
     ws.add_file(
         VfsPath::new("main.go"),
         RootKind::Workspace,
-        GO,
+        go_id,
         "package main\n",
     );
     ws.discover_virtual_project();
     let snap = ws.snapshot();
     assert_eq!(snap.vfs.files().count(), 1);
     assert_eq!(snap.layout().unwrap().units.len(), 1);
-    assert!(snap.layout().unwrap().modules.contains_key(&GO));
+    assert!(snap.layout().unwrap().modules.contains_key(&go_id));
     let mut ws = Workspace::new();
-    ws.register_language(lignin_db::LanguageBundle::of::<PythonLanguage>());
+    let python_id = ws.register::<PythonLanguage>().unwrap();
     assert!(!ws.manifests().contains("go.mod"));
     let file = ws.add_file(
         VfsPath::new("app.py"),
         RootKind::Workspace,
-        PYTHON,
+        python_id,
         "# coding=latin-1\nimport os\n",
     );
     ws.discover_virtual_project();
@@ -82,7 +84,7 @@ fn only_registered_languages_contribute_project_rules_and_virtual_roots() {
     assert!(
         snap.layout()
             .unwrap()
-            .module(PYTHON, "os")
+            .module(python_id, "os")
             .unwrap()
             .interface()
             .is_some()
@@ -92,7 +94,7 @@ fn only_registered_languages_contribute_project_rules_and_virtual_roots() {
             .unwrap()
             .units
             .values()
-            .all(|u| u.language == PYTHON)
+            .all(|u| u.language == python_id)
     );
 }
 
@@ -103,7 +105,10 @@ fn project_hook_keeps_same_name_units_separate_and_rejects_ambiguous_origins() {
     let a = vfs.set_file_str(VfsPath::new("one.go"), RootKind::Workspace, "package p\n");
     let b = vfs.set_file_str(VfsPath::new("two.py"), RootKind::Workspace, "pass\n");
     let view = vfs.snapshot();
-    let languages = [(a, GO), (b, PYTHON)].into();
+    let ws = workspace();
+    let go_id = ws.language::<GoLanguage>().unwrap();
+    let python_id = ws.language::<PythonLanguage>().unwrap();
+    let languages = [(a, go_id), (b, python_id)].into();
     let mut layout = WorkspaceLayout::default();
     let mapping = ProjectMapping {
         members: vec![
@@ -115,7 +120,7 @@ fn project_hook_keeps_same_name_units_separate_and_rejects_ambiguous_origins() {
     layout
         .apply_project_mapping(&view, &languages, mapping)
         .unwrap();
-    for (lang, file) in [(GO, a), (PYTHON, b)] {
+    for (lang, file) in [(go_id, a), (python_id, b)] {
         let id = layout.module(lang, "lib").unwrap().implementation.unwrap();
         assert_eq!(&*layout.units[&id].files, &[file]);
     }
@@ -133,49 +138,53 @@ fn project_hook_keeps_same_name_units_separate_and_rejects_ambiguous_origins() {
 
 #[test]
 fn packages_relative_paths_and_data_files_coexist() {
-    use lignin_bundled::{JAVA, JAVASCRIPT, JSON};
     let mut ws = workspace();
+    let java_id = ws.language::<lignin_lang_java::JavaLanguage>().unwrap();
+    let javascript_id = ws
+        .language::<lignin_lang_javascript::JavascriptLanguage>()
+        .unwrap();
+    let json_id = ws.language::<lignin_lang_json::JsonLanguage>().unwrap();
     let files = ws.transaction(|tx| {
         for (path, lang, src) in [
             (
                 "src/lib/math.js",
-                JAVASCRIPT,
+                javascript_id,
                 "export function twice(x) { return x * 2; }",
             ),
             (
                 "src/app/main.mjs",
-                JAVASCRIPT,
+                javascript_id,
                 "import {twice as f} from '../lib/math.js'; f(1)",
             ),
             (
                 "src/lib/start.jsx",
-                JAVASCRIPT,
+                javascript_id,
                 "import * as math from './math'; <p>{math.twice(1)}</p>",
             ),
-            ("src/lib/config.json", JSON, r#"{"x": true}"#),
+            ("src/lib/config.json", json_id, r#"{"x": true}"#),
             (
                 "java/a/Tools.java",
-                JAVA,
+                java_id,
                 "/* c */ package lib.math; public class Tools {}",
             ),
             (
                 "java/a/Item.java",
-                JAVA,
+                java_id,
                 "package lib.math; record Item(int x) {}",
             ),
             (
                 "java/b/Main.java",
-                JAVA,
+                java_id,
                 "package app; import lib.math.Tools; class Main { Tools x; }",
             ),
             (
                 "java/b/More.java",
-                JAVA,
+                java_id,
                 "package app; import lib.math.*; class More { Item y; }",
             ),
             (
                 "java/b/package-info.java",
-                JAVA,
+                java_id,
                 "@Tag(value = Tools.class) package app; import lib.math.Tools;",
             ),
         ] {
@@ -186,10 +195,10 @@ fn packages_relative_paths_and_data_files_coexist() {
     let snap = ws.snapshot();
     let layout = snap.layout().unwrap();
     let target = |lang, name| layout.module(lang, name).unwrap().implementation.unwrap();
-    let js = target(JAVASCRIPT, "src/lib/math.js");
-    let java = target(JAVA, "lib.math");
+    let js = target(javascript_id, "src/lib/math.js");
+    let java = target(java_id, "lib.math");
     assert_eq!(&*layout.units[&java].files, &files[4..6]);
-    assert_eq!(&*layout.units[&target(JAVA, "app")].files, &files[6..]);
+    assert_eq!(&*layout.units[&target(java_id, "app")].files, &files[6..]);
     assert_eq!(&*layout.units[&js].files, &files[..1]);
     for (index, unit) in [(1, js), (2, js), (6, java), (7, java), (8, java)] {
         assert_eq!(
@@ -199,7 +208,7 @@ fn packages_relative_paths_and_data_files_coexist() {
         );
     }
     assert!(edges(&ws, &snap, files[3]).is_empty());
-    assert!(layout.module(JSON, "src/lib/config.json").is_some());
+    assert!(layout.module(json_id, "src/lib/config.json").is_some());
     for id in files {
         assert!(
             snap.diagnostics(id).is_empty(),
