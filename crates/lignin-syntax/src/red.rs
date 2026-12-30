@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use lignin_base::{TextRange, TextSize};
 
-use crate::green::{DecodedSlot, GreenSubtree, NodeHeader, TaggedSlot};
+use crate::green::{DecodedSlot, GreenArena, GreenSubtree, NodeHeader, TaggedSlot, TriviaKind};
 
 #[derive(Clone, Debug)]
 struct RedParent {
@@ -38,9 +38,9 @@ impl core::hash::Hash for SyntaxNode {
 
 #[derive(Clone, Debug)]
 pub struct SyntaxToken {
-    green: GreenSubtree,
     tok_idx: u32,
     offset: TextSize,
+    slot_index: usize,
     parent: SyntaxNode,
 }
 
@@ -185,9 +185,9 @@ impl SyntaxNode {
             DecodedSlot::LocalToken(tok_idx) => {
                 let off = self.slot_offset(idx, static_text);
                 Some(SyntaxToken {
-                    green: self.green.clone(),
                     tok_idx,
                     offset: off,
+                    slot_index: idx,
                     parent: self.clone(),
                 })
             }
@@ -304,9 +304,9 @@ impl SyntaxNode {
                 DecodedSlot::LocalToken(t) => {
                     let len = self.green.arena.token_byte_len(t, static_text).0;
                     out.push(SyntaxElement::Token(SyntaxToken {
-                        green: self.green.clone(),
                         tok_idx: t,
                         offset: TextSize(off),
+                        slot_index: idx,
                         parent: self.clone(),
                     }));
                     off += len;
@@ -334,7 +334,7 @@ impl SyntaxNode {
 
 impl PartialEq for SyntaxToken {
     fn eq(&self, other: &Self) -> bool {
-        self.green.arena.structural_digest == other.green.arena.structural_digest
+        self.arena().structural_digest == other.arena().structural_digest
             && self.tok_idx == other.tok_idx
             && self.offset == other.offset
             && self.kind() == other.kind()
@@ -345,7 +345,7 @@ impl Eq for SyntaxToken {}
 
 impl core::hash::Hash for SyntaxToken {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        self.green.arena.structural_digest.hash(state);
+        self.arena().structural_digest.hash(state);
         self.tok_idx.hash(state);
         self.offset.hash(state);
         self.kind().hash(state);
@@ -354,33 +354,38 @@ impl core::hash::Hash for SyntaxToken {
 
 impl SyntaxToken {
     #[inline]
+    fn arena(&self) -> &GreenArena {
+        &self.parent.green.arena
+    }
+
+    #[inline]
     pub fn kind(&self) -> u16 {
-        self.green.arena.tokens[self.tok_idx as usize].kind()
+        self.arena().tokens[self.tok_idx as usize].kind()
     }
 
     #[inline]
     pub fn is_virtual(&self) -> bool {
-        self.green.arena.tokens[self.tok_idx as usize].is_virtual()
+        self.arena().tokens[self.tok_idx as usize].is_virtual()
     }
 
     #[inline]
     pub fn text<'a, 's: 'a>(&'a self, static_text: impl Fn(u16) -> Option<&'s str>) -> &'a str {
-        self.green.arena.token_str(self.tok_idx, static_text)
+        self.arena().token_str(self.tok_idx, static_text)
     }
 
     #[inline]
     pub fn text_range(&self, static_text: fn(u16) -> Option<&'static str>) -> TextRange {
-        let len = self.green.arena.token_byte_len(self.tok_idx, static_text);
+        let len = self.arena().token_byte_len(self.tok_idx, static_text);
         TextRange::new(self.offset, self.offset + len)
     }
 
     /// Returns the token's byte range excluding leading and trailing trivia.
     #[inline]
     pub fn token_text_range(&self, static_text: fn(u16) -> Option<&'static str>) -> TextRange {
-        let (lead, _) = self.green.arena.split_token_trivia(self.tok_idx);
+        let (lead, _) = self.arena().split_token_trivia(self.tok_idx);
         let mut start = self.offset.0;
         for i in lead {
-            start += self.green.arena.trivia_str(i).len() as u32;
+            start += self.arena().trivia_str(i).len() as u32;
         }
         let len = self.text(static_text).len() as u32;
         TextRange::new(TextSize(start), TextSize(start + len))
@@ -389,5 +394,42 @@ impl SyntaxToken {
     #[inline]
     pub fn parent(&self) -> &SyntaxNode {
         &self.parent
+    }
+
+    /// The grammar slot in the parent, including any preceding empty slots.
+    #[inline]
+    pub fn parent_slot_index(&self) -> usize {
+        self.slot_index
+    }
+
+    /// Trivia before the token, in source order with absolute UTF-8 byte ranges.
+    pub fn leading_trivia(&self) -> impl Iterator<Item = (TriviaKind, TextRange)> + '_ {
+        let (leading, _) = self.arena().split_token_trivia(self.tok_idx);
+        self.trivia(leading, self.offset)
+    }
+
+    /// Trivia following the token, in source order with absolute UTF-8 byte ranges.
+    pub fn trailing_trivia(
+        &self,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> impl Iterator<Item = (TriviaKind, TextRange)> + '_ {
+        let (_, trailing) = self.arena().split_token_trivia(self.tok_idx);
+        self.trivia(trailing, self.token_text_range(static_text).end)
+    }
+
+    fn trivia(
+        &self,
+        indices: core::ops::Range<usize>,
+        mut offset: TextSize,
+    ) -> impl Iterator<Item = (TriviaKind, TextRange)> + '_ {
+        let arena = self.arena();
+        indices.map(move |i| {
+            let start = offset;
+            offset = offset + TextSize(arena.trivia_str(i).len() as u32);
+            (
+                TriviaKind::from_u8(arena.trivia[i].kind()),
+                TextRange::new(start, offset),
+            )
+        })
     }
 }

@@ -1,0 +1,226 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { sample, names } from '../packages/playground/src/samples.ts';
+import { initialState, reduce, isRunning } from '../packages/playground/src/model.ts';
+import { makeTree, marksFor, positions, innermost } from '../packages/playground/src/tree.ts';
+import { runInNewContext } from 'node:vm';
+const read = (path) => readFileSync('packages/playground/' + path, 'utf8');
+const load = async (path) => {
+  const api = await import('../packages/playground/public/wasm/' + path + '/engine.js');
+  await api.default({
+    module_or_path: readFileSync('packages/playground/public/wasm/' + path + '/engine_bg.wasm'),
+  });
+  return api;
+};
+const shared = await load('workspace/all');
+const roles = {
+  python: ['increment', 'function'],
+  go: ['Println', 'method'],
+  javascript: ['h2', 'tag'],
+  typescript: ['interface', 'keyword'],
+  tsx: ['Card', 'tag'],
+  rust: ['x', 'property'],
+  java: ['next', 'method'],
+  c: ['a', 'parameter'],
+  cpp: ['T', 'type'],
+  csharp: ['record', 'keyword'],
+  json: ['"message"', 'property'],
+  html: ['id', 'attribute'],
+  css: ['var', 'function'],
+  lig: ['items', 'property'],
+};
+for (const lang of Object.keys(names))
+  test(lang + ' • tree, query, rewrite', async () => {
+    const sampleData = sample(lang);
+    const { text, query, rewrite, kind } = sampleData;
+    const mod = await load('syntax/' + lang);
+    const doc = new mod.Document(lang, text),
+      full = new shared.Document(lang, text);
+    try {
+      const raw = JSON.parse(doc.inspect());
+      assert.deepEqual(raw, JSON.parse(full.inspect()));
+      const tree = makeTree(raw, text);
+      assert.equal(tree.issues.length, 0);
+      assert.ok(tree.items.some((n) => n.kind === kind));
+      assert.ok(tree.items.every((n) => n.to >= n.from && n.to <= text.length));
+      const hits = JSON.parse(full.query(query));
+      assert.ok(hits.rows.length > 0);
+      assert.equal(hits.total, hits.rows.length);
+      for (const hit of hits.rows) assert.equal(tree.byRow(hit.node)?.kind, kind);
+      assert.equal(hits.rewritten, null);
+      const rewritten = JSON.parse(full.query(rewrite)).rewritten;
+      assert.equal(typeof rewritten, 'string');
+      assert.notEqual(rewritten, text);
+      const preview = new mod.Document(lang, rewritten);
+      try {
+        assert.deepEqual(JSON.parse(preview.inspect()).diagnostics, []);
+      } finally {
+        preview.free();
+      }
+      assert.deepEqual(JSON.parse(full.inspect()), raw, 'previews must leave the document untouched');
+      const [token, role] = roles[lang];
+      assert.ok(tree.marks.some((m) => text.slice(m.from, m.to) === token && m.kind === role));
+      if (lang === 'json') {
+        const key = tree.items.find((n) => n.sample === '"message"' && n.token);
+        assert.equal(key.field, 'key');
+      }
+      assert.equal(mod.Document.highlight_query(query), shared.Document.highlight_query(query));
+      for (const [i, mark] of tree.marks.entries()) {
+        assert.ok(mark.from < mark.to && mark.to <= text.length);
+        if (i) assert.ok(mark.from >= tree.marks[i - 1].to);
+      }
+      if (lang === 'python') {
+        assert.equal(hits.rows.length, 2);
+        const first = tree.items.find((n) => n.kind === 'CallExpr');
+        assert.equal(text.slice(first.from, first.to), 'increment(points)');
+        assert.equal(innermost(tree.items, first.from, first.to, false), first.id);
+        assert.equal(tree.point(first.from), '5:12');
+        assert.ok(hits.rows.some((hit) => tree.byRow(hit.node) === first));
+        const change = ' # 中文 🌿';
+        full.edit(Buffer.byteLength(text), Buffer.byteLength(text), change);
+        const edited = makeTree(JSON.parse(full.inspect()), text + change);
+        const again = JSON.parse(full.query(query));
+        assert.deepEqual(
+          again.rows
+            .map((hit) => {
+              const n = edited.byRow(hit.node);
+              assert.equal(n.kind, kind);
+              return text.slice(n.from, n.to);
+            })
+            .sort(),
+          ['increment(item)', 'increment(points)'],
+        );
+        assert.match(JSON.parse(full.query(rewrite)).rewritten, /return \(points \+ 1\) \* 2/);
+      }
+    } finally {
+      doc.free();
+      full.free();
+    }
+  });
+test('Unicode location and edit offsets', () => {
+  const ctx = { self: {}, TextEncoder };
+  runInNewContext(read('public/worker.js'), ctx);
+  const source = '🍂a 文\n第二行 😀';
+  const reader = positions(source);
+  assert.equal(reader.at(4), 2);
+  assert.equal(reader.locate([1, 9]), source.indexOf(' 😀'));
+  for (const next of [
+    source + '🙌',
+    source.replace('😀', '😃'),
+    source.replace('🍂', '🗓'),
+    source.replace('第二行', '🌿'),
+    'a',
+    '',
+  ]) {
+    const [from, end, part] = ctx.changes(source, next);
+    const input = Buffer.from(source);
+    assert.equal(
+      Buffer.concat([input.subarray(0, from), Buffer.from(part), input.subarray(end)]).toString(),
+      next,
+    );
+  }
+});
+test('malformed JSON diagnostics', () => {
+  const doc = new shared.Document('json', '{"a":}');
+  const tree = makeTree(JSON.parse(doc.inspect()), '{"a":}');
+  assert.ok(tree.issues.length > 0);
+  doc.free();
+});
+
+test('switching languages keeps drafts separate and discards late results', () => {
+  let state = initialState('python');
+  const first = state.job;
+  state = reduce(state, { type: 'source', text: 'increment(3)' });
+  state = reduce(state, { type: 'rule', text: ';; local rule' });
+  state = reduce(state, { type: 'mode', mode: 'rewrite' });
+  state = reduce(state, { type: 'rule', text: ';; local rewrite' });
+  const edited = state.job;
+  state = reduce(state, { type: 'open', lang: 'json' });
+  assert.equal(state.draft.text, sample('json').text);
+  assert.equal(reduce(state, { type: 'done', job: first, report: {} }), state);
+  assert.equal(reduce(state, { type: 'failed', job: edited, message: 'old error' }), state);
+  state = reduce(state, { type: 'open', lang: 'python' });
+  assert.equal(state.job.source, 'increment(3)');
+  assert.equal(state.draft.query, ';; local rule');
+  assert.equal(state.draft.rewrite, ';; local rewrite');
+  state = reduce(state, { type: 'open', lang: 'python' });
+  assert.equal(state.draft.text, sample('python').text);
+  assert.equal(state.draft.query, sample('python').query);
+});
+
+test('cancelling a query invalidates its reply and reparses the latest text', () => {
+  const edited = reduce(initialState('python'), { type: 'source', text: 'increment(7)' });
+  const running = reduce(edited, { type: 'run' });
+  assert.ok(isRunning(running));
+  assert.equal(running.job.program, edited.draft.query);
+  assert.equal(running.job.source, 'increment(7)');
+  const stopped = reduce(running, { type: 'stop' });
+  assert.equal(isRunning(stopped), false);
+  assert.equal(stopped.panel, null);
+  assert.equal(stopped.job.source, running.job.source);
+  assert.equal(reduce(stopped, { type: 'done', job: running.job, report: {} }), stopped);
+  const changed = reduce(running, { type: 'rule', text: ';; updated' });
+  assert.equal(isRunning(changed), false);
+  assert.equal(changed.panel, null);
+});
+
+test('after querying, the call stays selected even when the callee starts at the same offset', () => {
+  let state = initialState('python');
+  const doc = new shared.Document('python', state.draft.text);
+  try {
+    const tree = makeTree(JSON.parse(doc.inspect()), state.draft.text);
+    const report = { tree, result: null, ms: 1, time: 0, analysis: false, problem: '' };
+    state = reduce(state, { type: 'done', job: state.job, report });
+    const call = tree.items[state.active];
+    assert.equal(call.kind, 'CallExpr');
+    state = reduce(state, { type: 'run' });
+    const result = JSON.parse(doc.query(state.job.program));
+    state = reduce(state, { type: 'done', job: state.job, report: { ...report, result, analysis: true } });
+    assert.equal(state.active, call.id);
+    assert.equal(state.panel, 'results');
+    state = reduce(state, { type: 'tokens', value: true });
+    state = reduce(state, { type: 'select', span: { from: call.from, to: call.from } });
+    assert.ok(tree.items[state.active].token);
+    state = reduce(state, { type: 'tokens', value: false });
+    assert.equal(tree.items[state.active].kind, 'NameExpr');
+  } finally {
+    doc.free();
+  }
+});
+
+test('query styles remain available without the workspace module', async () => {
+  const { Document } = await load('syntax/json');
+  const source = '; 🌱\n(match ?node (json::Pair key: "你好;🌿"))';
+  const ranges = JSON.parse(Document.highlight_query(source));
+  const parts = marksFor(ranges, positions(source).at).map(({ from, to, kind }) => [
+    source.slice(from, to),
+    kind,
+  ]);
+  assert.deepEqual(
+    parts.filter(([, kind]) => kind !== 'punctuation'),
+    [
+      ['; 🌱', 'comment'],
+      ['match', 'keyword'],
+      ['?node', 'variable'],
+      ['json', 'namespace'],
+      ['::', 'operator'],
+      ['Pair', 'type'],
+      ['key:', 'property'],
+      ['"你好;🌿"', 'string'],
+    ],
+  );
+});
+
+test('retry runs the failed program again and editing a failed rule restarts parsing', () => {
+  const running = reduce(initialState('python'), { type: 'run' });
+  const failed = reduce(running, { type: 'failed', job: running.job, message: 'connection lost' });
+  assert.equal(failed.error.message, 'connection lost');
+  const retry = reduce(failed, { type: 'retry' });
+  assert.equal(retry.job.program, running.draft.query);
+  assert.notEqual(retry.job, running.job);
+  assert.equal(retry.error, undefined);
+  const edit = reduce(failed, { type: 'rule', text: '(query' });
+  assert.equal(edit.job.program, null);
+  assert.equal(edit.job.source, running.draft.text);
+});

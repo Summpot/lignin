@@ -1,0 +1,112 @@
+{
+  "python": {
+    "title": "Python",
+    "name": "example.py",
+    "text": "def increment(value):\n    return value + 1\n\ndef score(points):\n    return increment(points) * 2\n\nscores = [3, 5, 8, 13]\nfor item in scores:\n    print(increment(item))",
+    "kind": "CallExpr"
+  },
+  "go": {
+    "title": "Go",
+    "name": "main.go",
+    "text": "package main\n\nimport \"fmt\"\n\nfunc greet(name string) {\n    fmt.Println(\"Hello,\", name)\n}\n\nfunc main() {\n    greet(\"Lignin\")\n}",
+    "kind": "CallExpr",
+    "target": "CallExpr callee: \"greet\" args: (?name)",
+    "replacement": "greet(\"dear \" + $?name)"
+  },
+  "javascript": {
+    "title": "JavaScript",
+    "name": "profile.jsx",
+    "text": "export function Profile(user) {\n  const title = user?.name ?? \"Guest\";\n  return <h2>{title}</h2>;\n}",
+    "kind": "FuncDecl",
+    "target": "javascript::JsxElement",
+    "replacement": "<strong>{title}</strong>"
+  },
+  "typescript": {
+    "title": "TypeScript",
+    "name": "box.ts",
+    "text": "interface Box<T> {\n  value: T;\n}\n\nexport function unwrap<T>(box: Box<T>): T {\n  return box.value;\n}",
+    "kind": "FuncDecl",
+    "target": "typescript::PropertySignature",
+    "replacement": "readonly $?node"
+  },
+  "tsx": {
+    "title": "TSX",
+    "name": "card.tsx",
+    "text": "const View = <T,>(item: T) => (\n  <UI.Card>\n    <Row data={item} />\n  </UI.Card>\n);",
+    "kind": "JsxElement",
+    "target": "tsx::JsxNested",
+    "replacement": "<Entry data={item} />"
+  },
+  "rust": {
+    "title": "Rust",
+    "name": "lib.rs",
+    "text": "pub struct Point {\n    x: i32,\n    y: i32,\n}\n\npub fn origin() -> Point {\n    Point { x: 0, y: 0 }\n}",
+    "kind": "StructItem",
+    "target": "rust::StructField",
+    "replacement": "pub $?node"
+  },
+  "java": {
+    "title": "Java",
+    "name": "Counter.java",
+    "text": "class Counter {\n    private int value;\n\n    int next() {\n        return value + 1;\n    }\n}",
+    "kind": "MethodDecl",
+    "target": "java::LiteralExpr",
+    "replacement": "2"
+  },
+  "c": {
+    "title": "C",
+    "name": "sum.c",
+    "text": "int sum(int a, int b) {\n    return a + b;\n}",
+    "kind": "FuncDecl",
+    "target": "c::ReturnStmt",
+    "replacement": "return b + a;"
+  },
+  "cpp": {
+    "title": "C++",
+    "name": "generic.cpp",
+    "text": "template<typename T>\nT identity(T x) {\n    return x;\n}",
+    "kind": "FuncDecl",
+    "target": "cpp::FuncDecl",
+    "replacement": "constexpr $?node"
+  },
+  "csharp": {
+    "title": "C#",
+    "name": "Box.cs",
+    "text": "public record Box<T>(T Value) where T : class {\n    string Show() => $\"{Value}\";\n}",
+    "kind": "MethodDecl",
+    "target": "csharp::NameExpr",
+    "replacement": "Value.ToString()"
+  },
+  "json": {
+    "title": "JSON",
+    "name": "config.json",
+    "text": "{\n  \"message\": \"你好 🌿\",\n  \"enabled\": true,\n  \"items\": [3, 5, 8],\n  \"fallback\": null\n}",
+    "kind": "Pair",
+    "target": "json::BooleanValue",
+    "replacement": "false"
+  },
+  "html": {
+    "title": "HTML",
+    "name": "index.html",
+    "text": "<!doctype html>\n<main>\n  <p id=\"greeting\">Hello &amp; welcome</p>\n  <!-- The following break is a void element. -->\n  <br>\n</main>",
+    "kind": "Element",
+    "target": "html::ParagraphElement",
+    "replacement": "<p>Welcome to Lignin</p>"
+  },
+  "css": {
+    "title": "CSS",
+    "name": "theme.css",
+    "text": "a:hover {\n  color: var(--accent, #075);\n  margin: 0 1em;\n}",
+    "kind": "Declaration",
+    "target": "css::HashValue",
+    "replacement": "#285faa"
+  },
+  "lig": {
+    "title": "Lignin",
+    "name": "names.lig",
+    "text": ";; Parse a list of names\n(grammar names\n  (lexer\n    (mode default\n      (trivia WS #rx\"[ \\t\\n]+\")\n      (token ID #rx\"[a-z]+\")))\n\n  (node Names (field items (* ID))))",
+    "kind": "RuleDecl",
+    "target": "lig::FieldRule",
+    "replacement": "(field names (* ID))"
+  }
+}

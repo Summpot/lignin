@@ -1,0 +1,119 @@
+name: Playground
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playground-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      publish: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - name: Check whether Pages publishing is configured
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          ENABLED: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          echo "enabled=$ENABLED" >> "$GITHUB_OUTPUT"
+          if [[ "$ENABLED" != true ]]; then
+            echo 'Pages publishing is off. Set the CLOUDFLARE_API_TOKEN repository secret and run Playground on master to publish.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          cache: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+            target/wasm32-unknown-unknown/release
+          key: playground-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Install Rust Wasm tools
+        run: |
+          rustup target add wasm32-unknown-unknown
+          archive=wasm-bindgen-0.2.131-x86_64-unknown-linux-musl
+          curl --fail --location --retry 3 -o "$archive.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.131/$archive.tar.gz"
+          echo "98086fb6ceb07d67906c476c7d1ea86fa1a0c6b8ccf5d1023acdaf7088fec862  $archive.tar.gz" | sha256sum --check
+          mkdir -p target/bindgen/bin
+          tar -xzf "$archive.tar.gz" -C target/bindgen/bin --strip-components=1 "$archive/wasm-bindgen"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: cargo test --locked -p lignin-highlight
+      - run: pnpm --filter @lignin/playground exec playwright install --with-deps --only-shell chromium
+      - name: Build the site and offline HTML and test both in Chromium
+        run: pnpm test:browser
+      - name: Test the built Wasm modules and editor state
+        run: node --test tools/tests.mjs
+
+      - name: Upload static site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lignin-pages
+          path: packages/playground/dist/
+          if-no-files-found: error
+      - name: Upload offline HTML
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: Lignin-Playground.html
+          archive: false
+          if-no-files-found: error
+
+  deploy:
+    name: Publish to Cloudflare Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lignin-pages
+          path: site
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Wrangler
+        run: npm install --no-save --ignore-scripts --no-audit --no-fund wrangler@4.177.0
+      - name: Publish the tested site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT || 'lignin-playground' }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          wrangler=./node_modules/.bin/wrangler
+          projects="$("$wrangler" pages project list --json)"
+          count="$(jq -er --arg name "$PROJECT" '[.[] | select(.["Project Name"] == $name)] | length' <<< "$projects")"
+          if [[ "$count" == 0 ]]; then
+            "$wrangler" pages project create "$PROJECT" --production-branch master
+          fi
+          export WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/pages.jsonl"
+          "$wrangler" pages deploy site --project-name "$PROJECT" --branch master --commit-hash "$GITHUB_SHA"
+          url="$(jq -er 'select(.type == "pages-deploy-detailed") |
+            if .environment == "production" then .url else error("Set the Pages production branch to master") end' "$WRANGLER_OUTPUT_FILE_PATH")"
+          echo "Published [$PROJECT]($url) to Cloudflare Pages." >> "$GITHUB_STEP_SUMMARY"

@@ -6,6 +6,30 @@ C++, C#, JSON, HTML, CSS, Rust and Lignin's own grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
+## Try the browser playground
+
+The [Lignin Playground](packages/playground/README.md) runs all 14 bundled
+frontends in a local Web Worker. Click a node to select the corresponding
+source, run a `.ligq` query or preview a rewrite. The page never executes or
+uploads the source.
+
+With Node 24, pnpm 12.3.4 and Rust installed, run these commands from the
+repository root. Skip the CLI installation if the matching wasm-bindgen
+version is already available on PATH.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131 --locked --root target/bindgen
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+`pnpm build` produces static files in `packages/playground/dist/`.
+`pnpm build:offline` also writes a standalone `Lignin-Playground.html` at
+the repository root. The [Playground workflow](.github/workflows/playground.yml)
+builds and tests both artifacts. See the [deployment guide](packages/playground/README.md#deploy-to-cloudflare-pages)
+to enable publishing to Cloudflare Pages.
+
 ## Try the CLI
 
 Use a Rust toolchain with support for the 2024 edition. From the repository
@@ -379,6 +403,31 @@ depends on parse-local parameters, symbols, a pending trial or a predicate
 that crosses the boundary requires the enclosing parse. Rebuild Wasm
 language packs for the `lignin.host.v8` host tables.
 
+### Highlight a parsed tree
+
+The [lignin-highlight crate](crates/lignin-highlight/src/lib.rs) uses a
+language's token kinds, comment trivia, parent nodes and grammar fields to
+classify source spans. It works with syntax-only language builds.
+
+```rust
+use lignin_highlight::{Highlighter, highlight_query};
+use lignin_lang_python::{PythonLanguage, ast, parse_python};
+
+let source = "answer = compute (42)";
+let tree = parse_python(source);
+let highlighter = Highlighter::new::<PythonLanguage>(ast::NODE_FIELDS);
+for span in highlighter.highlight(&tree) {
+    let text = &source[span.range.start.to_usize()..span.range.end.to_usize()];
+    println!("{:?} {text}", span.kind);
+}
+let rule = highlight_query("(match ?node (python::CallExpr))");
+assert!(!rule.is_empty());
+```
+
+Spans use half-open UTF-8 byte ranges in source order. The classifier
+recognizes syntactic roles such as a function call or an attribute access.
+Resolving a reference to its declaration requires separate semantic analysis.
+
 ### Incremental summaries
 
 The grammar selects the fields that can affect a function's interface and
@@ -435,6 +484,8 @@ loader search path when running a binding.
 | Command | What it checks |
 | --- | --- |
 | `cargo test --locked --workspace --all-features` | Rust unit and integration tests, including the native bindings' shared implementation |
+| `pnpm check` and `pnpm test` | TypeScript, editor state, parser modules, queries and rewrite previews |
+| `pnpm test:browser` | Production site and offline HTML in a real browser, with [Playwright setup](packages/playground/README.md#browser-tests) |
 | `cargo xtask verify-fixpoint` | Agreement between the bootstrap stages and checked-in generated files |
 | `cargo xtask verify-lir` | Parser behavior across Rust, Cranelift and WebAssembly |
 | `cargo xtask verify-corpus` | Go and Python standard libraries, workspace Rust files and malformed inputs for every bundled grammar |

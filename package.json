@@ -1,0 +1,15 @@
+{
+  "name": "@lignin/root",
+  "private": true,
+  "packageManager": "pnpm@12.3.4",
+  "scripts": {
+    "dev": "node tools/wasm.mjs --if-missing && pnpm --filter @lignin/playground run dev",
+    "check": "pnpm --filter @lignin/playground run check",
+    "build": "pnpm wasm && pnpm --filter @lignin/playground run build",
+    "preview": "pnpm --filter @lignin/playground run preview",
+    "wasm": "node tools/wasm.mjs",
+    "build:offline": "pnpm build && node tools/offline.mjs",
+    "test": "pnpm wasm && node --test tools/tests.mjs",
+    "test:browser": "pnpm build:offline && pnpm --filter @lignin/playground run test:browser"
+  }
+}

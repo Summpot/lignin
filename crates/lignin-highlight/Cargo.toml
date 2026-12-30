@@ -1,0 +1,16 @@
+[package]
+name = "lignin-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Editor-independent syntax highlighting for Lignin trees and queries"
+
+[dependencies]
+lignin-base.workspace = true
+lignin-std.workspace = true
+lignin-syntax.workspace = true
+
+[dev-dependencies]
+lignin-lang-python = { path = "../../grammars/python", default-features = false }
+lignin-lang-javascript = { path = "../../grammars/javascript", default-features = false }
+lignin-lang-rust = { path = "../../grammars/rust", default-features = false }

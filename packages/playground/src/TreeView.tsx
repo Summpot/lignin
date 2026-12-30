@@ -1,0 +1,278 @@
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { ChevronRight, ChevronDown, Search, X, ListTree, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
+import { ancestors, type Item } from './tree';
+
+type Props = {
+  failed: boolean;
+  items: Item[];
+  active: number;
+  tokens: boolean;
+  onTokens: (enabled: boolean) => void;
+  onPick: (item: Item) => void;
+};
+type Row = { id: number; depth: number; open: boolean; branch: boolean };
+const ROW_HEIGHT = 28;
+const OVERSCAN = 8;
+
+function visibleRows(
+  items: Item[],
+  children: number[][],
+  opened: Set<number>,
+  filter: string,
+  tokens: boolean,
+) {
+  const term = filter.trim().toLowerCase();
+  const matches = new Set<number>();
+  if (term) {
+    for (const n of items) {
+      if (!tokens && n.token) continue;
+      if (!n.kind.toLowerCase().includes(term) && !n.field.toLowerCase().includes(term)) continue;
+      let id = n.id;
+      while (id >= 0 && !matches.has(id)) {
+        matches.add(id);
+        id = items[id].parent;
+      }
+    }
+  }
+  const output: Row[] = [];
+  const stack = items.length ? [[0, 0]] : [];
+  while (stack.length) {
+    const [id, depth] = stack.pop()!;
+    if (term && !matches.has(id)) continue;
+    const open = !!term || opened.has(id);
+    const group = children[id];
+    output.push({ id, depth, open, branch: group.length > 0 });
+    if (open) for (let i = group.length - 1; i >= 0; i--) stack.push([group[i], depth + 1]);
+  }
+  return output;
+}
+export default function TreeView({ items, active, tokens, onTokens, onPick, failed }: Props) {
+  const [opened, setOpened] = useState(() => new Set<number>());
+  const [filter, setFilter] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(0);
+  const pane = useRef<HTMLDivElement>(null);
+  const previous = useRef<Item[]>([]);
+  const reveal = useRef(false);
+  const info = useMemo(
+    () => ({
+      children: items.map((n) => (tokens ? n.children : n.children.filter((i) => !items[i].token))),
+      count: tokens ? items.length : items.reduce((sum, n) => sum + Number(!n.token), 0),
+    }),
+    [items, tokens],
+  );
+  const rows = useMemo(
+    () => visibleRows(items, info.children, opened, filter, tokens),
+    [items, info, opened, filter, tokens],
+  );
+  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+  const shown = rows.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 2 * OVERSCAN);
+  const expanded = rows.length === info.count;
+  const toggleLabel = expanded ? '折叠全部' : '展开全部';
+
+  useLayoutEffect(() => {
+    const el = pane.current!;
+    const observer = new ResizeObserver(() => setHeight(el.clientHeight));
+    setHeight(el.clientHeight);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Open the path for a new selection. A manual fold must not trigger this effect.
+  useLayoutEffect(() => {
+    if (!items[active]) return;
+    const fresh = previous.current !== items;
+    previous.current = items;
+    const route = ancestors(items, active);
+    setOpened((prev) => {
+      const next = fresh
+        ? new Set([0, ...items[0].children.filter((i) => !items[i].token).slice(0, 1)])
+        : new Set(prev);
+      for (const id of route) {
+        next.add(id);
+        if (fresh)
+          for (const child of items[id].children) {
+            if (['CallArgs', 'ArgList'].includes(items[child].kind)) next.add(child);
+          }
+      }
+      return next;
+    });
+  }, [items, active]);
+  useLayoutEffect(() => {
+    reveal.current = true;
+  }, [items, active, height, tokens]);
+  useLayoutEffect(() => {
+    const el = pane.current!;
+    if (!reveal.current || !height) return;
+    const i = rows.findIndex((r) => r.id === active);
+    if (i < 0) return;
+    reveal.current = false;
+    const y = i * ROW_HEIGHT;
+    if (y < el.scrollTop || y + ROW_HEIGHT > el.scrollTop + height) {
+      el.scrollTop = Math.max(0, y - height * 0.42);
+      setScrollTop(el.scrollTop);
+    }
+  }, [rows, height, active]);
+  function toggle(id: number) {
+    setOpened((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  function applyFilter(value: string) {
+    setFilter(value);
+    pane.current!.scrollTop = 0;
+    setScrollTop(0);
+    if (!value) reveal.current = true;
+  }
+  function all() {
+    setFilter('');
+    setOpened(expanded ? new Set([0]) : new Set(items.map((n) => n.id)));
+    pane.current!.scrollTop = 0;
+    setScrollTop(0);
+  }
+  function keys(e: KeyboardEvent<HTMLDivElement>) {
+    const i = rows.findIndex((r) => r.id === active);
+    const row = rows[i];
+    let dest = -1;
+    switch (e.key) {
+      case 'ArrowDown':
+        dest = rows[Math.min(rows.length - 1, i + 1)]?.id;
+        break;
+      case 'ArrowUp':
+        dest = rows[Math.max(0, i - 1)]?.id;
+        break;
+      case 'Home':
+        dest = rows[0]?.id;
+        break;
+      case 'End':
+        dest = rows.at(-1)?.id ?? -1;
+        break;
+      case 'ArrowRight':
+        if (row?.branch && !row.open) toggle(active);
+        else if (row?.branch && rows[i + 1]?.depth === row.depth + 1) dest = rows[i + 1].id;
+        break;
+      case 'ArrowLeft':
+        if (row?.branch && row.open && !filter.trim()) toggle(active);
+        else dest = items[active]?.parent;
+        break;
+      case 'Enter':
+        if (row?.branch) toggle(active);
+        break;
+      default:
+        return;
+    }
+    e.preventDefault();
+    if (dest >= 0) onPick(items[dest]);
+  }
+  return (
+    <>
+      <div className="tree-toolbar">
+        <div className="tree-title">
+          <ListTree size={17} />
+          <strong>语法树</strong>
+          <span className="count">{info.count}</span>
+        </div>
+        <div className="toolbar-right">
+          <div className="filter">
+            <Search size={14} />
+            <input
+              aria-label="筛选节点"
+              placeholder="查找节点"
+              value={filter}
+              onChange={(e) => applyFilter(e.target.value)}
+            />
+            {filter && (
+              <button aria-label="清空筛选" onClick={() => applyFilter('')}>
+                <X size={13} />
+              </button>
+            )}
+          </div>
+          <label className="toggle">
+            <input type="checkbox" checked={tokens} onChange={(e) => onTokens(e.target.checked)} />
+            Token
+          </label>
+          <button className="icon" title={toggleLabel} aria-label={toggleLabel} onClick={all}>
+            {expanded ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
+          </button>
+        </div>
+      </div>
+      <div
+        className="tree-view"
+        role="tree"
+        tabIndex={0}
+        aria-label="语法节点"
+        ref={pane}
+        aria-activedescendant={shown.some((r) => r.id === active) ? 'tree-' + active : undefined}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onKeyDown={keys}
+      >
+        {!rows.length ? (
+          <div className="tree-empty">
+            {failed ? '无法生成语法树' : items.length ? '没有匹配的节点' : '正在解析…'}
+          </div>
+        ) : (
+          <div className="tree-space" style={{ height: rows.length * ROW_HEIGHT }}>
+            <div className="tree-window" style={{ transform: 'translateY(' + start * ROW_HEIGHT + 'px)' }}>
+              {shown.map((row) => {
+                const n = items[row.id];
+                const selected = n.id === active;
+                return (
+                  <div
+                    key={n.id}
+                    role="treeitem"
+                    id={'tree-' + n.id}
+                    aria-level={row.depth + 1}
+                    aria-expanded={row.branch ? row.open : undefined}
+                    aria-selected={selected}
+                    className={
+                      'tree-row' +
+                      (selected ? ' current' : '') +
+                      (n.token ? ' token' : '') +
+                      (n.error ? ' error' : '')
+                    }
+                    title={n.kind + '  ' + n.range}
+                    onClick={() => {
+                      pane.current!.focus({ preventScroll: true });
+                      onPick(n);
+                    }}
+                  >
+                    <span
+                      className="guides"
+                      style={{ width: 'calc(' + Math.min(row.depth, 24) + ' * var(--indent, 17px))' }}
+                    />
+                    {row.branch ? (
+                      <button
+                        className="caret"
+                        tabIndex={-1}
+                        aria-label={(row.open ? '折叠 ' : '展开 ') + n.kind}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggle(n.id);
+                        }}
+                      >
+                        {row.open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                      </button>
+                    ) : (
+                      <span className="leaf" />
+                    )}
+                    <span className="node-label">
+                      {n.field && <span className="field">{n.field}:</span>}
+                      <span className="kind">{n.kind}</span>
+                      {n.sample && (!row.branch || selected || !row.open) && (
+                        <span className="snippet">{n.sample}</span>
+                      )}
+                    </span>
+                    <span className="coords">{n.range}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

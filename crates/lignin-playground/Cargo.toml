@@ -1,0 +1,68 @@
+[package]
+name = "lignin-playground"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+lignin-base.workspace = true
+lignin-std.workspace = true
+lignin-syntax.workspace = true
+lignin-highlight.workspace = true
+serde.workspace = true
+lignin-db = { workspace = true, optional = true }
+lignin-ql = { workspace = true, optional = true }
+wasm-bindgen = "=0.2.131"
+serde_json.workspace = true
+lignin-lang-c = { path = "../../grammars/c", default-features = false, optional = true }
+lignin-lang-cpp = { path = "../../grammars/cpp", default-features = false, optional = true }
+lignin-lang-csharp = { path = "../../grammars/csharp", default-features = false, optional = true }
+lignin-lang-css = { path = "../../grammars/css", default-features = false, optional = true }
+lignin-lang-go = { path = "../../grammars/go", default-features = false, optional = true }
+lignin-lang-html = { path = "../../grammars/html", default-features = false, optional = true }
+lignin-lang-java = { path = "../../grammars/java", default-features = false, optional = true }
+lignin-lang-javascript = { path = "../../grammars/javascript", default-features = false, optional = true }
+lignin-lang-json = { path = "../../grammars/json", default-features = false, optional = true }
+lignin-lang-lig = { path = "../../grammars/lig", default-features = false, optional = true }
+lignin-lang-python = { path = "../../grammars/python", default-features = false, optional = true }
+lignin-lang-rust = { path = "../../grammars/rust", default-features = false, optional = true }
+lignin-lang-tsx = { path = "../../grammars/tsx", default-features = false, optional = true }
+lignin-lang-typescript = { path = "../../grammars/typescript", default-features = false, optional = true }
+
+[features]
+default = []
+workspace = [
+    "dep:lignin-db", "dep:lignin-ql",
+    "lignin-lang-c?/workspace",
+    "lignin-lang-cpp?/workspace",
+    "lignin-lang-csharp?/workspace",
+    "lignin-lang-css?/workspace",
+    "lignin-lang-go?/workspace",
+    "lignin-lang-html?/workspace",
+    "lignin-lang-java?/workspace",
+    "lignin-lang-javascript?/workspace",
+    "lignin-lang-json?/workspace",
+    "lignin-lang-lig?/workspace",
+    "lignin-lang-python?/workspace",
+    "lignin-lang-rust?/workspace",
+    "lignin-lang-tsx?/workspace",
+    "lignin-lang-typescript?/workspace",
+]
+c = ["dep:lignin-lang-c"]
+cpp = ["dep:lignin-lang-cpp"]
+csharp = ["dep:lignin-lang-csharp"]
+css = ["dep:lignin-lang-css"]
+go = ["dep:lignin-lang-go"]
+html = ["dep:lignin-lang-html"]
+java = ["dep:lignin-lang-java"]
+javascript = ["dep:lignin-lang-javascript"]
+json = ["dep:lignin-lang-json"]
+lig = ["dep:lignin-lang-lig"]
+python = ["dep:lignin-lang-python"]
+rust = ["dep:lignin-lang-rust"]
+tsx = ["dep:lignin-lang-tsx"]
+typescript = ["dep:lignin-lang-typescript"]

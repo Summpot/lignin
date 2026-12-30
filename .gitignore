@@ -1,2 +1,7 @@
 /target
 /.lignin-cache
+node_modules/
+/packages/playground/dist/
+/packages/playground/public/wasm/
+/Lignin-Playground.html
+.wrangler/

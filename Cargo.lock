@@ -1365,6 +1365,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-highlight"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-lang-javascript",
+ "lignin-lang-python",
+ "lignin-lang-rust",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-c"
 version = "0.1.0"
 dependencies = [
@@ -1573,6 +1585,35 @@ dependencies = [
  "lignin-syntax",
  "thiserror",
  "wasm-encoder",
+]
+
+[[package]]
+name = "lignin-playground"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-highlight",
+ "lignin-lang-c",
+ "lignin-lang-cpp",
+ "lignin-lang-csharp",
+ "lignin-lang-css",
+ "lignin-lang-go",
+ "lignin-lang-html",
+ "lignin-lang-java",
+ "lignin-lang-javascript",
+ "lignin-lang-json",
+ "lignin-lang-lig",
+ "lignin-lang-python",
+ "lignin-lang-rust",
+ "lignin-lang-tsx",
+ "lignin-lang-typescript",
+ "lignin-ql",
+ "lignin-std",
+ "lignin-syntax",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

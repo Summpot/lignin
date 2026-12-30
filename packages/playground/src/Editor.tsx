@@ -1,0 +1,161 @@
+import { useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react';
+import { EditorState, StateEffect, StateField, Annotation } from '@codemirror/state';
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection,
+  Decoration,
+  type DecorationSet,
+} from '@codemirror/view';
+import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
+import { bracketMatching, indentUnit } from '@codemirror/language';
+import { setDiagnostics } from '@codemirror/lint';
+import type { Mark, Span, Issue } from './tree';
+import { theme, decorations } from './highlight';
+
+export type EditorHandle = { reveal: (span: Span, cursorOnly?: boolean) => void };
+
+type EditorProps = {
+  ref?: Ref<EditorHandle>;
+  value: string;
+  label: string;
+  isQuery?: boolean;
+  onChange: (text: string) => void;
+  onSelect?: (span: Span) => void;
+  onRun: () => void;
+  marks?: Mark[];
+  issues?: Issue[];
+  highlight?: Span;
+};
+
+const fromTree = Annotation.define<boolean>();
+// Moving the caret should never rebuild the syntax highlighting for a large file.
+function layer() {
+  const update = StateEffect.define<DecorationSet>();
+  const field = StateField.define<DecorationSet>({
+    create: () => Decoration.none,
+    update(previous, transaction) {
+      for (const effect of transaction.effects) if (effect.is(update)) return effect.value;
+      return previous.map(transaction.changes);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+  return { update, field };
+}
+const syntax = layer(),
+  current = layer();
+
+export default function Editor(props: EditorProps) {
+  const { ref, label, isQuery, marks, highlight, issues } = props;
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const callbacks = useRef(props);
+  useLayoutEffect(() => {
+    callbacks.current = props;
+  });
+
+  // The parent changes the key when switching documents. Ordinary renders keep
+  // the existing EditorView, selection, undo stack and IME composition.
+  useLayoutEffect(() => {
+    const editor = new EditorView({
+      parent: host.current!,
+      state: EditorState.create({
+        doc: callbacks.current.value,
+        extensions: [
+          lineNumbers(),
+          highlightActiveLineGutter(),
+          drawSelection(),
+          history(),
+          bracketMatching(),
+          highlightActiveLine(),
+          highlightSelectionMatches(),
+          EditorView.lineWrapping,
+          EditorState.tabSize.of(4),
+          indentUnit.of(isQuery ? '  ' : '    '),
+          theme,
+          syntax.field,
+          current.field,
+          EditorView.contentAttributes.of({
+            'aria-label': label,
+            spellcheck: 'false',
+            autocapitalize: 'off',
+          }),
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                callbacks.current.onRun();
+                return true;
+              },
+            },
+            indentWithTab,
+            ...defaultKeymap,
+            ...historyKeymap,
+            ...searchKeymap,
+          ]),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) callbacks.current.onChange(u.state.doc.toString());
+            if ((u.selectionSet || u.docChanged) && !u.transactions.some((t) => t.annotation(fromTree))) {
+              const { from, to } = u.state.selection.main;
+              callbacks.current.onSelect?.({ from, to });
+            }
+          }),
+        ],
+      }),
+    });
+    view.current = editor;
+    return () => {
+      view.current = null;
+      editor.destroy();
+    };
+  }, [label, isQuery]);
+
+  useLayoutEffect(() => {
+    const editor = view.current!;
+    editor.dispatch({ effects: syntax.update.of(decorations(editor.state, marks ?? [])) });
+  }, [marks]);
+
+  useLayoutEffect(() => {
+    const editor = view.current!;
+    const selected =
+      highlight && highlight.to > highlight.from && highlight.to <= editor.state.doc.length
+        ? Decoration.set([Decoration.mark({ class: 'cm-tree-span' }).range(highlight.from, highlight.to)])
+        : Decoration.none;
+    editor.dispatch({ effects: current.update.of(selected) });
+  }, [highlight]);
+
+  useLayoutEffect(() => {
+    if (isQuery) return;
+    const editor = view.current!;
+    editor.dispatch(
+      setDiagnostics(
+        editor.state,
+        (issues ?? [])
+          .filter((i) => i.to <= editor.state.doc.length)
+          .map(({ from, to, message }) => ({ from, to, message, severity: 'error', source: 'Lignin' })),
+      ),
+    );
+  }, [issues, isQuery]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      reveal(span, cursorOnly = false) {
+        const editor = view.current;
+        if (!editor || span.to > editor.state.doc.length) return;
+        editor.dispatch({
+          selection: { anchor: span.from, head: cursorOnly ? span.from : span.to },
+          annotations: fromTree.of(true),
+          effects: EditorView.scrollIntoView(span.from, { y: 'nearest', yMargin: 24 }),
+        });
+      },
+    }),
+    [],
+  );
+
+  return <div className={isQuery ? 'editor ligq' : 'editor'} ref={host} />;
+}

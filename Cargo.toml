@@ -5,6 +5,7 @@ members = [
     "crates/lignin-base",
     "crates/lignin-syntax",
     "crates/lignin-std",
+    "crates/lignin-highlight",
     "crates/lignin-sem",
     "crates/lignin-ql",
     "crates/lignin-grammar-ir",
@@ -33,6 +34,7 @@ members = [
     "crates/lignin-bundled",
     "crates/lignin-cli",
     "crates/lignin-wasm",
+    "crates/lignin-playground",
     "crates/lignin-ffi",
     "crates/lignin-ffi-python",
     "crates/lignin-ffi-node",
@@ -77,6 +79,7 @@ criterion = "0.8"
 lignin-base = { path = "crates/lignin-base", default-features = false }
 lignin-syntax = { path = "crates/lignin-syntax" }
 lignin-std = { path = "crates/lignin-std" }
+lignin-highlight = { path = "crates/lignin-highlight" }
 lignin-sem = { path = "crates/lignin-sem" }
 lignin-ql = { path = "crates/lignin-ql" }
 lignin-grammar-ir = { path = "crates/lignin-grammar-ir" }
