@@ -9,5 +9,9 @@
 /wasm/*
   Cache-Control: no-cache
 
+/grammars/*
+  Cache-Control: no-cache
+  Content-Type: text/plain; charset=utf-8
+
 /worker.js
   Cache-Control: no-cache

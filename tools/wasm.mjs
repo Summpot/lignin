@@ -1,10 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const site = 'packages/playground';
 const root = resolve(site, 'public/wasm');
 const langs = Object.keys(JSON.parse(readFileSync(site + '/src/examples.json', 'utf8')));
+const grammars = resolve(site, 'public/grammars');
+mkdirSync(grammars, { recursive: true });
+for (const id of langs) copyFileSync(`grammars/${id}/${id}.lig`, resolve(grammars, id + '.lig'));
 if (
   process.argv.includes('--if-missing') &&
   ['workspace/all', ...langs.map((id) => 'syntax/' + id)].every((folder) =>

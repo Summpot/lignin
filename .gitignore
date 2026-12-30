@@ -3,5 +3,8 @@
 node_modules/
 /packages/playground/dist/
 /packages/playground/public/wasm/
+/packages/playground/public/grammars/
+/packages/playground/project.inlang/cache/
+/packages/playground/src/paraglide/
 /Lignin-Playground.html
 .wrangler/

@@ -6,6 +6,8 @@ const get = (name) => readFile(dist + name, 'utf8');
 let html = await get('index.html');
 const modules = [];
 const languages = JSON.parse(await readFile('packages/playground/src/examples.json', 'utf8'));
+const grammars = {};
+for (const id of Object.keys(languages)) grammars[id] = await get('grammars/' + id + '.lig');
 const list = Object.keys(languages).map((id) => 'syntax/' + id);
 for (const name of [...list, 'workspace/all']) {
   const base = 'wasm/' + name + '/engine';
@@ -21,7 +23,13 @@ for (const name of [...list, 'workspace/all']) {
 const script = html.match(/<script [^>]*src="\.\/(assets\/[^"]+.js)"><\/script>/);
 const css = html.match(/<link [^>]*href="\.\/(assets\/[^"]+.css)">/);
 if (!script || !css) throw Error('Expected one Vite entry script and stylesheet in dist/index.html');
-const inlineWorker = 'self.archive={' + modules.join(',') + '};\n' + (await get('worker.js'));
+const inlineWorker =
+  'self.archive={' +
+  modules.join(',') +
+  '};\nself.grammars=' +
+  JSON.stringify(grammars) +
+  ';\n' +
+  (await get('worker.js'));
 new Script(inlineWorker);
 const startup =
   'window.__ligninWorker=URL.createObjectURL(new Blob([' +

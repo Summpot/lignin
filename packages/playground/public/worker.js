@@ -1,4 +1,4 @@
-// One worker owns all Rust documents. Only data crosses the worker boundary.
+// Each worker owns its Rust documents. Only data crosses the worker boundary.
 const engines = new Map();
 const languages = new Set([
   'go',
@@ -20,6 +20,7 @@ let doc = null,
   active = '',
   text = '',
   useWorkspace = false,
+  parseMs = 0,
   latest = 0;
 const sourceLimit = 256 * 1024;
 const ruleLimit = 32 * 1024;
@@ -46,6 +47,47 @@ async function load(id) {
   return engines.get(id);
 }
 const bytes = (t) => new TextEncoder().encode(t).length;
+
+// The grammar viewer runs in a separate worker. Never replace the editor's
+// document or its incremental workspace with a grammar file.
+async function grammarFiles(language, kind) {
+  const api = await load('syntax/lig');
+  const files = [];
+  const symbol = new TextEncoder().encode(kind ?? '');
+  while (language) {
+    if (!languages.has(language) || files.some((file) => file.id === language))
+      throw Error('Invalid base grammar');
+    let source = self.grammars?.[language];
+    if (source == null) {
+      const response = await fetch('./grammars/' + language + '.lig');
+      if (!response.ok) throw Error(response.statusText);
+      source = await response.text();
+    }
+    // CodeMirror treats CRLF as one character, including in file:// builds.
+    const input = source.replace(/\r\n?/g, '\n');
+    const grammar = new api.Document('lig', input);
+    try {
+      const { rows, kinds, highlights } = JSON.parse(grammar.inspect());
+      const buffer = new TextEncoder().encode(input);
+      let target;
+      // Prefer a named declaration. Pratt operators such as CallExpr may
+      // instead only occur as a symbol inside a precedence expression.
+      for (const [parent, k, from, to, , , field] of rows) {
+        if (kinds[k] !== 'SYMBOL' || to - from !== symbol.length) continue;
+        if (!symbol.every((byte, i) => byte === buffer[from + i])) continue;
+        const declaration = field === 'name' && kinds[rows[parent][1]].endsWith('Decl');
+        if (!target || declaration) target = { from, to, declaration };
+        if (declaration) break;
+      }
+      files.push({ id: language, source, highlights, target });
+    } finally {
+      grammar.free();
+    }
+    language = input.match(/^\s*\(extends\s+"[^"]*\/([a-z]+)\.lig"/m)?.[1];
+  }
+  return files;
+}
+
 const low = (s, i) => i < s.length && (s.charCodeAt(i) & 0xfc00) === 0xdc00;
 function changes(a, b) {
   let i = 0,
@@ -64,30 +106,41 @@ function changes(a, b) {
   return [bytes(a.slice(0, i)), bytes(a.slice(0, j)), b.slice(i, k)];
 }
 async function run({ id, source, language, program }) {
-  if (!languages.has(language)) throw Error('不支持该语言');
-  if (bytes(source) > sourceLimit) throw Error('源码超过 256 KiB，请精简输入。');
-  if (program && bytes(program) > ruleLimit) throw Error('规则超过 32 KiB，请精简输入。');
+  if (!languages.has(language)) return postMessage({ id, error: 'unsupported' });
+  if (bytes(source) > sourceLimit) return postMessage({ id, error: 'source_limit' });
+  if (program && bytes(program) > ruleLimit) return postMessage({ id, error: 'rule_limit' });
   const analysis = useWorkspace || program !== null;
-  const api = await load(analysis ? 'workspace/all' : 'syntax/' + language);
+  let api;
+  try {
+    api = await load(analysis ? 'workspace/all' : 'syntax/' + language);
+  } catch {
+    if (latest === id) postMessage({ id, error: 'engine_error' });
+    return;
+  }
   // Loading can finish out of order. All document operations below this
   // check are synchronous and belong to the most recent request only.
   if (latest !== id) return;
-  const t = performance.now();
+  // Time the Wasm document operation only. Reusing an unchanged document
+  // for another query keeps the last parse measurement.
   if (!doc || active !== language || !useWorkspace) {
     doc?.free();
     doc = null;
+    const start = performance.now();
     doc = new api.Document(language, source);
+    parseMs = performance.now() - start;
     active = language;
     useWorkspace = analysis;
   } else if (text !== source) {
-    doc.edit(...changes(text, source));
+    const edit = changes(text, source);
+    const start = performance.now();
+    doc.edit(...edit);
+    parseMs = performance.now() - start;
   }
   text = source;
   const tree = JSON.parse(doc.inspect());
-  const ms = performance.now() - t;
   let result = null,
     problem = '',
-    time = 0;
+    queryMs = 0;
   if (program !== null) {
     const q = performance.now();
     try {
@@ -95,11 +148,17 @@ async function run({ id, source, language, program }) {
     } catch (e) {
       problem = String(e);
     }
-    time = performance.now() - q;
+    queryMs = performance.now() - q;
   }
-  postMessage({ id, tree, ms, result, problem, time, analysis });
+  postMessage({ id, tree, parseMs, result, problem, queryMs, analysis });
 }
 self.onmessage = ({ data }) => {
+  if ('grammar' in data) {
+    grammarFiles(data.grammar, data.kind)
+      .then((files) => postMessage({ files }))
+      .catch(() => postMessage({ error: 'grammar_error' }));
+    return;
+  }
   // The syntax module already includes the .ligq highlighter. Editing a
   // rule shouldn't run a query, parse the source or load another module.
   if ('rule' in data) {
@@ -116,6 +175,6 @@ self.onmessage = ({ data }) => {
     } catch {}
     doc = null;
     active = '';
-    postMessage({ id: data.id, error: String(err) });
+    postMessage({ id: data.id, error: { detail: String(err) } });
   });
 };

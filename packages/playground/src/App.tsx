@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   useState,
@@ -27,14 +28,21 @@ import {
   ShieldCheck,
   LoaderCircle,
   PanelRight,
+  BookOpenText,
+  Languages,
+  Timer,
 } from 'lucide-react';
 import Editor, { type EditorHandle } from './Editor';
+import GrammarDialog from './GrammarDialog';
 import TreeView from './TreeView';
 import Results from './Results';
 import { ancestors, type Item, type Span } from './tree';
 import { sample, names, type Lang } from './samples';
 import { initialState, isRunning, reduce } from './model';
 import { useAnalysis } from './useAnalysis';
+import { getLocale, locales, setLocale, type Locale } from './paraglide/runtime.js';
+import { m } from './paraglide/messages.js';
+import { duration, localeNames } from './i18n';
 
 const empty: Item[] = [];
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -66,7 +74,7 @@ function Divider({
   return (
     <div
       role="separator"
-      aria-label={horizontal ? '调整上下编辑区' : '调整左右区域'}
+      aria-label={horizontal ? m.resize_rows() : m.resize_columns()}
       aria-orientation={horizontal ? 'horizontal' : 'vertical'}
       aria-valuemin={min}
       aria-valuemax={max}
@@ -88,6 +96,8 @@ function Divider({
 export default function App() {
   const [state, dispatch] = useReducer(reduce, 'python' as Lang, initialState);
   const { lang, draft, mode, documentId, report, active, panel, page, job, tokens, error } = state;
+  const [locale, setUiLocale] = useState(getLocale);
+  const [grammarOpen, setGrammarOpen] = useState(false);
   const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState(false);
@@ -96,6 +106,9 @@ export default function App() {
   const editor = useRef<EditorHandle>(null);
   const program = draft[mode];
   const ruleMarks = useAnalysis(job, dispatch, program);
+  useLayoutEffect(() => {
+    document.documentElement.lang = locale === 'zh' ? 'zh-Hans' : locale;
+  }, [locale]);
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 1500);
@@ -109,7 +122,19 @@ export default function App() {
   const issueCount = tree?.issues.length ?? 0;
   const rewrite = mode === 'rewrite';
   const running = isRunning(state);
+  const themeLabel = dark ? m.light() : m.dark();
+  const grammarLabel = m.view_grammar({ language: names[lang] });
+  const timing = report && !job && (
+    <span className="parse-time" title={m.parse_hint()}>
+      <Timer size={14} />
+      {m.parse_time({ duration: duration(report.parseMs) })}
+    </span>
+  );
 
+  function changeLocale(next: Locale) {
+    setLocale(next, { reload: false });
+    setUiLocale(next);
+  }
   function open(language: Lang) {
     setCopied(false);
     setCopyError(false);
@@ -164,7 +189,11 @@ export default function App() {
         <div className="actions">
           <label className="language">
             <Braces size={16} />
-            <select aria-label="选择语言" value={lang} onChange={(e) => open(e.currentTarget.value as Lang)}>
+            <select
+              aria-label={m.language()}
+              value={lang}
+              onChange={(e) => open(e.currentTarget.value as Lang)}
+            >
               {Object.entries(names).map(([id, name]) => (
                 <option key={id} value={id}>
                   {name}
@@ -174,16 +203,42 @@ export default function App() {
             <ChevronDown size={14} />
           </label>
           <button
-            className="reset"
-            title="恢复当前语言的示例"
-            aria-label="重置示例"
-            onClick={() => open(lang)}
+            className="grammar-open"
+            title={grammarLabel + ' (' + lang + '.lig)'}
+            aria-label={grammarLabel}
+            aria-haspopup="dialog"
+            onClick={() => setGrammarOpen(true)}
           >
+            <BookOpenText size={16} />
+            <span>{m.grammar()}</span>
+            <code>.lig</code>
+          </button>
+          <button className="reset" title={m.reset_hint()} aria-label={m.reset()} onClick={() => open(lang)}>
             <RotateCcw size={15} />
-            <span>重置示例</span>
+            <span>{m.reset()}</span>
           </button>
           <i className="vsep" />
-          <button className="icon" title="切换配色" aria-label="切换配色" onClick={() => setDark((d) => !d)}>
+          <label className="locale" title={m.ui_language()}>
+            <Languages size={17} />
+            <select
+              aria-label={m.ui_language()}
+              value={locale}
+              onChange={(e) => changeLocale(e.currentTarget.value as Locale)}
+            >
+              {locales.map((id) => (
+                <option key={id} lang={id} value={id}>
+                  {localeNames[id]}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={13} />
+          </label>
+          <button
+            className="icon"
+            title={themeLabel}
+            aria-label={themeLabel}
+            onClick={() => setDark((d) => !d)}
+          >
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </button>
         </div>
@@ -195,7 +250,7 @@ export default function App() {
           onClick={() => dispatch({ type: 'page', page: 'source' })}
         >
           <FileCode2 size={15} />
-          编辑
+          {m.edit()}
         </button>
         <button
           className={page === 'tree' ? 'on' : ''}
@@ -203,31 +258,38 @@ export default function App() {
           onClick={() => dispatch({ type: 'page', page: 'tree' })}
         >
           <PanelRight size={15} />
-          语法树和结果
+          {m.tree_results()}
         </button>
+        {timing}
       </nav>
       {error && (
         <div className="banner" role="alert">
-          {error.message}
-          <button onClick={() => dispatch({ type: 'retry' })}>重试</button>
+          {typeof error.message === 'string' ? m[error.message]() : error.message.detail}
+          <button onClick={() => dispatch({ type: 'retry' })}>{m.retry()}</button>
         </div>
       )}
       {copyError && (
         <div className="banner" role="alert">
-          浏览器未允许复制。已选中源码，可按 {mac ? '⌘' : 'Ctrl'}+C。
-          <button onClick={() => setCopyError(false)}>关闭</button>
+          {m.copy_failed({ shortcut: mac ? '⌘+C' : 'Ctrl+C' })}
+          <button onClick={() => setCopyError(false)}>{m.close()}</button>
         </div>
       )}
       <main style={{ '--left': left + '%', '--top': top + '%' } as CSSProperties}>
-        <section className={page === 'source' ? 'left' : 'left hide-narrow'} aria-label="编辑区">
-          <section className="source" aria-label="源码">
+        <section className={page === 'source' ? 'left' : 'left hide-narrow'} aria-label={m.editors()}>
+          <section className="source" aria-label={m.source()}>
             <div className="toolbar">
               <div className="doc-label">
                 <FileCode2 size={16} />
                 <strong>{base.name}</strong>
-                {draft.text !== base.text && <span className="changed" title="已编辑" />}
+                {draft.text !== base.text && <span className="changed" title={m.edited()} />}
               </div>
-              <button className="icon" title="复制源码" aria-label="复制源码" onClick={copy}>
+              {timing}
+              <button
+                className="icon"
+                title={copied ? m.copied() : m.copy_source()}
+                aria-label={m.copy_source()}
+                onClick={copy}
+              >
                 {copied ? <Check size={16} /> : <Copy size={16} />}
               </button>
             </div>
@@ -235,7 +297,7 @@ export default function App() {
               key={documentId}
               ref={editor}
               value={draft.text}
-              label="源码"
+              label={m.source()}
               onChange={(text) => dispatch({ type: 'source', text })}
               onSelect={(span) => dispatch({ type: 'select', span })}
               marks={tree?.marks}
@@ -245,7 +307,7 @@ export default function App() {
             />
           </section>
           <Divider horizontal value={top} change={setTop} />
-          <section className="query" aria-label="查询和改写">
+          <section className="query" aria-label={m.rules()}>
             <div className="toolbar">
               <div className="tabs">
                 <button
@@ -254,7 +316,7 @@ export default function App() {
                   onClick={() => dispatch({ type: 'mode', mode: 'query' })}
                 >
                   <Search size={15} />
-                  查询
+                  {m.query()}
                 </button>
                 <button
                   className={rewrite ? 'on' : ''}
@@ -262,7 +324,7 @@ export default function App() {
                   onClick={() => dispatch({ type: 'mode', mode: 'rewrite' })}
                 >
                   <Replace size={16} />
-                  改写
+                  {m.rewrite()}
                 </button>
               </div>
               <button
@@ -274,12 +336,12 @@ export default function App() {
                 {running ? (
                   <>
                     <X size={14} />
-                    停止
+                    {m.stop()}
                   </>
                 ) : (
                   <>
                     <Play fill="currentColor" size={13} />
-                    {rewrite ? '预览改写' : '运行查询'}
+                    {rewrite ? m.run_rewrite() : m.run_query()}
                     <kbd>{mac ? '⌘' : 'Ctrl'} ↵</kbd>
                   </>
                 )}
@@ -288,7 +350,7 @@ export default function App() {
             <Editor
               key={documentId + mode}
               value={program}
-              label={rewrite ? '改写规则' : '查询规则'}
+              label={rewrite ? m.rewrite_rule() : m.query_rule()}
               isQuery
               marks={ruleMarks}
               onChange={(text) => dispatch({ type: 'rule', text })}
@@ -297,7 +359,7 @@ export default function App() {
           </section>
         </section>
         <Divider value={left} change={setLeft} />
-        <section className={page === 'tree' ? 'right' : 'right hide-narrow'} aria-label="树和结果">
+        <section className={page === 'tree' ? 'right' : 'right hide-narrow'} aria-label={m.tree_results()}>
           <TreeView
             key={documentId}
             failed={!!error}
@@ -308,7 +370,7 @@ export default function App() {
             onTokens={(value) => dispatch({ type: 'tokens', value })}
           />
           {tree && selected && (
-            <div className="crumbs" aria-label="当前节点路径">
+            <div className="crumbs" aria-label={m.path()}>
               <Box size={14} />
               {trail.map((id, i) => (
                 <Fragment key={id}>
@@ -331,21 +393,20 @@ export default function App() {
             {job ? (
               <>
                 <LoaderCircle className="spin" size={14} />
-                处理中
+                {m.processing()}
               </>
             ) : error ? (
-              '分析失败'
+              m.failed()
             ) : (
               <>
                 <span className="led" />
-                {report?.analysis ? '工作区' : '本地解析'}
+                {report?.analysis ? m.workspace() : m.local()}
               </>
             )}
           </span>
-          <span title="解析并生成语法树和高亮所用的时间">{(report?.ms ?? 0).toFixed(2)} ms</span>
           <button className={issueCount ? 'bad' : ''} onClick={() => dispatch({ type: 'diagnostics' })}>
             {issueCount ? <TriangleAlert size={13} /> : <CircleCheck size={13} />}
-            {issueCount} 条诊断
+            {m.issue_count({ count: issueCount })}
           </button>
         </div>
         <div>
@@ -353,10 +414,13 @@ export default function App() {
           <span className="desktop">Wasm</span>
           <span>
             <ShieldCheck size={13} />
-            源码仅在本地处理
+            {m.privacy()}
           </span>
         </div>
       </footer>
+      {grammarOpen && (
+        <GrammarDialog lang={lang} kind={selected?.kind} onClose={() => setGrammarOpen(false)} />
+      )}
     </div>
   );
 }

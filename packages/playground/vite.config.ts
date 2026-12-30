@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite';
+import { paraglideVitePlugin } from '@inlang/paraglide-js';
 import react from '@vitejs/plugin-react';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 export default defineConfig({
   plugins: [
+    paraglideVitePlugin({ project: './project.inlang' }),
     react(),
     {
       name: 'include-font-licenses',

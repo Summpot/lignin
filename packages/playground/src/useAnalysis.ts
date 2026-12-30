@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch } from 'react';
 import { makeTree, marksFor, positions, type Highlight, type Mark, type Raw } from './tree';
-import type { Action, Job, Report } from './model';
+import type { Action, Failure, Job, Report } from './model';
 
 declare global {
   interface Window {
@@ -8,9 +8,9 @@ declare global {
   }
 }
 
-type Reply = { id: number } & ({ error: string } | (Omit<Report, 'tree'> & { tree: Raw }));
+type Reply = { id: number } & ({ error: Failure } | (Omit<Report, 'tree'> & { tree: Raw }));
 
-function startWorker() {
+export function startWorker() {
   return window.__ligninWorker
     ? new Worker(window.__ligninWorker)
     : new Worker(new URL('worker.js', document.baseURI).href, { type: 'module' });
@@ -39,7 +39,7 @@ export function useAnalysis(job: Job | null, dispatch: Dispatch<Action>, rule: s
       worker.current?.terminate();
       worker.current = null;
     }
-    const fail = (message: string) => {
+    const fail = (message: Failure) => {
       finished = true;
       clearTimeout(watchdog);
       discard();
@@ -62,16 +62,16 @@ export function useAnalysis(job: Job | null, dispatch: Dispatch<Action>, rule: s
             const tree = makeTree(data.tree, job.source);
             dispatch({ type: 'done', job, report: { ...data, tree } });
           } catch (error) {
-            fail(String(error));
+            fail({ detail: String(error) });
           }
         };
-        engine.onerror = (event) => fail(event.message || '无法初始化分析引擎。');
-        engine.onmessageerror = () => fail('无法读取分析结果。');
+        engine.onerror = () => fail('engine_error');
+        engine.onmessageerror = () => fail('engine_result');
         engine.postMessage({ id, source: job.source, language: job.language, program: job.program });
         sent = true;
-        watchdog = window.setTimeout(() => fail('处理超时，已重置本地引擎。请精简输入后重试。'), 12000);
+        watchdog = window.setTimeout(() => fail('timeout'), 12000);
       } catch (error) {
-        fail(String(error));
+        fail({ detail: String(error) });
       }
     }, job.delay);
     return () => {

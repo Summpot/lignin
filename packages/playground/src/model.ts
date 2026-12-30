@@ -7,11 +7,19 @@ export type Job = { language: Lang; source: string; program: string | null; dela
 export type Report = {
   tree: Tree;
   result: Hits | null;
-  ms: number;
-  time: number;
+  parseMs: number;
+  queryMs: number;
   problem: string;
   analysis: boolean;
 };
+export type Failure =
+  | 'unsupported'
+  | 'source_limit'
+  | 'rule_limit'
+  | 'engine_error'
+  | 'engine_result'
+  | 'timeout'
+  | { detail: string };
 type Page = 'source' | 'tree';
 export type State = {
   lang: Lang;
@@ -26,7 +34,7 @@ export type State = {
   selection: Span;
   report?: Report;
   job: Job | null;
-  error?: { message: string; job: Job };
+  error?: { message: Failure; job: Job };
 };
 export type Action =
   | { type: 'open'; lang: Lang }
@@ -37,7 +45,7 @@ export type Action =
   | { type: 'page'; page: Page }
   | { type: 'run' | 'stop' | 'retry' | 'close' | 'diagnostics' }
   | { type: 'done'; job: Job; report: Report }
-  | { type: 'failed'; job: Job; message: string };
+  | { type: 'failed'; job: Job; message: Failure };
 
 function parse(lang: Lang, draft: Draft, delay = 0): Job {
   return { language: lang, source: draft.text, program: null, delay };

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronRight, ChevronDown, Search, X, ListTree, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
 import { ancestors, type Item } from './tree';
+import { m } from './paraglide/messages.js';
 
 type Props = {
   failed: boolean;
@@ -68,7 +69,7 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
   const shown = rows.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 2 * OVERSCAN);
   const expanded = rows.length === info.count;
-  const toggleLabel = expanded ? '折叠全部' : '展开全部';
+  const toggleLabel = expanded ? m.collapse_all() : m.expand_all();
 
   useLayoutEffect(() => {
     const el = pane.current!;
@@ -172,27 +173,27 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
       <div className="tree-toolbar">
         <div className="tree-title">
           <ListTree size={17} />
-          <strong>语法树</strong>
+          <strong>{m.tree()}</strong>
           <span className="count">{info.count}</span>
         </div>
         <div className="toolbar-right">
           <div className="filter">
             <Search size={14} />
             <input
-              aria-label="筛选节点"
-              placeholder="查找节点"
+              aria-label={m.filter()}
+              placeholder={m.find_node()}
               value={filter}
               onChange={(e) => applyFilter(e.target.value)}
             />
             {filter && (
-              <button aria-label="清空筛选" onClick={() => applyFilter('')}>
+              <button aria-label={m.clear_filter()} onClick={() => applyFilter('')}>
                 <X size={13} />
               </button>
             )}
           </div>
           <label className="toggle">
             <input type="checkbox" checked={tokens} onChange={(e) => onTokens(e.target.checked)} />
-            Token
+            {m.tokens()}
           </label>
           <button className="icon" title={toggleLabel} aria-label={toggleLabel} onClick={all}>
             {expanded ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
@@ -203,16 +204,14 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
         className="tree-view"
         role="tree"
         tabIndex={0}
-        aria-label="语法节点"
+        aria-label={m.nodes()}
         ref={pane}
         aria-activedescendant={shown.some((r) => r.id === active) ? 'tree-' + active : undefined}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         onKeyDown={keys}
       >
         {!rows.length ? (
-          <div className="tree-empty">
-            {failed ? '无法生成语法树' : items.length ? '没有匹配的节点' : '正在解析…'}
-          </div>
+          <div className="tree-empty">{failed ? m.no_tree() : items.length ? m.no_nodes() : m.parsing()}</div>
         ) : (
           <div className="tree-space" style={{ height: rows.length * ROW_HEIGHT }}>
             <div className="tree-window" style={{ transform: 'translateY(' + start * ROW_HEIGHT + 'px)' }}>
@@ -247,7 +246,7 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
                       <button
                         className="caret"
                         tabIndex={-1}
-                        aria-label={(row.open ? '折叠 ' : '展开 ') + n.kind}
+                        aria-label={row.open ? m.collapse({ kind: n.kind }) : m.expand({ kind: n.kind })}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggle(n.id);

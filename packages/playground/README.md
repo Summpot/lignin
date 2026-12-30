@@ -14,8 +14,8 @@ The build script checks `WASM_BINDGEN` first, then `target/bindgen/bin`, then PA
 | Root command | Result |
 | --- | --- |
 | `pnpm dev` | Build missing Wasm assets and launch Vite on loopback |
-| `pnpm wasm` | Refresh all parser and query modules after changing Rust or generated grammars |
-| `pnpm check` | Check React components and TypeScript |
+| `pnpm wasm` | Refresh the parser and query modules and copy the corresponding grammar sources |
+| `pnpm check` | Compile Paraglide messages and check React components and TypeScript |
 | `pnpm test` | Rebuild Wasm, check editor state transitions and test the parser, highlighter, queries and rewrites for every example |
 | `pnpm test:browser` | Rebuild both distributions and run browser tests with Playwright |
 | `pnpm build` | Rebuild Wasm and generate the static site at `packages/playground/dist/` |
@@ -25,6 +25,20 @@ The build script checks `WASM_BINDGEN` first, then `target/bindgen/bin`, then PA
 ## Try a query
 
 The Python example matches both calls to `increment`. Click a node to select its source range or move the caret to highlight the innermost node. Press Ctrl+Enter (Cmd+Enter on macOS) to run the selected rule. Click the second hit to select `increment(item)`. The rewrite tab previews a diff and leaves the input untouched. Switch languages to try the other bundled examples. Drafts live in memory until a reset or page reload.
+
+The timer beside the source filename shows the most recent Wasm document creation or edit, including workspace maintenance. On phones the timer sits beside the editor and tree tabs. It excludes module loading, tree inspection, highlighting, queries and rendering. Running a query against an unchanged workspace keeps the last parse measurement. Query and rewrite times appear with their results.
+
+## Read a grammar
+
+Select a syntax node and open **Grammar .lig** next to the programming language selector. Use **Find CallExpr** in the Python example to jump to the postfix operator in `python.lig`. The viewer prefers a declaration and otherwise finds a matching symbol. Inherited grammars appear as additional tabs. For example, TSX extends TypeScript, which extends JavaScript.
+
+Search with Ctrl+F (Cmd+F on macOS) or the search button. The download button saves the current tab's original `.lig` file. Opening a grammar uses a separate worker and leaves the editor and its workspace intact. The website fetches grammar sources and the Lignin syntax module on demand. The offline HTML includes all 14 sources.
+
+## Interface languages
+
+Use the language icon in the header to switch between English and Simplified Chinese. The selection takes effect without reloading the page and is stored in `lignin.locale` when local storage is available. The first visit follows the browser's preferred languages and defaults to English. Grammar identifiers, examples and diagnostic details from the engine keep their original text.
+
+Edit the [message catalogs](messages/) and run `pnpm check` from the repository root. Paraglide JS compiles the catalogs into the ignored `src/paraglide/` directory during checks, development and builds. Both the CLI and the Vite plugin read [the same configuration](project.inlang/paraglide.config.js). The message format plugin comes from the pnpm lockfile.
 
 ## Architecture
 
@@ -47,7 +61,7 @@ pnpm --filter @lignin/playground exec playwright install chromium
 pnpm test:browser
 ```
 
-For an existing Edge installation, set `PLAYWRIGHT_CHANNEL=msedge` in the environment and skip the Chromium installation. The tests start a preview server on `127.0.0.1:4173` and check module loading, cancellation, retry, Unicode selection on mobile, query navigation and read-only rewrites.
+For an existing Edge installation, set `PLAYWRIGHT_CHANNEL=msedge` in the environment and skip the Chromium installation. The tests start a preview server on `127.0.0.1:4173` and check module loading, cancellation, retry, Unicode selection on mobile, query navigation, read-only rewrites, locale changes, grammar navigation and downloads.
 
 ## Deploy to Cloudflare Pages
 

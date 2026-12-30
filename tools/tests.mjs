@@ -139,7 +139,7 @@ test('switching languages keeps drafts separate and discards late results', () =
   state = reduce(state, { type: 'open', lang: 'json' });
   assert.equal(state.draft.text, sample('json').text);
   assert.equal(reduce(state, { type: 'done', job: first, report: {} }), state);
-  assert.equal(reduce(state, { type: 'failed', job: edited, message: 'old error' }), state);
+  assert.equal(reduce(state, { type: 'failed', job: edited, message: 'timeout' }), state);
   state = reduce(state, { type: 'open', lang: 'python' });
   assert.equal(state.job.source, 'increment(3)');
   assert.equal(state.draft.query, ';; local rule');
@@ -170,7 +170,7 @@ test('after querying, the call stays selected even when the callee starts at the
   const doc = new shared.Document('python', state.draft.text);
   try {
     const tree = makeTree(JSON.parse(doc.inspect()), state.draft.text);
-    const report = { tree, result: null, ms: 1, time: 0, analysis: false, problem: '' };
+    const report = { tree, result: null, parseMs: 1, queryMs: 0, analysis: false, problem: '' };
     state = reduce(state, { type: 'done', job: state.job, report });
     const call = tree.items[state.active];
     assert.equal(call.kind, 'CallExpr');
@@ -214,8 +214,8 @@ test('query styles remain available without the workspace module', async () => {
 
 test('retry runs the failed program again and editing a failed rule restarts parsing', () => {
   const running = reduce(initialState('python'), { type: 'run' });
-  const failed = reduce(running, { type: 'failed', job: running.job, message: 'connection lost' });
-  assert.equal(failed.error.message, 'connection lost');
+  const failed = reduce(running, { type: 'failed', job: running.job, message: 'engine_error' });
+  assert.equal(failed.error.message, 'engine_error');
   const retry = reduce(failed, { type: 'retry' });
   assert.equal(retry.job.program, running.draft.query);
   assert.notEqual(retry.job, running.job);
@@ -223,4 +223,92 @@ test('retry runs the failed program again and editing a failed rule restarts par
   const edit = reduce(failed, { type: 'rule', text: '(query' });
   assert.equal(edit.job.program, null);
   assert.equal(edit.job.source, running.draft.text);
+});
+
+test('all UI locales have matching messages and placeholders', () => {
+  const { baseLocale, locales } = JSON.parse(read('project.inlang/settings.json'));
+  const schema = (locale) =>
+    Object.fromEntries(
+      Object.entries(JSON.parse(read('messages/' + locale + '.json'))).map(([key, value]) => {
+        const inputs = JSON.stringify(value).match(/\{[a-z_]+\}/g) ?? [];
+        return [key, [...new Set(inputs)].sort()];
+      }),
+    );
+  for (const locale of locales) assert.deepEqual(schema(locale), schema(baseLocale), locale);
+});
+
+test('parse timing excludes loading, inspection and queries and survives workspace reuse', async () => {
+  let now = 0;
+  const reports = [];
+  const ctx = { TextEncoder, self: {}, performance: { now: () => now }, postMessage: (r) => reports.push(r) };
+  runInNewContext(read('public/worker.js'), ctx);
+  ctx.load = async () => {
+    now += 100;
+    return {
+      Document: class {
+        constructor() {
+          now += 3;
+        }
+        edit() {
+          now += 2;
+        }
+        inspect() {
+          now += 47;
+          return '{}';
+        }
+        query() {
+          now += 7;
+          return '{}';
+        }
+        free() {
+          now += 10;
+        }
+      },
+    };
+  };
+  const run = (source, program) => ctx.run({ id: 0, language: 'python', source, program });
+  await run('x', null);
+  await run('x', 'query');
+  await run('y', 'query');
+  await run('y', 'another query');
+  assert.deepEqual(
+    reports.map((r) => [r.parseMs, r.queryMs]),
+    [
+      [3, 0],
+      [3, 7],
+      [2, 7],
+      [2, 7],
+    ],
+  );
+});
+
+test('the grammar viewer highlights the checked-in sources and follows extends in order', async () => {
+  const grammars = {};
+  for (const id of Object.keys(names)) {
+    grammars[id] = read('public/grammars/' + id + '.lig');
+    assert.equal(grammars[id], readFileSync('grammars/' + id + '/' + id + '.lig', 'utf8'));
+  }
+  const ctx = { self: { grammars }, TextEncoder };
+  runInNewContext(read('public/worker.js'), ctx);
+  const lig = await load('syntax/lig');
+  ctx.load = async (id) => {
+    assert.equal(id, 'syntax/lig');
+    return lig;
+  };
+  const bases = { cpp: ['c'], typescript: ['javascript'], tsx: ['typescript', 'javascript'] };
+  for (const id of Object.keys(names)) {
+    const { kind } = sample(id);
+    const files = await ctx.grammarFiles(id, kind);
+    assert.deepEqual(
+      Array.from(files, (f) => f.id),
+      [id, ...(bases[id] ?? [])],
+    );
+    assert.ok(files.every((f) => f.highlights.length > 0));
+    const match = files.find((f) => f.target?.declaration) ?? files.find((f) => f.target);
+    assert.ok(match, id + ' should locate ' + kind);
+    const bytes = Buffer.from(match.source.replace(/\r\n?/g, '\n'));
+    assert.equal(bytes.subarray(match.target.from, match.target.to).toString(), kind);
+  }
+  const inherited = await ctx.grammarFiles('tsx', 'Program');
+  assert.equal(inherited.find((f) => f.target?.declaration).id, 'javascript');
 });
