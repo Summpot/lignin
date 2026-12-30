@@ -1415,9 +1415,6 @@ strong {
   .readonly {
     display: none;
   }
-  .language select {
-    width: 109px;
-  }
 }
 @media (max-width: 355px) {
   .brand b,

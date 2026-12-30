@@ -294,7 +294,11 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
 /// accessors remain responsible for choice casts, optional groups and errors.
 fn emit_binding_schema(out: &mut String, compiled: &CompiledGrammarIr) {
     let prefix = to_pascal_case(&compiled.language_name);
-    let lang = prefix.to_ascii_lowercase();
+    // The exported module follows the grammar id, while class names use PascalCase.
+    let lang = compiled
+        .language_name
+        .to_ascii_lowercase()
+        .replace('-', "_");
     let _ = writeln!(
         out,
         "\n#[macro_export]\nmacro_rules! lignin_{lang}_schema {{"
@@ -492,6 +496,11 @@ fn emit_symbol_decl_if_needed(
             let _ = writeln!(
                 out,
                 "        match self.0.slot({slot}).decode() {{ lignin_syntax::DecodedSlot::LocalToken(ti) => Ok(self.0.green().arena.token_str(ti, static_token_text)), _ => Err(SyntaxError::MissingToken {{ slot: {slot} }}) }}"
+            );
+        } else if f.sub_slot_index.is_none() {
+            let _ = writeln!(
+                out,
+                "        self.0.name_at_slot({slot}, static_token_text).ok_or(SyntaxError::MissingToken {{ slot: {slot} }})"
             );
         } else {
             let _ = writeln!(

@@ -63,6 +63,29 @@ for (const mode of ['static', 'offline']) {
     else expect(wasm()).toEqual(['/wasm/syntax/python/engine_bg.wasm', '/wasm/workspace/all/engine_bg.wasm']);
   });
 
+  test(mode + ' • script and data samples run in their own language', async ({ page }) => {
+    await page.goto(mode === 'offline' ? offline : '/');
+    const select = page.locator('.language select');
+    for (const [language, kind] of [
+      ['bash', 'FuncDecl'],
+      ['ruby', 'MethodDecl'],
+      ['php', 'FuncDecl'],
+      ['julia', 'CallExpr'],
+      ['regex', 'NamedGroup'],
+      ['jsdoc', 'ParamTag'],
+      ['embedded_template', 'OutputDirective'],
+      ['ql', 'CallExpr'],
+      ['ql_dbscheme', 'Column'],
+    ]) {
+      await select.selectOption(language);
+      await expect(page.locator('.tree-row.current .kind')).toHaveText(kind);
+      await expect(page.locator('.ligq .cm-content')).toContainText(language + '::' + kind);
+      await page.locator('.run').click();
+      await expect(page.locator('.hit').first()).toBeVisible();
+      await expect(page.getByRole('alert')).toHaveCount(0);
+    }
+  });
+
   test(mode + ' • grammar search and download keep the active document intact', async ({ page }) => {
     const network: string[] = [];
     page.on('request', (r) => {

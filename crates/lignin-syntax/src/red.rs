@@ -239,6 +239,38 @@ impl SyntaxNode {
         }
     }
 
+    /// A named field can be a choice of an identifier and other name forms.
+    /// Project a borrowed name only when the chosen form contains a single token.
+    pub fn name_at_slot(
+        &self,
+        slot: usize,
+        static_text: fn(u16) -> Option<&'static str>,
+    ) -> Option<&str> {
+        let token = self.single_token(self.slot(slot))?;
+        Some(self.green.arena.token_str(token, static_text))
+    }
+
+    fn single_token(&self, mut slot: TaggedSlot) -> Option<u32> {
+        loop {
+            match slot.decode() {
+                DecodedSlot::LocalToken(token) => return Some(token),
+                DecodedSlot::LocalNode(node) => {
+                    let mut children = self
+                        .green
+                        .arena
+                        .node_slots(lignin_base::NodeId(node))
+                        .iter()
+                        .filter(|s| !matches!(s.decode(), DecodedSlot::Empty));
+                    slot = *children.next()?;
+                    if children.next().is_some() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
     /// The identifier following a member-access punctuation token lives in the postfix node.
     pub fn member_at_slot(
         &self,
@@ -258,16 +290,7 @@ impl SyntaxNode {
                     }
                     // A choice of tokens is represented by a one-token node.
                     // This also admits a static keyword used as a property name.
-                    DecodedSlot::LocalNode(child) => {
-                        let [only] = arena.node_slots(lignin_base::NodeId(child)) else {
-                            return None;
-                        };
-                        if let DecodedSlot::LocalToken(t) = only.decode() {
-                            Some(t)
-                        } else {
-                            None
-                        }
-                    }
+                    DecodedSlot::LocalNode(_) => self.single_token(*s),
                     _ => None,
                 })?,
             _ => return None,

@@ -15,9 +15,7 @@ use std::{
 };
 
 fn language(ws: &Workspace, path: &str) -> Result<LanguageId, String> {
-    Path::new(path)
-        .extension()
-        .and_then(|v| v.to_str())
+    lignin_bundled::source_extension(Path::new(path))
         .and_then(|ext| ws.languages().by_extension(ext))
         .ok_or_else(|| format!("unsupported source path {path}"))
 }

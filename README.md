@@ -2,13 +2,15 @@
 
 Lignin is a Rust frontend for parsing, querying and rewriting source code. It
 ships with grammars for Go, Python, JavaScript, TypeScript, TSX, Java, C,
-C++, C#, JSON, HTML, CSS, Rust and Lignin's own grammar language (`.lig`).
+C++, C#, JSON, HTML, CSS, Rust, Bash, Ruby, PHP, Julia, regular expressions,
+JSDoc, embedded templates, CodeQL, CodeQL database schemas and Lignin's
+own grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
 ## Try the browser playground
 
-The [Lignin Playground](packages/playground/README.md) runs all 14 bundled
+The [Lignin Playground](packages/playground/README.md) runs all 23 bundled
 frontends in a local Web Worker. Click a node to select the corresponding
 source, run a `.ligq` query or preview a rewrite. The page never executes or
 uploads the source.
@@ -86,6 +88,18 @@ The query reports `sample.py:5:12: [increment-call]`. The diff shows
 `return (i + 1) * 2` because the replacement needs parentheses to preserve
 precedence. Review the diff before adding `--apply` to write the changes.
 
+In a mixed project, qualify a node with its grammar directory name to
+match a single language. For example, this query finds Bash functions.
+Use `(ruby::MethodDecl)` for Ruby methods or `(php::FuncDecl)` for PHP
+functions. The [Playground](packages/playground/README.md) includes a
+working query and rewrite for each language.
+
+```lisp
+(query
+  (match ?decl (bash::FuncDecl))
+  (emit-diagnostic :kind "bash-function" :node ?decl))
+```
+
 ## Choose CLI features
 
 The default CLI uses the bundled Rust parsers. Enable `jit` to load Tier A
@@ -120,6 +134,15 @@ uses Lignin's parser generator and can be compiled to Rust or WebAssembly.
 | [HTML](grammars/html/) | `.html`, `.htm` | Documents and fragments, attributes, entities, raw text elements and optional end tags |
 | [CSS](grammars/css/) | `.css` | Selectors, nested rules, declarations, at-rules and local `@import` dependencies |
 | [Rust](grammars/rust/) | `.rs` | Items, generics, patterns, token trees, local modules, signatures and incremental function bodies |
+| [Bash](grammars/bash/) | `.sh`, `.bash`, `.bashrc`, `.bash_profile`, `.bash_aliases`, `.ebuild`, `.eclass` | Pipelines, functions, compound commands, redirections, substitutions and heredocs |
+| [Ruby](grammars/ruby/) | `.rb`, `.rbw`, `.rake`, `.gemspec`, `.ru`, `Gemfile`, `Rakefile` | Modules, classes, methods, blocks, pattern matching, interpolation and heredocs |
+| [PHP](grammars/php/) | `.php`, `.phtml`, `.php3`, `.php4`, `.php5`, `.php7`, `.php8`, `.phps` | Tagged PHP with inline HTML, namespaces, classes, attributes, closures and heredocs |
+| [Julia](grammars/julia/) | `.jl` | Modules, types, long and short methods, macros, broadcasting and comprehensions |
+| [Regular expressions](grammars/regex/) | `.regex`, `.regexp` | Alternatives, groups, character classes, quantifiers, assertions and backreferences |
+| [JSDoc](grammars/jsdoc/) | `.jsdoc` | Standalone documentation comments, typed tags, parameter names, links and examples |
+| [Embedded templates](grammars/embedded_template/) | `.erb`, `.ejs`, `.etlua` | ERB, EJS and ETLua content, code, output, comments and trim markers |
+| [CodeQL](grammars/ql/) | `.ql`, `.qll` | Imports, modules, classes, predicates, quantifiers, aggregates and select queries |
+| [CodeQL database schema](grammars/ql_dbscheme/) | `.dbscheme` | Annotated tables, columns, references, unions and discriminated cases |
 | [Bootstrap](grammars/lig/) | `.lig` | Grammar modules and embedded standard library sources |
 
 TypeScript, TSX, C, C++ and C# each use a single-file workspace adapter.
@@ -151,6 +174,14 @@ Rust recognizes `mod name;`, `name.rs` and `name/mod.rs`, plus simple, aliased,
 wildcard and grouped `use` imports from a single module. It reads signatures
 from local files without invoking Cargo. Macro expansion, dependency resolution
 outside the workspace and browser rendering are outside these frontends.
+
+Bash, Ruby, PHP, Julia, regular expressions, JSDoc, embedded templates,
+CodeQL and its database schemas use single-file adapters. They support
+structural queries and rewrites without resolving external packages.
+For PHP, include `<?php` or `<?=` before code. The parser treats text
+outside these tags as HTML. Template directives expose the code between
+delimiters as text. Use a standalone `.jsdoc` file for a single comment
+and a `.regex` file for a pattern without host-language slash delimiters.
 
 The parsers accept editor fragments and provide recovery for incomplete
 input. Use a language compiler for full conformance checking.
@@ -253,8 +284,12 @@ the files assigned to its language ID. Module lookup uses that ID and the
 canonical module name, so a Python stub cannot shadow a Go package.
 
 [`lignin-bundled`](crates/lignin-bundled/src/lib.rs) registers the frontends
-for the CLI, host bindings and workspace tools. To bundle another frontend,
-choose a unique grammar name and file extensions, register its package in
+for the CLI, host bindings and workspace tools. When selecting a language
+from a path, use `lignin_bundled::source_extension(path)` to handle names
+such as `.bashrc`, `Gemfile` and `Rakefile` as well as regular extensions.
+
+To bundle another frontend, choose a unique grammar name and file
+extensions, register its package in
 the Cargo workspace and add it to `LANGUAGES`. Register the typed views in
 [`lignin-ffi`](crates/lignin-ffi/src/views.rs) and add a backend comparison in
 [`verify_lir`](xtask/src/verify_lir.rs). The bootstrap reader discovers
@@ -499,7 +534,7 @@ and test rewritten sample projects.
 ### Check the Tree-sitter corpora
 
 The nightly CI job checks the following upstream revisions. To reproduce
-the check locally, place the nine checkouts under a common directory.
+the check locally, place the 18 checkouts under a common directory.
 
 | Directory | Upstream revision | Cases | Expected errors |
 | --- | --- | ---: | ---: |
@@ -512,13 +547,26 @@ the check locally, place the nine checkouts under a common directory.
 | `tree-sitter-typescript` | [75b3874](https://github.com/tree-sitter/tree-sitter-typescript/tree/75b3874edb2dc714fb1fd77a32013d0f8699989f/test/corpus) | 111 | 0 |
 | `tree-sitter-c` | [d15369a](https://github.com/tree-sitter/tree-sitter-c/tree/d15369af3cb6031badc69eb02c809f5894bd6234/test/corpus) | 85 | 0 |
 | `tree-sitter-cpp` | [70095df](https://github.com/tree-sitter/tree-sitter-cpp/tree/70095df84e82f9d022ed884aaf6d002dca0cc11d/test/corpus) | 128 | 0 |
+| `tree-sitter-bash` | [a06c2e4](https://github.com/tree-sitter/tree-sitter-bash/tree/a06c2e4415e9bc0346c6b86d401879ffb44058f7/test/corpus) | 100 | 0 |
+| `tree-sitter-ruby` | [ad907a6](https://github.com/tree-sitter/tree-sitter-ruby/tree/ad907a69da0c8a4f7a943a7fe012712208da6dee/test/corpus) | 291 | 0 |
+| `tree-sitter-php` | [fe440b9](https://github.com/tree-sitter/tree-sitter-php/tree/fe440b9e14feb12e63498e8287f4910d7009e0ae/test/corpus) | 195 | 14 |
+| `tree-sitter-julia` | [e0f9dcd](https://github.com/tree-sitter/tree-sitter-julia/tree/e0f9dcd180fdcfcfa8d79a3531e11d99e79321d3/test/corpus) | 63 | 0 |
+| `tree-sitter-regex` | [b2ac15e](https://github.com/tree-sitter/tree-sitter-regex/tree/b2ac15e27fce703d2f37a79ccd94a5c0cbe9720b/test/corpus) | 37 | 0 |
+| `tree-sitter-jsdoc` | [658d18d](https://github.com/tree-sitter/tree-sitter-jsdoc/tree/658d18dcdddb75c760363faa4963427a7c6b52db/test/corpus) | 17 | 1 |
+| `tree-sitter-embedded-template` | [3499d85](https://github.com/tree-sitter/tree-sitter-embedded-template/tree/3499d85f0a0d937c507a4a65368f2f63772786e1/test/corpus) | 7 | 0 |
+| `tree-sitter-ql` | [d9d6c85](https://github.com/tree-sitter/tree-sitter-ql/tree/d9d6c853caf0f882e6371e4d4da5817c48c8a8d8/test/corpus) | 60 | 0 |
+| `tree-sitter-ql-dbscheme` | [15baf01](https://github.com/tree-sitter/tree-sitter-ql-dbscheme/tree/15baf01feb5f20bb3d668d27abc0a36e944b183f/test/corpus) | 4 | 0 |
 
 ```sh
 cargo xtask verify-tree-sitter target/corpora --all-targets
 ```
 
-To run a subset, pass `--language typescript,c,cpp`. For a strict comparison
-with TSX or C#, pass `--language tsx,csharp` and add
+To run a subset, pass `--language bash,ruby,php`. The identifiers
+`embedded_template` and `ql_dbscheme` map to the hyphenated checkout names
+in the table. PHP uses the tagged dialect and skips cases marked only
+for `php_only`.
+
+For a strict comparison with TSX or C#, pass `--language tsx,csharp` and add
 [`tree-sitter-c-sharp`](https://github.com/tree-sitter/tree-sitter-c-sharp/tree/5d0a9d993d8b6d0c531979d3d27158c17a033679/test/corpus).
 TSX shares the TypeScript checkout. The reader honors `:language(...)`
 markers. At the revisions above, the strict comparisons exit with a
@@ -569,8 +617,9 @@ to enable the same vector scans.
 
 `cargo bench-tree-sitter` builds the optimized `xtask` with its optional
 `tree-sitter` feature. It compares native Lignin AOT and Tree-sitter parsers
-for Go, Python, JavaScript, TypeScript, TSX, C, C++, C#, Java, Rust, JSON,
-HTML and CSS. The CLI and language crates do not depend on Tree-sitter.
+for all 22 non-bootstrap frontends in the table under
+[Work on grammars](#work-on-grammars). The CLI and language crates do not
+depend on Tree-sitter.
 
 ```sh
 cargo bench-tree-sitter
@@ -592,7 +641,7 @@ inverses (200 timings). The output shows median and p95 microseconds.
 | --- | --- |
 | `value` | Change `142` to `132` at eight rotating locations inside the file |
 | `tail` | Change `142` to `143` at the same locations. In Python the last digit ends the function body |
-| `item` | Insert a complete function, method, element, object or style rule in the middle of the file |
+| `item` | Insert one complete list item such as a function, element, pattern alternative or documentation tag in the middle of the file |
 
 Inputs and edit coordinates are prepared before timing. Tree-sitter updates
 the old tree with [`Tree::edit`](https://docs.rs/tree-sitter/latest/tree_sitter/struct.Tree.html#method.edit)
@@ -611,12 +660,17 @@ its native allocator.
 The first reads UTF-8 files by extension, skipping hidden directories,
 `target` and symlinks. The second reads `tree-sitter-<language>/test/corpus`
 checkouts. TSX shares the TypeScript checkout and C# uses `tree-sitter-c-sharp`.
-The nightly benchmark uses the nine revisions in the table and C# above plus
+The nightly benchmark uses the 18 revisions in the table and C# above plus
 [Go](https://github.com/tree-sitter/tree-sitter-go/tree/2346a3ab1bb3857b48b29d779a1ef9799a248cd7/test/corpus)
 and [Python](https://github.com/tree-sitter/tree-sitter-python/tree/26855eabccb19c6abf499fbc5b8dc7cc9ab8bc64/test/corpus)
 for benchmarking. The checkouts supply test inputs. `Cargo.lock` pins the
-parser implementations. Expected errors are excluded first. Both parsers
-then time exactly the same files accepted without errors by both, with
+parser implementations. The optional Ruby benchmark uses the official Git
+revision in the table because the 0.23.1 release aborts on a 256-byte
+heredoc label in that corpus. The JSON report includes the Git commit
+in the Ruby parser version.
+
+Expected errors are excluded first. Both parsers then time exactly the
+same files accepted without errors by both, with
 lossless reconstruction checked on the Lignin side.
 
 The ratio is Tree-sitter time divided by Lignin time, so values above 1

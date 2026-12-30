@@ -45,7 +45,7 @@ Intervals below one millisecond use microseconds. If both timestamps fall on the
 
 Select a syntax node and open **Grammar .lig** next to the programming language selector. Use **Find CallExpr** in the Python example to jump to the postfix operator in `python.lig`. The viewer prefers a declaration and otherwise finds a matching symbol. Inherited grammars appear as additional tabs. For example, TSX extends TypeScript, which extends JavaScript.
 
-Search with Ctrl+F (Cmd+F on macOS) or the search button. Enter and Shift+Enter move between matches. The download button saves the current tab's original `.lig` file. Opening a grammar uses a separate worker and leaves the editor and its workspace intact. The website fetches grammar sources and the Lignin syntax module on demand. The offline HTML includes all 14 sources.
+Search with Ctrl+F (Cmd+F on macOS) or the search button. Enter and Shift+Enter move between matches. The download button saves the current tab's original `.lig` file. Opening a grammar uses a separate worker and leaves the editor and its workspace intact. The website fetches grammar sources and the Lignin syntax module on demand. The offline HTML includes all 23 sources.
 
 The read-only viewer lays out the active file as highlighted, wrapping lines. Native scrolling keeps the line elements in place. CodeMirror's search cursor supplies literal, whole-word and regular expression matches.
 

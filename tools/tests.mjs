@@ -28,6 +28,15 @@ const roles = {
   json: ['"message"', 'property'],
   html: ['id', 'attribute'],
   css: ['var', 'function'],
+  bash: ['greet', 'function'],
+  ruby: ['class', 'keyword'],
+  php: ['total', 'function'],
+  julia: ['function', 'keyword'],
+  regex: ['year', 'variable'],
+  jsdoc: ['@param', 'keyword'],
+  embedded_template: ['<%=', 'keyword'],
+  ql: ['select', 'keyword'],
+  ql_dbscheme: ['varchar', 'keyword'],
   lig: ['items', 'property'],
 };
 for (const lang of Object.keys(names))

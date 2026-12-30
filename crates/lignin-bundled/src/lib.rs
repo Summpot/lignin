@@ -35,7 +35,29 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_c::CLanguage>(),
     Language::of::<lignin_lang_cpp::CppLanguage>(),
     Language::of::<lignin_lang_csharp::CsharpLanguage>(),
+    Language::of::<lignin_lang_bash::BashLanguage>(),
+    Language::of::<lignin_lang_ruby::RubyLanguage>(),
+    Language::of::<lignin_lang_php::PhpLanguage>(),
+    Language::of::<lignin_lang_julia::JuliaLanguage>(),
+    Language::of::<lignin_lang_regex::RegexLanguage>(),
+    Language::of::<lignin_lang_jsdoc::JsdocLanguage>(),
+    Language::of::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>(),
+    Language::of::<lignin_lang_ql::QlLanguage>(),
+    Language::of::<lignin_lang_ql_dbscheme::QlDbschemeLanguage>(),
 ];
+
+/// Return the registry extension for a source path, including conventional
+/// names for which `Path::extension` returns `None`.
+pub fn source_extension(path: &std::path::Path) -> Option<&str> {
+    if let Some(ext) = path.extension() {
+        return ext.to_str();
+    }
+    match path.file_name()?.to_str()? {
+        ".bashrc" | ".bash_profile" | ".bash_aliases" => Some("bash"),
+        "Gemfile" | "Rakefile" => Some("rb"),
+        _ => None,
+    }
+}
 
 pub fn embedded_source(language: &str, path: &str) -> Option<&'static str> {
     LANGUAGES

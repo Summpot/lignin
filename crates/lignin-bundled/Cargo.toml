@@ -21,6 +21,15 @@ lignin-lang-tsx = { workspace = true, features = ["workspace"] }
 lignin-lang-c = { workspace = true, features = ["workspace"] }
 lignin-lang-cpp = { workspace = true, features = ["workspace"] }
 lignin-lang-csharp = { workspace = true, features = ["workspace"] }
+lignin-lang-bash = { workspace = true, features = ["workspace"] }
+lignin-lang-ruby = { workspace = true, features = ["workspace"] }
+lignin-lang-php = { workspace = true, features = ["workspace"] }
+lignin-lang-julia = { workspace = true, features = ["workspace"] }
+lignin-lang-regex = { workspace = true, features = ["workspace"] }
+lignin-lang-jsdoc = { workspace = true, features = ["workspace"] }
+lignin-lang-embedded_template = { workspace = true, features = ["workspace"] }
+lignin-lang-ql = { workspace = true, features = ["workspace"] }
+lignin-lang-ql_dbscheme = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-std.workspace = true

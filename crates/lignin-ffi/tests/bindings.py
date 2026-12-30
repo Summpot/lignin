@@ -30,6 +30,15 @@ for path, text, view in [
     ("calc.c", 'int sum(int a, int b) { return a + b; }', lignin.CTranslationUnit),
     ("generic.cpp", 'template<typename T> T id(T x) { return x; }', lignin.CppTranslationUnit),
     ("Box.cs", 'public record Box<T>(T Value) where T : class;', lignin.CsharpCompilationUnit),
+    (".bashrc", "greet() { printf \"%s\\n\" \"$1\"; }", lignin.BashProgram),
+    ("Gemfile", "gem \"rake\", \"~> 13\"", lignin.RubyProgram),
+    ("app.php", "<b><?php function total(int $x) { return $x + 1; }", lignin.PhpProgram),
+    ("calc.jl", "twice(x::T) where {T <: Number} = 2x", lignin.JuliaSourceFile),
+    ("token.regex", "(?<id>[a-z]+)|\\d+", lignin.RegexPattern),
+    ("doc.jsdoc", "/** @param {string} name */", lignin.JsdocDocument),
+    ("view.erb", "<b><%= name %></b>", lignin.EmbeddedTemplateTemplate),
+    ("query.ql", "from File f where f.getName() = \"app.js\" select f", lignin.QlSourceFile),
+    ("db.dbscheme", "items(unique int id: @item, varchar(20) label: string ref);", lignin.QlDbschemeSchema),
 ]:
     ident = mixed.add_file(path, text)
     root = view.cast(mixed.snapshot().root(ident))
@@ -39,7 +48,26 @@ for path, text, view in [
         assert obj.members().rest()[0].key() == '"items"'
     elif view == lignin.HtmlDocument:
         assert len(root.children()) == 2
-    elif view in (lignin.JavascriptProgram, lignin.TypescriptProgram, lignin.TsxProgram):
+    elif view == lignin.RegexPattern:
+        assert len(root.first().items()) == 1
+        assert len(root.alternatives()) == 1
+    elif view == lignin.JsdocDocument:
+        tags = lignin.JsdocComment.cast(root.comment().node()).tags()
+        assert lignin.JsdocParamTag.cast(tags[0].node()).parameter().node().text().strip() == "name"
+    elif view == lignin.EmbeddedTemplateTemplate:
+        output = lignin.EmbeddedTemplateOutputDirective.cast(root.parts()[1].node())
+        assert output.code().node().text().strip() == "name"
+        assert output.close() == "%>"
+    elif view == lignin.QlDbschemeSchema:
+        assert lignin.QlDbschemeTable.cast(root.entries()[0].node()).rest()[0].name() == "label"
+    elif view == lignin.PhpProgram:
+        assert root.html().node().text() == "<b>"
+        assert root.open() == "<?php"
+        assert len(root.statements()) == 1
+    elif view in (
+        lignin.JavascriptProgram, lignin.TypescriptProgram, lignin.TsxProgram,
+        lignin.BashProgram, lignin.RubyProgram, lignin.JuliaSourceFile,
+    ):
         assert len(root.statements()) == 1
     else:
         assert len(root.items()) == 1
@@ -109,6 +137,16 @@ def find(node, kind):
             if result is not None:
                 return result
     return None
+
+docs = mixed.add_file("docs.sh", "cat <<A 3<<'B' # inputs\none\nA\ntwo\nB\n")
+doc = lignin.BashHeredoc.cast(find(mixed.snapshot().root(docs), "Heredoc"))
+pair = lignin.BashPairedDocs.cast(doc.body().node())
+assert (pair.left().close(), pair.right().close()) == ("A", "B")
+
+pattern = mixed.add_file("pattern.jl", r'pattern = r"^\d+$"im')
+tail = lignin.JuliaStringMacroTail.cast(find(mixed.snapshot().root(pattern), "StringMacroTail"))
+assert tail.literal().node().text() == r'"^\d+$"'
+assert tail.flags() == "im"
 
 raw = mixed.add_file("raw.cs", 'var text = $$$"""{{{model.Id}}}""";')
 hole = lignin.CsharpRawHole.cast(find(mixed.snapshot().root(raw), "RawHole"))

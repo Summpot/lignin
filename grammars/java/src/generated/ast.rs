@@ -4010,7 +4010,7 @@ impl AstNode for LambdaTailBody {
 
 impl utraits::SymbolDecl for Param {
     fn name_text(&self) -> SyntaxResult<&str> {
-        Err(SyntaxError::MissingToken { slot: 3 })
+        self.0.name_at_slot(3, static_token_text).ok_or(SyntaxError::MissingToken { slot: 3 })
     }
     fn node(&self) -> &SyntaxNode { &self.0 }
 }

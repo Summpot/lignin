@@ -175,7 +175,7 @@ fn load_target_files(ws: &mut Workspace, target: &Path) -> Vec<TargetFile> {
     let inputs: Vec<_> = paths
         .into_iter()
         .filter_map(|path| {
-            let ext = path.extension()?.to_str()?;
+            let ext = lignin_bundled::source_extension(&path)?;
             let lang = ws.languages().by_extension(ext)?;
             Some((path, lang))
         })

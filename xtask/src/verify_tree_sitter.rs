@@ -111,6 +111,8 @@ pub(crate) fn corpus_dir(root: &Path, language: &str) -> std::path::PathBuf {
     let repo = match language {
         "csharp" => "c-sharp",
         "tsx" => "typescript",
+        "embedded_template" => "embedded-template",
+        "ql_dbscheme" => "ql-dbscheme",
         _ => language,
     };
     root.join(format!("tree-sitter-{repo}/test/corpus"))
@@ -178,7 +180,10 @@ pub fn run(root: &Path, all_targets: bool, languages: Option<&str>) -> bool {
     // The nightly acceptance check uses the pinned checkouts in CI.
     let mut ok = true;
     for name in languages
-        .unwrap_or("json,javascript,java,html,css,rust,typescript,c,cpp")
+        .unwrap_or(
+            "json,javascript,java,html,css,rust,typescript,c,cpp,\
+                    bash,ruby,php,julia,regex,jsdoc,embedded_template,ql,ql_dbscheme",
+        )
         .split(',')
     {
         ok &= match name {
@@ -193,6 +198,15 @@ pub fn run(root: &Path, all_targets: bool, languages: Option<&str>) -> bool {
             "c" => check!(lignin_lang_c, CLanguage),
             "cpp" => check!(lignin_lang_cpp, CppLanguage),
             "csharp" => check!(lignin_lang_csharp, CsharpLanguage),
+            "bash" => check!(lignin_lang_bash, BashLanguage),
+            "ruby" => check!(lignin_lang_ruby, RubyLanguage),
+            "php" => check!(lignin_lang_php, PhpLanguage),
+            "julia" => check!(lignin_lang_julia, JuliaLanguage),
+            "regex" => check!(lignin_lang_regex, RegexLanguage),
+            "jsdoc" => check!(lignin_lang_jsdoc, JsdocLanguage),
+            "embedded_template" => check!(lignin_lang_embedded_template, EmbeddedTemplateLanguage),
+            "ql" => check!(lignin_lang_ql, QlLanguage),
+            "ql_dbscheme" => check!(lignin_lang_ql_dbscheme, QlDbschemeLanguage),
             _ => {
                 eprintln!("unknown corpus language '{name}'");
                 return false;

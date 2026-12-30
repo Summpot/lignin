@@ -1,0 +1,27 @@
+;; ERB, EJS and ETLua. Host text and embedded code remain separate slices.
+(grammar embedded_template
+  (lexer
+    (mode default
+      (token COMMENT_OPEN "<%#")
+      (token GRAPHQL_OPEN "<%graphql")
+      (token OUTPUT_OPEN #rx"<%(\|?==?|-)")
+      (token DIRECTIVE_OPEN #rx"<%[_|~]?")
+      (token TEXT #rx"[^<]+|<%%|<"))
+    (mode code
+      (token CLOSE #rx"[_=-]?%>")
+      (token CODE #rx"[^%=_-]+|%%>|[%=_-]")))
+
+  (node Template (@reparse-list parts) (field parts (* Part)))
+  (rewrite-entry Part)
+  (choice Part Content Directive OutputDirective CommentDirective GraphqlDirective)
+  (node Content (+ TEXT))
+  (node Directive (field open DIRECTIVE_OPEN)
+    (field code (with-lex-mode code (? Code))) (field close (with-lex-mode code CLOSE)))
+  (node OutputDirective (field open OUTPUT_OPEN)
+    (field code (with-lex-mode code (? Code))) (field close (with-lex-mode code CLOSE)))
+  (node CommentDirective COMMENT_OPEN
+    (field comment (with-lex-mode code (? Comment))) (with-lex-mode code CLOSE))
+  (node GraphqlDirective GRAPHQL_OPEN
+    (field code (with-lex-mode code (? Code))) (with-lex-mode code CLOSE))
+  (node Code (+ CODE))
+  (node Comment (+ CODE)))

@@ -321,7 +321,7 @@ fn verify_fuzzing() -> bool {
     ];
     type Parser = fn(&str) -> lignin_syntax::LigninFileTree;
     type Lookup = fn(u16) -> Option<&'static str>;
-    let seeds: [(&str, &str, Parser, Lookup); 11] = [
+    let seeds: &[(&str, &str, Parser, Lookup)] = &[
         (
             "json",
             "[{\"id\": 1, \"text\": \"\u{1f34e}\"}, null, false]\n/* note */\n42",
@@ -388,6 +388,60 @@ fn verify_fuzzing() -> bool {
             lignin_lang_csharp::parse_csharp,
             lignin_lang_csharp::ast::static_token_text,
         ),
+        (
+            "bash",
+            "#!/usr/bin/env bash\ngreet() {\n  local name=${1:-guest}\n  printf '%s\\n' \"$name\" | tr a-z A-Z\n}\ngreet \"$USER\"\n",
+            lignin_lang_bash::parse_bash,
+            lignin_lang_bash::ast::static_token_text,
+        ),
+        (
+            "ruby",
+            "module Store\n  class Cart\n    def total(items)\n      items.map { |item| item.price }.sum\n    end\n  end\nend",
+            lignin_lang_ruby::parse_ruby,
+            lignin_lang_ruby::ast::static_token_text,
+        ),
+        (
+            "php",
+            "<p><?= $user?->name ?? \"guest\" ?></p>\n<?php function greet(string $name): string { return \"Hello {$name}\"; }",
+            lignin_lang_php::parse_php,
+            lignin_lang_php::ast::static_token_text,
+        ),
+        (
+            "julia",
+            "function twice(x::T) where {T <: Number}\n    return 2x\nend\nvalues = [twice(x) for x in 1:4]",
+            lignin_lang_julia::parse_julia,
+            lignin_lang_julia::ast::static_token_text,
+        ),
+        (
+            "regex",
+            "^(?<id>[a-zA-Z_]\\w*)\\s+\\k<id>(?!\\w)$",
+            lignin_lang_regex::parse_regex,
+            lignin_lang_regex::ast::static_token_text,
+        ),
+        (
+            "jsdoc",
+            "/** Example {@link User}.\n * @param {{x: number}} [point] - Origin\n * @returns {number}\n */",
+            lignin_lang_jsdoc::parse_jsdoc,
+            lignin_lang_jsdoc::ast::static_token_text,
+        ),
+        (
+            "embedded_template",
+            "<div><% if user %><%= user.name -%><% end %></div>",
+            lignin_lang_embedded_template::parse_embedded_template,
+            lignin_lang_embedded_template::ast::static_token_text,
+        ),
+        (
+            "ql",
+            "import javascript\nfrom File f where f.getName() = \"app.js\" select f",
+            lignin_lang_ql::parse_ql,
+            lignin_lang_ql::ast::static_token_text,
+        ),
+        (
+            "ql_dbscheme",
+            "items(unique int id: @item, varchar(20) label: string ref);",
+            lignin_lang_ql_dbscheme::parse_ql_dbscheme,
+            lignin_lang_ql_dbscheme::ast::static_token_text,
+        ),
     ];
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut next_u64 = || -> u64 {
@@ -399,7 +453,7 @@ fn verify_fuzzing() -> bool {
     let mut cases = 0usize;
     let t0 = Instant::now();
     for round in 0..600 {
-        for (language, seed, parse, lookup) in seeds {
+        for &(language, seed, parse, lookup) in seeds {
             let cut = seed.floor_char_boundary(round % (seed.len() + 1));
             let mut input = seed[..cut].to_owned();
             let garbage = [

@@ -101,6 +101,78 @@
     "target": "css::HashValue",
     "replacement": "#285faa"
   },
+  "bash": {
+    "title": "Bash",
+    "name": "greet.sh",
+    "text": "#!/usr/bin/env bash\n\ngreet() {\n  local name=${1:-guest}\n  echo \"Hello, $name!\"\n}\n\ngreet Alex",
+    "kind": "FuncDecl",
+    "target": "bash::StringExpr",
+    "replacement": "\"Welcome, $name!\""
+  },
+  "ruby": {
+    "title": "Ruby",
+    "name": "cart.rb",
+    "text": "class Cart\n  def total(items)\n    items.map { |item| item.price }.sum + 5\n  end\nend",
+    "kind": "MethodDecl",
+    "target": "ruby::LiteralExpr",
+    "replacement": "10"
+  },
+  "php": {
+    "title": "PHP",
+    "name": "price.php",
+    "text": "<?php\nfunction total(int $price, int $count): int {\n    return $price * $count + 5;\n}\n?>\n<p><?= total(12, 3) ?></p>",
+    "kind": "FuncDecl",
+    "target": "php::AddExpr",
+    "replacement": "$price * $count + 10"
+  },
+  "julia": {
+    "title": "Julia",
+    "name": "scale.jl",
+    "text": "function scale(x::T) where {T <: Number}\n    return x * 2\nend\n\nvalues = [scale(x) for x in 1:5]",
+    "kind": "CallExpr",
+    "target": "julia::MulExpr",
+    "replacement": "x * 3"
+  },
+  "regex": {
+    "title": "Regex",
+    "name": "date.regex",
+    "text": "^(?<year>\\d{4})-(?<month>0[1-9]|1[0-2])-(?<day>\\d{2})$",
+    "kind": "NamedGroup",
+    "target": "regex::CharacterClass",
+    "replacement": "[0-9]"
+  },
+  "jsdoc": {
+    "title": "JSDoc",
+    "name": "point.jsdoc",
+    "text": "/**\n * Measure the distance from the origin.\n * @param {{x: number, y: number}} point - A point on the grid.\n * @returns {number} The distance.\n */",
+    "kind": "ParamTag",
+    "target": "jsdoc::TypeTag",
+    "replacement": "@returns {number} The distance in pixels."
+  },
+  "embedded_template": {
+    "title": "ERB / EJS",
+    "name": "welcome.erb",
+    "text": "<ul>\n  <% users.each do |user| %>\n    <li><%= user.name %></li>\n  <% end %>\n</ul>",
+    "kind": "OutputDirective",
+    "target": "embedded_template::OutputDirective",
+    "replacement": "<%= user.display_name %>"
+  },
+  "ql": {
+    "title": "CodeQL",
+    "name": "files.ql",
+    "text": "import javascript\n\nfrom File f\nwhere f.getName() = \"index.js\"\nselect f, f.getName() as name\norder by name",
+    "kind": "CallExpr",
+    "target": "ql::LiteralExpr",
+    "replacement": "\"main.js\""
+  },
+  "ql_dbscheme": {
+    "title": "DBScheme",
+    "name": "catalog.dbscheme",
+    "text": "#keyset[id]\nproducts(\n  unique int id: @product,\n  varchar(80) name: string ref,\n  float price: float ref\n);",
+    "kind": "Column",
+    "target": "ql_dbscheme::Table",
+    "replacement": "#indexed\n$?node"
+  },
   "lig": {
     "title": "Lignin",
     "name": "names.lig",

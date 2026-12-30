@@ -26,6 +26,15 @@ const examples = [
     ["c", "calc.c", "int sum(int a, int b) { return a + b; }", api.CTranslationUnit],
     ["cpp", "generic.cpp", "template<typename T> T id(T x) { return x; }", api.CppTranslationUnit],
     ["csharp", "Box.cs", 'public record Box<T>(T Value) where T : class { string Show() => $$$"""{{{Value}}}"""; }', api.CsharpCompilationUnit],
+    ["bash", ".bashrc", "greet() { printf \"%s\\n\" \"$1\"; }", api.BashProgram],
+    ["ruby", "Gemfile", "gem \"rake\", \"~> 13\"", api.RubyProgram],
+    ["php", "app.php", "<b><?php function total(int $x) { return $x + 1; }", api.PhpProgram],
+    ["julia", "calc.jl", "twice(x::T) where {T <: Number} = 2x", api.JuliaSourceFile],
+    ["regex", "token.regex", "(?<id>[a-z]+)|\\d+", api.RegexPattern],
+    ["jsdoc", "doc.jsdoc", "/** @param {string} name */", api.JsdocDocument],
+    ["embedded_template", "view.erb", "<b><%= name %></b>", api.EmbeddedTemplateTemplate],
+    ["ql", "query.ql", "from File f where f.getName() = \"app.js\" select f", api.QlSourceFile],
+    ["ql_dbscheme", "db.dbscheme", "items(unique int id: @item, varchar(20) label: string ref);", api.QlDbschemeSchema],
 ];
 const mixed = new api.Workspace();
 for (const [, fileName, text, view] of examples) {
@@ -37,12 +46,51 @@ for (const [, fileName, text, view] of examples) {
         assert.equal(obj.members().rest()[0].key(), '"items"');
     } else if (view === api.HtmlDocument) {
         assert.equal(root.children().length, 2);
-    } else if ([api.JavascriptProgram, api.TypescriptProgram, api.TsxProgram].includes(view)) {
+    } else if (view === api.RegexPattern) {
+        assert.equal(root.first().items().length, 1);
+        assert.equal(root.alternatives().length, 1);
+    } else if (view === api.JsdocDocument) {
+        const tags = api.JsdocComment.cast(root.comment().node()).tags();
+        assert.equal(api.JsdocParamTag.cast(tags[0].node()).parameter().node().text().trim(), "name");
+    } else if (view === api.EmbeddedTemplateTemplate) {
+        const output = api.EmbeddedTemplateOutputDirective.cast(root.parts()[1].node());
+        assert.equal(output.code().node().text().trim(), "name");
+        assert.equal(output.close(), "%>");
+    } else if (view === api.QlDbschemeSchema) {
+        assert.equal(api.QlDbschemeTable.cast(root.entries()[0].node()).rest()[0].name(), "label");
+    } else if (view === api.PhpProgram) {
+        assert.equal(root.html().node().text(), "<b>");
+        assert.equal(root.open(), "<?php");
+        assert.equal(root.statements().length, 1);
+    } else if ([
+        api.JavascriptProgram, api.TypescriptProgram, api.TsxProgram,
+        api.BashProgram, api.RubyProgram, api.JuliaSourceFile,
+    ].includes(view)) {
         assert.equal(root.statements().length, 1);
     } else {
         assert.equal(root.items().length, 1);
     }
 }
+function find(node, kind) {
+    if (node.kind() === kind) return node;
+    const count = wasm ? node.slot_count() : node.slotCount();
+    for (let i = 0; i < count; ++i) {
+        const child = node.child(i);
+        const found = child && find(child, kind);
+        if (found) return found;
+    }
+}
+
+const docs = "cat <<A 3<<'B' # inputs\none\nA\ntwo\nB\n";
+const docsId = wasm ? mixed.add_file("docs.sh", docs) : mixed.addFile("docs.sh", docs);
+const doc = api.BashHeredoc.cast(find(mixed.snapshot().root(docsId), "Heredoc"));
+const pair = api.BashPairedDocs.cast(doc.body().node());
+assert.deepEqual([pair.left().close(), pair.right().close()], ["A", "B"]);
+const pattern = 'pattern = r"^\\d+$"im';
+const patternId = wasm ? mixed.add_file("pattern.jl", pattern) : mixed.addFile("pattern.jl", pattern);
+const tail = api.JuliaStringMacroTail.cast(find(mixed.snapshot().root(patternId), "StringMacroTail"));
+assert.equal(tail.literal().node().text(), '"^\\d+$"');
+assert.equal(tail.flags(), "im");
 assert.deepEqual(JSON.parse(mixed.snapshot().diagnostics()), []);
 const ws = new api.Workspace();
 const source = "package p\nfunc f() { old() }\n";
@@ -104,6 +152,15 @@ if (wasm) {
         ["rust", "fn f() { if cond { log!() } (n + 1) as u16 }"],
         ["css", "article:hover { color: ; }"],
         ["html", "<article>oops</aside>"],
+        ["bash", "if [[ -f $1 ]]; then echo \"$(cat \"$1\")\";"],
+        ["ruby", "def greet(x)\n  \"Hi #{x}\"\n"],
+        ["php", "<?php function f(int $x) { return $x + ;"],
+        ["julia", "struct Point{T}\n    x::T\n"],
+        ["regex", "(?<word>[a-z]+"],
+        ["jsdoc", "/** @type {{x: number} */"],
+        ["embedded_template", "<b><%= name"],
+        ["ql", "from int i where i = select i"],
+        ["ql_dbscheme", "items(int id: );"],
     ]) {
         assert.deepEqual(host.parse(language, src), api.parse_summary(language, src));
         assert.equal(host.round_trip(language, src), src);

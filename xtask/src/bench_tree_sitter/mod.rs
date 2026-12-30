@@ -79,7 +79,7 @@ impl Frontend {
     }
 }
 
-fn frontends() -> [Frontend; 13] {
+fn frontends() -> [Frontend; 22] {
     [
         Frontend::new::<lignin_lang_go::GoLanguage>(tree_sitter_go::LANGUAGE.into()),
         Frontend::new::<lignin_lang_python::PythonLanguage>(tree_sitter_python::LANGUAGE.into()),
@@ -98,6 +98,19 @@ fn frontends() -> [Frontend; 13] {
         Frontend::new::<lignin_lang_json::JsonLanguage>(tree_sitter_json::LANGUAGE.into()),
         Frontend::new::<lignin_lang_html::HtmlLanguage>(tree_sitter_html::LANGUAGE.into()),
         Frontend::new::<lignin_lang_css::CssLanguage>(tree_sitter_css::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_bash::BashLanguage>(tree_sitter_bash::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_ruby::RubyLanguage>(tree_sitter_ruby::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_php::PhpLanguage>(tree_sitter_php::LANGUAGE_PHP.into()),
+        Frontend::new::<lignin_lang_julia::JuliaLanguage>(tree_sitter_julia::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_regex::RegexLanguage>(tree_sitter_regex::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_jsdoc::JsdocLanguage>(tree_sitter_jsdoc::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>(
+            tree_sitter_embedded_template::LANGUAGE.into(),
+        ),
+        Frontend::new::<lignin_lang_ql::QlLanguage>(tree_sitter_ql::LANGUAGE.into()),
+        Frontend::new::<lignin_lang_ql_dbscheme::QlDbschemeLanguage>(
+            tree_sitter_ql_dbscheme::LANGUAGE.into(),
+        ),
     ]
 }
 
@@ -242,11 +255,7 @@ fn source_cases<'a>(
 ) -> impl Iterator<Item = Result<Case, String>> + 'a {
     files
         .iter()
-        .filter(|path| {
-            path.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| ext.contains(&e))
-        })
+        .filter(|path| lignin_bundled::source_extension(path).is_some_and(|e| ext.contains(&e)))
         .map(move |path| {
             let source =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -417,11 +426,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .iter()
             .filter_map(|package| {
                 let name = package.get("name")?.as_str()?;
-                if name == "tree-sitter" || name.starts_with("tree-sitter-") {
-                    Some((name, package.get("version")?.as_str()?))
-                } else {
-                    None
+                if name != "tree-sitter" && !name.starts_with("tree-sitter-") {
+                    return None;
                 }
+                let mut version = package.get("version")?.as_str()?.to_owned();
+                // Unreleased Git fixes can share a version with a published crate.
+                if let Some(source) = package.get("source").and_then(|v| v.as_str())
+                    && source.starts_with("git+")
+                    && let Some((_, rev)) = source.rsplit_once('#')
+                {
+                    version.push_str("+git.");
+                    version.push_str(rev);
+                }
+                Some((name, version))
             })
             .collect();
         let output = serde_json::json!({

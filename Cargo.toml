@@ -29,6 +29,15 @@ members = [
     "grammars/c",
     "grammars/cpp",
     "grammars/csharp",
+    "grammars/bash",
+    "grammars/ruby",
+    "grammars/php",
+    "grammars/julia",
+    "grammars/regex",
+    "grammars/jsdoc",
+    "grammars/embedded_template",
+    "grammars/ql",
+    "grammars/ql_dbscheme",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-bundled",
@@ -103,6 +112,15 @@ lignin-lang-tsx = { path = "grammars/tsx" }
 lignin-lang-c = { path = "grammars/c" }
 lignin-lang-cpp = { path = "grammars/cpp" }
 lignin-lang-csharp = { path = "grammars/csharp" }
+lignin-lang-bash = { path = "grammars/bash" }
+lignin-lang-ruby = { path = "grammars/ruby" }
+lignin-lang-php = { path = "grammars/php" }
+lignin-lang-julia = { path = "grammars/julia" }
+lignin-lang-regex = { path = "grammars/regex" }
+lignin-lang-jsdoc = { path = "grammars/jsdoc" }
+lignin-lang-embedded_template = { path = "grammars/embedded_template" }
+lignin-lang-ql = { path = "grammars/ql" }
+lignin-lang-ql_dbscheme = { path = "grammars/ql_dbscheme" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
 lignin-bundled = { path = "crates/lignin-bundled" }
@@ -176,6 +194,51 @@ opt-level = 2
 overflow-checks = false
 
 [profile.dev.package.lignin-lang-csharp]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-bash]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-ruby]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-php]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-julia]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-regex]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-jsdoc]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-embedded_template]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-ql]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-ql_dbscheme]
 debug = 0
 opt-level = 2
 overflow-checks = false

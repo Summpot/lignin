@@ -320,7 +320,7 @@ fn inserting_a_typedef_invalidates_a_context_free_declaration_list() {
 }
 
 #[test]
-fn incremental_declarations_preserve_typed_and_jsx_bodies() {
+fn incremental_declarations_preserve_bodies() {
     fn check<L: StaticSyntaxLanguage>(prefix: &str, item: &str, suffix: &str) {
         let mut source = prefix.to_owned();
         for i in 0..32 {
@@ -347,4 +347,13 @@ fn incremental_declarations_preserve_typed_and_jsx_bodies() {
         "",
     );
     check::<lignin_lang_csharp::CsharpLanguage>("class C {\n", "int f$id(int x) => x + 1;\n", "}");
+    check::<lignin_lang_bash::BashLanguage>("", "f$id() { echo $1; }\n", "");
+    check::<lignin_lang_ruby::RubyLanguage>("", "def f$id(x)\n  x + 1\nend\n", "");
+    check::<lignin_lang_php::PhpLanguage>("<?php\n", "function f$id($x) { return $x + 1; }\n", "");
+    check::<lignin_lang_julia::JuliaLanguage>("", "function f$id(x)\n  x + 1\nend\n", "");
+    check::<lignin_lang_ql::QlLanguage>("", "int f$id(int x) { result = x + 1 }\n", "");
+    check::<lignin_lang_ql_dbscheme::QlDbschemeLanguage>("", "f$id(int x: int ref);\n", "");
+    check::<lignin_lang_jsdoc::JsdocLanguage>("/**\n", " * @param {number} f$id\n", " */");
+    check::<lignin_lang_regex::RegexLanguage>("start", "|f$id[a-z]+", "$");
+    check::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>("", "<%= f$id %>\n", "");
 }

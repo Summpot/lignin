@@ -855,9 +855,7 @@ pub fn bench_scan(dir: &Path) {
     let mut paths = Vec::new();
     for file in std::fs::read_dir(dir).expect_io(dir.display()) {
         let path = file.expect_io(dir.display()).path();
-        let Some(lang) = path
-            .extension()
-            .and_then(|e| e.to_str())
+        let Some(lang) = lignin_bundled::source_extension(&path)
             .and_then(|ext| ws.languages().by_extension(ext))
         else {
             continue;

@@ -37,6 +37,81 @@ impl Highlighter {
             }
         };
 
+        match self.language {
+            "regex" => {
+                return Some(match kind {
+                    "IDENT" => Variable,
+                    "COUNT" => Number,
+                    "CHARACTER" | "ClassLiteral" => String,
+                    "ESCAPE" | "EscapedChar" | "ClassEscape" | "PROPERTY" | "POSIX" | "BACKREF"
+                    | "BOUNDARY" => Regexp,
+                    "LPAREN" | "RPAREN" | "LBRACK" | "RBRACK" => Punctuation,
+                    _ => Operator,
+                });
+            }
+            "jsdoc" => {
+                return Some(match kind {
+                    "ParamTagName" | "NamedTagName" | "TypeTagName" | "AtName" | "InlineOpen" => {
+                        Keyword
+                    }
+                    "TypeText" => Type,
+                    "CodeText" | "STRING" => String,
+                    "IDENT" if parent == "Name" => Parameter,
+                    "IDENT" if parent == "Property" => Property,
+                    "NUMBER" => Number,
+                    _ => Comment,
+                });
+            }
+            "embedded_template" => {
+                return match kind {
+                    "TEXT" => None,
+                    "CODE" if parent == "Comment" || outer(1) == "Comment" => Some(Comment),
+                    "CODE" => Some(String),
+                    _ => Some(Keyword),
+                };
+            }
+            "bash" => match kind {
+                "HASH" | "CommentText" => return Some(Comment),
+                "VAR" | "QVar" | "PVar" | "AVar" | "ParamName" | "AName" => return Some(Variable),
+                "IDENT" | "WORD"
+                    if matches!(parent, "CommandName") || outer(1) == "CommandName" =>
+                {
+                    return Some(Function);
+                }
+                "WORD" | "ESCAPED" | "PSingle" | "PQuote" | "AQuote" => return Some(String),
+                _ => {}
+            },
+            "php" => match kind {
+                "HtmlText" => return None,
+                "VARIABLE" if parent == "Parameter" => return Some(Parameter),
+                "VARIABLE" | "StringVar" => return Some(Variable),
+                "MethodName" => return Some(Method),
+                "CommentClose" => return Some(Comment),
+                _ => {}
+            },
+            "ruby" if kind == "DefName" => return Some(Method),
+            "ruby" if parent == "MethodName" && outer(1) == "MemberTail" => return Some(member(2)),
+            "julia" => match kind {
+                "BangName" => return Some(Function),
+                "IndexLimit" => return Some(Keyword),
+                _ if matches!(parent, "StringMacroTail" | "MacroLiteral") => return Some(String),
+                "IDENT" if matches!(parent, "FuncDeclName" | "ShortFuncDeclName") => {
+                    return Some(Function);
+                }
+                "IDENT" if parent == "NamedParamName" => return Some(Parameter),
+                _ => {}
+            },
+            "ql_dbscheme" if field == Some("name") && parent == "Column" => return Some(Property),
+            "ql" if kind == "AGGREGATE" => {
+                return Some(if parent == "AggregateExpr" {
+                    Function
+                } else {
+                    Variable
+                });
+            }
+            _ => {}
+        }
+
         // These slots admit literal strings and keyword tokens as names.
         match (parent, field) {
             ("Pair", Some("key")) | ("PropertyKeyKey", _) => return Some(Property),
@@ -86,7 +161,10 @@ impl Highlighter {
                     "FuncDef" | "FuncDecl" | "FunctionItem" | "FunctionExpr" | "FunctionCall",
                     Some("name"),
                 ) => Function,
+                ("PredicateDecl" | "ShortFuncDecl" | "MacroDecl", Some("name")) => Function,
                 ("ConstructorDecl" | "MethodDecl", Some("name")) => Method,
+                ("ModuleDecl", Some("name")) => Namespace,
+                ("Table" | "NewtypeDecl", Some("name")) => Type,
                 ("ParamName" | "NamedParam" | "Parameter" | "LambdaParam", _) => Parameter,
                 ("AttrTail" | "MemberTail" | "FieldTail" | "SelectorOrTypeAssert", _) => member(1),
                 ("MemberTailMember", _) => member(2),
@@ -169,6 +247,12 @@ impl Highlighter {
             }
             _ if kind.starts_with("Kw") => Keyword,
             "REGEX" | "RawRegex" | "RegexpTail" => Regexp,
+            "DBTYPE" => Type,
+            "IVAR" | "GLOBAL" => Variable,
+            "MODIFIER" | "QUANTIFIER" => Keyword,
+            "TripleOpen" | "TripleText" | "TripleEnd" | "StringTick" | "CommandText"
+            | "CommandEnd" | "DocName" | "DocLine" | "DocText" | "DocLabel" | "RoundText"
+            | "SquareText" | "BraceText" | "AngleText" | "LiteralChar" => String,
             "STRING" | "SSTRING" | "TSTRING" | "TSSTRING" | "VERBATIM" | "CHAR" | "CHARACTER"
             | "RUNE" | "RawString" | "RawBytes" | "RawCString" | "TextBlock" | "TICK" | "CHUNK"
             | "TemplateEnd" | "AttrString" | "QUOTED" | "UNQUOTED" | "URL" | "VerbatimStart"

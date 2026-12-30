@@ -1201,17 +1201,26 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-db",
+ "lignin-lang-bash",
  "lignin-lang-c",
  "lignin-lang-cpp",
  "lignin-lang-csharp",
  "lignin-lang-css",
+ "lignin-lang-embedded_template",
  "lignin-lang-go",
  "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
+ "lignin-lang-jsdoc",
  "lignin-lang-json",
+ "lignin-lang-julia",
  "lignin-lang-lig",
+ "lignin-lang-php",
  "lignin-lang-python",
+ "lignin-lang-ql",
+ "lignin-lang-ql_dbscheme",
+ "lignin-lang-regex",
+ "lignin-lang-ruby",
  "lignin-lang-rust",
  "lignin-lang-tsx",
  "lignin-lang-typescript",
@@ -1297,17 +1306,26 @@ dependencies = [
  "lignin-base",
  "lignin-bundled",
  "lignin-db",
+ "lignin-lang-bash",
  "lignin-lang-c",
  "lignin-lang-cpp",
  "lignin-lang-csharp",
  "lignin-lang-css",
+ "lignin-lang-embedded_template",
  "lignin-lang-go",
  "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
+ "lignin-lang-jsdoc",
  "lignin-lang-json",
+ "lignin-lang-julia",
  "lignin-lang-lig",
+ "lignin-lang-php",
  "lignin-lang-python",
+ "lignin-lang-ql",
+ "lignin-lang-ql_dbscheme",
+ "lignin-lang-regex",
+ "lignin-lang-ruby",
  "lignin-lang-rust",
  "lignin-lang-tsx",
  "lignin-lang-typescript",
@@ -1381,6 +1399,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-bash"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-c"
 version = "0.1.0"
 dependencies = [
@@ -1418,6 +1448,18 @@ dependencies = [
 
 [[package]]
 name = "lignin-lang-css"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-embedded_template"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
@@ -1479,7 +1521,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-jsdoc"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-json"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-julia"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
@@ -1504,6 +1570,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-php"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-python"
 version = "0.1.0"
 dependencies = [
@@ -1516,6 +1594,54 @@ dependencies = [
  "lignin-syntax",
  "serde",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "lignin-lang-ql"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-ql_dbscheme"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-regex"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-ruby"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
 ]
 
 [[package]]
@@ -1599,17 +1725,26 @@ dependencies = [
  "lignin-base",
  "lignin-db",
  "lignin-highlight",
+ "lignin-lang-bash",
  "lignin-lang-c",
  "lignin-lang-cpp",
  "lignin-lang-csharp",
  "lignin-lang-css",
+ "lignin-lang-embedded_template",
  "lignin-lang-go",
  "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
+ "lignin-lang-jsdoc",
  "lignin-lang-json",
+ "lignin-lang-julia",
  "lignin-lang-lig",
+ "lignin-lang-php",
  "lignin-lang-python",
+ "lignin-lang-ql",
+ "lignin-lang-ql_dbscheme",
+ "lignin-lang-regex",
+ "lignin-lang-ruby",
  "lignin-lang-rust",
  "lignin-lang-tsx",
  "lignin-lang-typescript",
@@ -2746,6 +2881,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-c"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2780,6 +2925,16 @@ name = "tree-sitter-css"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-embedded-template"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "833d528e8fcb4e49ddb04d4d6450ddb8ac08f282a58fec94ce981c9c5dbf7e3a"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -2826,10 +2981,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter-jsdoc"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a70da85d41e05dae5d323a4b76fa0955d16fa0394415cea2034de046a21ea6a"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-json"
 version = "0.24.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-julia"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4144731a178812ee867619b1e98b3b91e54c1652304b26e5ebe3175b701de323"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -2842,10 +3017,59 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
 
 [[package]]
+name = "tree-sitter-php"
+version = "0.26.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fe289445372ee2671ec665866ea497f0677826bc1ab3221923d45a44c6b79b5"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree-sitter-python"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ql"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80b7bcaf39acefbb199417a6ec2fd0c038083ba115da3e4f4426c820dc76d386"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ql-dbscheme"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60ccef99d727a4bdd51dd7d259e3d15b1329c972583a09d56a673a60cae54877"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-regex"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd8a59be9f0ac131fd8f062eaaba14882b2fa5a6a7882a20134cb1d60df2e625"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ruby"
+version = "0.23.1"
+source = "git+https://github.com/tree-sitter/tree-sitter-ruby?rev=ad907a69da0c8a4f7a943a7fe012712208da6dee#ad907a69da0c8a4f7a943a7fe012712208da6dee"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -3582,17 +3806,26 @@ dependencies = [
  "lignin-db",
  "lignin-grammar-ir",
  "lignin-grammar-lower",
+ "lignin-lang-bash",
  "lignin-lang-c",
  "lignin-lang-cpp",
  "lignin-lang-csharp",
  "lignin-lang-css",
+ "lignin-lang-embedded_template",
  "lignin-lang-go",
  "lignin-lang-html",
  "lignin-lang-java",
  "lignin-lang-javascript",
+ "lignin-lang-jsdoc",
  "lignin-lang-json",
+ "lignin-lang-julia",
  "lignin-lang-lig",
+ "lignin-lang-php",
  "lignin-lang-python",
+ "lignin-lang-ql",
+ "lignin-lang-ql_dbscheme",
+ "lignin-lang-regex",
+ "lignin-lang-ruby",
  "lignin-lang-rust",
  "lignin-lang-tsx",
  "lignin-lang-typescript",
@@ -3612,16 +3845,25 @@ dependencies = [
  "sha2",
  "toml 1.2.3+spec-1.1.0",
  "tree-sitter",
+ "tree-sitter-bash",
  "tree-sitter-c",
  "tree-sitter-c-sharp",
  "tree-sitter-cpp",
  "tree-sitter-css",
+ "tree-sitter-embedded-template",
  "tree-sitter-go",
  "tree-sitter-html",
  "tree-sitter-java",
  "tree-sitter-javascript",
+ "tree-sitter-jsdoc",
  "tree-sitter-json",
+ "tree-sitter-julia",
+ "tree-sitter-php",
  "tree-sitter-python",
+ "tree-sitter-ql",
+ "tree-sitter-ql-dbscheme",
+ "tree-sitter-regex",
+ "tree-sitter-ruby",
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "wasm-encoder",

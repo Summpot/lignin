@@ -18,6 +18,15 @@ fn check(body: &str, expected: Option<&str>) {
 }
 
 #[test]
+fn binding_schema_keeps_word_boundaries_in_the_language_id() {
+    let source = r#"(grammar demo_lang (lexer (mode default (token A "a"))) (node File A))"#;
+    let (ast, _, _) = compile_codegen(source).unwrap();
+    assert!(ast.contains("macro_rules! lignin_demo_lang_schema"));
+    assert!(ast.contains("$args demo_lang {"));
+    assert!(ast.contains("DemoLangFile File"));
+}
+
+#[test]
 fn expression_binding_powers_require_explicit_unsigned_values() {
     check(
         "(node File Expr) (pratt Expr (atom A) (prec (infix 40 :assoc)))",

@@ -154,6 +154,55 @@ fn template(language: &str) -> (&'static str, &'static str, &'static str, &'stat
             "\n",
             ".item-$id:hover, .item-$id:focus {\n  color: var(--price, #345);\n  padding: $valuepx 1em;\n  display: block;\n}",
         ),
+        "bash" => (
+            "",
+            "\n\n",
+            "\n",
+            "total$id() {\n  local price=$1 count=$2\n  if [[ $count -gt 0 ]]; then echo $((price * count + $value)); fi\n}",
+        ),
+        "ruby" => (
+            "",
+            "\n\n",
+            "\n",
+            "def total$id(price, count)\n  return 0 if count <= 0\n  price * count + $value\nend",
+        ),
+        "php" => (
+            "<?php\n",
+            "\n\n",
+            "\n",
+            "function total$id(int $price, int $count): int {\n    if ($count <= 0) return 0;\n    return $price * $count + $value;\n}",
+        ),
+        "julia" => (
+            "",
+            "\n\n",
+            "\n",
+            "function total$id(price::Int, count::Int)\n    if count <= 0\n        return 0\n    end\n    return price * count + $value\nend",
+        ),
+        "regex" => ("", "|\n", "\n", "(?:item$id-[a-zA-Z]+[0-9]{2,5}-$value)"),
+        "jsdoc" => (
+            "/**\n",
+            "\n",
+            "\n */\n",
+            " * @param {number} price$id - Unit price in cents. Default is $value.",
+        ),
+        "embedded_template" => (
+            "",
+            "\n",
+            "\n",
+            "<article id=\"item-$id\"><% if price %><%= price + $value %><% end %></article>",
+        ),
+        "ql" => (
+            "",
+            "\n\n",
+            "\n",
+            "int total$id(int price, int qty) {\n  qty > 0 and result = price * qty + $value\n}",
+        ),
+        "ql_dbscheme" => (
+            "",
+            "\n\n",
+            "\n",
+            "invoice$id(\n  unique int id: @invoice$id,\n  varchar($value) label: string ref\n);",
+        ),
         _ => unreachable!("missing fixture for {language}"),
     }
 }

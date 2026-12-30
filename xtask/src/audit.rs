@@ -16,7 +16,8 @@ pub fn scan(dir: &Path, mode: &str, edits: usize) {
         .expect_io(dir.display())
         .into_iter()
         .filter_map(|path| {
-            let lang = ws.languages().by_extension(path.extension()?.to_str()?)?;
+            let ext = lignin_bundled::source_extension(&path)?;
+            let lang = ws.languages().by_extension(ext)?;
             Some((path, lang))
         })
         .collect::<Vec<_>>();

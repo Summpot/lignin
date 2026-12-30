@@ -4,17 +4,28 @@ pub use lignin_std::SyntaxError;
 use lignin_std::{AstNode, StaticSyntaxLanguage};
 use lignin_syntax::{SyntaxNode, SyntaxToken};
 
+pub use lignin_lang_bash::{ast as bash, lignin_bash_schema};
 pub use lignin_lang_c::{ast as c, lignin_c_schema};
 pub use lignin_lang_cpp::{ast as cpp, lignin_cpp_schema};
 pub use lignin_lang_csharp::{ast as csharp, lignin_csharp_schema};
 pub use lignin_lang_css::{ast as css, lignin_css_schema};
+pub use lignin_lang_embedded_template::{
+    ast as embedded_template, lignin_embedded_template_schema,
+};
 pub use lignin_lang_go::{ast as go, lignin_go_schema};
 pub use lignin_lang_html::{ast as html, lignin_html_schema};
 pub use lignin_lang_java::{ast as java, lignin_java_schema};
 pub use lignin_lang_javascript::{ast as javascript, lignin_javascript_schema};
+pub use lignin_lang_jsdoc::{ast as jsdoc, lignin_jsdoc_schema};
 pub use lignin_lang_json::{ast as json, lignin_json_schema};
+pub use lignin_lang_julia::{ast as julia, lignin_julia_schema};
 pub use lignin_lang_lig::{ast as lig, lignin_lig_schema};
+pub use lignin_lang_php::{ast as php, lignin_php_schema};
 pub use lignin_lang_python::{ast as python, lignin_python_schema};
+pub use lignin_lang_ql::{ast as ql, lignin_ql_schema};
+pub use lignin_lang_ql_dbscheme::{ast as ql_dbscheme, lignin_ql_dbscheme_schema};
+pub use lignin_lang_regex::{ast as regex, lignin_regex_schema};
+pub use lignin_lang_ruby::{ast as ruby, lignin_ruby_schema};
 pub use lignin_lang_rust::{ast as rust, lignin_rust_schema};
 pub use lignin_lang_tsx::{ast as tsx, lignin_tsx_schema};
 pub use lignin_lang_typescript::{ast as typescript, lignin_typescript_schema};
@@ -74,6 +85,15 @@ macro_rules! export_views{
         $crate::views::lignin_c_schema!($emit $options);
         $crate::views::lignin_cpp_schema!($emit $options);
         $crate::views::lignin_csharp_schema!($emit $options);
+        $crate::views::lignin_bash_schema!($emit $options);
+        $crate::views::lignin_ruby_schema!($emit $options);
+        $crate::views::lignin_php_schema!($emit $options);
+        $crate::views::lignin_julia_schema!($emit $options);
+        $crate::views::lignin_regex_schema!($emit $options);
+        $crate::views::lignin_jsdoc_schema!($emit $options);
+        $crate::views::lignin_embedded_template_schema!($emit $options);
+        $crate::views::lignin_ql_schema!($emit $options);
+        $crate::views::lignin_ql_dbscheme_schema!($emit $options);
         $crate::views::lignin_lig_schema!($emit $options);
     };
 }

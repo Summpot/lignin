@@ -1947,6 +1947,83 @@ fn rust_imports_aliases_and_method_receivers_use_source_signatures() {
 }
 
 #[test]
+fn scripts_templates_and_codeql_queries_use_their_own_grammar_in_one_workspace() {
+    let p = Project::new();
+    let cases = [
+        (
+            ".bashrc",
+            "greet() { echo hello; }",
+            r#"(FunctionDecl name: "greet")"#,
+            "greet() { echo hi; }",
+        ),
+        (
+            "Rakefile",
+            "task :build do\n  run(1)\nend",
+            r#"(CallExpr callee: "run")"#,
+            "run(2)",
+        ),
+        (
+            "index.phtml",
+            "<?php echo total(3); ?>",
+            r#"(CallExpr callee: "total")"#,
+            "total(4)",
+        ),
+        (
+            "calc.jl",
+            "x = twice(10)",
+            r#"(CallExpr callee: "twice")"#,
+            "twice(20)",
+        ),
+        ("word.regexp", "[a-z]+", "(regex::CharacterClass)", "[A-Z]"),
+        (
+            "docs.jsdoc",
+            "/** @returns {int} */",
+            "(jsdoc::TypeTag)",
+            "@returns {number}",
+        ),
+        (
+            "show.ejs",
+            "<b><%= name %></b>",
+            "(embedded_template::OutputDirective)",
+            "<%= label %>",
+        ),
+        (
+            "module.qll",
+            "predicate valid(int i) { i > 0 }",
+            "(ql::CompareExpr)",
+            "i >= 0",
+        ),
+        (
+            "catalog.dbscheme",
+            "item(int id: @item);",
+            r#"(ql_dbscheme::Table name: "item")"#,
+            "item(unique int id: @item);",
+        ),
+    ];
+    for (name, source, _, _) in cases {
+        p.put(name, source);
+    }
+    p.ok(&["check", "."]);
+    for (name, _, pattern, replacement) in cases {
+        p.put(
+            "q.ligq",
+            format!(r#"(query (match ?n {pattern}) (emit-diagnostic :kind "item" :node ?n))"#),
+        );
+        let out = p.ok(&["query", "q.ligq", "."]);
+        assert!(
+            out.contains(name) && out.contains("1 hit)"),
+            "{name}: {out}"
+        );
+        p.put(
+            "r.ligq",
+            format!(r#"(rewrite edit (when (match ?n {pattern})) (replace ?n "{replacement}"))"#),
+        );
+        let diff = p.ok(&["rewrite", "r.ligq", name]);
+        assert!(diff.contains(replacement), "{name}: {diff}");
+    }
+}
+
+#[test]
 fn bundled_frontend_check_errors_include_the_source_path() {
     let p = Project::new();
     for (file, source) in [
@@ -1958,6 +2035,15 @@ fn bundled_frontend_check_errors_include_the_source_path() {
         ("broken.c", "int f(void) { return x + ; }"),
         ("broken.hpp", "template<class T> struct S { T value;"),
         ("broken.cs", "class C { int Add(int x) => x + ; }"),
+        ("broken.sh", "if [[ -f $1 ]]; then echo \"$(cat \"$1\")\";"),
+        ("broken.rb", "def greet(x)\n  \"Hi #{x}\"\n"),
+        ("broken.php", "<?php function f(int $x) { return $x + ;"),
+        ("broken.jl", "struct Point{T}\n    x::T\n"),
+        ("broken.regex", "(?<word>[a-z]+"),
+        ("broken.jsdoc", "/** @type {{x: number} */"),
+        ("broken.erb", "<b><%= name"),
+        ("broken.ql", "from int i where i = select i"),
+        ("broken.dbscheme", "items(int id: );"),
     ] {
         p.put(file, source);
         let out = p.run(&["check", file]);

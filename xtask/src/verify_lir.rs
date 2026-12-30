@@ -1301,6 +1301,167 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     );
 
     ok &= verify_grammar_3targets(
+        "bash",
+        &root.join("grammars/bash/bash.lig"),
+        lignin_lang_bash::parse_bash,
+        lignin_lang_bash::generated::parser_lir::parse_events,
+        lignin_lang_bash::ast::static_token_text,
+        &[
+            (
+                "pipeline",
+                "#!/usr/bin/env bash\ngreet() {\n  local name=${1:-guest}\n  printf '%s\\n' \"$name\" | tr a-z A-Z\n}\ngreet \"$USER\"\n",
+            ),
+            ("heredoc", "cat <<-'END'\n\thello $USER\n\tEND\n"),
+            (
+                "paired heredocs",
+                "cat <<A 3<<'B' # inputs\none\nA\ntwo\nB\n",
+            ),
+            ("truncated", "if [[ -f $1 ]]; then echo \"$(cat \"$1\")\";"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "ruby",
+        &root.join("grammars/ruby/ruby.lig"),
+        lignin_lang_ruby::parse_ruby,
+        lignin_lang_ruby::generated::parser_lir::parse_events,
+        lignin_lang_ruby::ast::static_token_text,
+        &[
+            (
+                "class",
+                "module Store\n  class Cart\n    def total(items)\n      items.map { |item| item.price }.sum\n    end\n  end\nend",
+            ),
+            (
+                "heredoc",
+                "puts <<-ONE.size, <<-TWO.size\nhello\nONE\nworld\nTWO",
+            ),
+            ("truncated", "def greet(x)\n  \"Hi #{x}\"\n"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "php",
+        &root.join("grammars/php/php.lig"),
+        lignin_lang_php::parse_php,
+        lignin_lang_php::generated::parser_lir::parse_events,
+        lignin_lang_php::ast::static_token_text,
+        &[
+            (
+                "template",
+                "<p><?= $user?->name ?? \"guest\" ?></p>\n<?php function greet(string $name): string { return \"Hello {$name}\"; }",
+            ),
+            ("nowdoc", "<?php echo <<<'DOC'\nhello\nDOC;"),
+            ("truncated", "<?php function f(int $x) { return $x + ;"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "julia",
+        &root.join("grammars/julia/julia.lig"),
+        lignin_lang_julia::parse_julia,
+        lignin_lang_julia::generated::parser_lir::parse_events,
+        lignin_lang_julia::ast::static_token_text,
+        &[
+            (
+                "dispatch",
+                "function twice(x::T) where {T <: Number}\n    return 2x\nend\nvalues = [twice(x) for x in 1:4]",
+            ),
+            ("interpolation", "s = \"answer: $(f(\"value = $x\"))\""),
+            ("string macro", r#"s = r"^\d+$"im"#),
+            ("truncated", "struct Point{T}\n    x::T\n"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "regex",
+        &root.join("grammars/regex/regex.lig"),
+        lignin_lang_regex::parse_regex,
+        lignin_lang_regex::generated::parser_lir::parse_events,
+        lignin_lang_regex::ast::static_token_text,
+        &[
+            ("groups", "^(?<id>[a-zA-Z_]\\w*)\\s+\\k<id>(?!\\w)$"),
+            ("unicode", "(?:\\p{Letter}|[[:digit:]]){1,4}?"),
+            ("truncated", "(?<word>[a-z]+"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "jsdoc",
+        &root.join("grammars/jsdoc/jsdoc.lig"),
+        lignin_lang_jsdoc::parse_jsdoc,
+        lignin_lang_jsdoc::generated::parser_lir::parse_events,
+        lignin_lang_jsdoc::ast::static_token_text,
+        &[
+            (
+                "tag",
+                "/** Example {@link User}.\n * @param {{x: number}} [point] - Origin\n * @returns {number}\n */",
+            ),
+            (
+                "example",
+                "/** @example\n * ```js\n * greet('世界')\n * ```\n */",
+            ),
+            ("truncated", "/** @type {{x: number} */"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "embedded_template",
+        &root.join("grammars/embedded_template/embedded_template.lig"),
+        lignin_lang_embedded_template::parse_embedded_template,
+        lignin_lang_embedded_template::generated::parser_lir::parse_events,
+        lignin_lang_embedded_template::ast::static_token_text,
+        &[
+            (
+                "directives",
+                "<div><% if user %><%= user.name -%><% end %></div>",
+            ),
+            (
+                "escaped",
+                "<%% literal <%# note %> <%graphql query { id } %>",
+            ),
+            ("truncated", "<b><%= name"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "ql",
+        &root.join("grammars/ql/ql.lig"),
+        lignin_lang_ql::parse_ql,
+        lignin_lang_ql::generated::parser_lir::parse_events,
+        lignin_lang_ql::ast::static_token_text,
+        &[
+            (
+                "query",
+                "import javascript\nfrom File f where f.getName() = \"app.js\" select f",
+            ),
+            (
+                "predicate",
+                "predicate positive(int x) { x > 0 }\nselect count(int x | positive(x) | x)",
+            ),
+            ("truncated", "from int i where i = select i"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "ql_dbscheme",
+        &root.join("grammars/ql_dbscheme/ql_dbscheme.lig"),
+        lignin_lang_ql_dbscheme::parse_ql_dbscheme,
+        lignin_lang_ql_dbscheme::generated::parser_lir::parse_events,
+        lignin_lang_ql_dbscheme::ast::static_token_text,
+        &[
+            (
+                "table",
+                "items(unique int id: @item, varchar(20) label: string ref);",
+            ),
+            (
+                "types",
+                "@file = @source | @header;\ncase @item.kind of 0 = @file | 1 = @folder;",
+            ),
+            ("truncated", "items(int id: );"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
         "java",
         &root.join("grammars/java/java.lig"),
         lignin_lang_java::parse_java,

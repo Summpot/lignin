@@ -221,6 +221,10 @@ impl Document {
     #[wasm_bindgen(constructor)]
     pub fn new(language: &str, source: &str) -> Result<Document, JsValue> {
         match language {
+            #[cfg(feature = "bash")]
+            "bash" => {
+                open::<lignin_lang_bash::BashLanguage>(source, lignin_lang_bash::ast::NODE_FIELDS)
+            }
             #[cfg(feature = "c")]
             "c" => open::<lignin_lang_c::CLanguage>(source, lignin_lang_c::ast::NODE_FIELDS),
             #[cfg(feature = "cpp")]
@@ -236,6 +240,11 @@ impl Document {
             "css" => {
                 open::<lignin_lang_css::CssLanguage>(source, lignin_lang_css::ast::NODE_FIELDS)
             }
+            #[cfg(feature = "embedded_template")]
+            "embedded_template" => open::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>(
+                source,
+                lignin_lang_embedded_template::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "go")]
             "go" => open::<lignin_lang_go::GoLanguage>(source, lignin_lang_go::ast::NODE_FIELDS),
             #[cfg(feature = "html")]
@@ -251,19 +260,49 @@ impl Document {
                 source,
                 lignin_lang_javascript::ast::NODE_FIELDS,
             ),
+            #[cfg(feature = "jsdoc")]
+            "jsdoc" => open::<lignin_lang_jsdoc::JsdocLanguage>(
+                source,
+                lignin_lang_jsdoc::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "json")]
             "json" => {
                 open::<lignin_lang_json::JsonLanguage>(source, lignin_lang_json::ast::NODE_FIELDS)
             }
+            #[cfg(feature = "julia")]
+            "julia" => open::<lignin_lang_julia::JuliaLanguage>(
+                source,
+                lignin_lang_julia::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "lig")]
             "lig" => {
                 open::<lignin_lang_lig::LigLanguage>(source, lignin_lang_lig::ast::NODE_FIELDS)
+            }
+            #[cfg(feature = "php")]
+            "php" => {
+                open::<lignin_lang_php::PhpLanguage>(source, lignin_lang_php::ast::NODE_FIELDS)
             }
             #[cfg(feature = "python")]
             "python" => open::<lignin_lang_python::PythonLanguage>(
                 source,
                 lignin_lang_python::ast::NODE_FIELDS,
             ),
+            #[cfg(feature = "ql")]
+            "ql" => open::<lignin_lang_ql::QlLanguage>(source, lignin_lang_ql::ast::NODE_FIELDS),
+            #[cfg(feature = "ql_dbscheme")]
+            "ql_dbscheme" => open::<lignin_lang_ql_dbscheme::QlDbschemeLanguage>(
+                source,
+                lignin_lang_ql_dbscheme::ast::NODE_FIELDS,
+            ),
+            #[cfg(feature = "regex")]
+            "regex" => open::<lignin_lang_regex::RegexLanguage>(
+                source,
+                lignin_lang_regex::ast::NODE_FIELDS,
+            ),
+            #[cfg(feature = "ruby")]
+            "ruby" => {
+                open::<lignin_lang_ruby::RubyLanguage>(source, lignin_lang_ruby::ast::NODE_FIELDS)
+            }
             #[cfg(feature = "rust")]
             "rust" => {
                 open::<lignin_lang_rust::RustLanguage>(source, lignin_lang_rust::ast::NODE_FIELDS)

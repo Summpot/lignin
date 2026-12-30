@@ -12429,3 +12429,4386 @@ export class CsharpConditionalTailOther {
     static cast(node: AstNodeHandle): CsharpConditionalTailOther;
     node(): AstNodeHandle;
 }
+
+export class BashProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): BashProgram;
+    node(): AstNodeHandle;
+    statements(): BashStmt[];
+}
+
+export class BashComment {
+    private constructor();
+    static cast(node: AstNodeHandle): BashComment;
+    node(): AstNodeHandle;
+}
+
+export class BashListStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashListStmt;
+    node(): AstNodeHandle;
+    first(): BashPipeline;
+    rest(): BashLogicalTail[];
+}
+
+export class BashLogicalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): BashLogicalTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    pipeline(): BashPipeline;
+}
+
+export class BashPipeline {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPipeline;
+    node(): AstNodeHandle;
+    first(): BashCommand;
+    rest(): BashPipeTail[];
+}
+
+export class BashPipeTail {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPipeTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    command(): BashCommand;
+}
+
+export class BashTimedCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashTimedCommand;
+    node(): AstNodeHandle;
+}
+
+export class BashCompoundCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCompoundCommand;
+    node(): AstNodeHandle;
+    body(): BashCompound;
+    redirects(): BashRedirect[];
+}
+
+export class BashBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): BashBlock;
+    node(): AstNodeHandle;
+    stmts(): BashStmt[];
+}
+
+export class BashSubshell {
+    private constructor();
+    static cast(node: AstNodeHandle): BashSubshell;
+    node(): AstNodeHandle;
+    stmts(): BashStmt[];
+}
+
+export class BashFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): BashFuncDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): BashCompoundCommand;
+}
+
+export class BashIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashIfStmt;
+    node(): AstNodeHandle;
+    cond(): BashStmt[];
+    body(): BashStmt[];
+    branches(): BashElifClause[];
+}
+
+export class BashElifClause {
+    private constructor();
+    static cast(node: AstNodeHandle): BashElifClause;
+    node(): AstNodeHandle;
+    cond(): BashStmt[];
+    body(): BashStmt[];
+}
+
+export class BashElseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): BashElseClause;
+    node(): AstNodeHandle;
+    body(): BashStmt[];
+}
+
+export class BashWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashWhileStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    cond(): BashStmt[];
+    body(): BashDoGroup;
+}
+
+export class BashDoGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDoGroup;
+    node(): AstNodeHandle;
+    stmts(): BashStmt[];
+}
+
+export class BashForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashForStmt;
+    node(): AstNodeHandle;
+    header(): BashForStmtHeader;
+    body(): BashForStmtBody;
+}
+
+export class BashForWords {
+    private constructor();
+    static cast(node: AstNodeHandle): BashForWords;
+    node(): AstNodeHandle;
+    name(): string;
+    words(): BashWord[];
+}
+
+export class BashForArithmetic {
+    private constructor();
+    static cast(node: AstNodeHandle): BashForArithmetic;
+    node(): AstNodeHandle;
+    init(): BashArithmetic | null;
+    cond(): BashArithmetic | null;
+    update(): BashArithmetic | null;
+}
+
+export class BashCaseStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCaseStmt;
+    node(): AstNodeHandle;
+    value(): BashWord;
+    cases(): BashCaseItem[];
+}
+
+export class BashCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCaseClause;
+    node(): AstNodeHandle;
+    patterns(): BashCasePatterns;
+    body(): BashStmt[];
+}
+
+export class BashCasePatterns {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCasePatterns;
+    node(): AstNodeHandle;
+}
+
+export class BashPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPattern;
+    node(): AstNodeHandle;
+}
+
+export class BashPatternGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPatternGroup;
+    node(): AstNodeHandle;
+}
+
+export class BashTestCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashTestCommand;
+    node(): AstNodeHandle;
+    condition(): BashTestPart[];
+}
+
+export class BashTestGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): BashTestGroup;
+    node(): AstNodeHandle;
+}
+
+export class BashSimpleCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashSimpleCommand;
+    node(): AstNodeHandle;
+    head(): BashCommandHead;
+    arguments(): BashArgument[];
+}
+
+export class BashCommandName {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCommandName;
+    node(): AstNodeHandle;
+    first(): BashFragment;
+    rest(): BashWordPart[];
+}
+
+export class BashAssignment {
+    private constructor();
+    static cast(node: AstNodeHandle): BashAssignment;
+    node(): AstNodeHandle;
+    name(): string;
+    op(): string;
+    value(): BashAssignmentValue | null;
+}
+
+export class BashArray {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArray;
+    node(): AstNodeHandle;
+    items(): BashArrayItem[];
+}
+
+export class BashRedirect {
+    private constructor();
+    static cast(node: AstNodeHandle): BashRedirect;
+    node(): AstNodeHandle;
+    operator(): string;
+    target(): BashWord | null;
+}
+
+export class BashWord {
+    private constructor();
+    static cast(node: AstNodeHandle): BashWord;
+    node(): AstNodeHandle;
+    first(): BashWordFirst;
+    rest(): BashWordPart[];
+}
+
+export class BashStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashStringExpr;
+    node(): AstNodeHandle;
+    parts(): BashStringPart[];
+}
+
+export class BashSimpleExpansion {
+    private constructor();
+    static cast(node: AstNodeHandle): BashSimpleExpansion;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class BashExpansion {
+    private constructor();
+    static cast(node: AstNodeHandle): BashExpansion;
+    node(): AstNodeHandle;
+    parts(): BashParameterPart[];
+}
+
+export class BashCommandSubstitution {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCommandSubstitution;
+    node(): AstNodeHandle;
+    stmts(): BashStmt[];
+}
+
+export class BashProcessSubstitution {
+    private constructor();
+    static cast(node: AstNodeHandle): BashProcessSubstitution;
+    node(): AstNodeHandle;
+    stmts(): BashStmt[];
+}
+
+export class BashDocTail {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDocTail;
+    node(): AstNodeHandle;
+}
+
+export class BashHeredoc {
+    private constructor();
+    static cast(node: AstNodeHandle): BashHeredoc;
+    node(): AstNodeHandle;
+    label(): BashDocLabel;
+    body(): BashDocuments;
+}
+
+export class BashPairedDocs {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPairedDocs;
+    node(): AstNodeHandle;
+    label(): BashDocLabel;
+    left(): BashDocBody;
+    right(): BashDocBody;
+}
+
+export class BashDocBody {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDocBody;
+    node(): AstNodeHandle;
+    lines(): BashDocumentLine[];
+    close(): string;
+}
+
+export class BashDocumentLine {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDocumentLine;
+    node(): AstNodeHandle;
+    text(): string;
+}
+
+export class BashDocLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDocLabel;
+    node(): AstNodeHandle;
+}
+
+export class BashArithmeticCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArithmeticCommand;
+    node(): AstNodeHandle;
+    expression(): BashArithmetic;
+}
+
+export class BashArithmeticExpansion {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArithmeticExpansion;
+    node(): AstNodeHandle;
+    expression(): BashArithmetic;
+}
+
+export class BashOldExpansion {
+    private constructor();
+    static cast(node: AstNodeHandle): BashOldExpansion;
+    node(): AstNodeHandle;
+    expression(): BashArithmetic;
+}
+
+export class BashNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class BashNumberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashNumberExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class BashParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashParenExpr;
+    node(): AstNodeHandle;
+    value(): BashArithmetic;
+}
+
+export class BashIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): BashIndexTail;
+    node(): AstNodeHandle;
+    index(): BashArithmetic;
+}
+
+export class BashConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): BashConditionalTail;
+    node(): AstNodeHandle;
+    then(): BashArithmetic;
+    other(): BashArithmetic;
+}
+
+export class BashStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): BashStmt;
+    node(): AstNodeHandle;
+}
+
+export class BashCommand {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCommand;
+    node(): AstNodeHandle;
+}
+
+export class BashCompound {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCompound;
+    node(): AstNodeHandle;
+}
+
+export class BashCaseItem {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCaseItem;
+    node(): AstNodeHandle;
+}
+
+export class BashTestPart {
+    private constructor();
+    static cast(node: AstNodeHandle): BashTestPart;
+    node(): AstNodeHandle;
+}
+
+export class BashCommandHead {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCommandHead;
+    node(): AstNodeHandle;
+}
+
+export class BashArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArgument;
+    node(): AstNodeHandle;
+}
+
+export class BashArrayItem {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArrayItem;
+    node(): AstNodeHandle;
+}
+
+export class BashWordPart {
+    private constructor();
+    static cast(node: AstNodeHandle): BashWordPart;
+    node(): AstNodeHandle;
+}
+
+export class BashKeyword {
+    private constructor();
+    static cast(node: AstNodeHandle): BashKeyword;
+    node(): AstNodeHandle;
+}
+
+export class BashFragment {
+    private constructor();
+    static cast(node: AstNodeHandle): BashFragment;
+    node(): AstNodeHandle;
+}
+
+export class BashStringPart {
+    private constructor();
+    static cast(node: AstNodeHandle): BashStringPart;
+    node(): AstNodeHandle;
+}
+
+export class BashParameterPart {
+    private constructor();
+    static cast(node: AstNodeHandle): BashParameterPart;
+    node(): AstNodeHandle;
+}
+
+export class BashDocuments {
+    private constructor();
+    static cast(node: AstNodeHandle): BashDocuments;
+    node(): AstNodeHandle;
+}
+
+export class BashIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): BashIndexTail;
+}
+
+export class BashUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+}
+
+export class BashUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashMulExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashAddExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashAndExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashOrExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): BashConditionalTail;
+}
+
+export class BashAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashSequenceExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): BashSequenceExpr;
+    node(): AstNodeHandle;
+    lhs(): BashArithmetic;
+    op(): string;
+    rhs(): BashArithmetic;
+}
+
+export class BashArithmetic {
+    private constructor();
+    static cast(node: AstNodeHandle): BashArithmetic;
+    node(): AstNodeHandle;
+}
+
+export class BashForStmtHeader {
+    private constructor();
+    static cast(node: AstNodeHandle): BashForStmtHeader;
+    node(): AstNodeHandle;
+}
+
+export class BashForStmtBody {
+    private constructor();
+    static cast(node: AstNodeHandle): BashForStmtBody;
+    node(): AstNodeHandle;
+}
+
+export class BashAssignmentValue {
+    private constructor();
+    static cast(node: AstNodeHandle): BashAssignmentValue;
+    node(): AstNodeHandle;
+}
+
+export class BashWordFirst {
+    private constructor();
+    static cast(node: AstNodeHandle): BashWordFirst;
+    node(): AstNodeHandle;
+}
+
+export class RubyProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyProgram;
+    node(): AstNodeHandle;
+    statements(): RubyStmt[];
+}
+
+export class RubyEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class RubyExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyExprStmt;
+    node(): AstNodeHandle;
+    value(): RubyExprList;
+}
+
+export class RubyExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyExprList;
+    node(): AstNodeHandle;
+    first(): RubyExpr;
+    rest(): RubyExpr[];
+}
+
+export class RubyAliasStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAliasStmt;
+    node(): AstNodeHandle;
+    name(): RubyAliasName;
+    target(): RubyAliasName;
+}
+
+export class RubyUndefStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyUndefStmt;
+    node(): AstNodeHandle;
+}
+
+export class RubyHook {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyHook;
+    node(): AstNodeHandle;
+}
+
+export class RubyNamespaceCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyNamespaceCall;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): RubyCallArgs;
+}
+
+export class RubyClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyClassDecl;
+    node(): AstNodeHandle;
+    base(): RubyNamespaceCall | null;
+    name(): string;
+    superclass(): RubyExpr | null;
+    body(): RubyBody;
+}
+
+export class RubySingletonClass {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySingletonClass;
+    node(): AstNodeHandle;
+    target(): RubyExpr;
+    body(): RubyBody;
+}
+
+export class RubyModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyModuleDecl;
+    node(): AstNodeHandle;
+    base(): RubyNamespaceCall | null;
+    name(): string;
+    body(): RubyBody;
+}
+
+export class RubyMethodDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMethodDecl;
+    node(): AstNodeHandle;
+    receiver(): RubyMethodReceiver | null;
+    name(): string;
+    params(): RubyMethodDeclParams | null;
+    body(): RubyMethodDeclBody;
+}
+
+export class RubyMethodReceiver {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMethodReceiver;
+    node(): AstNodeHandle;
+    name(): string;
+    operator(): string;
+}
+
+export class RubyEndlessBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyEndlessBody;
+    node(): AstNodeHandle;
+    expr(): RubyExpr;
+}
+
+export class RubyMethodName {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMethodName;
+    node(): AstNodeHandle;
+}
+
+export class RubyOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyOperator;
+    node(): AstNodeHandle;
+}
+
+export class RubyParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyParamList;
+    node(): AstNodeHandle;
+    items(): RubyParameter[];
+}
+
+export class RubyParenParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyParenParams;
+    node(): AstNodeHandle;
+    items(): RubyParameter[];
+}
+
+export class RubyRestParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRestParam;
+    node(): AstNodeHandle;
+    prefix(): string;
+    name(): string | null;
+}
+
+export class RubyNamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyNamedParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RubyBlockParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBlockParams;
+    node(): AstNodeHandle;
+}
+
+export class RubyBraceBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBraceBlock;
+    node(): AstNodeHandle;
+    params(): RubyBlockParams | null;
+    stmts(): RubyStmt[];
+}
+
+export class RubyDoBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDoBlock;
+    node(): AstNodeHandle;
+    params(): RubyBlockParams | null;
+    body(): RubyBody;
+}
+
+export class RubyBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBody;
+    node(): AstNodeHandle;
+    stmts(): RubyStmt[];
+}
+
+export class RubyRescueClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRescueClause;
+    node(): AstNodeHandle;
+    name(): string | null;
+    stmts(): RubyStmt[];
+}
+
+export class RubyEnsureClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyEnsureClause;
+    node(): AstNodeHandle;
+    stmts(): RubyStmt[];
+}
+
+export class RubyElseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyElseClause;
+    node(): AstNodeHandle;
+    stmts(): RubyStmt[];
+}
+
+export class RubyBeginExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBeginExpr;
+    node(): AstNodeHandle;
+    body(): RubyBody;
+}
+
+export class RubyIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyIfStmt;
+    node(): AstNodeHandle;
+    cond(): RubyExpr;
+    body(): RubyStmt[];
+}
+
+export class RubyElsifClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyElsifClause;
+    node(): AstNodeHandle;
+    cond(): RubyExpr;
+    body(): RubyStmt[];
+}
+
+export class RubyWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyWhileStmt;
+    node(): AstNodeHandle;
+    cond(): RubyExpr;
+    body(): RubyBody;
+}
+
+export class RubyForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyForStmt;
+    node(): AstNodeHandle;
+    targets(): RubyExpr;
+    iterable(): RubyExpr;
+    body(): RubyBody;
+}
+
+export class RubyCaseStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCaseStmt;
+    node(): AstNodeHandle;
+    value(): RubyExpr | null;
+    cases(): RubyCaseClause[];
+}
+
+export class RubyDocCase {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocCase;
+    node(): AstNodeHandle;
+}
+
+export class RubyCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCaseClause;
+    node(): AstNodeHandle;
+    patterns(): RubyPatterns;
+    stmts(): RubyStmt[];
+}
+
+export class RubyPatterns {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyPatterns;
+    node(): AstNodeHandle;
+}
+
+export class RubyReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyReturnStmt;
+    node(): AstNodeHandle;
+    value(): RubyExprList | null;
+}
+
+export class RubyJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    value(): RubyExprList | null;
+}
+
+export class RubyStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyStringExpr;
+    node(): AstNodeHandle;
+    parts(): RubyStringContent[];
+}
+
+export class RubyInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyInterpolation;
+    node(): AstNodeHandle;
+    stmts(): RubyStmt[];
+}
+
+export class RubyRegExpLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRegExpLiteral;
+    node(): AstNodeHandle;
+}
+
+export class RubyCharLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCharLiteral;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RubyCommandLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCommandLiteral;
+    node(): AstNodeHandle;
+}
+
+export class RubySymbol {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySymbol;
+    node(): AstNodeHandle;
+    name(): RubySymbolName;
+}
+
+export class RubyLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RubyPercentLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyPercentLiteral;
+    node(): AstNodeHandle;
+}
+
+export class RubyRoundBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRoundBody;
+    node(): AstNodeHandle;
+}
+
+export class RubySquareBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySquareBody;
+    node(): AstNodeHandle;
+}
+
+export class RubyBraceBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBraceBody;
+    node(): AstNodeHandle;
+}
+
+export class RubyAngleBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAngleBody;
+    node(): AstNodeHandle;
+}
+
+export class RubyDocHead {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocHead;
+    node(): AstNodeHandle;
+}
+
+export class RubyDocumentLine {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocumentLine;
+    node(): AstNodeHandle;
+    text(): string;
+}
+
+export class RubyDocBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocBody;
+    node(): AstNodeHandle;
+    lines(): RubyDocumentLine[];
+    close(): string | null;
+}
+
+export class RubyHeredoc {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyHeredoc;
+    node(): AstNodeHandle;
+}
+
+export class RubyAfterComma {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAfterComma;
+    node(): AstNodeHandle;
+}
+
+export class RubyDocCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocCall;
+    node(): AstNodeHandle;
+}
+
+export class RubyDocContinuation {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyDocContinuation;
+    node(): AstNodeHandle;
+}
+
+export class RubyAfterDot {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAfterDot;
+    node(): AstNodeHandle;
+}
+
+export class RubyHeaderMethod {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyHeaderMethod;
+    node(): AstNodeHandle;
+    name(): RubyMethodName;
+}
+
+export class RubySecondDoc {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySecondDoc;
+    node(): AstNodeHandle;
+}
+
+export class RubyNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RubyVariableExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyVariableExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RubyConstantPath {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyConstantPath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RubyParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class RubyArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyArrayExpr;
+    node(): AstNodeHandle;
+    items(): RubyArgument[];
+}
+
+export class RubyHashExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyHashExpr;
+    node(): AstNodeHandle;
+    pairs(): RubyArgument[];
+}
+
+export class RubyLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyLambdaExpr;
+    node(): AstNodeHandle;
+    params(): RubyLambdaExprParams | null;
+    body(): RubyLambdaExprBody;
+}
+
+export class RubyCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCallArgs;
+    node(): AstNodeHandle;
+    items(): RubyArgument[];
+}
+
+export class RubyIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyIndexTail;
+    node(): AstNodeHandle;
+}
+
+export class RubyMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): RubyMemberTailMember;
+}
+
+export class RubyConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyConditionalTail;
+    node(): AstNodeHandle;
+    then(): RubyExpr;
+    other(): RubyExpr;
+}
+
+export class RubyRangeTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRangeTail;
+    node(): AstNodeHandle;
+    limit(): RubyExpr | null;
+}
+
+export class RubyModifierTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyModifierTail;
+    node(): AstNodeHandle;
+    kind(): string;
+    cond(): RubyExpr;
+}
+
+export class RubyBlockTail {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBlockTail;
+    node(): AstNodeHandle;
+    block(): RubyBlockTailBlock;
+}
+
+export class RubyStringPart {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyStringPart;
+    node(): AstNodeHandle;
+}
+
+export class RubyForwarding {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyForwarding;
+    node(): AstNodeHandle;
+    op(): string;
+}
+
+export class RubyKeywordArg {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyKeywordArg;
+    node(): AstNodeHandle;
+    name(): RubyKeywordArgName;
+    value(): RubyExpr | null;
+}
+
+export class RubyStringKey {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyStringKey;
+    node(): AstNodeHandle;
+    name(): RubyStringExpr;
+    value(): RubyExpr;
+}
+
+export class RubyCommandArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCommandArgs;
+    node(): AstNodeHandle;
+    first(): RubyArgument;
+    rest(): RubyArgument[];
+}
+
+export class RubyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyStmt;
+    node(): AstNodeHandle;
+}
+
+export class RubyAliasName {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAliasName;
+    node(): AstNodeHandle;
+}
+
+export class RubyParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyParameter;
+    node(): AstNodeHandle;
+}
+
+export class RubyStringContent {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyStringContent;
+    node(): AstNodeHandle;
+}
+
+export class RubyArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyArgument;
+    node(): AstNodeHandle;
+}
+
+export class RubyMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyMemberTail;
+}
+
+export class RubyHeredocCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyHeredocCall;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyDocCall;
+}
+
+export class RubyCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCallExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyCallArgs;
+}
+
+export class RubyIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyIndexTail;
+}
+
+export class RubyBlockCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBlockCall;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyBlockTail;
+}
+
+export class RubyConcatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyConcatExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyStringPart;
+}
+
+export class RubyCommandCall {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCommandCall;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyCommandArgs;
+}
+
+export class RubyUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyNegativeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyNegativeExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMulExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAddExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAndExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyOrExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyRangeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRangeExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyRangeTail;
+}
+
+export class RubyConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyConditionalTail;
+}
+
+export class RubySplatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySplatExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyPairExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyPairExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyInExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyInExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyRescueExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyRescueExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyNotExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyNotExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyLogicalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyLogicalExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): string;
+    rhs(): RubyExpr;
+}
+
+export class RubyModifierExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyModifierExpr;
+    node(): AstNodeHandle;
+    lhs(): RubyExpr;
+    op(): RubyModifierTail;
+}
+
+export class RubyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyExpr;
+    node(): AstNodeHandle;
+}
+
+export class RubyMethodDeclParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMethodDeclParams;
+    node(): AstNodeHandle;
+}
+
+export class RubyMethodDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMethodDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class RubySymbolName {
+    private constructor();
+    static cast(node: AstNodeHandle): RubySymbolName;
+    node(): AstNodeHandle;
+}
+
+export class RubyLambdaExprParams {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyLambdaExprParams;
+    node(): AstNodeHandle;
+}
+
+export class RubyLambdaExprBody {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyLambdaExprBody;
+    node(): AstNodeHandle;
+}
+
+export class RubyMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class RubyBlockTailBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyBlockTailBlock;
+    node(): AstNodeHandle;
+}
+
+export class RubyKeywordArgName {
+    private constructor();
+    static cast(node: AstNodeHandle): RubyKeywordArgName;
+    node(): AstNodeHandle;
+}
+
+export class PhpProgram {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpProgram;
+    node(): AstNodeHandle;
+    html(): PhpInlineHtml | null;
+    open(): string | null;
+    statements(): PhpStmt[];
+}
+
+export class PhpInlineHtml {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpInlineHtml;
+    node(): AstNodeHandle;
+}
+
+export class PhpTextInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTextInterpolation;
+    node(): AstNodeHandle;
+    html(): PhpInlineHtml | null;
+    open(): string | null;
+}
+
+export class PhpQualifiedName {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpQualifiedName;
+    node(): AstNodeHandle;
+    head(): string;
+}
+
+export class PhpBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpBlock;
+    node(): AstNodeHandle;
+    stmts(): PhpStmt[];
+}
+
+export class PhpEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class PhpExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpExprStmt;
+    node(): AstNodeHandle;
+    expr(): PhpExpr;
+}
+
+export class PhpExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpExprList;
+    node(): AstNodeHandle;
+    first(): PhpExpr;
+    rest(): PhpExpr[];
+}
+
+export class PhpEchoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpEchoStmt;
+    node(): AstNodeHandle;
+    values(): PhpExprList;
+}
+
+export class PhpReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpReturnStmt;
+    node(): AstNodeHandle;
+    value(): PhpExpr | null;
+}
+
+export class PhpJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    value(): PhpExpr | null;
+}
+
+export class PhpLabelStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpLabelStmt;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpGlobalStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpGlobalStmt;
+    node(): AstNodeHandle;
+    variables(): PhpExprList;
+}
+
+export class PhpStaticDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpStaticDecl;
+    node(): AstNodeHandle;
+}
+
+export class PhpDeclareStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDeclareStmt;
+    node(): AstNodeHandle;
+}
+
+export class PhpIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpIfStmt;
+    node(): AstNodeHandle;
+    cond(): PhpParenExpr;
+    body(): PhpIfBody;
+}
+
+export class PhpRegularIf {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpRegularIf;
+    node(): AstNodeHandle;
+    body(): PhpStmt;
+    other(): PhpStmt | null;
+}
+
+export class PhpElseIfClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpElseIfClause;
+    node(): AstNodeHandle;
+    cond(): PhpParenExpr;
+    body(): PhpStmt;
+}
+
+export class PhpColonIf {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpColonIf;
+    node(): AstNodeHandle;
+}
+
+export class PhpWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpWhileStmt;
+    node(): AstNodeHandle;
+    cond(): PhpParenExpr;
+    body(): PhpWhileStmtBody;
+}
+
+export class PhpDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDoStmt;
+    node(): AstNodeHandle;
+    body(): PhpStmt;
+    cond(): PhpParenExpr;
+}
+
+export class PhpForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpForStmt;
+    node(): AstNodeHandle;
+    init(): PhpExprList | null;
+    cond(): PhpExprList | null;
+    update(): PhpExprList | null;
+    body(): PhpForStmtBody;
+}
+
+export class PhpForeachStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpForeachStmt;
+    node(): AstNodeHandle;
+    iterable(): PhpExpr;
+    target(): PhpArrayItem;
+    body(): PhpForeachStmtBody;
+}
+
+export class PhpSwitchStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpSwitchStmt;
+    node(): AstNodeHandle;
+    cond(): PhpParenExpr;
+}
+
+export class PhpCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCaseClause;
+    node(): AstNodeHandle;
+    label(): PhpCaseClauseLabel;
+    stmts(): PhpStmt[];
+}
+
+export class PhpCaseLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCaseLabel;
+    node(): AstNodeHandle;
+    value(): PhpExpr;
+}
+
+export class PhpTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTryStmt;
+    node(): AstNodeHandle;
+    body(): PhpBlock;
+}
+
+export class PhpCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCatchClause;
+    node(): AstNodeHandle;
+    fieldType(): PhpType;
+    name(): string | null;
+    body(): PhpBlock;
+}
+
+export class PhpFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpFinallyClause;
+    node(): AstNodeHandle;
+    body(): PhpBlock;
+}
+
+export class PhpNamespaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpNamespaceDecl;
+    node(): AstNodeHandle;
+    name(): PhpQualifiedName | null;
+}
+
+export class PhpUseDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpUseDecl;
+    node(): AstNodeHandle;
+    path(): PhpQualifiedName;
+}
+
+export class PhpUseName {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpUseName;
+    node(): AstNodeHandle;
+    path(): PhpQualifiedName;
+    alias(): string | null;
+}
+
+export class PhpAttributedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAttributedStmt;
+    node(): AstNodeHandle;
+    attributes(): PhpAttributes[];
+    item(): PhpStmt;
+}
+
+export class PhpAttributes {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAttributes;
+    node(): AstNodeHandle;
+    items(): PhpAttribute[];
+}
+
+export class PhpAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAttribute;
+    node(): AstNodeHandle;
+    name(): PhpQualifiedName;
+    args(): PhpCallArgs | null;
+}
+
+export class PhpConstDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpConstDecl;
+    node(): AstNodeHandle;
+}
+
+export class PhpConstant {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpConstant;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): PhpExpr;
+}
+
+export class PhpClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): PhpClassBody;
+}
+
+export class PhpInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): PhpClassBody;
+}
+
+export class PhpTraitDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTraitDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): PhpClassBody;
+}
+
+export class PhpEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): PhpClassBody;
+}
+
+export class PhpExtendsClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpExtendsClause;
+    node(): AstNodeHandle;
+}
+
+export class PhpImplementsClause {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpImplementsClause;
+    node(): AstNodeHandle;
+}
+
+export class PhpClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpClassBody;
+    node(): AstNodeHandle;
+    members(): PhpMember[];
+}
+
+export class PhpMember {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMember;
+    node(): AstNodeHandle;
+    attributes(): PhpAttributes[];
+    modifiers(): PhpModifier[];
+    item(): PhpMemberItem;
+}
+
+export class PhpModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpModifier;
+    node(): AstNodeHandle;
+}
+
+export class PhpClassConst {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpClassConst;
+    node(): AstNodeHandle;
+}
+
+export class PhpMemberConstant {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMemberConstant;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): PhpExpr;
+}
+
+export class PhpEnumCase {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpEnumCase;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): PhpExpr | null;
+}
+
+export class PhpTraitUse {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTraitUse;
+    node(): AstNodeHandle;
+}
+
+export class PhpTraitAdaptation {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTraitAdaptation;
+    node(): AstNodeHandle;
+}
+
+export class PhpPropertyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpPropertyDecl;
+    node(): AstNodeHandle;
+    fieldType(): PhpType | null;
+    first(): PhpVariable;
+}
+
+export class PhpVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpVariable;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): PhpExpr | null;
+}
+
+export class PhpHooks {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpHooks;
+    node(): AstNodeHandle;
+    hooks(): PhpHook[];
+}
+
+export class PhpHook {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpHook;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpFuncDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): PhpParamList;
+    body(): PhpBlock;
+}
+
+export class PhpMethodDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMethodDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): PhpParamList;
+    body(): PhpMethodDeclBody;
+}
+
+export class PhpParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpParamList;
+    node(): AstNodeHandle;
+    items(): PhpParameter[];
+}
+
+export class PhpParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpParameter;
+    node(): AstNodeHandle;
+    fieldType(): PhpType | null;
+    name(): string;
+    default(): PhpExpr | null;
+}
+
+export class PhpResultType {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpResultType;
+    node(): AstNodeHandle;
+    fieldType(): PhpType;
+}
+
+export class PhpType {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpType;
+    node(): AstNodeHandle;
+    first(): PhpTypeAtom;
+}
+
+export class PhpGroupedType {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpGroupedType;
+    node(): AstNodeHandle;
+}
+
+export class PhpNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpNamedType;
+    node(): AstNodeHandle;
+}
+
+export class PhpHeredoc {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpHeredoc;
+    node(): AstNodeHandle;
+    label(): PhpDocLabel;
+    lines(): PhpDocLine[];
+    close(): string;
+}
+
+export class PhpDocLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDocLabel;
+    node(): AstNodeHandle;
+}
+
+export class PhpDocLine {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDocLine;
+    node(): AstNodeHandle;
+}
+
+export class PhpStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpStringExpr;
+    node(): AstNodeHandle;
+    parts(): PhpStringPart[];
+}
+
+export class PhpInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpInterpolation;
+    node(): AstNodeHandle;
+    value(): PhpExpr;
+}
+
+export class PhpStringOffset {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpStringOffset;
+    node(): AstNodeHandle;
+}
+
+export class PhpLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class PhpVariableExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpVariableExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpDynamicVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDynamicVariable;
+    node(): AstNodeHandle;
+    value(): PhpDynamicVariableValue;
+}
+
+export class PhpBracedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpBracedExpr;
+    node(): AstNodeHandle;
+    value(): PhpExpr;
+}
+
+export class PhpPathExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpPathExpr;
+    node(): AstNodeHandle;
+}
+
+export class PhpNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpParenExpr;
+    node(): AstNodeHandle;
+    value(): PhpExpr;
+}
+
+export class PhpCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): string;
+    value(): PhpExpr;
+}
+
+export class PhpArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArrayExpr;
+    node(): AstNodeHandle;
+}
+
+export class PhpArrayConstructor {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArrayConstructor;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpArrayItem {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArrayItem;
+    node(): AstNodeHandle;
+    first(): PhpExpr;
+    value(): PhpExpr | null;
+}
+
+export class PhpCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCallArgs;
+    node(): AstNodeHandle;
+    items(): PhpArgument[];
+}
+
+export class PhpArgumentLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArgumentLabel;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class PhpArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArgument;
+    node(): AstNodeHandle;
+    label(): PhpArgumentLabel | null;
+    value(): PhpArgumentValue;
+}
+
+export class PhpIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpIndexTail;
+    node(): AstNodeHandle;
+    index(): PhpExpr | null;
+}
+
+export class PhpMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): PhpMemberTailMember;
+}
+
+export class PhpConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpConditionalTail;
+    node(): AstNodeHandle;
+    then(): PhpExpr | null;
+    other(): PhpExpr;
+}
+
+export class PhpFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpFunctionExpr;
+    node(): AstNodeHandle;
+    params(): PhpParamList;
+    body(): PhpBlock;
+}
+
+export class PhpArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArrowExpr;
+    node(): AstNodeHandle;
+    params(): PhpParamList;
+    body(): PhpExpr;
+}
+
+export class PhpAttributedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAttributedExpr;
+    node(): AstNodeHandle;
+    expr(): PhpAttributedExprExpr;
+}
+
+export class PhpAnonymousClass {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAnonymousClass;
+    node(): AstNodeHandle;
+    body(): PhpClassBody;
+}
+
+export class PhpCloneCall {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCloneCall;
+    node(): AstNodeHandle;
+    args(): PhpCallArgs;
+}
+
+export class PhpMatchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMatchExpr;
+    node(): AstNodeHandle;
+    value(): PhpParenExpr;
+    arms(): PhpMatchArm[];
+}
+
+export class PhpMatchArm {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMatchArm;
+    node(): AstNodeHandle;
+    pattern(): PhpMatchArmPattern;
+    result(): PhpExpr;
+}
+
+export class PhpMatchPatterns {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMatchPatterns;
+    node(): AstNodeHandle;
+    first(): PhpExpr;
+    rest(): PhpExpr[];
+}
+
+export class PhpYieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpYieldExpr;
+    node(): AstNodeHandle;
+    value(): PhpArrayItem | null;
+}
+
+export class PhpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpStmt;
+    node(): AstNodeHandle;
+}
+
+export class PhpIfBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpIfBody;
+    node(): AstNodeHandle;
+}
+
+export class PhpTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class PhpStringPart {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpStringPart;
+    node(): AstNodeHandle;
+}
+
+export class PhpCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCallExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): PhpCallArgs;
+}
+
+export class PhpIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): PhpIndexTail;
+}
+
+export class PhpMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): PhpMemberTail;
+}
+
+export class PhpNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpNewExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+}
+
+export class PhpPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpInstanceOfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpInstanceOfExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMulExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAddExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpConcatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpConcatExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAndExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpOrExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpPipeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpPipeExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpCoalesceExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCoalesceExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): PhpConditionalTail;
+}
+
+export class PhpAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpYieldValue {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpYieldValue;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpSpreadExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpSpreadExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpLogicalAnd {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpLogicalAnd;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpLogicalXor {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpLogicalXor;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpLogicalOr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpLogicalOr;
+    node(): AstNodeHandle;
+    lhs(): PhpExpr;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpIncludeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpIncludeExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): PhpExpr;
+}
+
+export class PhpExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpExpr;
+    node(): AstNodeHandle;
+}
+
+export class PhpWhileStmtBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpWhileStmtBody;
+    node(): AstNodeHandle;
+}
+
+export class PhpForStmtBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpForStmtBody;
+    node(): AstNodeHandle;
+}
+
+export class PhpForeachStmtBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpForeachStmtBody;
+    node(): AstNodeHandle;
+}
+
+export class PhpCaseClauseLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpCaseClauseLabel;
+    node(): AstNodeHandle;
+}
+
+export class PhpMemberItem {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMemberItem;
+    node(): AstNodeHandle;
+}
+
+export class PhpMethodDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMethodDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class PhpDynamicVariableValue {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpDynamicVariableValue;
+    node(): AstNodeHandle;
+}
+
+export class PhpArgumentValue {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpArgumentValue;
+    node(): AstNodeHandle;
+}
+
+export class PhpMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class PhpAttributedExprExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpAttributedExprExpr;
+    node(): AstNodeHandle;
+}
+
+export class PhpMatchArmPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): PhpMatchArmPattern;
+    node(): AstNodeHandle;
+}
+
+export class JuliaSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaSourceFile;
+    node(): AstNodeHandle;
+    statements(): JuliaStmt[];
+}
+
+export class JuliaEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class JuliaExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaExprStmt;
+    node(): AstNodeHandle;
+    expr(): JuliaExprList;
+}
+
+export class JuliaExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaExprList;
+    node(): AstNodeHandle;
+    first(): JuliaExpr;
+    rest(): JuliaExpr[];
+}
+
+export class JuliaBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBlock;
+    node(): AstNodeHandle;
+    stmts(): JuliaStmt[];
+}
+
+export class JuliaBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBody;
+    node(): AstNodeHandle;
+    stmts(): JuliaStmt[];
+}
+
+export class JuliaModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaModuleDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): JuliaBody;
+}
+
+export class JuliaStructDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStructDecl;
+    node(): AstNodeHandle;
+    name(): JuliaStructDeclName;
+    parent(): JuliaExpr | null;
+    body(): JuliaBody;
+}
+
+export class JuliaAbstractType {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAbstractType;
+    node(): AstNodeHandle;
+    name(): string;
+    parent(): JuliaExpr | null;
+}
+
+export class JuliaPrimitiveType {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaPrimitiveType;
+    node(): AstNodeHandle;
+    name(): string;
+    parent(): JuliaExpr | null;
+    bits(): string;
+}
+
+export class JuliaVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaVarDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    value(): JuliaVarDeclValue;
+}
+
+export class JuliaImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaImportDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    path(): JuliaImportName;
+}
+
+export class JuliaImportName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaImportName;
+    node(): AstNodeHandle;
+    name(): JuliaImportPath;
+    alias(): JuliaImportPath | null;
+}
+
+export class JuliaMutatingName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMutatingName;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class JuliaExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaExportDecl;
+    node(): AstNodeHandle;
+}
+
+export class JuliaFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaFuncDecl;
+    node(): AstNodeHandle;
+    name(): JuliaFuncDeclName;
+    params(): JuliaParamList | null;
+    result(): JuliaExpr | null;
+    body(): JuliaBody;
+}
+
+export class JuliaShortFuncDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaShortFuncDecl;
+    node(): AstNodeHandle;
+    name(): JuliaShortFuncDeclName;
+    params(): JuliaParamList;
+    result(): JuliaExpr | null;
+    body(): JuliaShortBody;
+}
+
+export class JuliaShortBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaShortBody;
+    node(): AstNodeHandle;
+    value(): JuliaExprList;
+}
+
+export class JuliaFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaFunctionExpr;
+    node(): AstNodeHandle;
+    params(): JuliaParamList;
+    body(): JuliaBody;
+}
+
+export class JuliaMacroDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): JuliaParamList;
+    body(): JuliaBody;
+}
+
+export class JuliaWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaWhereClause;
+    node(): AstNodeHandle;
+    constraint(): JuliaExpr;
+}
+
+export class JuliaParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaParamList;
+    node(): AstNodeHandle;
+    items(): JuliaParameter[];
+}
+
+export class JuliaAnonymousParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAnonymousParam;
+    node(): AstNodeHandle;
+    fieldType(): JuliaExpr;
+}
+
+export class JuliaNamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaNamedParam;
+    node(): AstNodeHandle;
+    name(): JuliaNamedParamName;
+    annotation(): JuliaExpr | null;
+    default(): JuliaExpr | null;
+}
+
+export class JuliaReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaReturnStmt;
+    node(): AstNodeHandle;
+    value(): JuliaExprList | null;
+}
+
+export class JuliaJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class JuliaIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaIfStmt;
+    node(): AstNodeHandle;
+    cond(): JuliaExpr;
+    body(): JuliaBlock;
+}
+
+export class JuliaElseIfClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaElseIfClause;
+    node(): AstNodeHandle;
+    cond(): JuliaExpr;
+    body(): JuliaBlock;
+}
+
+export class JuliaElseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaElseClause;
+    node(): AstNodeHandle;
+    body(): JuliaBlock;
+}
+
+export class JuliaTryStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaTryStmt;
+    node(): AstNodeHandle;
+    body(): JuliaBlock;
+}
+
+export class JuliaCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCatchClause;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class JuliaFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaFinallyClause;
+    node(): AstNodeHandle;
+}
+
+export class JuliaForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaForStmt;
+    node(): AstNodeHandle;
+    bindings(): JuliaBindings;
+    body(): JuliaBody;
+}
+
+export class JuliaBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBindings;
+    node(): AstNodeHandle;
+    first(): JuliaBinding;
+}
+
+export class JuliaBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBinding;
+    node(): AstNodeHandle;
+    target(): JuliaBindingTarget;
+    value(): JuliaExpr;
+}
+
+export class JuliaWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaWhileStmt;
+    node(): AstNodeHandle;
+    cond(): JuliaExpr;
+    body(): JuliaBody;
+}
+
+export class JuliaLetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaLetExpr;
+    node(): AstNodeHandle;
+    body(): JuliaBody;
+}
+
+export class JuliaCompoundExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCompoundExpr;
+    node(): AstNodeHandle;
+    body(): JuliaBody;
+}
+
+export class JuliaDoBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaDoBlock;
+    node(): AstNodeHandle;
+    body(): JuliaBody;
+}
+
+export class JuliaLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JuliaStringExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStringExpr;
+    node(): AstNodeHandle;
+}
+
+export class JuliaStringMacroTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStringMacroTail;
+    node(): AstNodeHandle;
+    literal(): JuliaMacroLiteral;
+    flags(): string | null;
+}
+
+export class JuliaMacroLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroLiteral;
+    node(): AstNodeHandle;
+}
+
+export class JuliaSubstitution {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaSubstitution;
+    node(): AstNodeHandle;
+}
+
+export class JuliaInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaInterpolation;
+    node(): AstNodeHandle;
+    value(): JuliaInterpolationValue;
+}
+
+export class JuliaNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class JuliaOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaOperator;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class JuliaQuoteExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaQuoteExpr;
+    node(): AstNodeHandle;
+    value(): JuliaQuoteExprValue | null;
+}
+
+export class JuliaMacroName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroName;
+    node(): AstNodeHandle;
+}
+
+export class JuliaMacroCall {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroCall;
+    node(): AstNodeHandle;
+    name(): JuliaMacroName;
+}
+
+export class JuliaBroadcastArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBroadcastArgs;
+    node(): AstNodeHandle;
+    args(): JuliaCallArgs;
+}
+
+export class JuliaMacroMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroMember;
+    node(): AstNodeHandle;
+    call(): JuliaMacroCall;
+}
+
+export class JuliaMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMemberTail;
+    node(): AstNodeHandle;
+    member(): JuliaMemberTailMember;
+}
+
+export class JuliaConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaConditionalTail;
+    node(): AstNodeHandle;
+    then(): JuliaExpr;
+    other(): JuliaExpr;
+}
+
+export class JuliaGenerator {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaGenerator;
+    node(): AstNodeHandle;
+}
+
+export class JuliaCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCallArgs;
+    node(): AstNodeHandle;
+}
+
+export class JuliaParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaParenExpr;
+    node(): AstNodeHandle;
+}
+
+export class JuliaTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaTypeArgs;
+    node(): AstNodeHandle;
+}
+
+export class JuliaArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaArrayExpr;
+    node(): AstNodeHandle;
+}
+
+export class JuliaIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaIndexTail;
+    node(): AstNodeHandle;
+}
+
+export class JuliaIndexBound {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaIndexBound;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class JuliaConstExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaConstExpr;
+    node(): AstNodeHandle;
+    value(): JuliaExpr;
+}
+
+export class JuliaCoefficient {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCoefficient;
+    node(): AstNodeHandle;
+    value(): JuliaExpr;
+}
+
+export class JuliaStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStmt;
+    node(): AstNodeHandle;
+}
+
+export class JuliaImportPath {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaImportPath;
+    node(): AstNodeHandle;
+}
+
+export class JuliaParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaParameter;
+    node(): AstNodeHandle;
+}
+
+export class JuliaCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCallExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaCallArgs;
+}
+
+export class JuliaIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaIndexTail;
+}
+
+export class JuliaParametricExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaParametricExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaTypeArgs;
+}
+
+export class JuliaBroadcastCall {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBroadcastCall;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaBroadcastArgs;
+}
+
+export class JuliaMacroAccess {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMacroAccess;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaMacroMember;
+}
+
+export class JuliaMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaMemberTail;
+}
+
+export class JuliaAdjointExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAdjointExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+}
+
+export class JuliaStringMacro {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStringMacro;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaStringMacroTail;
+}
+
+export class JuliaCommandMacro {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCommandMacro;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+}
+
+export class JuliaTypeAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaTypeAnnotation;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaTypedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaTypedExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaCoefficientExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCoefficientExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaCoefficient;
+}
+
+export class JuliaWhereExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaWhereExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaWhereClause;
+}
+
+export class JuliaMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMulExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAddExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaRangeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaRangeExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaSplatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaSplatExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+}
+
+export class JuliaCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaPipeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaPipeExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAndExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaOrExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaTildeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaTildeExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaConditionalTail;
+}
+
+export class JuliaPairExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaPairExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaDoExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaDoExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): JuliaDoBlock;
+}
+
+export class JuliaArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaArrowExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): JuliaExpr;
+    op(): string;
+    rhs(): JuliaExpr;
+}
+
+export class JuliaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaExpr;
+    node(): AstNodeHandle;
+}
+
+export class JuliaStructDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaStructDeclName;
+    node(): AstNodeHandle;
+}
+
+export class JuliaVarDeclValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaVarDeclValue;
+    node(): AstNodeHandle;
+}
+
+export class JuliaFuncDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaFuncDeclName;
+    node(): AstNodeHandle;
+}
+
+export class JuliaShortFuncDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaShortFuncDeclName;
+    node(): AstNodeHandle;
+}
+
+export class JuliaNamedParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaNamedParamName;
+    node(): AstNodeHandle;
+}
+
+export class JuliaBindingTarget {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaBindingTarget;
+    node(): AstNodeHandle;
+}
+
+export class JuliaInterpolationValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaInterpolationValue;
+    node(): AstNodeHandle;
+}
+
+export class JuliaQuoteExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaQuoteExprValue;
+    node(): AstNodeHandle;
+}
+
+export class JuliaMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): JuliaMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class RegexPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexPattern;
+    node(): AstNodeHandle;
+    first(): RegexTerm | null;
+    alternatives(): RegexAlternative[];
+}
+
+export class RegexAlternative {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexAlternative;
+    node(): AstNodeHandle;
+    term(): RegexTerm | null;
+}
+
+export class RegexTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexTerm;
+    node(): AstNodeHandle;
+    items(): RegexPiece[];
+}
+
+export class RegexPiece {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexPiece;
+    node(): AstNodeHandle;
+    atom(): RegexAtom;
+    quantifier(): RegexQuantifier | null;
+}
+
+export class RegexQuantifier {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexQuantifier;
+    node(): AstNodeHandle;
+    count(): string;
+    lazy(): string | null;
+}
+
+export class RegexCharacter {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexCharacter;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexAnyCharacter {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexAnyCharacter;
+    node(): AstNodeHandle;
+}
+
+export class RegexAssertion {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexAssertion;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexEscape {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexEscape;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexBackreference {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexBackreference;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexNamedReference {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexNamedReference;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RegexPythonReference {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexPythonReference;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class RegexCapturingGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexCapturingGroup;
+    node(): AstNodeHandle;
+    body(): RegexPattern;
+}
+
+export class RegexNamedGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexNamedGroup;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): RegexPattern;
+}
+
+export class RegexNonCapturingGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexNonCapturingGroup;
+    node(): AstNodeHandle;
+    body(): RegexPattern;
+}
+
+export class RegexLookaround {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexLookaround;
+    node(): AstNodeHandle;
+    kind(): string;
+    body(): RegexPattern;
+}
+
+export class RegexInlineFlags {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexInlineFlags;
+    node(): AstNodeHandle;
+    flags(): string;
+    body(): RegexPattern | null;
+}
+
+export class RegexCharacterClass {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexCharacterClass;
+    node(): AstNodeHandle;
+    negated(): string | null;
+    items(): RegexClassItem[];
+}
+
+export class RegexClassRange {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexClassRange;
+    node(): AstNodeHandle;
+    start(): RegexClassChar;
+    end(): RegexClassChar;
+}
+
+export class RegexClassChar {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexClassChar;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexPosixClass {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexPosixClass;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class RegexAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexAtom;
+    node(): AstNodeHandle;
+}
+
+export class RegexClassItem {
+    private constructor();
+    static cast(node: AstNodeHandle): RegexClassItem;
+    node(): AstNodeHandle;
+}
+
+export class JsdocDocument {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocDocument;
+    node(): AstNodeHandle;
+    comment(): JsdocDocumentComment;
+}
+
+export class JsdocEmptyComment {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocEmptyComment;
+    node(): AstNodeHandle;
+}
+
+export class JsdocComment {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocComment;
+    node(): AstNodeHandle;
+    summary(): JsdocDescription | null;
+    tags(): JsdocTag[];
+}
+
+export class JsdocParamTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocParamTag;
+    node(): AstNodeHandle;
+    tag(): string;
+    fieldType(): JsdocType | null;
+    parameter(): JsdocParameter | null;
+    description(): JsdocDescription | null;
+}
+
+export class JsdocNamedTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocNamedTag;
+    node(): AstNodeHandle;
+    tag(): string;
+    fieldType(): JsdocType | null;
+    name(): JsdocName | null;
+    description(): JsdocDescription | null;
+}
+
+export class JsdocTypeTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocTypeTag;
+    node(): AstNodeHandle;
+    tag(): string;
+    fieldType(): JsdocType | null;
+    description(): JsdocDescription | null;
+}
+
+export class JsdocPlainTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocPlainTag;
+    node(): AstNodeHandle;
+    tag(): string;
+    description(): JsdocDescription | null;
+}
+
+export class JsdocType {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocType;
+    node(): AstNodeHandle;
+    body(): JsdocTypeBody;
+}
+
+export class JsdocTypeBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocTypeBody;
+    node(): AstNodeHandle;
+    parts(): JsdocTypePart[];
+}
+
+export class JsdocRecordType {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocRecordType;
+    node(): AstNodeHandle;
+    value(): JsdocTypeBody;
+}
+
+export class JsdocName {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocName;
+    node(): AstNodeHandle;
+    name(): string;
+    path(): JsdocPathSegment[];
+}
+
+export class JsdocPathSegment {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocPathSegment;
+    node(): AstNodeHandle;
+}
+
+export class JsdocOptionalName {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocOptionalName;
+    node(): AstNodeHandle;
+    name(): JsdocName;
+    default(): JsdocValue | null;
+}
+
+export class JsdocArray {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocArray;
+    node(): AstNodeHandle;
+}
+
+export class JsdocObject {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocObject;
+    node(): AstNodeHandle;
+}
+
+export class JsdocProperty {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocProperty;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): JsdocValue;
+}
+
+export class JsdocDescription {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocDescription;
+    node(): AstNodeHandle;
+    parts(): JsdocPart[];
+}
+
+export class JsdocText {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocText;
+    node(): AstNodeHandle;
+}
+
+export class JsdocInlineTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocInlineTag;
+    node(): AstNodeHandle;
+    tag(): string;
+    content(): JsdocText[];
+}
+
+export class JsdocCodeBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocCodeBlock;
+    node(): AstNodeHandle;
+}
+
+export class JsdocTag {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocTag;
+    node(): AstNodeHandle;
+}
+
+export class JsdocTypePart {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocTypePart;
+    node(): AstNodeHandle;
+}
+
+export class JsdocParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocParameter;
+    node(): AstNodeHandle;
+}
+
+export class JsdocValue {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocValue;
+    node(): AstNodeHandle;
+}
+
+export class JsdocPart {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocPart;
+    node(): AstNodeHandle;
+}
+
+export class JsdocDocumentComment {
+    private constructor();
+    static cast(node: AstNodeHandle): JsdocDocumentComment;
+    node(): AstNodeHandle;
+}
+
+export class EmbeddedTemplateTemplate {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateTemplate;
+    node(): AstNodeHandle;
+    parts(): EmbeddedTemplatePart[];
+}
+
+export class EmbeddedTemplateContent {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateContent;
+    node(): AstNodeHandle;
+}
+
+export class EmbeddedTemplateDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateDirective;
+    node(): AstNodeHandle;
+    open(): string;
+    code(): EmbeddedTemplateCode | null;
+    close(): string;
+}
+
+export class EmbeddedTemplateOutputDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateOutputDirective;
+    node(): AstNodeHandle;
+    open(): string;
+    code(): EmbeddedTemplateCode | null;
+    close(): string;
+}
+
+export class EmbeddedTemplateCommentDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateCommentDirective;
+    node(): AstNodeHandle;
+    comment(): EmbeddedTemplateComment | null;
+}
+
+export class EmbeddedTemplateGraphqlDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateGraphqlDirective;
+    node(): AstNodeHandle;
+    code(): EmbeddedTemplateCode | null;
+}
+
+export class EmbeddedTemplateCode {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateCode;
+    node(): AstNodeHandle;
+}
+
+export class EmbeddedTemplateComment {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplateComment;
+    node(): AstNodeHandle;
+}
+
+export class EmbeddedTemplatePart {
+    private constructor();
+    static cast(node: AstNodeHandle): EmbeddedTemplatePart;
+    node(): AstNodeHandle;
+}
+
+export class QlSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): QlSourceFile;
+    node(): AstNodeHandle;
+    items(): QlItem[];
+}
+
+export class QlItem {
+    private constructor();
+    static cast(node: AstNodeHandle): QlItem;
+    node(): AstNodeHandle;
+    annotations(): QlAnnotation[];
+    declaration(): QlDeclaration;
+}
+
+export class QlAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAnnotation;
+    node(): AstNodeHandle;
+}
+
+export class QlAnnotationArg {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAnnotationArg;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class QlImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlImportDecl;
+    node(): AstNodeHandle;
+    path(): QlImportPath;
+    alias(): string | null;
+}
+
+export class QlImportPath {
+    private constructor();
+    static cast(node: AstNodeHandle): QlImportPath;
+    node(): AstNodeHandle;
+}
+
+export class QlModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlModuleDecl;
+    node(): AstNodeHandle;
+}
+
+export class QlModuleBody {
+    private constructor();
+    static cast(node: AstNodeHandle): QlModuleBody;
+    node(): AstNodeHandle;
+    items(): QlItem[];
+}
+
+export class QlModuleParams {
+    private constructor();
+    static cast(node: AstNodeHandle): QlModuleParams;
+    node(): AstNodeHandle;
+}
+
+export class QlModuleParam {
+    private constructor();
+    static cast(node: AstNodeHandle): QlModuleParam;
+    node(): AstNodeHandle;
+    signature(): QlSignature;
+    name(): string;
+}
+
+export class QlSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): QlSignature;
+    node(): AstNodeHandle;
+    fieldType(): QlType;
+    arity(): string | null;
+}
+
+export class QlTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): QlTypeArgs;
+    node(): AstNodeHandle;
+}
+
+export class QlType {
+    private constructor();
+    static cast(node: AstNodeHandle): QlType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlTypeList {
+    private constructor();
+    static cast(node: AstNodeHandle): QlTypeList;
+    node(): AstNodeHandle;
+    first(): QlType;
+    rest(): QlType[];
+}
+
+export class QlClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): QlClassBody;
+    node(): AstNodeHandle;
+    members(): QlMember[];
+}
+
+export class QlMember {
+    private constructor();
+    static cast(node: AstNodeHandle): QlMember;
+    node(): AstNodeHandle;
+    declaration(): QlClassMember;
+}
+
+export class QlConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlConstructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): QlBody;
+}
+
+export class QlFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlFieldDecl;
+    node(): AstNodeHandle;
+    fieldType(): QlType;
+    name(): string;
+}
+
+export class QlNewtypeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlNewtypeDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlVariant {
+    private constructor();
+    static cast(node: AstNodeHandle): QlVariant;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): QlParamList;
+}
+
+export class QlPredicateDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlPredicateDecl;
+    node(): AstNodeHandle;
+    result(): QlPredicateDeclResult;
+    name(): string;
+    params(): QlParamList | null;
+    body(): QlPredicateDeclBody;
+}
+
+export class QlAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAlias;
+    node(): AstNodeHandle;
+    value(): QlExpr;
+}
+
+export class QlBody {
+    private constructor();
+    static cast(node: AstNodeHandle): QlBody;
+    node(): AstNodeHandle;
+    formula(): QlExpr;
+}
+
+export class QlParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): QlParamList;
+    node(): AstNodeHandle;
+    items(): QlParameter[];
+}
+
+export class QlParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): QlParameter;
+    node(): AstNodeHandle;
+    fieldType(): QlType;
+    name(): string;
+}
+
+export class QlSelectStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): QlSelectStmt;
+    node(): AstNodeHandle;
+    columns(): QlColumns;
+}
+
+export class QlFromClause {
+    private constructor();
+    static cast(node: AstNodeHandle): QlFromClause;
+    node(): AstNodeHandle;
+    variables(): QlVariables;
+}
+
+export class QlVariables {
+    private constructor();
+    static cast(node: AstNodeHandle): QlVariables;
+    node(): AstNodeHandle;
+    first(): QlVariable;
+    rest(): QlVariable[];
+}
+
+export class QlVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): QlVariable;
+    node(): AstNodeHandle;
+    fieldType(): QlType;
+    name(): string;
+}
+
+export class QlWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): QlWhereClause;
+    node(): AstNodeHandle;
+    condition(): QlExpr;
+}
+
+export class QlColumns {
+    private constructor();
+    static cast(node: AstNodeHandle): QlColumns;
+    node(): AstNodeHandle;
+    first(): QlColumn;
+    rest(): QlColumn[];
+}
+
+export class QlColumn {
+    private constructor();
+    static cast(node: AstNodeHandle): QlColumn;
+    node(): AstNodeHandle;
+    value(): QlExpr;
+    alias(): string | null;
+}
+
+export class QlOrderBy {
+    private constructor();
+    static cast(node: AstNodeHandle): QlOrderBy;
+    node(): AstNodeHandle;
+}
+
+export class QlOrdering {
+    private constructor();
+    static cast(node: AstNodeHandle): QlOrdering;
+    node(): AstNodeHandle;
+    value(): QlExpr;
+    direction(): string | null;
+}
+
+export class QlQuantifiedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlQuantifiedExpr;
+    node(): AstNodeHandle;
+    quantifier(): string;
+    arguments(): QlAggregateBody;
+}
+
+export class QlAggregateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAggregateExpr;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): QlAggregateBody | null;
+}
+
+export class QlBoundAggregate {
+    private constructor();
+    static cast(node: AstNodeHandle): QlBoundAggregate;
+    node(): AstNodeHandle;
+}
+
+export class QlAggregateFilter {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAggregateFilter;
+    node(): AstNodeHandle;
+    condition(): QlExpr | null;
+    result(): QlProjection | null;
+}
+
+export class QlProjection {
+    private constructor();
+    static cast(node: AstNodeHandle): QlProjection;
+    node(): AstNodeHandle;
+    columns(): QlColumns;
+}
+
+export class QlConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlConditionalExpr;
+    node(): AstNodeHandle;
+    condition(): QlExpr;
+    consequence(): QlExpr;
+    other(): QlExpr;
+}
+
+export class QlLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class QlNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlDirectiveExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDirectiveExpr;
+    node(): AstNodeHandle;
+    value(): QlParenExpr;
+}
+
+export class QlParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlParenExpr;
+    node(): AstNodeHandle;
+    value(): QlExpr;
+}
+
+export class QlCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlCastExpr;
+    node(): AstNodeHandle;
+    fieldType(): QlType;
+    operand(): QlExpr;
+}
+
+export class QlSetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlSetExpr;
+    node(): AstNodeHandle;
+}
+
+export class QlCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): QlCallArgs;
+    node(): AstNodeHandle;
+    items(): QlExpr[];
+}
+
+export class QlClosureArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): QlClosureArgs;
+    node(): AstNodeHandle;
+    closure(): string;
+    args(): QlCallArgs;
+}
+
+export class QlPathTail {
+    private constructor();
+    static cast(node: AstNodeHandle): QlPathTail;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): QlMemberTail;
+    node(): AstNodeHandle;
+    member(): QlMemberTailMember;
+}
+
+export class QlDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class QlClassMember {
+    private constructor();
+    static cast(node: AstNodeHandle): QlClassMember;
+    node(): AstNodeHandle;
+}
+
+export class QlAggregateBody {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAggregateBody;
+    node(): AstNodeHandle;
+}
+
+export class QlCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlCallExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): QlCallArgs;
+}
+
+export class QlMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): QlMemberTail;
+}
+
+export class QlPathExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlPathExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): QlPathTail;
+}
+
+export class QlClosureCall {
+    private constructor();
+    static cast(node: AstNodeHandle): QlClosureCall;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): QlClosureArgs;
+}
+
+export class QlUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlMulExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAddExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlInExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlInExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlInstanceOfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlInstanceOfExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlNegation {
+    private constructor();
+    static cast(node: AstNodeHandle): QlNegation;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlAndExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlOrExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlImpliesExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlImpliesExpr;
+    node(): AstNodeHandle;
+    lhs(): QlExpr;
+    op(): string;
+    rhs(): QlExpr;
+}
+
+export class QlExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): QlExpr;
+    node(): AstNodeHandle;
+}
+
+export class QlPredicateDeclResult {
+    private constructor();
+    static cast(node: AstNodeHandle): QlPredicateDeclResult;
+    node(): AstNodeHandle;
+}
+
+export class QlPredicateDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): QlPredicateDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class QlMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): QlMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class QlDbschemeSchema {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeSchema;
+    node(): AstNodeHandle;
+    entries(): QlDbschemeEntry[];
+}
+
+export class QlDbschemeTable {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeTable;
+    node(): AstNodeHandle;
+    annotations(): QlDbschemeAnnotation[];
+    name(): string;
+    first(): QlDbschemeColumn;
+    rest(): QlDbschemeColumn[];
+}
+
+export class QlDbschemeAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeAnnotation;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlDbschemeColumn {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeColumn;
+    node(): AstNodeHandle;
+    unique(): string | null;
+    storage(): QlDbschemeStorage;
+    name(): string;
+    fieldType(): string;
+    reference(): string | null;
+}
+
+export class QlDbschemeStorage {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeStorage;
+    node(): AstNodeHandle;
+}
+
+export class QlDbschemeUnionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeUnionDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    first(): QlDbschemeTypeRef;
+    rest(): QlDbschemeTypeRef[];
+}
+
+export class QlDbschemeTypeRef {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeTypeRef;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class QlDbschemeCaseDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeCaseDecl;
+    node(): AstNodeHandle;
+    base(): string;
+    discriminator(): string;
+    first(): QlDbschemeBranch;
+    rest(): QlDbschemeBranch[];
+}
+
+export class QlDbschemeBranch {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeBranch;
+    node(): AstNodeHandle;
+    value(): string;
+    target(): string;
+}
+
+export class QlDbschemeEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): QlDbschemeEntry;
+    node(): AstNodeHandle;
+}
