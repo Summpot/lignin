@@ -19,7 +19,7 @@ import { theme, decorations } from './highlight';
 import { editorLanguage } from './i18n';
 
 export type EditorHandle = {
-  reveal: (span: Span, cursorOnly?: boolean) => void;
+  reveal: (span: Span, options?: { cursorOnly?: boolean; focus?: boolean }) => void;
 };
 
 type EditorProps = {
@@ -153,7 +153,7 @@ export default function Editor(props: EditorProps) {
   useImperativeHandle(
     ref,
     () => ({
-      reveal(span, cursorOnly = false) {
+      reveal(span, { cursorOnly, focus } = {}) {
         const editor = view.current;
         if (!editor || span.to > editor.state.doc.length) return;
         editor.dispatch({
@@ -161,6 +161,9 @@ export default function Editor(props: EditorProps) {
           annotations: fromTree.of(true),
           effects: EditorView.scrollIntoView(span.from, { y: 'nearest', yMargin: 24 }),
         });
+        // Sync the browser selection immediately when jumping from a result.
+        // Tree navigation keeps focus on the tree for the next arrow key.
+        if (focus) editor.focus();
       },
     }),
     [],

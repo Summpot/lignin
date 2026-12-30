@@ -16,7 +16,6 @@ export type Report = {
 };
 export type Failure =
   | 'unsupported'
-  | 'source_limit'
   | 'rule_limit'
   | 'engine_error'
   | 'engine_result'

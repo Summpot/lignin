@@ -28,7 +28,7 @@ The Python example matches both calls to `increment`. Click a node to select its
 
 ## Read the timings
 
-The timer beside the filename shows the most recent Wasm document creation or edit, including workspace maintenance. On phones it sits beside the editor and tree tabs. The bar at the bottom shows how much each measured stage contributes to the total.
+The short bar on the right of the source toolbar shows the measured stages. Hover over a segment, focus it with Tab or tap it to see its time, share and the total. Press Escape or move away to dismiss the tooltip. Small segments have a minimum width so they remain easy to target. The tooltip uses the measured values.
 
 | Stage | What it measures |
 | --- | --- |
@@ -37,7 +37,7 @@ The timer beside the filename shows the most recent Wasm document creation or ed
 | Query or Rewrite | Run the rule and read the results, only when requested |
 | Mapping | Build the node index and convert byte offsets to editor positions |
 
-The total excludes engine loading, worker message transfer and rendering. If the workspace reuses a document, the bar marks the parse as **Reused** and excludes it from the total. The filename timer keeps the previous measurement.
+The total excludes engine loading, worker message transfer and rendering. Striped segments indicate a reused parse or a duration below the browser's clock resolution. The tooltip for a **Reused** parse shows the previous measurement, which is excluded from the total.
 
 Intervals below one millisecond use microseconds. If both timestamps fall on the same clock tick, the display reads **<1 tick**. Pages and Vite serve cross-origin isolation headers to enable finer timers in supporting browsers. The standalone file uses the precision available to local files.
 
@@ -65,7 +65,7 @@ The Rust bridge exposes a preorder sequence of nodes and tokens, field names, sy
 
 `crates/lignin-playground` compiles the checked-in Rust frontends to `wasm32-unknown-unknown`. Each syntax-only build selects a single language feature. The shared workspace build selects all languages and the `workspace` feature. The browser worker imports the selected syntax module, parses the document and, on the first query or rewrite, opens the current source in a separate workspace module. Subsequent changes use workspace edits. No Rust pointers cross module boundaries. Source code is processed locally and never executed.
 
-The playground handles a single file of up to 256 KiB and a rule of up to 32 KiB. It shows at most 1,000 query hits. A 12-second watchdog covers loading and execution. Slow connections or large inputs can trigger it. The standalone file embeds compressed modules and uses a Blob worker and `DecompressionStream`. Deploy the static directory for network-based lazy loading.
+The playground handles one source file without a byte limit. Available browser memory and processing time determine how large a file you can work with. Rules are limited to 32 KiB and the results panel shows at most 1,000 query hits. A 12-second watchdog covers loading and execution. The standalone file embeds compressed modules and uses a Blob worker and `DecompressionStream`. Deploy the static directory for network-based lazy loading.
 
 ## Browser tests
 

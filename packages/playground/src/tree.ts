@@ -23,7 +23,15 @@ export type Raw = {
 };
 export type Hits = { total: number; rows: { kind: string; node: number | null }[]; rewritten: string | null };
 
-export function positions(text: string) {
+function offsets(text: string) {
+  // ASCII byte and editor offsets coincide. Keep only the line starts for
+  // these files instead of allocating a byte-to-UTF-16 table for every edit.
+  if (!/[^\x00-\x7f]/.test(text)) {
+    const lines = [0];
+    for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) lines.push(i + 1);
+    const at = (byte: number) => Math.max(0, Math.min(byte, text.length));
+    return { at, lines, starts: lines, byteLength: text.length };
+  }
   const utf16 = new Uint32Array(text.length * 3 + 1),
     starts = [0],
     lines = [0];
@@ -41,7 +49,11 @@ export function positions(text: string) {
   }
   utf16[b] = pos;
   const at = (byte: number) => utf16[Math.max(0, Math.min(byte, b))];
-  const locate = ([line, byte]: [number, number]) => at((starts[line] ?? b) + byte);
+  return { at, lines, starts, byteLength: b };
+}
+export function positions(text: string) {
+  const { at, lines, starts, byteLength } = offsets(text);
+  const locate = ([line, byte]: [number, number]) => at((starts[line] ?? byteLength) + byte);
   function point(offset: number) {
     let lo = 0,
       hi = lines.length;

@@ -19,24 +19,26 @@ for (const mode of ['static', 'offline']) {
     await page.goto(mode === 'offline' ? offline : '/');
     await expect(source.locator('.tok-function').first()).toHaveText('increment');
     await expect(rule.locator('.tok-type')).toHaveText('CallExpr');
-    await expect(page.locator('.source .parse-time')).toHaveText(/^解析 (?:<?[\d.]+ (?:μs|ms|s)|低于精度)$/);
     expect(await page.evaluate(() => crossOriginIsolated)).toBe(mode === 'static');
-    const stages = page.locator('.timing-legend .stage-name');
-    await expect(stages).toHaveText(['解析', '树与高亮', '位置映射']);
-    await expect(page.locator('footer')).not.toContainText(/本地解析|源码仅在本地处理/);
+    const bar = page.locator('.source .toolbar .timing-bar');
+    const stages = bar.getByRole('button');
+    await expect(stages).toHaveCount(3);
+    await expect(bar).toHaveText('');
+    await expect(page.locator('footer, .parse-time')).toHaveCount(0);
     await expect(page.locator('.tree-row.current .kind')).toHaveText('CallExpr');
     expect(wasm()).toEqual(mode === 'static' ? ['/wasm/syntax/python/engine_bg.wasm'] : []);
 
     await rule.press('ControlOrMeta+Enter');
     const hits = page.locator('.hit');
     await expect(hits).toHaveCount(2);
-    await expect(stages).toHaveText(['解析', '树与高亮', '查询', '位置映射']);
-    const parse = page.locator('.timing-legend [data-stage="parse"] b');
-    const lastParse = await parse.innerText();
-    await expect(page.locator('.source .parse-time')).toHaveText('解析 ' + lastParse);
-    await expect(page.locator('.timing-legend [data-stage="query"] b')).toHaveText(
-      await page.locator('.output small').innerText(),
-    );
+    await expect(stages).toHaveCount(4);
+    const parse = bar.locator('button[data-stage="parse"]');
+    await parse.hover();
+    const tip = bar.getByRole('tooltip');
+    await expect(tip.locator('.tip-heading b')).toHaveText(/^(?:<?[\d.]+ (?:μs|ms|s)|低于精度)$/);
+    const lastParse = await tip.locator('.tip-heading b').innerText();
+    await stages.nth(2).hover();
+    await expect(tip.locator('.tip-heading')).toContainText('查询');
     await hits.last().click();
     await expect(page.locator('.tree-row.current .kind')).toHaveText('CallExpr');
     await expect
@@ -44,19 +46,17 @@ for (const mode of ['static', 'offline']) {
       .toBe('increment(item)');
 
     await page.getByRole('button', { name: '改写', exact: true }).click();
-    await expect(stages).toHaveText(['解析', '树与高亮', '位置映射']);
+    await expect(stages).toHaveCount(3);
     await page.locator('.run').click();
     const diff = page.locator('.diff .cm-content');
     await expect(diff).toHaveAttribute('contenteditable', 'false');
     await expect(diff.locator('.cm-changedLine').first()).toContainText('return (points + 1) * 2');
-    await expect(stages).toHaveText(['解析', '树与高亮', '改写', '位置映射']);
-    await expect(parse).toHaveText('已复用');
-    await expect(page.locator('.source .parse-time')).toHaveText('解析 ' + lastParse);
-    expect(
-      await page
-        .locator('.timing-bar [data-stage="parse"]')
-        .evaluate((el) => el.getBoundingClientRect().width),
-    ).toBe(0);
+    await expect(stages).toHaveCount(4);
+    await expect(stages.nth(2)).toHaveAccessibleName(/^改写 /);
+    await expect(parse).toHaveAccessibleName('解析 已复用');
+    await expect(parse).toHaveCSS('flex-grow', '0');
+    await parse.hover();
+    await expect(tip.locator('.tip-hint')).toContainText(lastParse);
     await expect(source).toContainText('return increment(points) * 2');
     await expect(diff.locator('.cm-chunkButtons')).toHaveCount(0);
     if (mode === 'offline') expect(network).toEqual([]);
@@ -71,7 +71,8 @@ for (const mode of ['static', 'offline']) {
     await page.goto(mode === 'offline' ? offline : '/');
     await expect(page.locator('.tree-row.current .kind')).toHaveText('CallExpr');
     expect(network.filter((url) => url.endsWith('.lig'))).toEqual([]);
-    const timer = await page.locator('.source .parse-time').innerText();
+    const parse = page.locator('.timing-bar button').first();
+    const timer = await parse.getAttribute('aria-label');
     const open = page.getByRole('button', { name: '查看 Python 语法' });
     await open.click();
     const dialog = page.getByRole('dialog', { name: 'Python 语法' });
@@ -99,7 +100,7 @@ for (const mode of ['static', 'offline']) {
     await expect(dialog).toHaveCount(0);
     await expect(open).toBeFocused();
     await expect(page.locator('.tree-row.current .kind')).toHaveText('CallExpr');
-    await expect(page.locator('.source .parse-time')).toHaveText(timer);
+    await expect(parse).toHaveAccessibleName(timer!);
     if (mode === 'offline') expect(network).toEqual([]);
     else {
       expect(network).toContain('/grammars/python.lig');
@@ -127,8 +128,12 @@ test('switching locale translates the editor and results without losing drafts o
   await expect(source).toHaveText('increment("你好")');
   await expect(page.locator('.output strong')).toHaveText('Matches');
   await expect(page.locator('.hit')).toHaveCount(1);
-  await expect(page.locator('.source .parse-time')).toHaveText(/^Parse <?[\d.]+ (?:μs|ms|s|tick)$/);
-  await expect(page.locator('.stage-name')).toHaveText(['Parse', 'Tree & highlights', 'Query', 'Mapping']);
+  await expect(page.locator('.stage').first()).toHaveAccessibleName(/^Parse <?[\d.]+ (?:μs|ms|s|tick)$/);
+  await page
+    .getByRole('group', { name: 'Stage timings' })
+    .getByRole('button', { name: /^Query / })
+    .hover();
+  await expect(page.getByRole('tooltip')).toContainText('Run the query');
   await page.locator('.cm-search button[name=close]').click();
   await source.press('ControlOrMeta+z');
   await expect(source).toContainText('def increment(value)');
@@ -143,7 +148,7 @@ test.describe('English browser', () => {
   test('on a phone a TSX node can be located in its inherited JavaScript grammar', async ({ page }) => {
     await page.goto('/');
     await page.getByRole('combobox', { name: 'Programming language' }).selectOption('tsx');
-    await expect(page.locator('.phone .parse-time')).toBeVisible();
+    await expect(page.locator('.source .timing-bar')).toBeVisible();
     await page.getByRole('button', { name: 'Tree & results' }).click();
     await page
       .locator('.tree-row .kind')
@@ -167,7 +172,7 @@ test.describe('English browser', () => {
   });
 });
 
-test('stage widths use unrounded durations and label intervals below clock resolution', async ({
+test('stage popovers show the focused or hovered measurement without moving the bar', async ({
   page,
   context,
 }) => {
@@ -188,16 +193,106 @@ test('stage widths use unrounded durations and label intervals below clock resol
     });
   });
   await page.goto('/');
-  await expect(page.locator('.source .parse-time')).toHaveText('解析 125 μs');
-  await expect(page.locator('.timing-legend [data-stage="inspect"] b')).toHaveText('1.375 ms');
-  const [parse, inspect, map] = await page
-    .locator('.timing-bar span')
-    .evaluateAll((spans) => spans.map((span) => parseFloat(span.style.width)));
+  const bar = page.getByRole('group', { name: '各阶段耗时' });
+  const stages = bar.getByRole('button');
+  const tip = bar.getByRole('tooltip');
+  await expect(tip).toHaveCount(0);
+  await expect(stages).toHaveCount(3);
+  const before = (await bar.boundingBox())!;
+  const diagnostics = (await page.locator('.source .diagnostics').boundingBox())!;
+  const gap = diagnostics.x - before.x - before.width;
+  expect(gap).toBeGreaterThanOrEqual(0);
+  expect(gap).toBeLessThan(20);
+  expect(before.width).toBeLessThanOrEqual(110);
+  const [parse, inspect, map] = await stages.evaluateAll((buttons) =>
+    buttons.map((button) => parseFloat(button.style.flexGrow)),
+  );
   expect(parse + inspect + map).toBeCloseTo(100, 2);
   expect(inspect / parse).toBeCloseTo(11, 2);
+  await stages.first().hover();
+  await expect(tip.locator('.tip-heading b')).toHaveText('125 μs');
+  await expect(tip.locator('.tip-summary')).toContainText('%');
+  expect(await stages.first().evaluate((el) => getComputedStyle(el, '::before').outlineStyle)).toBe('solid');
+  await stages.nth(1).hover();
+  await expect(tip).toHaveCount(1);
+  await expect(tip.locator('.tip-heading b')).toHaveText('1.375 ms');
+  await expect(tip).not.toContainText('125 μs');
+  expect(await bar.boundingBox()).toEqual(before);
+  await page.locator('.source .doc-label > strong').hover();
+  await expect(tip).toHaveCount(0);
+  await stages.first().focus();
+  await expect(tip).toContainText('125 μs');
+  await page.keyboard.press('Tab');
+  await expect(tip).toContainText('1.375 ms');
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
   await page.locator('.run').click();
-  await expect(page.locator('.timing-legend [data-stage="query"] b')).toHaveText('低于精度');
-  await expect(page.locator('.timing-bar [data-stage="query"]')).toHaveCSS('width', '0px');
+  const query = bar.locator('button[data-stage="query"]');
+  await expect(query).toHaveCSS('flex-grow', '0');
+  await query.hover();
+  await expect(tip.locator('.tip-heading b')).toHaveText('低于精度');
+});
+
+test.describe('touch input', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 700 } });
+
+  test('each stage opens on tap and the tooltip stays inside the source panel', async ({ page }) => {
+    await page.goto('/');
+    await page.locator('.language select').selectOption('go');
+    const tip = page.getByRole('tooltip');
+    for (const id of ['parse', 'inspect', 'map']) {
+      await page.locator('button[data-stage="' + id + '"]').tap();
+      await expect(tip).toHaveAttribute('data-stage', id);
+      await expect(tip).toBeInViewport({ ratio: 1 });
+    }
+    await page.locator('.source .doc-label > strong').tap();
+    await expect(tip).toHaveCount(0);
+  });
+});
+
+test('pasting, querying and editing a large source preserves positions through the last line', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.locator('.language select').selectOption('json');
+  await expect(page.locator('.source .timing-bar')).toBeVisible();
+  const source = page.locator('.source .cm-content');
+  await source.press('ControlOrMeta+a');
+  await source.evaluate((el) => {
+    const clipboardData = new DataTransfer();
+    const row = '  "中文 🌿 ' + 'abcdefgh'.repeat(16) + '",\n';
+    clipboardData.setData('text/plain', '[\n' + row.repeat(3000) + '  {"flag": true}\n]');
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  });
+  await expect(page.locator('.tree-title .count')).toHaveText(/^3\d{3}$/);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.locator('.run').click();
+  const hit = page.locator('.hit');
+  await expect(hit.locator('code')).toHaveText('3002:4');
+  await hit.click();
+  await expect(source).toBeFocused();
+  expect(await page.evaluate(() => getSelection()?.toString())).toBe('"flag": true');
+  await page.keyboard.insertText('"flag": false');
+  await page.locator('.run').click();
+  await expect(hit.locator('code')).toHaveText('3002:4');
+  await hit.click();
+  await expect(page.locator('.diagnostics')).toHaveText('0');
+  await expect
+    .poll(async () => (await source.locator('.cm-tree-span').allTextContents()).join(''))
+    .toBe('"flag": false');
+});
+
+test('diagnostics remain reachable beside the source controls', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.language select').selectOption('json');
+  const source = page.locator('.source .cm-content');
+  await source.press('ControlOrMeta+a');
+  await page.keyboard.insertText('{"key": }');
+  const diagnostics = page.locator('.source .diagnostics.bad');
+  await expect(diagnostics).toHaveAccessibleName(/^[1-9]\d* 条诊断$/);
+  await diagnostics.click();
+  await expect(page.locator('.output strong')).toHaveText('诊断');
+  await expect(page.locator('.hit.bad').first()).toBeVisible();
 });
 
 test('a long grammar scrolls without replacing lines or changing the scroll range', async ({ page }) => {
@@ -297,7 +392,7 @@ test('locale switching works with storage disabled in the standalone file', asyn
   await page.goto(offline);
   await page.getByRole('combobox', { name: '界面语言' }).selectOption('en');
   await expect(page.getByRole('button', { name: 'View Python grammar' })).toBeVisible();
-  await expect(page.locator('.source .parse-time')).toHaveText(/^Parse <?[\d.]+ (?:μs|ms|s|tick)$/);
+  await expect(page.locator('.stage').first()).toHaveAccessibleName(/^Parse <?[\d.]+ (?:μs|ms|s|tick)$/);
 });
 
 test('a slow parser download does not block a newer language', async ({ page, context }) => {

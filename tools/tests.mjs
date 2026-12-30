@@ -98,6 +98,17 @@ for (const lang of Object.keys(names))
       full.free();
     }
   });
+test('ASCII byte offsets and line starts map directly to editor positions', () => {
+  const source = 'one\n\n' + 'a'.repeat(1_048_576) + '\n';
+  const { at, lines, locate, point } = positions(source);
+  assert.deepEqual(lines, [0, 4, 5, source.length]);
+  assert.equal(at(-1), 0);
+  assert.equal(at(source.length + 1), source.length);
+  assert.equal(locate([2, 1_048_575]), source.length - 2);
+  assert.equal(locate([4, 0]), source.length);
+  assert.equal(point(source.length), '4:1');
+});
+
 test('Unicode location and edit offsets', () => {
   const ctx = { self: {}, TextEncoder };
   runInNewContext(read('public/worker.js'), ctx);

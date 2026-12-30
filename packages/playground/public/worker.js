@@ -22,7 +22,6 @@ let doc = null,
   useWorkspace = false,
   parseMs = 0,
   latest = 0;
-const sourceLimit = 256 * 1024;
 const ruleLimit = 32 * 1024;
 async function load(id) {
   if (!engines.has(id)) {
@@ -107,7 +106,6 @@ function changes(a, b) {
 }
 async function run({ id, source, language, program }) {
   if (!languages.has(language)) return postMessage({ id, error: 'unsupported' });
-  if (bytes(source) > sourceLimit) return postMessage({ id, error: 'source_limit' });
   if (program && bytes(program) > ruleLimit) return postMessage({ id, error: 'rule_limit' });
   const workspace = useWorkspace || program !== null;
   let api;

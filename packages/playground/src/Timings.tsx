@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef, useState } from 'react';
 import type { Report } from './model';
 import { duration } from './i18n';
 import { m } from './paraglide/messages.js';
@@ -9,7 +10,7 @@ export default function Timings({ report, rewrite }: { report: Report; rewrite: 
       id: 'parse',
       name: m.parse(),
       ms: reused ? null : parseMs,
-      hint: reused ? m.reused_hint() : m.parse_hint(),
+      hint: reused ? m.reused_hint({ duration: duration(parseMs) }) : m.parse_hint(),
     },
     { id: 'inspect', name: m.inspect(), ms: inspectMs, hint: m.inspect_hint() },
   ];
@@ -26,33 +27,71 @@ export default function Timings({ report, rewrite }: { report: Report; rewrite: 
   const parts = stages.map(({ id, name, ms, hint }) => ({
     id,
     name,
-    hint: ms === 0 ? hint + ' ' + m.precision_hint() : hint,
+    hint: ms === 0 ? m.precision_hint() : hint,
     value: ms === null ? m.reused() : duration(ms),
     share: ms && total ? (ms / total) * 100 : 0,
   }));
+  const bar = useRef<HTMLDivElement>(null);
+  const tipId = useId();
+  const [active, setActive] = useState<string | null>(null);
+  const selected = parts.find((stage) => stage.id === active);
+  useEffect(() => {
+    if (!active) return;
+    function dismiss(event: PointerEvent | KeyboardEvent) {
+      if ('key' in event ? event.key === 'Escape' : !bar.current?.contains(event.target as Node))
+        setActive(null);
+    }
+    document.addEventListener('keydown', dismiss);
+    document.addEventListener('pointerdown', dismiss);
+    return () => {
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('pointerdown', dismiss);
+    };
+  }, [active]);
+
   return (
-    <>
-      <div className="timing-legend" role="group" aria-label={m.timing()}>
-        {parts.map(({ id, name, value, hint }) => (
-          <span key={id} data-stage={id} title={hint}>
-            <span className="stage-name">{name}</span>
-            <b>{value}</b>
-          </span>
-        ))}
-      </div>
-      <div className="timing-bar" aria-hidden="true">
-        {parts.map(({ id, name, value, share }) => (
-          <span
-            key={id}
-            data-stage={id}
-            style={{ width: share + '%' }}
-            title={name + ' ' + value + ' · ' + (share < 1 ? '<1' : Math.round(share)) + '%'}
-          />
-        ))}
-      </div>
-      <span className="timing-total" title={m.total_hint()}>
-        {m.total()} <b>{duration(total)}</b>
-      </span>
-    </>
+    <div
+      ref={bar}
+      className="timing-bar"
+      role="group"
+      aria-label={m.timing()}
+      onPointerLeave={(event) => {
+        if (event.pointerType !== 'touch') setActive(null);
+      }}
+      onBlur={() => setActive(null)}
+    >
+      {parts.map(({ id, name, value, share }) => (
+        <button
+          key={id}
+          data-stage={id}
+          className={share ? 'stage' : 'stage unmeasured'}
+          style={{ flexGrow: total ? share : 1 }}
+          aria-label={name + ' ' + value}
+          aria-describedby={selected?.id === id ? tipId : undefined}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== 'touch') setActive(id);
+          }}
+          onFocus={() => setActive(id)}
+          onClick={() => setActive(id)}
+        />
+      ))}
+      {selected && (
+        <div id={tipId} role="tooltip" className="timing-tip" data-stage={selected.id}>
+          <div className="tip-heading">
+            <strong>{selected.name}</strong>
+            <b>{selected.value}</b>
+          </div>
+          <div className="tip-hint">{selected.hint}</div>
+          <div className="tip-summary">
+            <span>
+              {m.total()} {duration(total)}
+            </span>
+            {selected.share > 0 && (
+              <span>{selected.share < 0.1 ? '<0.1' : Math.round(selected.share * 10) / 10}%</span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

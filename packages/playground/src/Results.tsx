@@ -6,7 +6,7 @@ import { Search, TriangleAlert, X } from 'lucide-react';
 import { isRunning, type State } from './model';
 import type { Item, Span } from './tree';
 import { m } from './paraglide/messages.js';
-import { duration, editorLanguage } from './i18n';
+import { editorLanguage } from './i18n';
 
 type Props = {
   state: State;
@@ -94,13 +94,7 @@ export default function Results({ state, onPick, onJump, onClose }: Props) {
           {diagnostics ? (
             <span className="count">{tree?.issues.length ?? 0}</span>
           ) : (
-            hits &&
-            state.report && (
-              <>
-                {!rewrite && <span className="count">{hits.total}</span>}
-                {state.report.queryMs !== null && <small>{duration(state.report.queryMs)}</small>}
-              </>
-            )
+            hits && !rewrite && <span className="count">{hits.total}</span>
           )}
         </div>
         <button className="icon" title={m.close_results()} aria-label={m.close_results()} onClick={onClose}>

@@ -29,7 +29,6 @@ import {
   PanelRight,
   BookOpenText,
   Languages,
-  Timer,
 } from 'lucide-react';
 import Editor, { type EditorHandle } from './Editor';
 import GrammarDialog from './GrammarDialog';
@@ -42,7 +41,7 @@ import { initialState, isRunning, reduce } from './model';
 import { useAnalysis } from './useAnalysis';
 import { getLocale, locales, setLocale, type Locale } from './paraglide/runtime.js';
 import { m } from './paraglide/messages.js';
-import { duration, localeNames } from './i18n';
+import { localeNames } from './i18n';
 
 const empty: Item[] = [];
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -124,12 +123,7 @@ export default function App() {
   const running = isRunning(state);
   const themeLabel = dark ? m.light() : m.dark();
   const grammarLabel = m.view_grammar({ language: names[lang] });
-  const timing = report && !job && (
-    <span className="parse-time" title={m.parse_hint()}>
-      <Timer size={14} />
-      {m.parse_time({ duration: duration(report.parseMs) })}
-    </span>
-  );
+  const issueLabel = m.issue_count({ count: issueCount });
 
   function changeLocale(next: Locale) {
     setLocale(next, { reload: false });
@@ -140,16 +134,16 @@ export default function App() {
     setCopyError(false);
     dispatch({ type: 'open', lang: language });
   }
-  function pick(item: Item) {
+  function pick(item: Item, focus = false) {
     if (job) return;
     dispatch({ type: 'select', span: item, node: item.id });
-    editor.current?.reveal(item);
+    editor.current?.reveal(item, { focus });
     if (window.matchMedia('(max-width: 760px)').matches) dispatch({ type: 'page', page: 'source' });
   }
   function jump(span: Span) {
     if (job) return;
     dispatch({ type: 'select', span });
-    editor.current?.reveal(span, true);
+    editor.current?.reveal(span, { cursorOnly: true, focus: true });
     dispatch({ type: 'page', page: 'source' });
   }
   function run() {
@@ -161,7 +155,7 @@ export default function App() {
       setCopied(true);
       setCopyError(false);
     } catch {
-      editor.current?.reveal({ from: 0, to: draft.text.length });
+      editor.current?.reveal({ from: 0, to: draft.text.length }, { focus: true });
       setCopyError(true);
     }
   }
@@ -260,7 +254,6 @@ export default function App() {
           <PanelRight size={15} />
           {m.tree_results()}
         </button>
-        {timing}
       </nav>
       {error && (
         <div className="banner" role="alert">
@@ -283,7 +276,24 @@ export default function App() {
                 <strong>{base.name}</strong>
                 {draft.text !== base.text && <span className="changed" title={m.edited()} />}
               </div>
-              {timing}
+              {job ? (
+                <span className="processing" role="status" aria-label={m.processing()} title={m.processing()}>
+                  <LoaderCircle className="spin" size={14} />
+                </span>
+              ) : (
+                report && <Timings report={report} rewrite={rewrite} />
+              )}
+              <button
+                className={issueCount ? 'diagnostics bad' : 'diagnostics'}
+                aria-label={issueLabel}
+                title={issueLabel}
+                aria-pressed={panel === 'errors'}
+                disabled={!tree || !!job}
+                onClick={() => dispatch({ type: 'diagnostics' })}
+              >
+                {issueCount ? <TriangleAlert size={14} /> : <CircleCheck size={14} />}
+                {issueCount}
+              </button>
               <button
                 className="icon"
                 title={copied ? m.copied() : m.copy_source()}
@@ -383,30 +393,15 @@ export default function App() {
             </div>
           )}
           {panel && (
-            <Results state={state} onPick={pick} onJump={jump} onClose={() => dispatch({ type: 'close' })} />
+            <Results
+              state={state}
+              onPick={(item) => pick(item, true)}
+              onJump={jump}
+              onClose={() => dispatch({ type: 'close' })}
+            />
           )}
         </section>
       </main>
-      <footer>
-        <button className={issueCount ? 'bad' : ''} onClick={() => dispatch({ type: 'diagnostics' })}>
-          {issueCount ? <TriangleAlert size={14} /> : <CircleCheck size={14} />}
-          {m.issue_count({ count: issueCount })}
-        </button>
-        {report && !job ? (
-          <Timings report={report} rewrite={rewrite} />
-        ) : (
-          <span className="status" role="status">
-            {error ? (
-              m.failed()
-            ) : (
-              <>
-                <LoaderCircle className="spin" size={14} />
-                {m.processing()}
-              </>
-            )}
-          </span>
-        )}
-      </footer>
       {grammarOpen && (
         <GrammarDialog lang={lang} kind={selected?.kind} onClose={() => setGrammarOpen(false)} />
       )}
