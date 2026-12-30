@@ -1,6 +1,9 @@
 //! On-demand control-flow graphs for individual bodies. The Cooper-Harvey-Kennedy algorithm
 //! builds dominator trees in linear space. Euler tour intervals support dominance queries.
 
+mod builder;
+use builder::Graph;
+pub use builder::{CfgBuilder, CfgRoutes, CfgScope, CfgTarget};
 use std::collections::BTreeMap;
 
 use lignin_base::{BoundaryId, LocalNodeIndex, NodeId};
@@ -42,6 +45,104 @@ pub struct CfgBranchEdge {
     pub to: CfgNodeId,
 }
 
+/// A storage reference before project-level name and overload resolution. A declaration
+/// index is local to this body. Parameters, fields and captured names can be bound by the caller.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CfgPlace {
+    pub name: String,
+    pub declaration: Option<LocalNodeIndex>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgumentMode {
+    Value,
+    In,
+    Ref,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CfgArgument {
+    pub syntax: LocalNodeIndex,
+    pub name: Option<String>,
+    pub mode: ArgumentMode,
+    pub place: Option<CfgPlace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CfgCondition {
+    Boolean,
+    IsNull(CfgPlace),
+    NotNull(CfgPlace),
+    /// Built-in presence test, including null-conditional access and resource cleanup.
+    HasValue(CfgPlace),
+}
+
+/// One evaluation step. The originating syntax is available through `BodyCfg::node_to_local`.
+/// A successful invocation and its writebacks occur only on the normal successor path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CfgInstruction {
+    Condition(CfgCondition),
+    Dereference {
+        target: CfgPlace,
+        member: String,
+        conditional: bool,
+    },
+    Invoke {
+        receiver: Option<CfgPlace>,
+        name: String,
+        arguments: Vec<CfgArgument>,
+    },
+    ConstructInstance {
+        ty: String,
+        arguments: Vec<CfgArgument>,
+    },
+    CallReturned {
+        call: CfgNodeId,
+    },
+    WriteBack {
+        call: CfgNodeId,
+        argument: usize,
+        target: CfgPlace,
+    },
+    /// `source` is set for a direct copy of a storage location.
+    Assign {
+        target: CfgPlace,
+        value: Option<LocalNodeIndex>,
+        source: Option<CfgPlace>,
+    },
+    Capture {
+        places: Vec<CfgPlace>,
+    },
+    AcquireResource {
+        target: CfgPlace,
+    },
+    DisposeResource {
+        target: CfgPlace,
+        asynchronous: bool,
+    },
+    /// Store into a member or other storage outside the current lexical scope.
+    Store {
+        target: CfgPlace,
+        value: LocalNodeIndex,
+        source: Option<CfgPlace>,
+    },
+    /// Evaluate a return before unwinding the active scopes.
+    Return {
+        value: Option<LocalNodeIndex>,
+        source: Option<CfgPlace>,
+    },
+    /// Deliver the saved result of a value-returning instruction to its caller.
+    /// Unwinding that throws or otherwise replaces the return bypasses this step.
+    ReturnCompleted {
+        pending: CfgNodeId,
+    },
+    Throw {
+        value: Option<LocalNodeIndex>,
+    },
+    Await,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EulerInterval {
     pub tin: u32,
@@ -55,9 +156,13 @@ impl EulerInterval {
     }
 }
 
+pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
+
 /// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
 #[derive(Clone, Debug, Default)]
 pub struct CfgSyntaxKinds {
+    /// Lower typed expressions and statements into the shared instruction builder.
+    pub lower_body: Option<BodyLowering>,
     pub block_kinds: Vec<u16>,
     pub branch_kinds: Vec<u16>,
     pub loop_kinds: Vec<u16>,
@@ -144,10 +249,16 @@ pub struct BodyCfg {
     pub boundary_id: BoundaryId,
     pub entry: CfgNodeId,
     pub virtual_exit: CfgNodeId,
+    /// The common postdominator root remains `virtual_exit` when exits are split.
+    pub normal_exit: CfgNodeId,
+    pub exception_exit: Option<CfgNodeId>,
     pub node_count: usize,
     pub edges: Vec<CfgEdge>,
     pub branch_edges: Vec<CfgBranchEdge>,
     pub node_to_local: BTreeMap<CfgNodeId, LocalNodeIndex>,
+    /// The first execution site for each syntax node. Unwinding may create additional sites.
+    pub local_to_node: BTreeMap<LocalNodeIndex, CfgNodeId>,
+    pub instructions: BTreeMap<CfgNodeId, CfgInstruction>,
     pub dom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
     /// Postdominators over normal, exceptional and unconditional cleanup edges. Conditional
     /// cleanup edges and nodes with no path to the exit are excluded.
@@ -162,15 +273,12 @@ struct LoopCtx {
     saw_exit_jump: bool,
 }
 
-struct CfgBuilder<'a> {
+struct SyntaxCfgBuilder<'a> {
     arena: &'a GreenArena,
     ast_ids: &'a LocalAstIdMap,
     kinds: &'a CfgSyntaxKinds,
     virtual_exit: CfgNodeId,
-    next_id: u32,
-    edges: Vec<CfgEdge>,
-    branch_edges: Vec<CfgBranchEdge>,
-    node_to_local: BTreeMap<CfgNodeId, LocalNodeIndex>,
+    graph: Graph,
     /// Unconditional function cleanups, such as top-level `defer` calls, in registration order.
     uncond_cleanups: Vec<CfgNodeId>,
     /// Active `finally` and `with` cleanups to run along a `return` path.
@@ -179,24 +287,9 @@ struct CfgBuilder<'a> {
     loop_stack: Vec<LoopCtx>,
 }
 
-impl<'a> CfgBuilder<'a> {
+impl SyntaxCfgBuilder<'_> {
     fn alloc_node(&mut self, nid: Option<NodeId>) -> CfgNodeId {
-        let cid = CfgNodeId(self.next_id);
-        self.next_id += 1;
-        if let Some(n) = nid
-            && let Some(local) = self.ast_ids.local_of(n)
-        {
-            self.node_to_local.insert(cid, local);
-        }
-        cid
-    }
-
-    fn add_edge(&mut self, from: CfgNodeId, to: CfgNodeId, kind: CfgEdgeKind) {
-        self.edges.push(CfgEdge { from, to, kind });
-    }
-
-    fn add_branch(&mut self, from: CfgNodeId, kind: CfgBranchKind, to: CfgNodeId) {
-        self.branch_edges.push(CfgBranchEdge { from, kind, to });
+        self.graph.node(nid.and_then(|n| self.ast_ids.local_of(n)))
     }
 
     fn child_nodes(&self, nid: NodeId) -> Vec<NodeId> {
@@ -216,27 +309,15 @@ impl<'a> CfgBuilder<'a> {
         let mut cur = from;
         for i in (0..self.enclosing_cleanups.len()).rev() {
             let cl = self.enclosing_cleanups[i];
-            self.edges.push(CfgEdge {
-                from: cur,
-                to: cl,
-                kind: CfgEdgeKind::UnconditionalCleanup,
-            });
+            self.graph.edge(cur, cl, CfgEdgeKind::UnconditionalCleanup);
             cur = cl;
         }
         for i in (0..self.uncond_cleanups.len()).rev() {
             let cl = self.uncond_cleanups[i];
-            self.edges.push(CfgEdge {
-                from: cur,
-                to: cl,
-                kind: CfgEdgeKind::UnconditionalCleanup,
-            });
+            self.graph.edge(cur, cl, CfgEdgeKind::UnconditionalCleanup);
             cur = cl;
         }
-        self.edges.push(CfgEdge {
-            from: cur,
-            to: self.virtual_exit,
-            kind: CfgEdgeKind::Normal,
-        });
+        self.graph.edge(cur, self.virtual_exit, CfgEdgeKind::Normal);
     }
 
     /// Returns the kind of the first token in a direct child slot.
@@ -312,7 +393,7 @@ impl<'a> CfgBuilder<'a> {
         // 1. Route returns through all unconditional cleanups and end sequential flow.
         if self.kinds.return_kinds.contains(&k) {
             let cid = self.alloc_node(Some(nid));
-            self.add_edge(cur, cid, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cid, CfgEdgeKind::Normal);
             if let Some(lp) = self.loop_stack.last_mut() {
                 lp.saw_exit_jump = true;
             }
@@ -339,27 +420,26 @@ impl<'a> CfgBuilder<'a> {
                     .is_some_and(|tk| self.kinds.fallthrough_token_kinds.contains(&tk)));
         if is_break {
             let cid = self.alloc_node(Some(nid));
-            self.add_edge(cur, cid, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cid, CfgEdgeKind::Normal);
             if let Some(lp) = self.loop_stack.last_mut() {
                 lp.saw_exit_jump = true;
                 let exit = lp.exit;
-                self.add_edge(cid, exit, CfgEdgeKind::Normal);
+                self.graph.edge(cid, exit, CfgEdgeKind::Normal);
             }
             return None;
         }
         if is_continue {
             let cid = self.alloc_node(Some(nid));
-            self.add_edge(cur, cid, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cid, CfgEdgeKind::Normal);
             if let Some(lp) = self.loop_stack.last() {
                 let hdr = lp.header;
-                self.add_edge(cid, hdr, CfgEdgeKind::Normal);
-                self.add_branch(cid, CfgBranchKind::LoopBack, hdr);
+                self.graph.branch(cid, hdr, CfgBranchKind::LoopBack);
             }
             return None;
         }
         if is_fallthrough {
             let cid = self.alloc_node(Some(nid));
-            self.add_edge(cur, cid, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cid, CfgEdgeKind::Normal);
             return Some(cid);
         }
 
@@ -370,14 +450,14 @@ impl<'a> CfgBuilder<'a> {
             let cid = self.alloc_node(Some(nid));
             let is_cond = self.kinds.conditional_cleanup_kinds.contains(&k) || in_conditional;
             if is_cond {
-                self.add_edge(cur, cid, CfgEdgeKind::ConditionalCleanup);
+                self.graph.edge(cur, cid, CfgEdgeKind::ConditionalCleanup);
                 // Keep the continuation separate. A conditional cleanup cannot be required on
                 // every exit path.
                 return Some(cur);
             } else {
                 // Run top-level defers in LIFO order on both explicit returns and implicit exits.
                 let registration = self.alloc_node(None);
-                self.add_edge(cur, registration, CfgEdgeKind::Normal);
+                self.graph.edge(cur, registration, CfgEdgeKind::Normal);
                 self.uncond_cleanups.push(cid);
                 return Some(registration);
             }
@@ -387,7 +467,7 @@ impl<'a> CfgBuilder<'a> {
         if self.kinds.scoped_cleanup_kinds.contains(&k) {
             let enter_id = self.alloc_node(None);
             let exit_cleanup = self.alloc_node(Some(nid));
-            self.add_edge(cur, enter_id, CfgEdgeKind::Normal);
+            self.graph.edge(cur, enter_id, CfgEdgeKind::Normal);
             self.enclosing_cleanups.push(exit_cleanup);
             let mut body_cur = Some(enter_id);
             for child in self.child_nodes(nid) {
@@ -397,9 +477,11 @@ impl<'a> CfgBuilder<'a> {
             }
             self.enclosing_cleanups.pop();
             // Unwinding goes directly to the `__exit__` node.
-            self.add_edge(enter_id, exit_cleanup, CfgEdgeKind::Exceptional);
+            self.graph
+                .edge(enter_id, exit_cleanup, CfgEdgeKind::Exceptional);
             if let Some(end) = body_cur {
-                self.add_edge(end, exit_cleanup, CfgEdgeKind::UnconditionalCleanup);
+                self.graph
+                    .edge(end, exit_cleanup, CfgEdgeKind::UnconditionalCleanup);
                 return Some(exit_cleanup);
             }
             // If every path returns, `wire_to_exit` has already connected cleanup to the exit.
@@ -409,7 +491,7 @@ impl<'a> CfgBuilder<'a> {
         // 5. Model Python `try`, `except`, `else` and `finally` clauses.
         if self.kinds.exception_kinds.contains(&k) {
             let try_entry = self.alloc_node(Some(nid));
-            self.add_edge(cur, try_entry, CfgEdgeKind::Normal);
+            self.graph.edge(cur, try_entry, CfgEdgeKind::Normal);
 
             let children = self.flat_clause_children(nid);
             let mut try_children = Vec::new();
@@ -456,7 +538,8 @@ impl<'a> CfgBuilder<'a> {
             let mut handler_ends = Vec::new();
             for hc in except_children {
                 let h_entry = self.alloc_node(Some(hc));
-                self.add_edge(try_entry, h_entry, CfgEdgeKind::Exceptional);
+                self.graph
+                    .edge(try_entry, h_entry, CfgEdgeKind::Exceptional);
                 if let Some(he) = self.build_children(hc, h_entry, true) {
                     handler_ends.push(he);
                 }
@@ -465,13 +548,15 @@ impl<'a> CfgBuilder<'a> {
             if let Some(fn_id) = finally_node {
                 self.enclosing_cleanups.pop();
                 if let Some(ne) = normal_end {
-                    self.add_edge(ne, fn_id, CfgEdgeKind::UnconditionalCleanup);
+                    self.graph
+                        .edge(ne, fn_id, CfgEdgeKind::UnconditionalCleanup);
                 }
                 for he in handler_ends {
-                    self.add_edge(he, fn_id, CfgEdgeKind::UnconditionalCleanup);
+                    self.graph
+                        .edge(he, fn_id, CfgEdgeKind::UnconditionalCleanup);
                 }
                 // Uncaught exceptions also enter `finally` on an exceptional edge.
-                self.add_edge(try_entry, fn_id, CfgEdgeKind::Exceptional);
+                self.graph.edge(try_entry, fn_id, CfgEdgeKind::Exceptional);
                 let mut f_cur = Some(fn_id);
                 for fc in finally_children {
                     if let Some(c) = f_cur {
@@ -484,11 +569,11 @@ impl<'a> CfgBuilder<'a> {
             let merge = self.alloc_node(None);
             let mut any_reach = false;
             if let Some(ne) = normal_end {
-                self.add_edge(ne, merge, CfgEdgeKind::Normal);
+                self.graph.edge(ne, merge, CfgEdgeKind::Normal);
                 any_reach = true;
             }
             for he in handler_ends {
-                self.add_edge(he, merge, CfgEdgeKind::Normal);
+                self.graph.edge(he, merge, CfgEdgeKind::Normal);
                 any_reach = true;
             }
             return if any_reach { Some(merge) } else { None };
@@ -497,7 +582,7 @@ impl<'a> CfgBuilder<'a> {
         // 6. Handle conditional branches and multi-way selection, including Go fallthrough.
         if self.kinds.branch_kinds.contains(&k) {
             let cond_id = self.alloc_node(Some(nid));
-            self.add_edge(cur, cond_id, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cond_id, CfgEdgeKind::Normal);
             let children = self.flat_clause_children(nid);
 
             // Look for the case clauses of a `switch` or `match`.
@@ -516,8 +601,7 @@ impl<'a> CfgBuilder<'a> {
                 let mut case_entries = Vec::with_capacity(case_nodes.len());
                 for &cn in &case_nodes {
                     let ce = self.alloc_node(Some(cn));
-                    self.add_edge(cond_id, ce, CfgEdgeKind::Normal);
-                    self.add_branch(cond_id, CfgBranchKind::True, ce);
+                    self.graph.branch(cond_id, ce, CfgBranchKind::True);
                     case_entries.push(ce);
                 }
                 for (idx, &cn) in case_nodes.iter().enumerate() {
@@ -526,10 +610,10 @@ impl<'a> CfgBuilder<'a> {
                     if let Some(end) = self.build_children(cn, ce, true) {
                         if has_ft && idx + 1 < case_entries.len() {
                             let next_case = case_entries[idx + 1];
-                            self.add_edge(end, next_case, CfgEdgeKind::Normal);
-                            self.add_branch(end, CfgBranchKind::Fallthrough, next_case);
+                            self.graph
+                                .branch(end, next_case, CfgBranchKind::Fallthrough);
                         } else {
-                            self.add_edge(end, merge, CfgEdgeKind::Normal);
+                            self.graph.edge(end, merge, CfgEdgeKind::Normal);
                             any_reach = true;
                         }
                     }
@@ -538,8 +622,7 @@ impl<'a> CfgBuilder<'a> {
                     self.first_token_kind(n)
                         .is_some_and(|t| self.kinds.default_token_kinds.contains(&t))
                 }) {
-                    self.add_edge(cond_id, merge, CfgEdgeKind::Normal);
-                    self.add_branch(cond_id, CfgBranchKind::Default, merge);
+                    self.graph.branch(cond_id, merge, CfgBranchKind::Default);
                     any_reach = true;
                 }
                 return any_reach.then_some(merge);
@@ -566,8 +649,7 @@ impl<'a> CfgBuilder<'a> {
 
             // Follow the true branch.
             let true_entry = self.alloc_node(None);
-            self.add_edge(cond_id, true_entry, CfgEdgeKind::Normal);
-            self.add_branch(cond_id, CfgBranchKind::True, true_entry);
+            self.graph.branch(cond_id, true_entry, CfgBranchKind::True);
             let mut t_cur = Some(true_entry);
             for tn in then_nodes {
                 if let Some(c) = t_cur {
@@ -575,19 +657,18 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
             if let Some(te) = t_cur {
-                self.add_edge(te, merge, CfgEdgeKind::Normal);
+                self.graph.edge(te, merge, CfgEdgeKind::Normal);
                 any_reach = true;
             }
 
             // Follow `else` or `elif` when present. Otherwise go directly to the merge.
             if else_nodes.is_empty() {
-                self.add_edge(cond_id, merge, CfgEdgeKind::Normal);
-                self.add_branch(cond_id, CfgBranchKind::False, merge);
+                self.graph.branch(cond_id, merge, CfgBranchKind::False);
                 any_reach = true;
             } else {
                 let false_entry = self.alloc_node(None);
-                self.add_edge(cond_id, false_entry, CfgEdgeKind::Normal);
-                self.add_branch(cond_id, CfgBranchKind::False, false_entry);
+                self.graph
+                    .branch(cond_id, false_entry, CfgBranchKind::False);
                 let mut f_cur = Some(false_entry);
                 for en in else_nodes {
                     if let Some(c) = f_cur {
@@ -595,7 +676,7 @@ impl<'a> CfgBuilder<'a> {
                     }
                 }
                 if let Some(fe) = f_cur {
-                    self.add_edge(fe, merge, CfgEdgeKind::Normal);
+                    self.graph.edge(fe, merge, CfgEdgeKind::Normal);
                     any_reach = true;
                 }
             }
@@ -607,7 +688,7 @@ impl<'a> CfgBuilder<'a> {
         if self.kinds.loop_kinds.contains(&k) {
             let header = self.alloc_node(Some(nid));
             let loop_exit = self.alloc_node(None);
-            self.add_edge(cur, header, CfgEdgeKind::Normal);
+            self.graph.edge(cur, header, CfgEdgeKind::Normal);
 
             let children = self.child_nodes(nid);
             // A loop with only a block child, such as Go's `for { ... }`, has no condition.
@@ -630,18 +711,16 @@ impl<'a> CfgBuilder<'a> {
                 }
             }
             if let Some(be) = body_cur {
-                self.add_edge(be, header, CfgEdgeKind::Normal);
-                self.add_branch(be, CfgBranchKind::LoopBack, header);
+                self.graph.branch(be, header, CfgBranchKind::LoopBack);
             }
 
             let lp = self.loop_stack.pop().unwrap();
             if !is_unconditional_loop {
-                self.add_edge(header, loop_exit, CfgEdgeKind::Normal);
-                self.add_branch(header, CfgBranchKind::False, loop_exit);
+                self.graph.branch(header, loop_exit, CfgBranchKind::False);
                 return Some(loop_exit);
             }
             // An unconditional loop can reach `loop_exit` only through an explicit jump.
-            return if lp.saw_exit_jump && self.edges.iter().any(|e| e.to == loop_exit) {
+            return if lp.saw_exit_jump && self.graph.has_input(loop_exit) {
                 Some(loop_exit)
             } else {
                 None
@@ -651,7 +730,7 @@ impl<'a> CfgBuilder<'a> {
         // 8. Give ordinary statements and calls their own CFG nodes before visiting children.
         if self.kinds.stmt_kinds.contains(&k) {
             let cid = self.alloc_node(Some(nid));
-            self.add_edge(cur, cid, CfgEdgeKind::Normal);
+            self.graph.edge(cur, cid, CfgEdgeKind::Normal);
             return self.build_children(nid, cid, in_conditional);
         }
 
@@ -730,14 +809,22 @@ impl BodyCfg {
         let normal_pdom_intervals =
             compute_dom_euler_chk(virtual_exit.0 as usize, &rev_normal_pdom);
 
+        let mut local_to_node = BTreeMap::new();
+        for (&node, &local) in &node_to_local {
+            local_to_node.entry(local).or_insert(node);
+        }
         Self {
             boundary_id,
             entry,
             virtual_exit,
+            normal_exit: virtual_exit,
+            exception_exit: None,
             node_count,
             edges,
             branch_edges,
             node_to_local,
+            local_to_node,
+            instructions: BTreeMap::new(),
             dom_intervals,
             pdom_intervals,
             normal_pdom_intervals,
@@ -751,17 +838,20 @@ impl BodyCfg {
         ast_ids: &LocalAstIdMap,
         kinds: &CfgSyntaxKinds,
     ) -> Self {
+        if let Some(lower) = kinds.lower_body {
+            let root = lignin_syntax::SyntaxNode::new_root(subtree.clone());
+            let mut builder = CfgBuilder::new(subtree, ast_ids);
+            lower(&mut builder, &root);
+            return builder.finish(boundary_id);
+        }
         let entry = CfgNodeId(0);
         let virtual_exit = CfgNodeId(1);
-        let mut builder = CfgBuilder {
+        let mut builder = SyntaxCfgBuilder {
             arena: &subtree.arena,
             ast_ids,
             kinds,
             virtual_exit,
-            next_id: 2,
-            edges: Vec::new(),
-            branch_edges: Vec::new(),
-            node_to_local: BTreeMap::new(),
+            graph: Graph::new(),
             uncond_cleanups: Vec::new(),
             enclosing_cleanups: Vec::new(),
             loop_stack: Vec::new(),
@@ -772,15 +862,7 @@ impl BodyCfg {
             builder.wire_to_exit(fallthrough_end);
         }
 
-        Self::build_with_meta(
-            boundary_id,
-            builder.next_id as usize,
-            entry,
-            virtual_exit,
-            builder.edges,
-            builder.branch_edges,
-            builder.node_to_local,
-        )
+        builder.graph.finish(boundary_id)
     }
 
     #[inline]
@@ -924,6 +1006,78 @@ fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId,
 mod tests {
     use super::*;
     use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
+
+    #[test]
+    fn structured_lowering_interns_cleanups_by_continuation() {
+        let mut rt = HostRuntime::new();
+        rt.start_node(1, false, 0);
+        rt.finish_node();
+        let syntax = TreeSink::build("", &rt.events, TreeSinkConfig::simple(|_| None));
+        let kinds = CfgSyntaxKinds {
+            lower_body: Some(|b, root| {
+                let cleanup = root.clone();
+                b.protect(Some(root), move |b| {
+                    b.emit(&cleanup, CfgInstruction::Await);
+                });
+                let yes = b.node(None);
+                let no = b.node(None);
+                b.branch_on(root, CfgCondition::Boolean, yes, no);
+                b.resume(yes);
+                b.fallible(root, CfgInstruction::Condition(CfgCondition::Boolean));
+                b.return_value(root, None, None);
+                b.resume(no);
+                b.return_value(root, None, None);
+            }),
+            ..Default::default()
+        };
+        let cfg =
+            BodyCfg::build_from_green(BoundaryId::ROOT, &syntax.subtree, &syntax.ast_ids, &kinds);
+        let sites = |test: fn(&CfgInstruction) -> bool| {
+            cfg.instructions
+                .iter()
+                .filter_map(|(&id, op)| test(op).then_some(id))
+                .collect::<Vec<_>>()
+        };
+        let returns = sites(|op| matches!(op, CfgInstruction::Return { .. }));
+        let cleanups = sites(|op| matches!(op, CfgInstruction::Await));
+        assert_eq!(returns.len(), 2);
+        assert_eq!(cleanups.len(), 2);
+        assert!(
+            cleanups
+                .iter()
+                .any(|&id| returns.iter().all(|&ret| cfg.post_dominates(id, ret)))
+        );
+        for exit in [cfg.normal_exit, cfg.exception_exit.unwrap()] {
+            assert_eq!(
+                cleanups
+                    .iter()
+                    .filter(|&&id| cfg.dominates(id, exit))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn throwing_cleanup_never_reenters_its_own_handler() {
+        let mut rt = HostRuntime::new();
+        rt.start_node(1, false, 0);
+        rt.finish_node();
+        let syntax = TreeSink::build("", &rt.events, TreeSinkConfig::simple(|_| None));
+        let node = lignin_syntax::SyntaxNode::new_root(syntax.subtree.clone());
+        let mut b = CfgBuilder::new(&syntax.subtree, &syntax.ast_ids);
+        let cleanup = node.clone();
+        b.protect(None, move |b| b.throw_value(&cleanup, None));
+        b.try_catch(
+            |b| b.return_value(&node, None, None),
+            [()],
+            |_, _, _| {},
+            |_, _| panic!("unexpected catch"),
+        );
+        let cfg = b.finish(BoundaryId::ROOT);
+        assert!(!cfg.dom_intervals.contains_key(&cfg.normal_exit));
+        assert!(cfg.dom_intervals.contains_key(&cfg.exception_exit.unwrap()));
+    }
 
     #[test]
     fn cfg_dominance_and_infinite_loop_excluded_from_pdom() {

@@ -156,8 +156,9 @@ C and C++ track local typedefs and shadowing. If a name comes from an
 unavailable header, the parser uses the surrounding syntax to distinguish
 declarations from expressions. A standalone uppercase C++ invocation
 can be a `MacroInvocation` instead of a `CallExpr`. The parsers preserve
-disabled text under `#if 0` in C and C++ and `#if false` in C#. They do
-not evaluate project-specific preprocessor conditions.
+disabled text under `#if 0` in C and C++ and `#if false` in C#. The
+[C# Rust frontend](grammars/csharp/README.md) also offers written-source
+and active-code views, including file-local defines and project symbols.
 
 The JSON grammar accepts comments and newline-separated top-level values.
 It rejects trailing commas, invalid escapes and leading zeroes. It does not
@@ -437,6 +438,28 @@ and preserve layout checks that can report diagnostics. A boundary that
 depends on parse-local parameters, symbols, a pending trial or a predicate
 that crosses the boundary requires the enclosing parse. Rebuild Wasm
 language packs for the `lignin.host.v9` host tables.
+
+### Build control flow
+
+`BodyCfg::build_from_green` builds one graph per boundary. Grammars can
+use structural roles from `CfgSyntaxKinds` or implement `lower_body` for
+typed evaluation. Both paths use the same graph storage, source mappings,
+branch edges, dominators and postdominators.
+
+The [structured builder](crates/lignin-sem/src/cfg/builder.rs) manages
+normal and exceptional exits, branch joins, loop targets, writebacks,
+ordered handlers and cleanup continuations. A frontend supplies operand order and registers
+cleanup code with `protect` or `scoped_resource`. A jump runs the cleanups
+between the current scope and its target in reverse registration order.
+`labeled_block` tracks jump targets as resources are registered. For
+conditional compilation, `alternatives` joins the completing arms and
+keeps guarded resources alive until the enclosing block exits.
+The [C# lowering](grammars/csharp/src/cfg.rs) shows how to use this API.
+
+Use `cfg_normal_exit` and `cfg_exception_exit` to query individual exits.
+`cfg_exit` identifies the common postdominator root. `cfg_node_syntax`
+maps an execution site to its originating syntax node, including multiple
+executions of a single cleanup clause.
 
 ### Highlight a parsed tree
 

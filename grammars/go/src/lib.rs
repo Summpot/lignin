@@ -58,7 +58,7 @@ impl lignin_ql::StaticQueryLanguage for GoLanguage {
         argument_first: &["CallArg", "TypeOrExpr", "NormalExpr", "Expr", ""],
         argument_last: &[],
         list_wrappers: &["ArgList"],
-        resources: Some(query::resources),
+        resources: Some(lignin_ql::resource::ResourceRule::Tokens(query::resources)),
         protected_import_tokens: &[".", "_", "\"C\"", "`C`"],
     };
 }

@@ -5,8 +5,9 @@ pub mod scope;
 pub mod types;
 
 pub use cfg::{
-    BodyCfg, CfgBranchEdge, CfgBranchKind, CfgEdge, CfgEdgeKind, CfgNodeId, CfgSyntaxKinds,
-    EulerInterval,
+    ArgumentMode, BodyCfg, BodyLowering, CfgArgument, CfgBranchEdge, CfgBranchKind, CfgBuilder,
+    CfgCondition, CfgEdge, CfgEdgeKind, CfgInstruction, CfgNodeId, CfgPlace, CfgRoutes, CfgScope,
+    CfgSyntaxKinds, CfgTarget, EulerInterval,
 };
 pub use driver::{
     Assignment, AssignmentBinding, AssignmentSite, ImportSite, NarrowingGuard, ParsedImport,

@@ -1282,6 +1282,26 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         lignin_lang_csharp::ast::static_token_text,
         &[
             ("record", "public record Box<T>(T Value) where T : class;"),
+            (
+                "clause directives",
+                "class C { void M() {\n#region A\nif (a) A();\n#endregion\nelse B();\n#region B\ntry { Cc(); }\n#endregion\ncatch (E e) { D(e); } } }",
+            ),
+            (
+                "accessor directives",
+                "class C {\n#region Property\nint Value { get { return x; } set { x = value; }\n#endregion\n} }",
+            ),
+            (
+                "constant and collection initializer",
+                r#"switch (k) { case (Access.Read | Access.Write): return new Options { Palette = { { "sea", 8 } } }; }"#,
+            ),
+            (
+                "nested executable bodies",
+                "class C { C(): base(0) {} int P { get => Read(); } void M() { using var d = Open(); Action a = () => Use(d); void L() => a(); } }",
+            ),
+            (
+                "recover call in protected block",
+                "class C { void M() { try { F(,); } finally { Done(); } } int N() => 3; }",
+            ),
             ("raw", r####"var json = $$"""{"id": {{user.Id}}}""";"####),
             (
                 "nested raw",

@@ -274,6 +274,9 @@ pub fn is_cfg_predicate(key: CanonicalPredicateKey) -> bool {
             [
                 ("cfg_entry", 2),
                 ("cfg_exit", 2),
+                ("cfg_normal_exit", 2),
+                ("cfg_exception_exit", 2),
+                ("cfg_node_syntax", 2),
                 ("cfg_succ", 3),
                 ("cfg_branch", 3),
                 ("cfg_dom_interval", 3),
@@ -1214,11 +1217,13 @@ pub fn project_sem_facts(
 }
 
 pub(crate) fn cfg_node_value(cfg: &BodyCfg, cid: lignin_sem::CfgNodeId) -> SessionAgnosticValue {
-    if let Some(&local) = cfg.node_to_local.get(&cid) {
+    if let Some(&local) = cfg.node_to_local.get(&cid)
+        && cfg.local_to_node.get(&local) == Some(&cid)
+    {
         SessionAgnosticValue::LocalNode(local)
     } else {
-        // Reserve the high bit for synthetic entry, exit and merge nodes. The boundary in
-        // `SessionAstId` keeps their IDs distinct across functions.
+        // Additional executions of the same syntax (e.g. finally on two different exits)
+        // need separate identities, just like synthetic entry, exit and merge nodes.
         SessionAgnosticValue::LocalNode(LocalNodeIndex(0x8000_0000 | cid.0))
     }
 }
@@ -1240,8 +1245,7 @@ pub fn project_cfg_facts(
             }
         }
     }
-    let k_entry = pred_key("cfg_entry", 2);
-    let k_exit = pred_key("cfg_exit", 2);
+    let k_syntax = pred_key("cfg_node_syntax", 2);
     let k_succ = pred_key("cfg_succ", 3);
     let k_branch = pred_key("cfg_branch", 3);
     let k_dom = pred_key("cfg_dom_interval", 3);
@@ -1261,17 +1265,32 @@ pub fn project_cfg_facts(
         }
     }
 
-    if active_preds.contains(k_entry) {
-        out.push(
-            k_entry,
-            SessionAgnosticRow(smallvec![bval.clone(), cfg_node_value(cfg, cfg.entry)]),
-        );
+    if active_preds.contains(k_syntax) {
+        for (&cid, &local) in &cfg.node_to_local {
+            out.push(
+                k_syntax,
+                SessionAgnosticRow(smallvec![
+                    cfg_node_value(cfg, cid),
+                    SessionAgnosticValue::LocalNode(local)
+                ]),
+            );
+        }
     }
-    if active_preds.contains(k_exit) {
-        out.push(
-            k_exit,
-            SessionAgnosticRow(smallvec![bval, cfg_node_value(cfg, cfg.virtual_exit)]),
-        );
+    for (name, node) in [
+        ("cfg_entry", Some(cfg.entry)),
+        ("cfg_exit", Some(cfg.virtual_exit)),
+        ("cfg_normal_exit", Some(cfg.normal_exit)),
+        ("cfg_exception_exit", cfg.exception_exit),
+    ] {
+        let key = pred_key(name, 2);
+        if active_preds.contains(key)
+            && let Some(cid) = node
+        {
+            out.push(
+                key,
+                SessionAgnosticRow(smallvec![bval.clone(), cfg_node_value(cfg, cid)]),
+            );
+        }
     }
     if active_preds.contains(k_succ) {
         for e in &cfg.edges {

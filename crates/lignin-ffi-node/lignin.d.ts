@@ -11075,6 +11075,15 @@ export class CsharpConstructorDecl {
     node(): AstNodeHandle;
     name(): string;
     params(): CsharpParamList;
+    body(): CsharpConstructorBody;
+}
+
+export class CsharpConstructorInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstructorInitializer;
+    node(): AstNodeHandle;
+    target(): string;
+    args(): CsharpCallArgs;
     body(): CsharpMethodBody;
 }
 
@@ -11150,11 +11159,24 @@ export class CsharpPropertyDecl {
     value(): CsharpInitializer | null;
 }
 
+export class CsharpExpressionGetter {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpExpressionGetter;
+    node(): AstNodeHandle;
+    body(): CsharpArrowBody;
+}
+
 export class CsharpAccessors {
     private constructor();
     static cast(node: AstNodeHandle): CsharpAccessors;
     node(): AstNodeHandle;
-    items(): CsharpAccessor[];
+    items(): CsharpAccessorItem[];
+}
+
+export class CsharpConditionalAccessors {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConditionalAccessors;
+    node(): AstNodeHandle;
 }
 
 export class CsharpAccessor {
@@ -11403,8 +11425,16 @@ export class CsharpCatchClause {
     private constructor();
     static cast(node: AstNodeHandle): CsharpCatchClause;
     node(): AstNodeHandle;
-    fieldType(): CsharpType | null;
+    binding(): CsharpCatchBinding | null;
     body(): CsharpBlock;
+}
+
+export class CsharpCatchBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpCatchBinding;
+    node(): AstNodeHandle;
+    fieldType(): CsharpType;
+    name(): string | null;
 }
 
 export class CsharpFinallyClause {
@@ -11434,6 +11464,16 @@ export class CsharpUsingStmt {
     private constructor();
     static cast(node: AstNodeHandle): CsharpUsingStmt;
     node(): AstNodeHandle;
+    fieldAsync(): string | null;
+    value(): CsharpUsingForm;
+}
+
+export class CsharpUsingScope {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUsingScope;
+    node(): AstNodeHandle;
+    resource(): CsharpForInit;
+    body(): CsharpStmt;
 }
 
 export class CsharpExprList {
@@ -11464,10 +11504,18 @@ export class CsharpParenExpr {
     first(): CsharpTupleItem;
 }
 
+export class CsharpNameColon {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpNameColon;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
 export class CsharpTupleItem {
     private constructor();
     static cast(node: AstNodeHandle): CsharpTupleItem;
     node(): AstNodeHandle;
+    label(): CsharpNameColon | null;
     value(): CsharpTupleItemValue;
 }
 
@@ -11490,6 +11538,7 @@ export class CsharpArgument {
     private constructor();
     static cast(node: AstNodeHandle): CsharpArgument;
     node(): AstNodeHandle;
+    label(): CsharpNameColon | null;
     value(): CsharpArgValue;
 }
 
@@ -11631,6 +11680,14 @@ export class CsharpInitList {
     items(): CsharpInitPart[];
 }
 
+export class CsharpMemberInit {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberInit;
+    node(): AstNodeHandle;
+    member(): CsharpMemberInitMember;
+    value(): CsharpInitList;
+}
+
 export class CsharpConditionalInit {
     private constructor();
     static cast(node: AstNodeHandle): CsharpConditionalInit;
@@ -11713,7 +11770,7 @@ export class CsharpLambdaExpr {
     node(): AstNodeHandle;
     result(): CsharpReturnType | null;
     params(): CsharpLambdaExprParams;
-    body(): CsharpLambdaExprBody;
+    body(): CsharpLambdaBody;
 }
 
 export class CsharpLambdaParams {
@@ -12050,6 +12107,12 @@ export class CsharpMemberDefinition {
     node(): AstNodeHandle;
 }
 
+export class CsharpConstructorBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpConstructorBody;
+    node(): AstNodeHandle;
+}
+
 export class CsharpOperatorSymbol {
     private constructor();
     static cast(node: AstNodeHandle): CsharpOperatorSymbol;
@@ -12059,6 +12122,12 @@ export class CsharpOperatorSymbol {
 export class CsharpMethodBody {
     private constructor();
     static cast(node: AstNodeHandle): CsharpMethodBody;
+    node(): AstNodeHandle;
+}
+
+export class CsharpAccessorItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpAccessorItem;
     node(): AstNodeHandle;
 }
 
@@ -12077,6 +12146,12 @@ export class CsharpStmt {
 export class CsharpForInit {
     private constructor();
     static cast(node: AstNodeHandle): CsharpForInit;
+    node(): AstNodeHandle;
+}
+
+export class CsharpUsingForm {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpUsingForm;
     node(): AstNodeHandle;
 }
 
@@ -12113,6 +12188,12 @@ export class CsharpCreation {
 export class CsharpCollectionItem {
     private constructor();
     static cast(node: AstNodeHandle): CsharpCollectionItem;
+    node(): AstNodeHandle;
+}
+
+export class CsharpLambdaBody {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpLambdaBody;
     node(): AstNodeHandle;
 }
 
@@ -12406,15 +12487,15 @@ export class CsharpOutValueValue {
     node(): AstNodeHandle;
 }
 
-export class CsharpLambdaExprParams {
+export class CsharpMemberInitMember {
     private constructor();
-    static cast(node: AstNodeHandle): CsharpLambdaExprParams;
+    static cast(node: AstNodeHandle): CsharpMemberInitMember;
     node(): AstNodeHandle;
 }
 
-export class CsharpLambdaExprBody {
+export class CsharpLambdaExprParams {
     private constructor();
-    static cast(node: AstNodeHandle): CsharpLambdaExprBody;
+    static cast(node: AstNodeHandle): CsharpLambdaExprParams;
     node(): AstNodeHandle;
 }
 

@@ -1,10 +1,18 @@
 //! C# frontend for Lignin.
+#![cfg_attr(feature = "ql", doc = include_str!("../README.md"))]
 
 pub mod generated;
 pub use generated::{ast, sem_tables};
+mod bodies;
+pub use bodies::{CsharpBody, CsharpDeclaration, executable_bodies};
+mod preprocessor;
+pub use preprocessor::{CsharpPreprocessor, parse_csharp_written};
+
+#[cfg(feature = "sem")]
+mod cfg;
 
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
-use lignin_syntax::LigninFileTree;
+use lignin_syntax::{BoundaryReuseCtx, LigninFileTree};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CsharpLanguage;
@@ -15,6 +23,14 @@ impl StaticSyntaxLanguage for CsharpLanguage {
     const EXTENSIONS: &'static [&'static str] = &["cs", "csx"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
+
+    fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
+        let tree = match reuse {
+            Some(r) => (Self::PARSER.parse_file_with_reuse)(source, r),
+            None => (Self::PARSER.parse_file)(source),
+        };
+        preprocessor::parse_source_view(source, source, tree)
+    }
 }
 
 #[cfg(feature = "sem")]
@@ -27,18 +43,9 @@ impl lignin_sem::StaticSemanticLanguage for CsharpLanguage {
     };
 
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
-        use ast::SyntaxKind::*;
         lignin_sem::CfgSyntaxKinds {
-            case_kinds: vec![CaseClause as u16],
-            else_token_kinds: vec![KwElse as u16],
-            default_token_kinds: vec![KwDefault as u16],
-            break_token_kinds: vec![KwBreak as u16],
-            continue_token_kinds: vec![KwContinue as u16],
-            exception_kinds: vec![ThrowExpr as u16],
-            except_kinds: vec![CatchClause as u16],
-            finally_kinds: vec![FinallyClause as u16],
-            stmt_kinds: vec![ExprStmt as u16, VarDecl as u16, CallExpr as u16],
-            ..lignin_sem::CfgSyntaxKinds::from_sem_tables(Self::SEM_TABLES)
+            lower_body: Some(cfg::lower),
+            ..Default::default()
         }
     }
 }
@@ -50,8 +57,8 @@ impl lignin_ql::StaticQueryLanguage for CsharpLanguage {
         list_containers: &["CallArgs", "ParamList", "Block"],
         list_wrappers: &[],
         argument_first: &["Expr", ""],
-        argument_last: &[],
-        resources: None,
+        argument_last: &["Argument", "RefValue", "OutValue"],
+        resources: Some(lignin_ql::resource::ResourceRule::Instructions),
         protected_import_tokens: &[],
     };
 }

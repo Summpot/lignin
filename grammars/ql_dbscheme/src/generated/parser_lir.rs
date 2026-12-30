@@ -1172,7 +1172,13 @@ pub fn parse_interface(source: &str, mode:BoundaryTermination) -> LigninFileTree
 }
 
 pub fn parse_file(source: &str) -> LigninFileTree {
-    let mut st = ParseState::new(source, None);
+    parse_lexed(source, source)
+}
+
+/// Lex a byte-aligned view while retaining the original token and trivia spelling.
+pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
+    assert_eq!(lexed.len(), source.len());
+    let mut st = ParseState::new(lexed, None);
     parse_schema(&mut st);
     let trace = st.list.take().filter(|_| st.interface.is_none() && st.rt.independent_anchors(boundary_is_erased));
     let mut tree = finalize_tree(st, source);

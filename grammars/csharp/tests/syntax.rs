@@ -1,0 +1,266 @@
+use lignin_lang_csharp::{
+    CsharpPreprocessor,
+    ast::{self, static_token_text as text},
+    parse_csharp, parse_csharp_written,
+};
+use lignin_std::AstNode;
+use lignin_syntax::{LigninFileTree, SyntaxNode};
+
+fn valid(source: &str, tree: &LigninFileTree) {
+    assert_eq!(tree.live_root.text(text), source);
+    assert!(
+        tree.diagnostics.is_empty(),
+        "{:?}",
+        tree.diagnostics.first()
+    );
+    assert!(!tree.is_incomplete());
+}
+
+fn nodes<T: AstNode>(tree: &LigninFileTree) -> Vec<T> {
+    let mut stack = vec![SyntaxNode::new_root(tree.live_root.clone())];
+    let mut result = Vec::new();
+    while let Some(n) = stack.pop() {
+        stack.extend(n.children(text).into_iter().rev());
+        result.extend(T::cast(n));
+    }
+    result
+}
+
+fn calls(tree: &LigninFileTree) -> Vec<String> {
+    nodes::<ast::CallExpr>(tree)
+        .into_iter()
+        .map(|n| {
+            let ast::Expr::NameExpr(name) = n.lhs().unwrap() else {
+                panic!("expected a direct call")
+            };
+            name.name().unwrap().text(text).to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn directives_between_clauses_remain_visible_and_else_binds_to_the_inner_if() {
+    let source = "class 示例 {\r\nvoid M() {\r\n#region 条件\r\nif(a) if(b) Yes(); // 好\r\n#endregion\r\n#region 否\r\nelse No();\r\n#endregion\r\nAfter();\r\n}\r\n}";
+    let t = parse_csharp(source);
+    valid(source, &t);
+    assert_eq!(nodes::<ast::Directive>(&t).len(), 4);
+    let branches = nodes::<ast::IfStmt>(&t);
+    assert_eq!(branches.len(), 2);
+    assert!(branches[0].other().is_none());
+    let other = branches[1].other().unwrap();
+    assert_eq!(other.syntax().text(text).trim(), "No();");
+    let start = other.syntax().text_range().start.0 as usize;
+    assert_eq!(
+        start + other.syntax().text(text).find("No").unwrap(),
+        source.find("No").unwrap()
+    );
+    assert_eq!(calls(&t), ["Yes", "No", "After"]);
+}
+
+#[test]
+fn exception_clauses_and_following_method_survive_region_boundaries() {
+    let src = "class C { void M() {\n#region A\ntry { A(); }\n#endregion\ncatch (E e) { B(); }\n#region C\ncatch { Cc(); }\n#endregion\nfinally { D(); }\n} int N() => 3; }";
+    let t = parse_csharp(src);
+    valid(src, &t);
+    assert_eq!(nodes::<ast::CatchClause>(&t).len(), 2);
+    assert_eq!(nodes::<ast::FinallyClause>(&t).len(), 1);
+    assert_eq!(nodes::<ast::MethodDecl>(&t).len(), 2);
+    assert_eq!(nodes::<ast::Directive>(&t).len(), 4);
+    let bad = src.replace("A();", "A(,);");
+    let t = parse_csharp(&bad);
+    assert!(!t.diagnostics.is_empty());
+    assert_eq!(t.live_root.text(text), bad);
+    assert!(
+        nodes::<ast::MethodDecl>(&t)
+            .iter()
+            .any(|m| m.name().is_ok_and(|name| name.text(text) == "N"))
+    );
+}
+
+#[test]
+fn region_directives_do_not_interrupt_accessor_lists() {
+    let src = concat!(
+        "class C {\n#region Property\nint Value {\n",
+        "#region Read\nget { return x; }\n#endregion\n",
+        "set { x = value; }\n#endregion\n}\n",
+        "event Action E {\n#region Events\nadd { A(); }\nremove { B(); }\n#endregion\n}\n}",
+    );
+    let t = parse_csharp(src);
+    valid(src, &t);
+    let accessors = nodes::<ast::Accessors>(&t);
+    assert_eq!(accessors.len(), 2);
+    for (list, names) in accessors.iter().zip([["get", "set"], ["add", "remove"]]) {
+        assert_eq!(
+            list.items()
+                .filter_map(|item| match item.unwrap() {
+                    ast::AccessorItem::Accessor(a) => Some(a.name().unwrap().text(text).to_owned()),
+                    ast::AccessorItem::Directive(_) => None,
+                    ast::AccessorItem::ConditionalAccessors(_) => unreachable!(),
+                })
+                .collect::<Vec<_>>(),
+            names
+        );
+    }
+    assert_eq!(nodes::<ast::Directive>(&t).len(), 6);
+    assert_eq!(t.boundaries.entries.len(), 4);
+    assert_eq!(calls(&t), ["A", "B"]);
+    let conditional = "class C { int Count { get => Read();\n#if MUTABLE\nset => Write(value);\n#else\ninit => Init(value);\n#endif\n} }";
+    let t = parse_csharp(conditional);
+    valid(conditional, &t);
+    assert_eq!(nodes::<ast::ConditionalAccessors>(&t).len(), 1);
+    assert_eq!(calls(&t), ["Read", "Write", "Init"]);
+    assert_eq!(
+        calls(&CsharpPreprocessor::new(["MUTABLE"]).parse(conditional)),
+        ["Read", "Write"]
+    );
+    assert!(
+        !parse_csharp("class C { int Value { } }")
+            .diagnostics
+            .is_empty()
+    );
+}
+
+#[test]
+fn parenthesized_constants_and_nested_member_initializers_are_typed() {
+    let src = r#"class C { void M(Access k) {
+        switch(k) {
+            case (Access.Read | Access.Write): break;
+            case ((Access.Read & mask) ^ Access.Write): break;
+            case (1 | 2) when ok: break;
+            case (int x, int y): break;
+            default: break;
+        }
+        var config = new Options { Palette = { { "sea", 8 }, { "蓝", 11 } }, Style = { Sizes = { 1, 2, }, }, };
+    }}"#;
+    let t = parse_csharp(src);
+    valid(src, &t);
+    assert_eq!(nodes::<ast::BitOrExpr>(&t).len(), 2);
+    assert_eq!(nodes::<ast::BitXorExpr>(&t).len(), 1);
+    assert_eq!(nodes::<ast::BitAndExpr>(&t).len(), 1);
+    let inits = nodes::<ast::MemberInit>(&t);
+    assert_eq!(inits.len(), 3);
+    assert_eq!(inits[0].value().unwrap().items().count(), 2);
+    for invalid in ["case (1 | ):", "case (A &):"] {
+        let bad = src.replace("case (Access.Read | Access.Write):", invalid);
+        assert!(!parse_csharp(&bad).diagnostics.is_empty());
+    }
+}
+
+#[test]
+fn project_symbols_are_scoped_and_inactive_text_cannot_mask_a_directive() {
+    let src = concat!(
+        "#define LOCAL\r\n#undef SKIP\r\nclass 示例 { void M() {\r\n",
+        "#if !SKIP && (DEBUG || TRACE) && LOCAL == true\r\n",
+        "选中();\r\n#elif DEBUG != true\r\nOther();\r\n#else\r\nNever();\r\n#endif\r\n",
+        "#if false\r\n@\"unterminated 中文\r\n#if X\r\n{\r\n#endif\r\n#endif\r\n",
+        "Last();\r\n} }\r\n"
+    );
+    let pp = CsharpPreprocessor::new(["SKIP", "DEBUG"]);
+    let selected = pp.parse(src);
+    valid(src, &selected);
+    assert_eq!(calls(&selected), ["选中", "Last"]);
+    let other = CsharpPreprocessor::default().parse(src);
+    valid(src, &other);
+    assert_eq!(calls(&other), ["Other", "Last"]);
+    let next = pp.parse("#if LOCAL\nWrong();\n#else\nRight();\n#endif");
+    assert_eq!(calls(&next), ["Right"]);
+}
+
+#[test]
+fn source_and_configuration_views_preserve_split_headers_and_other_conditionals() {
+    let src = "class C {\n#if A\nvoid M(int x)\n#else\nvoid M(string x)\n#endif\n{\n#if B\nYes();\n#else\nNo();\n#endif\n#if false\nDisabled();\n#endif\n}\n}";
+    let source = parse_csharp(src);
+    valid(src, &source);
+    assert_eq!(calls(&source), ["Yes", "No"]);
+    let written = parse_csharp_written(src);
+    valid(src, &written);
+    assert_eq!(calls(&written), ["Yes", "No", "Disabled"]);
+    let active = CsharpPreprocessor::new(["A", "B"]).parse(src);
+    valid(src, &active);
+    assert_eq!(calls(&active), ["Yes"]);
+    assert_eq!(
+        nodes::<ast::Parameter>(&active)[0]
+            .field_type()
+            .unwrap()
+            .syntax()
+            .text(text)
+            .trim(),
+        "int"
+    );
+}
+
+#[test]
+fn directives_in_comments_and_multiline_literals_are_inert() {
+    let source = "class C { void M(){ /*\n#if BAD\n*/\nvar x = @\"a\n#if FALSE\n\";\nvar y = \"\"\"\n#endif\n\"\"\";\n#if GOOD\nOk();\n#endif\n} }";
+    let t = CsharpPreprocessor::new(["GOOD"]).parse(source);
+    valid(source, &t);
+    assert_eq!(calls(&t), ["Ok"]);
+}
+
+#[test]
+fn incomplete_directives_and_nested_bodies_keep_original_byte_offsets() {
+    let src = concat!(
+        "class Garden {\r\nint Count {\r\n#region View\r\n",
+        "get { using var box = Plant(\"花\");\r\n",
+        "#if SPRING\r\ntry { return Grow(() => box.Size); }\r\n",
+        "catch (Rain r) when (Dry(r)) { return 1; }\r\n",
+        "finally { Water(); }\r\n#else\r\nreturn 0;\r\n#endif\r\n}\r\n",
+        "#endregion\r\n}\r\n}",
+    );
+    let spring = CsharpPreprocessor::new(["SPRING"]);
+    for end in src.char_indices().map(|(i, _)| i).chain([src.len()]) {
+        let prefix = &src[..end];
+        for tree in [
+            parse_csharp(prefix),
+            parse_csharp_written(prefix),
+            spring.parse(prefix),
+            CsharpPreprocessor::default().parse(prefix),
+        ] {
+            assert_eq!(tree.live_root.text(text), prefix, "truncated at byte {end}");
+            for d in tree.diagnostics.iter() {
+                assert!(
+                    prefix
+                        .get(d.range.start.0 as usize..d.range.end.0 as usize)
+                        .is_some()
+                );
+            }
+            #[cfg(feature = "sem")]
+            for body in lignin_lang_csharp::executable_bodies(lignin_base::FileId(0), &tree) {
+                let graph = body.cfg();
+                for id in graph.instructions.keys() {
+                    assert!(graph.dom_intervals.contains_key(id));
+                    assert!(
+                        body.boundary
+                            .ast_ids
+                            .node_of(graph.node_to_local[id])
+                            .is_some()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_conditional_compilation_reports_original_offsets() {
+    for s in [
+        "#if DEBUG\nA();",
+        "#else\n",
+        "#if (DEBUG || )\nA();\n#endif",
+        "#if X\n#else\n#elif Y\n#endif",
+    ] {
+        let t = CsharpPreprocessor::default().parse(s);
+        assert!(!t.diagnostics.is_empty(), "{s}");
+        assert_eq!(t.live_root.text(text), s);
+    }
+    let src = "class 中文 {\r\n#if NEVER\r\n非活动\r\n#endif\r\nvoid M() { return @; }\r\n}";
+    let t = CsharpPreprocessor::default().parse(src);
+    assert_eq!(t.live_root.text(text), src);
+    assert!(
+        t.diagnostics
+            .iter()
+            .any(|d| d.range.start.0 as usize == src.find('@').unwrap()),
+        "{:?}",
+        t.diagnostics
+    );
+}

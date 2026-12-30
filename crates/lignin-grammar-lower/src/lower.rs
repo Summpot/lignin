@@ -2928,6 +2928,45 @@ fn build_parser_lir(
                                 rule_id: target_kind,
                             });
                         }
+                        // Recover before consuming the closing delimiter owned by this
+                        // sequence. A delimiter in an outer recovery frame stays untouched.
+                        if r.recover_consume
+                            && idx + 1 == items.len()
+                            && let CompiledSeqItem::Token {
+                                kind,
+                                required: true,
+                            } = it
+                            && r.recover_until.contains(kind)
+                        {
+                            let stop = LirExpr::RecoveryContains {
+                                kind_expr: Box::new(LirExpr::Peek(PeekQuery::Kind {
+                                    lookahead: 0,
+                                })),
+                            };
+                            body.push(LirStmt::If {
+                                cond: LirExpr::OrElse(
+                                    Box::new(stop),
+                                    Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
+                                        lookahead: 0,
+                                        flag_mask: 1 << 3,
+                                    })),
+                                ),
+                                then_body: vec![],
+                                else_body: vec![
+                                    LirStmt::EmitDiag {
+                                        code: 1002,
+                                        msg_id: ctx.intern_str(
+                                            "unexpected input before closing delimiter",
+                                        ),
+                                    },
+                                    LirStmt::RecoveryOp {
+                                        op: RecoveryAction::SkipBalanced,
+                                        arg: None,
+                                        layout_guard: false,
+                                    },
+                                ],
+                            });
+                        }
                         emit_seq_item_lir(it, &mut body, &mut locals, &mut ctx);
                         if r.cut_after == Some(idx + 1) {
                             body.push(LirStmt::Action(Action::Cut));

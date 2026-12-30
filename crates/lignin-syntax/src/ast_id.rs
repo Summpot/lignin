@@ -5,6 +5,7 @@ use smallvec::SmallVec;
 
 use crate::abi::LayoutFrame;
 use crate::green::{DecodedSlot, GreenSubtree};
+use crate::{StaticTokenTextFn, SyntaxNode};
 
 /// Maps node identities within a single boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,6 +16,27 @@ pub struct LocalAstIdMap {
 }
 
 impl LocalAstIdMap {
+    /// Walk the nodes owned by this boundary without entering nested bodies.
+    /// Passing a root from the live tree keeps source positions file-relative.
+    pub fn nodes<'a>(
+        &'a self,
+        root: &'a SyntaxNode,
+        text: StaticTokenTextFn,
+    ) -> impl Iterator<Item = (LocalNodeIndex, SyntaxNode)> + 'a {
+        let mut stack = vec![root.clone()];
+        std::iter::from_fn(move || {
+            while let Some(node) = stack.pop() {
+                if Arc::ptr_eq(&node.green().arena, &root.green().arena)
+                    && let Some(local) = self.local_of(node.green().node)
+                {
+                    stack.extend(node.children(text).into_iter().rev());
+                    return Some((local, node));
+                }
+            }
+            None
+        })
+    }
+
     /// Assigns `LocalNodeIndex` values from zero in deterministic depth-first preorder.
     pub fn build(boundary: BoundaryId, root: &GreenSubtree) -> Self {
         let arena = &root.arena;
@@ -162,6 +184,34 @@ pub struct LigninFileTree {
 }
 
 impl LigninFileTree {
+    /// Pair each boundary with its enclosing boundary and live syntax root.
+    /// The table and the syntax walk are both ordered by source position.
+    pub fn boundary_roots(
+        &self,
+        text: StaticTokenTextFn,
+    ) -> impl Iterator<Item = (&BoundaryEntry, Option<BoundaryId>, SyntaxNode)> + '_ {
+        let mut entries = self.boundaries.entries.iter().peekable();
+        let mut stack = vec![(SyntaxNode::new_root(self.live_root.clone()), None)];
+        std::iter::from_fn(move || {
+            while let Some((node, parent)) = stack.pop() {
+                let &entry = entries.peek()?;
+                if node.text_range().end() < entry.lex_range.start() {
+                    continue;
+                }
+                let green = node.green();
+                let matched = green.node == entry.subtree.node
+                    && Arc::ptr_eq(&green.arena, &entry.subtree.arena);
+                let owner = if matched { Some(entry.id) } else { parent };
+                stack.extend(node.children(text).into_iter().rev().map(|n| (n, owner)));
+                if matched {
+                    entries.next();
+                    return Some((entry, parent, node));
+                }
+            }
+            None
+        })
+    }
+
     /// Include reused boundaries whose nodes live in a different arena.
     pub fn is_incomplete(&self) -> bool {
         std::iter::once(&self.live_root)

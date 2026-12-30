@@ -1209,8 +1209,17 @@ impl lignin_syntax::peg::Input for ParseState<'_> {
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
     emit_finalize(&mut out, "st", "source");
     let _ = writeln!(out, "}}\n");
-    let _ = writeln!(out, "pub fn parse_file(source: &str) -> LigninFileTree {{");
-    let _ = writeln!(out, "    let mut st = ParseState::new(source, None);");
+    out.push_str(
+        r#"pub fn parse_file(source: &str) -> LigninFileTree {
+    parse_lexed(source, source)
+}
+
+/// Lex a byte-aligned view while retaining the original token and trivia spelling.
+pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
+    assert_eq!(lexed.len(), source.len());
+    let mut st = ParseState::new(lexed, None);
+"#,
+    );
     let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
     emit_finalize(&mut out, "st", "source");
     let _ = writeln!(out, "}}");
@@ -2128,7 +2137,7 @@ fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
         }
         LirExpr::RecoveryContains { kind_expr } => {
             let ke = emit_expr(kind_expr, ctx);
-            format!("(st.rt.recovery_contains(({ke}) as u16) as u32)")
+            format!("{{ let kind = ({ke}) as u16; st.rt.recovery_contains(kind) as u32 }}")
         }
         LirExpr::SrcByte(off) => {
             let oe = emit_expr(off, ctx);

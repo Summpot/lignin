@@ -231,6 +231,11 @@ pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), S
         ("sem_tables.rs", tables),
     ] {
         let path = out_dir.join(name);
+        // Keep unchanged generated files usable by concurrent readers and avoid
+        // invalidating downstream builds for other languages.
+        if std::fs::read(&path).is_ok_and(|bytes| bytes == source.as_bytes()) {
+            continue;
+        }
         std::fs::write(&path, source).map_err(|e| io_error(path.display(), e))?;
     }
     Ok(())
