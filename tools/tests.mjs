@@ -170,15 +170,26 @@ test('after querying, the call stays selected even when the callee starts at the
   const doc = new shared.Document('python', state.draft.text);
   try {
     const tree = makeTree(JSON.parse(doc.inspect()), state.draft.text);
-    const report = { tree, result: null, parseMs: 1, queryMs: 0, analysis: false, problem: '' };
+    const report = {
+      tree,
+      result: null,
+      parseMs: 1,
+      reused: false,
+      inspectMs: 0.5,
+      mapMs: 0.1,
+      queryMs: null,
+      problem: '',
+    };
     state = reduce(state, { type: 'done', job: state.job, report });
     const call = tree.items[state.active];
     assert.equal(call.kind, 'CallExpr');
     state = reduce(state, { type: 'run' });
     const result = JSON.parse(doc.query(state.job.program));
-    state = reduce(state, { type: 'done', job: state.job, report: { ...report, result, analysis: true } });
+    state = reduce(state, { type: 'done', job: state.job, report: { ...report, result, queryMs: 3 } });
     assert.equal(state.active, call.id);
     assert.equal(state.panel, 'results');
+    assert.equal(reduce(state, { type: 'mode', mode: 'rewrite' }).report.queryMs, null);
+    assert.equal(reduce(state, { type: 'rule', text: '' }).report.queryMs, null);
     state = reduce(state, { type: 'tokens', value: true });
     state = reduce(state, { type: 'select', span: { from: call.from, to: call.from } });
     assert.ok(tree.items[state.active].token);
@@ -237,7 +248,7 @@ test('all UI locales have matching messages and placeholders', () => {
   for (const locale of locales) assert.deepEqual(schema(locale), schema(baseLocale), locale);
 });
 
-test('parse timing excludes loading, inspection and queries and survives workspace reuse', async () => {
+test('stage timings separate parsing, inspection and queries and exclude loading and cleanup', async () => {
   let now = 0;
   const reports = [];
   const ctx = { TextEncoder, self: {}, performance: { now: () => now }, postMessage: (r) => reports.push(r) };
@@ -256,8 +267,9 @@ test('parse timing excludes loading, inspection and queries and survives workspa
           now += 47;
           return '{}';
         }
-        query() {
+        query(program) {
           now += 7;
+          if (program === 'invalid') throw Error('bad query');
           return '{}';
         }
         free() {
@@ -271,15 +283,20 @@ test('parse timing excludes loading, inspection and queries and survives workspa
   await run('x', 'query');
   await run('y', 'query');
   await run('y', 'another query');
+  await run('y', 'invalid');
+  await run('z', null);
   assert.deepEqual(
-    reports.map((r) => [r.parseMs, r.queryMs]),
+    reports.map((r) => [r.parseMs, r.reused, r.inspectMs, r.queryMs]),
     [
-      [3, 0],
-      [3, 7],
-      [2, 7],
-      [2, 7],
+      [3, false, 47, null],
+      [3, false, 47, 7],
+      [2, false, 47, 7],
+      [2, true, 47, 7],
+      [2, true, 47, 7],
+      [2, false, 47, null],
     ],
   );
+  assert.match(reports[4].problem, /bad query/);
 });
 
 test('the grammar viewer highlights the checked-in sources and follows extends in order', async () => {

@@ -11,7 +11,7 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import { history, defaultKeymap, historyKeymap, indentWithTab } from '@codemirror/commands';
-import { searchKeymap, highlightSelectionMatches, openSearchPanel } from '@codemirror/search';
+import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 import { bracketMatching, indentUnit } from '@codemirror/language';
 import { setDiagnostics } from '@codemirror/lint';
 import type { Mark, Span, Issue } from './tree';
@@ -20,7 +20,6 @@ import { editorLanguage } from './i18n';
 
 export type EditorHandle = {
   reveal: (span: Span, cursorOnly?: boolean) => void;
-  search: () => void;
 };
 
 type EditorProps = {
@@ -32,7 +31,9 @@ type EditorProps = {
   marks?: Mark[];
   issues?: Issue[];
   highlight?: Span;
-} & ({ readOnly: true } | { readOnly?: false; onChange: (text: string) => void; onRun: () => void });
+  onChange: (text: string) => void;
+  onRun: () => void;
+};
 
 const fromTree = Annotation.define<boolean>();
 const language = new Compartment();
@@ -53,7 +54,7 @@ const syntax = layer(),
   current = layer();
 
 export default function Editor(props: EditorProps) {
-  const { ref, label, isQuery, marks, highlight, issues, readOnly } = props;
+  const { ref, label, isQuery, marks, highlight, issues } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const callbacks = useRef(props);
@@ -70,15 +71,9 @@ export default function Editor(props: EditorProps) {
         doc: callbacks.current.value,
         extensions: [
           lineNumbers(),
+          history(),
           highlightActiveLineGutter(),
           drawSelection(),
-          readOnly
-            ? [
-                EditorState.readOnly.of(true),
-                EditorView.editable.of(false),
-                EditorView.contentAttributes.of({ tabindex: '0' }),
-              ]
-            : history(),
           bracketMatching(),
           highlightActiveLine(),
           highlightSelectionMatches(),
@@ -90,26 +85,21 @@ export default function Editor(props: EditorProps) {
           current.field,
           language.of(editorLanguage(callbacks.current.label)),
           EditorView.contentAttributes.of({ spellcheck: 'false', autocapitalize: 'off' }),
-          keymap.of(
-            readOnly
-              ? searchKeymap
-              : [
-                  {
-                    key: 'Mod-Enter',
-                    run: () => {
-                      if (!callbacks.current.readOnly) callbacks.current.onRun();
-                      return true;
-                    },
-                  },
-                  indentWithTab,
-                  ...defaultKeymap,
-                  ...historyKeymap,
-                  ...searchKeymap,
-                ],
-          ),
+          keymap.of([
+            {
+              key: 'Mod-Enter',
+              run: () => {
+                callbacks.current.onRun();
+                return true;
+              },
+            },
+            indentWithTab,
+            ...defaultKeymap,
+            ...historyKeymap,
+            ...searchKeymap,
+          ]),
           EditorView.updateListener.of((u) => {
-            if (u.docChanged && !callbacks.current.readOnly)
-              callbacks.current.onChange(u.state.doc.toString());
+            if (u.docChanged) callbacks.current.onChange(u.state.doc.toString());
             if ((u.selectionSet || u.docChanged) && !u.transactions.some((t) => t.annotation(fromTree))) {
               const { from, to } = u.state.selection.main;
               callbacks.current.onSelect?.({ from, to });
@@ -123,7 +113,7 @@ export default function Editor(props: EditorProps) {
       view.current = null;
       editor.destroy();
     };
-  }, [isQuery, readOnly]);
+  }, [isQuery]);
 
   // Reconfigure phrases in-place so switching locale keeps undo and selection.
   useLayoutEffect(() => {
@@ -148,7 +138,7 @@ export default function Editor(props: EditorProps) {
   }, [highlight]);
 
   useLayoutEffect(() => {
-    if (isQuery || readOnly) return;
+    if (isQuery) return;
     const editor = view.current!;
     editor.dispatch(
       setDiagnostics(
@@ -158,28 +148,22 @@ export default function Editor(props: EditorProps) {
           .map(({ from, to, message }) => ({ from, to, message, severity: 'error', source: 'Lignin' })),
       ),
     );
-  }, [issues, isQuery, readOnly]);
+  }, [issues, isQuery]);
 
   useImperativeHandle(
     ref,
     () => ({
-      search() {
-        if (view.current) openSearchPanel(view.current);
-      },
       reveal(span, cursorOnly = false) {
         const editor = view.current;
         if (!editor || span.to > editor.state.doc.length) return;
         editor.dispatch({
           selection: { anchor: span.from, head: cursorOnly ? span.from : span.to },
           annotations: fromTree.of(true),
-          effects: EditorView.scrollIntoView(
-            span.from,
-            readOnly ? { y: 'center' } : { y: 'nearest', yMargin: 24 },
-          ),
+          effects: EditorView.scrollIntoView(span.from, { y: 'nearest', yMargin: 24 }),
         });
       },
     }),
-    [readOnly],
+    [],
   );
 
   return <div className={isQuery ? 'editor ligq' : 'editor'} ref={host} />;

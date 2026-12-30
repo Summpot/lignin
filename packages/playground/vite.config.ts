@@ -3,6 +3,13 @@ import { paraglideVitePlugin } from '@inlang/paraglide-js';
 import react from '@vitejs/plugin-react';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Match the Pages time resolution in development, including the analysis worker.
+const headers = {
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+};
+
 export default defineConfig({
   plugins: [
     paraglideVitePlugin({ project: './project.inlang' }),
@@ -25,5 +32,6 @@ export default defineConfig({
     chunkSizeWarningLimit: 650,
     license: { fileName: 'THIRD_PARTY.txt' },
   },
-  server: { host: '127.0.0.1' },
+  server: { host: '127.0.0.1', headers },
+  preview: { headers },
 });

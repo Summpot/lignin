@@ -98,7 +98,7 @@ export default function Results({ state, onPick, onJump, onClose }: Props) {
             state.report && (
               <>
                 {!rewrite && <span className="count">{hits.total}</span>}
-                <small>{duration(state.report.queryMs)}</small>
+                {state.report.queryMs !== null && <small>{duration(state.report.queryMs)}</small>}
               </>
             )
           )}

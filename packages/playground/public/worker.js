@@ -63,7 +63,7 @@ async function grammarFiles(language, kind) {
       if (!response.ok) throw Error(response.statusText);
       source = await response.text();
     }
-    // CodeMirror treats CRLF as one character, including in file:// builds.
+    // Use LF offsets for highlighting and preserve the original for downloads.
     const input = source.replace(/\r\n?/g, '\n');
     const grammar = new api.Document('lig', input);
     try {
@@ -109,10 +109,10 @@ async function run({ id, source, language, program }) {
   if (!languages.has(language)) return postMessage({ id, error: 'unsupported' });
   if (bytes(source) > sourceLimit) return postMessage({ id, error: 'source_limit' });
   if (program && bytes(program) > ruleLimit) return postMessage({ id, error: 'rule_limit' });
-  const analysis = useWorkspace || program !== null;
+  const workspace = useWorkspace || program !== null;
   let api;
   try {
-    api = await load(analysis ? 'workspace/all' : 'syntax/' + language);
+    api = await load(workspace ? 'workspace/all' : 'syntax/' + language);
   } catch {
     if (latest === id) postMessage({ id, error: 'engine_error' });
     return;
@@ -122,6 +122,7 @@ async function run({ id, source, language, program }) {
   if (latest !== id) return;
   // Time the Wasm document operation only. Reusing an unchanged document
   // for another query keeps the last parse measurement.
+  let reused = false;
   if (!doc || active !== language || !useWorkspace) {
     doc?.free();
     doc = null;
@@ -129,18 +130,22 @@ async function run({ id, source, language, program }) {
     doc = new api.Document(language, source);
     parseMs = performance.now() - start;
     active = language;
-    useWorkspace = analysis;
+    useWorkspace = workspace;
   } else if (text !== source) {
     const edit = changes(text, source);
     const start = performance.now();
     doc.edit(...edit);
     parseMs = performance.now() - start;
+  } else {
+    reused = true;
   }
   text = source;
+  const inspectStart = performance.now();
   const tree = JSON.parse(doc.inspect());
+  const inspectMs = performance.now() - inspectStart;
   let result = null,
     problem = '',
-    queryMs = 0;
+    queryMs = null;
   if (program !== null) {
     const q = performance.now();
     try {
@@ -150,7 +155,7 @@ async function run({ id, source, language, program }) {
     }
     queryMs = performance.now() - q;
   }
-  postMessage({ id, tree, parseMs, result, problem, queryMs, analysis });
+  postMessage({ id, tree, parseMs, reused, inspectMs, result, problem, queryMs });
 }
 self.onmessage = ({ data }) => {
   if ('grammar' in data) {

@@ -99,6 +99,10 @@ svg {
   --bad-bg: #fff0ee;
   --good-bg: #e1f7e9;
   --tree: #233d39;
+  --time-parse: #159679;
+  --time-inspect: #5185ce;
+  --time-query: #9561c6;
+  --time-map: #d78c38;
   height: 100dvh;
   color: var(--text);
   background: var(--paper);
@@ -136,13 +140,16 @@ svg {
   --bad-bg: #3e252a;
   --good-bg: #193b2e;
   --tree: #d5e8e4;
+  --time-parse: #51caaa;
+  --time-inspect: #79acf1;
+  --time-query: #c699f5;
+  --time-map: #f0ad62;
 }
 .shell * {
   scrollbar-color: var(--line) transparent;
   scrollbar-width: thin;
 }
 header,
-footer,
 .toolbar,
 .tree-toolbar,
 .tabs,
@@ -152,8 +159,6 @@ footer,
 .brand,
 .actions,
 .crumbs,
-footer div,
-footer span,
 .filter,
 .language,
 .toggle,
@@ -162,7 +167,6 @@ footer span,
   align-items: center;
 }
 header,
-footer,
 .toolbar,
 .tree-toolbar,
 .banner {
@@ -894,33 +898,80 @@ small {
   border-radius: 2px;
 }
 footer {
-  height: 31px;
+  height: 37px;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px;
   flex: none;
-  padding: 0 18px;
+  padding: 0 18px 0 11px;
   background: var(--soft);
   border-top: 1px solid var(--line);
-  font-size: 11.5px;
-  line-height: 1;
+  font-size: 12px;
+  line-height: 1.4;
   color: var(--secondary);
-}
-footer div {
-  gap: 16px;
-}
-footer span,
-footer button {
-  gap: 6px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-footer .status {
-  color: var(--accent);
-  font-weight: 550;
+footer b {
+  color: var(--text);
+  font-weight: 560;
 }
-.led {
+footer button:not(.bad) svg {
+  color: var(--accent);
+}
+footer .status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  grid-column: 2 / -1;
+  color: var(--accent);
+}
+.timing-legend {
+  display: flex;
+  align-items: center;
+  gap: 19px;
+  padding-left: 22px;
+  border-left: 1px solid var(--line);
+}
+.timing-legend > span,
+.stage-name,
+.timing-total {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+[data-stage='parse'] {
+  --stage: var(--time-parse);
+}
+[data-stage='inspect'] {
+  --stage: var(--time-inspect);
+}
+[data-stage='query'] {
+  --stage: var(--time-query);
+}
+[data-stage='map'] {
+  --stage: var(--time-map);
+}
+.stage-name::before {
+  content: '';
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--focus);
+  background: var(--stage);
+}
+.timing-bar {
+  display: flex;
+  border-radius: 4px;
+  overflow: hidden;
+  height: 8px;
+  background: var(--line);
+}
+.timing-bar span {
+  background: var(--stage);
+}
+.timing-total b {
+  font-weight: 650;
 }
 .banner {
   background: var(--bad-bg);
@@ -1002,15 +1053,86 @@ footer .status {
   color: var(--secondary);
   flex: 1;
 }
-.grammar .cm-scroller {
-  font-size: 13px;
-  line-height: 1.7;
+.grammar-find {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 12px;
+  background: var(--soft);
+  border-bottom: 1px solid var(--subline);
+  font-size: 12px;
 }
-.grammar .cm-lineNumbers .cm-gutterElement {
-  min-width: 54px;
+.grammar-find input {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  outline-color: var(--focus);
 }
-.grammar .cm-content:focus-visible {
-  outline: none;
+.grammar-find input[aria-invalid='true'] {
+  outline-color: var(--error);
+  border-color: var(--error);
+}
+.grammar-find span {
+  margin: 0 6px;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+}
+.grammar-find [aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--accent);
+}
+.grammar-source {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 16px 18px 28px 0;
+  counter-reset: line;
+  background: var(--paper);
+  color: var(--identifier);
+  font: 450 13px/1.7 var(--mono);
+  letter-spacing: -0.12px;
+  tab-size: 4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.grammar-source:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.grammar-block {
+  display: block;
+  will-change: transform;
+}
+.grammar-line {
+  display: block;
+  position: relative;
+  min-height: 1lh;
+  padding-left: 67px;
+}
+.grammar-line::before {
+  position: absolute;
+  left: 0;
+  width: 44px;
+  counter-increment: line;
+  content: counter(line);
+  text-align: right;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 22px;
+  user-select: none;
+}
+.grammar-match {
+  background: var(--tint);
+}
+.grammar-current {
+  background: var(--mark);
+  outline: 1px solid var(--focus);
+  border-radius: 2px;
 }
 @media (min-width: 1650px) {
   .editor .cm-scroller {
@@ -1021,6 +1143,23 @@ footer .status {
   }
 }
 @media (max-width: 970px) {
+  footer {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 2px 14px;
+    height: 57px;
+    padding: 2px 14px 7px;
+  }
+  footer button {
+    padding: 4px 0;
+  }
+  .timing-legend {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    border: 0;
+    padding: 0;
+    gap: 4px;
+  }
   .actions {
     gap: 5px;
   }
@@ -1064,7 +1203,6 @@ footer .status {
   .subtitle,
   .reset span,
   .actions .vsep,
-  footer .desktop,
   .vertical,
   .hide-narrow,
   .run kbd {
@@ -1111,8 +1249,22 @@ footer .status {
   .grammar-nav .tabs {
     gap: 10px;
   }
-  .grammar .cm-lineNumbers .cm-gutterElement {
-    min-width: 39px;
+  .grammar-source {
+    padding-right: 10px;
+  }
+  .grammar-line {
+    padding-left: 48px;
+  }
+  .grammar-line::before {
+    width: 33px;
+  }
+  .grammar-find {
+    gap: 1px;
+    padding: 5px;
+    font-size: 11px;
+  }
+  .grammar-find .icon {
+    width: 25px;
   }
   .language select {
     width: 120px;
@@ -1161,17 +1313,6 @@ footer .status {
   }
   .editor .cm-line {
     padding: 0 10px;
-  }
-  footer {
-    height: 28px;
-    font-size: 10px;
-    padding: 0 10px;
-  }
-  footer div {
-    gap: 8px;
-  }
-  footer button {
-    padding: 3px;
   }
   .tree-row {
     font-size: 12px;
@@ -1257,9 +1398,28 @@ footer .status {
     display: none;
   }
 }
-@media (max-width: 530px) {
-  footer div:last-child {
-    display: none;
+@media (max-width: 620px) {
+  footer {
+    height: 71px;
+    font-size: 11px;
+    padding: 2px 10px 6px;
+    column-gap: 10px;
+  }
+  .timing-legend > span {
+    flex-direction: column;
+    gap: 1px;
+  }
+  .stage-name {
+    gap: 4px;
+  }
+  .stage-name::before {
+    width: 6px;
+    height: 6px;
+  }
+}
+@media (max-width: 355px) {
+  .timing-legend {
+    font-size: 10px;
   }
 }
 @container (max-width: 410px) {

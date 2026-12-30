@@ -25,7 +25,6 @@ import {
   TriangleAlert,
   CircleCheck,
   X,
-  ShieldCheck,
   LoaderCircle,
   PanelRight,
   BookOpenText,
@@ -36,6 +35,7 @@ import Editor, { type EditorHandle } from './Editor';
 import GrammarDialog from './GrammarDialog';
 import TreeView from './TreeView';
 import Results from './Results';
+import Timings from './Timings';
 import { ancestors, type Item, type Span } from './tree';
 import { sample, names, type Lang } from './samples';
 import { initialState, isRunning, reduce } from './model';
@@ -388,35 +388,24 @@ export default function App() {
         </section>
       </main>
       <footer>
-        <div>
+        <button className={issueCount ? 'bad' : ''} onClick={() => dispatch({ type: 'diagnostics' })}>
+          {issueCount ? <TriangleAlert size={14} /> : <CircleCheck size={14} />}
+          {m.issue_count({ count: issueCount })}
+        </button>
+        {report && !job ? (
+          <Timings report={report} rewrite={rewrite} />
+        ) : (
           <span className="status" role="status">
-            {job ? (
+            {error ? (
+              m.failed()
+            ) : (
               <>
                 <LoaderCircle className="spin" size={14} />
                 {m.processing()}
               </>
-            ) : error ? (
-              m.failed()
-            ) : (
-              <>
-                <span className="led" />
-                {report?.analysis ? m.workspace() : m.local()}
-              </>
             )}
           </span>
-          <button className={issueCount ? 'bad' : ''} onClick={() => dispatch({ type: 'diagnostics' })}>
-            {issueCount ? <TriangleAlert size={13} /> : <CircleCheck size={13} />}
-            {m.issue_count({ count: issueCount })}
-          </button>
-        </div>
-        <div>
-          <span className="desktop">UTF-8</span>
-          <span className="desktop">Wasm</span>
-          <span>
-            <ShieldCheck size={13} />
-            {m.privacy()}
-          </span>
-        </div>
+        )}
       </footer>
       {grammarOpen && (
         <GrammarDialog lang={lang} kind={selected?.kind} onClose={() => setGrammarOpen(false)} />

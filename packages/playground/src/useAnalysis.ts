@@ -8,7 +8,7 @@ declare global {
   }
 }
 
-type Reply = { id: number } & ({ error: Failure } | (Omit<Report, 'tree'> & { tree: Raw }));
+type Reply = { id: number } & ({ error: Failure } | (Omit<Report, 'tree' | 'mapMs'> & { tree: Raw }));
 
 export function startWorker() {
   return window.__ligninWorker
@@ -59,8 +59,10 @@ export function useAnalysis(job: Job | null, dispatch: Dispatch<Action>, rule: s
             return;
           }
           try {
+            const start = performance.now();
             const tree = makeTree(data.tree, job.source);
-            dispatch({ type: 'done', job, report: { ...data, tree } });
+            const mapMs = performance.now() - start;
+            dispatch({ type: 'done', job, report: { ...data, tree, mapMs } });
           } catch (error) {
             fail({ detail: String(error) });
           }

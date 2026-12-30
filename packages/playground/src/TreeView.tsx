@@ -14,6 +14,11 @@ type Props = {
 type Row = { id: number; depth: number; open: boolean; branch: boolean };
 const ROW_HEIGHT = 28;
 const OVERSCAN = 8;
+// Move the rendered window in blocks, keeping a buffer above and below it.
+function windowStart(scrollTop: number) {
+  const block = Math.floor(scrollTop / (ROW_HEIGHT * OVERSCAN));
+  return Math.max(0, (block - 1) * OVERSCAN);
+}
 
 function visibleRows(
   items: Item[],
@@ -50,7 +55,7 @@ function visibleRows(
 export default function TreeView({ items, active, tokens, onTokens, onPick, failed }: Props) {
   const [opened, setOpened] = useState(() => new Set<number>());
   const [filter, setFilter] = useState('');
-  const [scrollTop, setScrollTop] = useState(0);
+  const [start, setStart] = useState(0);
   const [height, setHeight] = useState(0);
   const pane = useRef<HTMLDivElement>(null);
   const previous = useRef<Item[]>([]);
@@ -66,8 +71,7 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
     () => visibleRows(items, info.children, opened, filter, tokens),
     [items, info, opened, filter, tokens],
   );
-  const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const shown = rows.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 2 * OVERSCAN);
+  const shown = rows.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 3 * OVERSCAN);
   const expanded = rows.length === info.count;
   const toggleLabel = expanded ? m.collapse_all() : m.expand_all();
 
@@ -111,7 +115,7 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
     const y = i * ROW_HEIGHT;
     if (y < el.scrollTop || y + ROW_HEIGHT > el.scrollTop + height) {
       el.scrollTop = Math.max(0, y - height * 0.42);
-      setScrollTop(el.scrollTop);
+      setStart(windowStart(el.scrollTop));
     }
   }, [rows, height, active]);
   function toggle(id: number) {
@@ -125,14 +129,14 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
   function applyFilter(value: string) {
     setFilter(value);
     pane.current!.scrollTop = 0;
-    setScrollTop(0);
+    setStart(0);
     if (!value) reveal.current = true;
   }
   function all() {
     setFilter('');
     setOpened(expanded ? new Set([0]) : new Set(items.map((n) => n.id)));
     pane.current!.scrollTop = 0;
-    setScrollTop(0);
+    setStart(0);
   }
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     const i = rows.findIndex((r) => r.id === active);
@@ -207,7 +211,7 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
         aria-label={m.nodes()}
         ref={pane}
         aria-activedescendant={shown.some((r) => r.id === active) ? 'tree-' + active : undefined}
-        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onScroll={(e) => setStart(windowStart(e.currentTarget.scrollTop))}
         onKeyDown={keys}
       >
         {!rows.length ? (

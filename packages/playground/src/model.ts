@@ -8,9 +8,11 @@ export type Report = {
   tree: Tree;
   result: Hits | null;
   parseMs: number;
-  queryMs: number;
+  reused: boolean;
+  inspectMs: number;
+  queryMs: number | null;
+  mapMs: number;
   problem: string;
-  analysis: boolean;
 };
 export type Failure =
   | 'unsupported'
@@ -75,7 +77,7 @@ function resetResult(state: State): State {
     panel: null,
     error: undefined,
     job: isRunning(state) || state.error ? parse(state.lang, state.draft) : state.job,
-    report: state.report && { ...state.report, problem: '', result: null },
+    report: state.report && { ...state.report, problem: '', result: null, queryMs: null },
   };
 }
 export function reduce(state: State, action: Action): State {

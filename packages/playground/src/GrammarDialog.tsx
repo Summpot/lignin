@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BookOpenText, Crosshair, Download, LoaderCircle, LockKeyhole, Search, X } from 'lucide-react';
-import Editor, { type EditorHandle } from './Editor';
+import GrammarSource from './GrammarSource';
 import { m } from './paraglide/messages.js';
 import { names, type Lang } from './samples';
 import { marksFor, positions, type Highlight, type Span } from './tree';
@@ -39,12 +39,13 @@ type Props = { lang: Lang; kind?: string; onClose: () => void };
 
 export default function GrammarDialog({ lang, kind, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const editor = useRef<EditorHandle>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<ReturnType<typeof prepare>[]>([]);
   const [failed, setFailed] = useState(false);
-  const [view, setView] = useState<{ id: Lang; highlight?: Span }>({ id: lang });
+  const [view, setView] = useState<{ id: Lang; highlight?: Span; searching?: boolean }>({ id: lang });
   const file = files.find((f) => f.id === view.id);
   const match = files.find((f) => f.target?.declaration) ?? files.find((f) => f.target);
+  const target = match?.target;
   const name = view.id + '.lig';
 
   useLayoutEffect(() => {
@@ -78,9 +79,14 @@ export default function GrammarDialog({ lang, kind, onClose }: Props) {
     };
   }, [lang, kind, failed, files.length]);
 
-  useLayoutEffect(() => {
-    if (view.highlight) editor.current?.reveal(view.highlight);
-  }, [view]);
+  function find() {
+    if (search.current) search.current.select();
+    else setView({ id: view.id, searching: true });
+  }
+  function closeSearch() {
+    setView({ id: view.id });
+    dialog.current?.querySelector<HTMLElement>('.grammar-source')?.focus({ preventScroll: true });
+  }
 
   return (
     <dialog
@@ -91,7 +97,10 @@ export default function GrammarDialog({ lang, kind, onClose }: Props) {
       onKeyDown={(event) => {
         if (file && !event.defaultPrevented && (event.ctrlKey || event.metaKey) && event.key === 'f') {
           event.preventDefault();
-          editor.current?.search();
+          find();
+        } else if (event.key === 'Escape' && view.searching) {
+          event.preventDefault();
+          closeSearch();
         }
       }}
       onClick={(event) => {
@@ -114,7 +123,7 @@ export default function GrammarDialog({ lang, kind, onClose }: Props) {
               disabled={!file}
               title={m.find_grammar()}
               aria-label={m.find_grammar()}
-              onClick={() => editor.current?.search()}
+              onClick={find}
             >
               <Search size={16} />
             </button>
@@ -148,25 +157,25 @@ export default function GrammarDialog({ lang, kind, onClose }: Props) {
                   </button>
                 ))}
               </div>
-              {kind && match?.target && (
+              {kind && match && target && (
                 <button
                   className="locate"
                   title={m.locate({ kind })}
-                  onClick={() => setView({ id: match.id, highlight: match.target })}
+                  onClick={() => setView({ id: match.id, highlight: { ...target } })}
                 >
                   <Crosshair size={14} />
                   <span>{m.locate({ kind })}</span>
                 </button>
               )}
             </div>
-            <Editor
+            <GrammarSource
               key={file.id}
-              ref={editor}
-              readOnly
               label={m.grammar_source({ file: name })}
-              value={file.text}
+              text={file.text}
               marks={file.marks}
               highlight={view.highlight}
+              search={view.searching ? search : undefined}
+              onCloseSearch={closeSearch}
             />
           </>
         ) : failed ? (

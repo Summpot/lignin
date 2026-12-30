@@ -26,13 +26,28 @@ The build script checks `WASM_BINDGEN` first, then `target/bindgen/bin`, then PA
 
 The Python example matches both calls to `increment`. Click a node to select its source range or move the caret to highlight the innermost node. Press Ctrl+Enter (Cmd+Enter on macOS) to run the selected rule. Click the second hit to select `increment(item)`. The rewrite tab previews a diff and leaves the input untouched. Switch languages to try the other bundled examples. Drafts live in memory until a reset or page reload.
 
-The timer beside the source filename shows the most recent Wasm document creation or edit, including workspace maintenance. On phones the timer sits beside the editor and tree tabs. It excludes module loading, tree inspection, highlighting, queries and rendering. Running a query against an unchanged workspace keeps the last parse measurement. Query and rewrite times appear with their results.
+## Read the timings
+
+The timer beside the filename shows the most recent Wasm document creation or edit, including workspace maintenance. On phones it sits beside the editor and tree tabs. The bar at the bottom shows how much each measured stage contributes to the total.
+
+| Stage | What it measures |
+| --- | --- |
+| Parse | Create or update the Wasm document |
+| Tree & highlights | Walk the tree, collect highlights and diagnostics, and encode and decode the result |
+| Query or Rewrite | Run the rule and read the results, only when requested |
+| Mapping | Build the node index and convert byte offsets to editor positions |
+
+The total excludes engine loading, worker message transfer and rendering. If the workspace reuses a document, the bar marks the parse as **Reused** and excludes it from the total. The filename timer keeps the previous measurement.
+
+Intervals below one millisecond use microseconds. If both timestamps fall on the same clock tick, the display reads **<1 tick**. Pages and Vite serve cross-origin isolation headers to enable finer timers in supporting browsers. The standalone file uses the precision available to local files.
 
 ## Read a grammar
 
 Select a syntax node and open **Grammar .lig** next to the programming language selector. Use **Find CallExpr** in the Python example to jump to the postfix operator in `python.lig`. The viewer prefers a declaration and otherwise finds a matching symbol. Inherited grammars appear as additional tabs. For example, TSX extends TypeScript, which extends JavaScript.
 
-Search with Ctrl+F (Cmd+F on macOS) or the search button. The download button saves the current tab's original `.lig` file. Opening a grammar uses a separate worker and leaves the editor and its workspace intact. The website fetches grammar sources and the Lignin syntax module on demand. The offline HTML includes all 14 sources.
+Search with Ctrl+F (Cmd+F on macOS) or the search button. Enter and Shift+Enter move between matches. The download button saves the current tab's original `.lig` file. Opening a grammar uses a separate worker and leaves the editor and its workspace intact. The website fetches grammar sources and the Lignin syntax module on demand. The offline HTML includes all 14 sources.
+
+The read-only viewer lays out the active file as highlighted, wrapping lines. Native scrolling keeps the line elements in place. CodeMirror's search cursor supplies literal, whole-word and regular expression matches.
 
 ## Interface languages
 

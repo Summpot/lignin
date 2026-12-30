@@ -5,12 +5,18 @@ import { getLocale, type Locale } from './paraglide/runtime.js';
 
 export const localeNames: Record<Locale, string> = { en: 'English', zh: '简体中文' };
 
+const formats = new Map<Locale, Intl.NumberFormat>();
+
 export function duration(ms: number) {
-  // A browser may round a quick parse down to one clock tick or less.
-  const value = Math.round(ms * 100) / 100;
-  return value < 0.1
-    ? m.below_precision()
-    : m.duration({ value: value.toLocaleString(getLocale(), { minimumFractionDigits: 1 }) });
+  // Equal timestamps tell us only that the operation was shorter than a clock tick.
+  if (ms === 0) return m.below_precision();
+  const locale = getLocale();
+  if (!formats.has(locale)) formats.set(locale, new Intl.NumberFormat(locale, { maximumFractionDigits: 3 }));
+  const format = formats.get(locale)!;
+  const us = Math.round(ms * 1000);
+  if (us < 1000) return m.duration({ value: us ? format.format(us) : '<1', unit: 'μs' });
+  if (us < 1_000_000) return m.duration({ value: format.format(us / 1000), unit: 'ms' });
+  return m.duration({ value: format.format(us / 1_000_000), unit: 's' });
 }
 
 export function editorLanguage(label: string) {
