@@ -258,12 +258,11 @@ impl RewriteDriver for JsParser {
         let Ok(instance) = self.instance() else {
             return Vec::new();
         };
-        let mut state = instance.state.borrow_mut();
-        let Some(st) = state.as_mut() else {
+        let state = instance.state.borrow();
+        let Some(st) = state.as_ref() else {
             return Vec::new();
         };
-        st.reset(source, u64::MAX, None);
-        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0)).collect()
+        st.lexer.raw_tokens(source)
     }
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.static_kinds.get(&kind).map(String::as_str)

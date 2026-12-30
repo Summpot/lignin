@@ -15,9 +15,8 @@ use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{FuncId, Linkage, Module};
 use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, Digest32, RuleId, TextRange, TextSize};
 use lignin_grammar_ir::{
-    AluOp, BoundaryHookOp, CmpOp, CompiledDelimited, CompiledDfa, CompiledGrammarIr, LexModeAction,
-    LirExpr, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp,
-    assert_lir_well_formed,
+    AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
+    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
 };
 use lignin_std::{
     LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, OwnedSemFactTables, SyntaxDriver,
@@ -42,75 +41,15 @@ pub enum CraneliftEmitError {
     MissingRoot(String),
 }
 
-use lignin_grammar_ir::runtime::{ParserTables, TokenMeta as JitTokenMeta};
-
-#[derive(Clone, Copy, Debug)]
-enum JitSimdSelfLoop {
-    None,
-    AsciiWs,
-    AsciiIdent,
-    AsciiDigits,
-    UntilByte(u8),
-    UntilTwo(u8, u8),
-}
-
-fn compute_dfa_simd_hints(dfa: &CompiledDfa) -> Vec<JitSimdSelfLoop> {
-    let mut hints = Vec::with_capacity(dfa.states.len());
-    for (st, row) in dfa.states.iter().enumerate() {
-        let st16 = st as u16;
-        // 1. ASCII ident self-loop: a-zA-Z0-9_ all loop to st
-        let is_ident = (b'a'..=b'z').all(|b| row[b as usize] == st16)
-            && (b'A'..=b'Z').all(|b| row[b as usize] == st16)
-            && (b'0'..=b'9').all(|b| row[b as usize] == st16)
-            && row[b'_' as usize] == st16
-            && row[b' ' as usize] != st16;
-        if is_ident {
-            hints.push(JitSimdSelfLoop::AsciiIdent);
-            continue;
-        }
-        // 2. ASCII digits self-loop
-        let is_digits = (b'0'..=b'9').all(|b| row[b as usize] == st16)
-            && row[b'a' as usize] != st16
-            && row[b' ' as usize] != st16;
-        if is_digits {
-            hints.push(JitSimdSelfLoop::AsciiDigits);
-            continue;
-        }
-        // 3. ASCII whitespace self-loop
-        let is_ws = row[b' ' as usize] == st16
-            && row[b'\t' as usize] == st16
-            && row[b'a' as usize] != st16
-            && row[b'\n' as usize] != st16;
-        if is_ws {
-            hints.push(JitSimdSelfLoop::AsciiWs);
-            continue;
-        }
-        // 4. Line comment / quoted string body: almost all printable ASCII self-loop except 1 or 2 stop bytes
-        let non_loop: Vec<u8> = (0u8..128).filter(|&b| row[b as usize] != st16).collect();
-        if non_loop.len() == 1 && dfa.all_unicode_go_to(st, st16) {
-            hints.push(JitSimdSelfLoop::UntilByte(non_loop[0]));
-            continue;
-        }
-        if non_loop.len() == 2 && dfa.all_unicode_go_to(st, st16) {
-            hints.push(JitSimdSelfLoop::UntilTwo(non_loop[0], non_loop[1]));
-            continue;
-        }
-        hints.push(JitSimdSelfLoop::None);
-    }
-    hints
-}
+use lignin_grammar_ir::runtime::{Lexer, ParserTables, TokenMeta as JitTokenMeta};
 
 /// Host state shared across JIT calls for on-demand lexing, the four-entry scan cache, boundary
 /// anchors and subtree reuse.
 pub struct JitExecState<'a> {
     pub source: &'a str,
     pub bytes: &'a [u8],
-    dfa: &'a CompiledDfa,
-    dfa_simd: &'a [JitSimdSelfLoop],
-    mode_dfas: &'a [CompiledDfa],
-    mode_dfa_simds: &'a [Vec<JitSimdSelfLoop>],
+    lexer: &'a Lexer,
     token_meta: &'a [Option<JitTokenMeta>],
-    delimited_metas: &'a [JitTokenMeta],
     has_ws_trivia: bool,
     has_nl_trivia: bool,
     has_lexical_asi: bool,
@@ -175,12 +114,8 @@ impl<'a> JitExecState<'a> {
         Self {
             source,
             bytes: source.as_bytes(),
-            dfa: &module.dfa,
-            dfa_simd: &module.dfa_simd,
-            mode_dfas: &module.mode_dfas,
-            mode_dfa_simds: &module.mode_dfa_simds,
+            lexer: &module.lexer,
             token_meta: &module.token_meta,
-            delimited_metas: &module.delimited_metas,
             has_ws_trivia: module.has_ws_trivia,
             has_nl_trivia: module.has_nl_trivia,
             has_lexical_asi: module.has_lexical_asi,
@@ -206,22 +141,6 @@ impl<'a> JitExecState<'a> {
     }
 
     #[inline(always)]
-    fn active_dfa(&self, mode: u16) -> (&CompiledDfa, &[JitSimdSelfLoop]) {
-        if let Some(d) = self.mode_dfas.get(mode as usize)
-            && !d.states.is_empty()
-        {
-            let sh = self
-                .mode_dfa_simds
-                .get(mode as usize)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            (d, sh)
-        } else {
-            (self.dfa, self.dfa_simd)
-        }
-    }
-
-    #[inline(always)]
     fn meta_of(&self, kind: u16) -> Option<&JitTokenMeta> {
         self.token_meta.get(kind as usize).and_then(|o| o.as_ref())
     }
@@ -235,78 +154,6 @@ impl<'a> JitExecState<'a> {
         } else {
             0
         }
-    }
-
-    fn raw_scan_at(&self, pos: usize, mode: u16) -> (u16, usize) {
-        let bytes = self.bytes;
-        let len = bytes.len();
-        for dm in self.delimited_metas {
-            if let Some(d) = &dm.delimited
-                && let Some(end) = try_lex_delimited(bytes, pos, d)
-            {
-                return (dm.kind, end);
-            }
-        }
-        let (dfa, simd_hints) = self.active_dfa(mode);
-        if !dfa.states.is_empty() {
-            let mut st = 0usize;
-            let mut i = pos;
-            let mut last_acc = 0u16;
-            let mut last_end = pos;
-            while i < len {
-                // Use host SIMD scans for DFA self-loops.
-                if let Some(&hint) = simd_hints.get(st) {
-                    let jumped = match hint {
-                        JitSimdSelfLoop::None => i,
-                        JitSimdSelfLoop::AsciiIdent => simd::scan_ascii_ident(bytes, i),
-                        JitSimdSelfLoop::AsciiDigits => simd::scan_ascii_digits(bytes, i),
-                        JitSimdSelfLoop::AsciiWs => simd::scan_ascii_ws(bytes, i),
-                        JitSimdSelfLoop::UntilByte(b) => simd::scan_until_byte(bytes, i, b),
-                        JitSimdSelfLoop::UntilTwo(a, b) => simd::scan_until_any2(bytes, i, a, b),
-                    };
-                    if jumped > i {
-                        i = jumped;
-                        let acc = dfa.accept[st];
-                        if acc != u16::MAX {
-                            last_acc = acc;
-                            last_end = i;
-                        }
-                        if i >= len {
-                            break;
-                        }
-                    }
-                }
-                let b = bytes[i];
-                let (next, step) = if b < 128 {
-                    (dfa.states[st][b as usize], 1)
-                } else {
-                    let ch = self.source[i..].chars().next().unwrap_or('\u{FFFD}');
-                    (dfa.next_unicode(st, ch), ch.len_utf8())
-                };
-                if next == u16::MAX {
-                    break;
-                }
-                st = next as usize;
-                i += step;
-                let acc = dfa.accept[st];
-                if acc != u16::MAX {
-                    last_acc = acc;
-                    last_end = i;
-                }
-            }
-            if last_acc != 0 && last_end > pos {
-                return (last_acc, last_end);
-            }
-        }
-        let step = if bytes[pos] < 128 {
-            1
-        } else {
-            self.source[pos..]
-                .chars()
-                .next()
-                .map_or(1, |c| c.len_utf8())
-        };
-        (0x0FFD, pos + step)
     }
 
     #[inline(always)]
@@ -406,7 +253,7 @@ impl<'a> JitExecState<'a> {
                 indent_len = 0;
                 continue;
             }
-            let (k, end) = self.raw_scan_at(cur, mode);
+            let (k, end) = self.lexer.scan(self.source, cur, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
                 let slice = &self.bytes[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
@@ -546,7 +393,7 @@ impl<'a> JitExecState<'a> {
                 self.pos += 1;
                 continue;
             }
-            let (k, end) = self.raw_scan_at(self.pos, mode);
+            let (k, end) = self.lexer.scan(self.source, self.pos, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
                 self.rt
                     .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -709,7 +556,7 @@ impl<'a> JitExecState<'a> {
         if self.pos < self.bytes.len() {
             self.rt.start_node(0x0FFE, false, 0);
             while self.pos < self.bytes.len() {
-                let (k, end) = self.raw_scan_at(self.pos, self.rt.lex_mode);
+                let (k, end) = self.lexer.scan(self.source, self.pos, self.rt.lex_mode);
                 if let Some(tk) = self.trivia_kind_of(k) {
                     self.rt
                         .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -738,71 +585,6 @@ impl<'a> JitExecState<'a> {
             self.rt.finish_node();
         }
     }
-}
-
-fn try_lex_delimited(bytes: &[u8], pos: usize, d: &CompiledDelimited) -> Option<usize> {
-    let pfx = d.open_prefix.as_bytes();
-    if !bytes[pos..].starts_with(pfx) {
-        return None;
-    }
-    let close_b = d.close_quote.as_bytes();
-    let q = close_b.first().copied().unwrap_or(b'"');
-    let cch = d.count_char;
-    let mut i = pos + pfx.len();
-    let mut hashes = 0usize;
-    if cch != 0 {
-        while i < bytes.len() && bytes[i] == cch {
-            hashes += 1;
-            i += 1;
-        }
-        if hashes < d.min_count {
-            return None;
-        }
-        if i >= bytes.len() || bytes[i] != q {
-            return None;
-        }
-        i += 1;
-    }
-    let mut depth = 1usize;
-    while i < bytes.len() {
-        if d.nested && !pfx.is_empty() && bytes[i..].starts_with(pfx) {
-            depth += 1;
-            i += pfx.len();
-            continue;
-        }
-        if cch != 0 {
-            i = simd::scan_until_byte(bytes, i, q);
-            if i >= bytes.len() {
-                break;
-            }
-            let mut h = 0usize;
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == cch && h < hashes {
-                h += 1;
-                j += 1;
-            }
-            if h == hashes {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-                i = j;
-                continue;
-            }
-            i += 1;
-        } else {
-            if !close_b.is_empty() && bytes[i..].starts_with(close_b) {
-                depth -= 1;
-                i += close_b.len();
-                if depth == 0 {
-                    return Some(i);
-                }
-                continue;
-            }
-            i += 1;
-        }
-    }
-    None
 }
 
 // =========================================================================
@@ -1457,12 +1239,8 @@ pub struct CraneliftJitModule {
     root_ptr: *const u8,
     root_ret: Option<LirType>,
     rule_func_ptrs: BTreeMap<u16, (*const u8, Option<LirType>)>,
-    dfa: CompiledDfa,
-    dfa_simd: Vec<JitSimdSelfLoop>,
-    mode_dfas: Vec<CompiledDfa>,
-    mode_dfa_simds: Vec<Vec<JitSimdSelfLoop>>,
+    lexer: Lexer,
     token_meta: Vec<Option<JitTokenMeta>>,
-    delimited_metas: Vec<JitTokenMeta>,
     contexts: Vec<(u16, u8, bool)>,
     rewrite: lignin_grammar_ir::compiled::CompiledRewrite,
     static_texts: BTreeMap<u16, String>,
@@ -1749,9 +1527,8 @@ pub fn compile_with_tables(
     let ParserTables {
         rewrite,
         contexts,
-        dfa,
         mode_dfas,
-        delimited_metas,
+        delimited,
         static_kinds: static_texts,
         non_erased_boundary_rules,
         delim_open_kinds,
@@ -1760,10 +1537,11 @@ pub fn compile_with_tables(
         ..
     } = tables;
     let inline_trivia = |kind| {
-        tables
-            .token_meta
-            .values()
-            .any(|t| t.is_trivia && t.trivia_kind == kind && dfa.can_inline_trivia(t.kind, kind))
+        mode_dfas.first().is_some_and(|dfa| {
+            tables.token_meta.values().any(|t| {
+                t.is_trivia && t.trivia_kind == kind && dfa.can_inline_trivia(t.kind, kind)
+            })
+        })
     };
     let has_ws_trivia = inline_trivia(0);
     let has_nl_trivia = inline_trivia(1);
@@ -1776,21 +1554,13 @@ pub fn compile_with_tables(
     }
     let sem_fact_tables = Arc::new(sem);
 
-    let dfa_simd = compute_dfa_simd_hints(&dfa);
-    let mode_dfa_simds: Vec<Vec<JitSimdSelfLoop>> =
-        mode_dfas.iter().map(compute_dfa_simd_hints).collect();
-
     Ok(CraneliftJitModule {
         module,
         root_ptr,
         root_ret,
         rule_func_ptrs,
-        dfa,
-        dfa_simd,
-        mode_dfas,
-        mode_dfa_simds,
+        lexer: Lexer::new(mode_dfas, delimited),
         token_meta,
-        delimited_metas,
         rewrite,
         contexts,
         static_texts,
@@ -2846,8 +2616,7 @@ impl lignin_std::RewriteDriver for DynamicLigLanguage {
         }
     }
     fn raw_tokens(&self, source: &str) -> Vec<lignin_std::RawToken> {
-        let st = JitExecState::new(source, &self.jit, None, None, u64::MAX);
-        lignin_std::driver::scan_raw_tokens(source, |pos| st.raw_scan_at(pos, 0)).collect()
+        self.jit.lexer.raw_tokens(source)
     }
     fn static_token_text(&self, kind: u16) -> Option<&str> {
         self.jit.static_text(kind)

@@ -26,6 +26,9 @@ lignin-wasm = { workspace = true, optional = true }
 clap.workspace = true
 
 [dev-dependencies]
+lignin-grammar-lower.workspace = true
+lignin-lang-javascript.workspace = true
+lignin-lang-json.workspace = true
 lignin-lang-lig.workspace = true
 lignin-lang-go = { workspace = true, features = ["sem", "ql"] }
 lignin-lang-python = { workspace = true, features = ["sem", "ql"] }
@@ -42,4 +45,8 @@ required-features = ["plugins"]
 
 [[bench]]
 name = "quant_bench"
+harness = false
+
+[[bench]]
+name = "regex"
 harness = false

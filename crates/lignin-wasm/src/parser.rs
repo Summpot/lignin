@@ -1,9 +1,6 @@
 //! The WebAssembly host ABI shared by native verification and browser/Node execution.
 use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, TextSize};
-use lignin_grammar_ir::{
-    CompiledDelimited, CompiledDfa,
-    runtime::{HOST_SECTION, ParserTables, TokenMeta},
-};
+use lignin_grammar_ir::runtime::{HOST_SECTION, Lexer, ParserTables, TokenMeta};
 use lignin_std::{
     LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
     check_layout_next, visual_cols_dual,
@@ -28,12 +25,9 @@ pub fn read_tables(wasm: &[u8]) -> Result<ParserTables, String> {
 
 pub struct WasmExecState {
     source: String,
-    bytes: Vec<u8>,
     contexts: Vec<(u16, u8, bool)>,
-    dfa: CompiledDfa,
-    mode_dfas: Vec<CompiledDfa>,
+    lexer: Lexer,
     token_meta: Vec<Option<TokenMeta>>,
-    delimited_metas: Vec<TokenMeta>,
     has_lexical_asi: bool,
     asi_token: u16,
     asi_triggers: Vec<u16>,
@@ -66,7 +60,7 @@ impl lignin_syntax::peg::Input for WasmExecState {
         self.scan_next_cached(pos, mode, previous)
     }
     fn source_bytes(&self) -> &[u8] {
-        &self.bytes
+        self.source.as_bytes()
     }
     fn runtime(&mut self) -> &mut HostRuntime {
         &mut self.rt
@@ -80,10 +74,8 @@ impl WasmExecState {
     ) -> Self {
         Self {
             source: String::new(),
-            bytes: Vec::new(),
             contexts: tables.contexts,
-            dfa: tables.dfa,
-            mode_dfas: tables.mode_dfas,
+            lexer: Lexer::new(tables.mode_dfas, tables.delimited),
             token_meta: {
                 let mut dense = vec![
                     None;
@@ -97,7 +89,6 @@ impl WasmExecState {
                 }
                 dense
             },
-            delimited_metas: tables.delimited_metas,
             has_lexical_asi: tables.has_lexical_asi,
             asi_token: tables.asi_token,
             asi_triggers: tables.asi_triggers,
@@ -122,8 +113,6 @@ impl WasmExecState {
     pub fn reset(&mut self, source: &str, fuel: u64, reuse: Option<&BoundaryReuseCtx>) {
         self.source.clear();
         self.source.push_str(source);
-        self.bytes.clear();
-        self.bytes.extend_from_slice(source.as_bytes());
         self.pos = 0;
         self.rt = HostRuntime::new().with_fuel(fuel);
         self.diags.clear();
@@ -276,7 +265,7 @@ impl WasmExecState {
                 token.map(|t| {
                     (
                         t.token_kind,
-                        &self.bytes[t.token_start as usize..t.token_end as usize],
+                        &self.source.as_bytes()[t.token_start as usize..t.token_end as usize],
                     )
                 }),
             );
@@ -296,10 +285,11 @@ impl WasmExecState {
     }
     fn reshape_events(&mut self, s: i32, op: i32) {
         self.rt
-            .reshape_from_tables(s as usize, op as u16, &self.tables, &self.bytes);
+            .reshape_from_tables(s as usize, op as u16, &self.tables, self.source.as_bytes());
     }
     fn src_byte(&mut self, off: i32) -> i32 {
-        self.bytes
+        self.source
+            .as_bytes()
             .get(off as usize)
             .copied()
             .map(i32::from)
@@ -310,7 +300,8 @@ impl WasmExecState {
         let Some(s) = st.strings.get(sid as usize) else {
             return 0;
         };
-        st.bytes
+        st.source
+            .as_bytes()
             .get(off as usize..)
             .is_some_and(|rest| rest.starts_with(s.as_bytes())) as i32
     }
@@ -322,7 +313,7 @@ impl WasmExecState {
             .unwrap_or(0) as i32
     }
     fn scan_simd(&mut self, tag: i32, pos: i32, b1: i32, b2: i32, b3: i32) -> i32 {
-        let bytes = &self.bytes;
+        let bytes = self.source.as_bytes();
         let p = pos as usize;
         match tag {
             0 => simd::scan_ascii_ws(bytes, p) as i32,
@@ -434,7 +425,7 @@ impl WasmExecState {
             3 => {
                 let mut bal = 0i32;
                 let mut started_bogus = false;
-                while st.pos < st.bytes.len() {
+                while st.pos < st.source.len() {
                     let re = st.peek_entry(0);
                     if re.is_eof() {
                         break;
@@ -482,7 +473,7 @@ impl WasmExecState {
         let Some(end) = reuse.try_skip(
             &mut self.rt,
             self.pos,
-            self.bytes.len(),
+            self.source.len(),
             RuleId(rule),
             |events| {
                 let parent = self
@@ -490,7 +481,7 @@ impl WasmExecState {
                     .last()
                     .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
                 let (owner, key) =
-                    lignin_syntax::abi::boundary_anchor(events, &self.bytes, |kind| {
+                    lignin_syntax::abi::boundary_anchor(events, self.source.as_bytes(), |kind| {
                         self.anchor_slots.get(&kind).map(Vec::as_slice)
                     });
                 (!self.non_erased_boundary_rules.contains(&owner)).then_some((parent, owner, key))
@@ -529,14 +520,6 @@ impl WasmExecState {
         ));
     }
 
-    #[inline(always)]
-    fn active_dfa(&self, mode: u16) -> &CompiledDfa {
-        self.mode_dfas
-            .get(mode as usize)
-            .filter(|d| !d.states.is_empty())
-            .unwrap_or(&self.dfa)
-    }
-
     fn delimiter_delta(&self, kind: u16) -> i32 {
         if self.delim_open_kinds.contains(&kind) {
             1
@@ -545,55 +528,6 @@ impl WasmExecState {
         } else {
             0
         }
-    }
-
-    fn raw_scan_at(&self, pos: usize, mode: u16) -> (u16, usize) {
-        let len = self.bytes.len();
-        for dm in &self.delimited_metas {
-            if let Some(d) = &dm.delimited
-                && let Some(end) = try_lex_delim(&self.bytes, pos, d)
-            {
-                return (dm.kind, end);
-            }
-        }
-        let dfa = self.active_dfa(mode);
-        if !dfa.states.is_empty() {
-            let mut st = 0usize;
-            let mut i = pos;
-            let mut last_acc = 0u16;
-            let mut last_end = pos;
-            while i < len {
-                let b = self.bytes[i];
-                let (next, step) = if b < 128 {
-                    (dfa.states[st][b as usize], 1)
-                } else {
-                    let ch = self.source[i..].chars().next().unwrap_or('\u{FFFD}');
-                    (dfa.next_unicode(st, ch), ch.len_utf8())
-                };
-                if next == u16::MAX {
-                    break;
-                }
-                st = next as usize;
-                i += step;
-                let acc = dfa.accept[st];
-                if acc != u16::MAX {
-                    last_acc = acc;
-                    last_end = i;
-                }
-            }
-            if last_acc != 0 && last_end > pos {
-                return (last_acc, last_end);
-            }
-        }
-        let step = if self.bytes[pos] < 128 {
-            1
-        } else {
-            self.source[pos..]
-                .chars()
-                .next()
-                .map_or(1, |c| c.len_utf8())
-        };
-        (0x0FFD, pos + step)
     }
 
     fn trivia_kind_of(&self, kind: u16) -> Option<TriviaKind> {
@@ -654,16 +588,16 @@ impl WasmExecState {
             self.last_scan = hit;
             return hit;
         }
-        let len = self.bytes.len();
+        let len = self.source.len();
         let mut cur = pos;
         let mut has_prev_nl = pos == 0;
         let mut at_sol = pos == 0;
         let mut indent_start = 0u32;
         let mut indent_len = 0u32;
         while cur < len {
-            let (k, end) = self.raw_scan_at(cur, mode);
+            let (k, end) = self.lexer.scan(&self.source, cur, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
-                let slice = &self.bytes[cur..end];
+                let slice = &self.source.as_bytes()[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
                     if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
                         let entry = ScanCacheEntry {
@@ -790,9 +724,9 @@ impl WasmExecState {
 
     fn flush_trivia_until(&mut self, stop: usize) {
         let mode = self.rt.lex_mode;
-        let limit = stop.min(self.bytes.len());
+        let limit = stop.min(self.source.len());
         while self.pos < limit {
-            let (k, end) = self.raw_scan_at(self.pos, mode);
+            let (k, end) = self.lexer.scan(&self.source, self.pos, mode);
             if let Some(tk) = self.trivia_kind_of(k) {
                 self.rt
                     .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -815,7 +749,10 @@ impl WasmExecState {
         let Some(expected) = self.strings.get(str_id as usize) else {
             return false;
         };
-        self.bytes.get(e.token_start as usize..e.token_end as usize) == Some(expected.as_bytes())
+        self.source
+            .as_bytes()
+            .get(e.token_start as usize..e.token_end as usize)
+            == Some(expected.as_bytes())
     }
 
     fn enter_boundary(&mut self, rule_id: u16) {
@@ -824,7 +761,7 @@ impl WasmExecState {
             .last()
             .map_or(BoundaryId::ROOT, |&(_, b, _, _)| b);
         let (owner, anchor_key) =
-            lignin_syntax::abi::boundary_anchor(&self.rt.events, &self.bytes, |kind| {
+            lignin_syntax::abi::boundary_anchor(&self.rt.events, self.source.as_bytes(), |kind| {
                 self.anchor_slots.get(&kind).map(Vec::as_slice)
             });
         let bid = self.rt.next_boundary_id(parent_bid, owner, anchor_key);
@@ -857,7 +794,7 @@ impl WasmExecState {
         let e = self.peek_entry(0);
         if e.is_eof() && !e.is_virtual_asi() {
             if required {
-                let off = self.bytes.len() as u32;
+                let off = self.source.len() as u32;
                 self.diags.push(Diagnostic::error(
                     DiagnosticCode::UNEXPECTED_EOF,
                     "unexpected EOF",
@@ -923,11 +860,11 @@ impl WasmExecState {
         if had_root_finish {
             self.rt.events.pop();
         }
-        self.flush_trivia_until(self.bytes.len());
-        if self.pos < self.bytes.len() {
+        self.flush_trivia_until(self.source.len());
+        if self.pos < self.source.len() {
             self.rt.start_node(0x0FFE, false, 0);
-            while self.pos < self.bytes.len() {
-                let (k, end) = self.raw_scan_at(self.pos, self.rt.lex_mode);
+            while self.pos < self.source.len() {
+                let (k, end) = self.lexer.scan(&self.source, self.pos, self.rt.lex_mode);
                 if let Some(tk) = self.trivia_kind_of(k) {
                     self.rt
                         .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -956,68 +893,6 @@ impl WasmExecState {
             self.rt.finish_node();
         }
     }
-}
-
-fn try_lex_delim(bytes: &[u8], pos: usize, d: &CompiledDelimited) -> Option<usize> {
-    let pfx = d.open_prefix.as_bytes();
-    if !bytes[pos..].starts_with(pfx) {
-        return None;
-    }
-    let close_b = d.close_quote.as_bytes();
-    let q = close_b.first().copied().unwrap_or(b'"');
-    let cch = d.count_char;
-    let mut i = pos + pfx.len();
-    let mut hashes = 0usize;
-    if cch != 0 {
-        while i < bytes.len() && bytes[i] == cch {
-            hashes += 1;
-            i += 1;
-        }
-        if hashes < d.min_count || i >= bytes.len() || bytes[i] != q {
-            return None;
-        }
-        i += 1;
-    }
-    let mut depth = 1usize;
-    while i < bytes.len() {
-        if d.nested && !pfx.is_empty() && bytes[i..].starts_with(pfx) {
-            depth += 1;
-            i += pfx.len();
-            continue;
-        }
-        if cch != 0 {
-            i = simd::scan_until_byte(bytes, i, q);
-            if i >= bytes.len() {
-                break;
-            }
-            let mut h = 0usize;
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == cch && h < hashes {
-                h += 1;
-                j += 1;
-            }
-            if h == hashes {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(j);
-                }
-                i = j;
-                continue;
-            }
-            i += 1;
-        } else {
-            if !close_b.is_empty() && bytes[i..].starts_with(close_b) {
-                depth -= 1;
-                i += close_b.len();
-                if depth == 0 {
-                    return Some(i);
-                }
-                continue;
-            }
-            i += 1;
-        }
-    }
-    None
 }
 
 fn decode_metric(m: i32) -> LayoutMetric {

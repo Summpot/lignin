@@ -12,7 +12,7 @@ pub use compiled::{
     CompiledPrattPrec, CompiledPredicates, CompiledRule, CompiledRuleBody, CompiledRuleKind,
     CompiledScopeAction, CompiledScopeRule, CompiledSemTables, CompiledSeqItem, CompiledToken,
     CompiledTraitImpl, CompiledTypingAction, CompiledTypingRule, CompiledValidateLhs,
-    FieldCardinality, PrattFixity, SimdScanHint,
+    FieldCardinality, PrattFixity,
 };
 pub use decode::decode_grammar;
 pub use lir::{

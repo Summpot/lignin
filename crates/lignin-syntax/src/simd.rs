@@ -1,256 +1,31 @@
-//! Seven SIMD scans with the same progress and stopping rules across all three backends. Native
-//! builds use AVX2, NEON or branchless SWAR and expose a C ABI for the Cranelift JIT.
+//! Lexer scans shared by all three backends. The seven LIR primitives
+//! also expose a C ABI for the Cranelift JIT.
 
+mod class;
+pub(crate) use class::scan_class;
+
+/// Skips horizontal whitespace `[ \t]`.
 #[inline(always)]
-fn swar_eq_byte(word: u64, byte: u8) -> u64 {
-    let splat = (byte as u64).wrapping_mul(0x0101_0101_0101_0101);
-    let x = word ^ splat;
-    // Adding 0x7F to the low seven bits yields at most 0xFE, so the zero test cannot carry into
-    // an adjacent byte.
-    let low7 = x & 0x7F7F_7F7F_7F7F_7F7F;
-    let non_zero = (low7.wrapping_add(0x7F7F_7F7F_7F7F_7F7F) | x) & 0x8080_8080_8080_8080;
-    non_zero ^ 0x8080_8080_8080_8080
+pub fn scan_ascii_ws(bytes: &[u8], pos: usize) -> usize {
+    scan_class(bytes, pos, &class::WS, false)
 }
 
-/// Tests each byte against the inclusive range `[lo, hi]`. All eight bytes must be ASCII.
+/// Skips spaces, tabs and line breaks.
 #[inline(always)]
-fn swar_in_ascii_range(word: u64, lo: u8, hi: u8) -> u64 {
-    let ge_lo = word.wrapping_add((128u8 - lo) as u64 * 0x0101_0101_0101_0101);
-    let le_hi = word.wrapping_add((127u8 - hi) as u64 * 0x0101_0101_0101_0101);
-    ge_lo & !le_hi & 0x8080_8080_8080_8080
+pub fn scan_ascii_ws_nl(bytes: &[u8], pos: usize) -> usize {
+    scan_class(bytes, pos, &class::WS_NL, false)
 }
 
+/// Skips ASCII identifier bytes. The DFA handles non-ASCII input.
 #[inline(always)]
-fn first_zero_lane(ok_mask: u64) -> usize {
-    let fail = !ok_mask & 0x8080_8080_8080_8080;
-    #[cfg(target_endian = "little")]
-    {
-        (fail.trailing_zeros() as usize) >> 3
-    }
-    #[cfg(target_endian = "big")]
-    {
-        (fail.leading_zeros() as usize) >> 3
-    }
+pub fn scan_ascii_ident(bytes: &[u8], pos: usize) -> usize {
+    scan_class(bytes, pos, &class::IDENT, false)
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn scan_ascii_ws_avx2(bytes: &[u8], mut pos: usize) -> usize {
-    use core::arch::x86_64::*;
-    let len = bytes.len();
-    let v_sp = _mm256_set1_epi8(b' ' as i8);
-    let v_tb = _mm256_set1_epi8(b'\t' as i8);
-    while pos + 32 <= len {
-        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
-        let ok = _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_sp), _mm256_cmpeq_epi8(chunk, v_tb));
-        let mask = _mm256_movemask_epi8(ok) as u32;
-        if mask == u32::MAX {
-            pos += 32;
-        } else {
-            return pos + (!mask).trailing_zeros() as usize;
-        }
-    }
-    pos
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn scan_ascii_ws_nl_avx2(bytes: &[u8], mut pos: usize) -> usize {
-    use core::arch::x86_64::*;
-    let len = bytes.len();
-    let v_sp = _mm256_set1_epi8(b' ' as i8);
-    let v_tb = _mm256_set1_epi8(b'\t' as i8);
-    let v_cr = _mm256_set1_epi8(b'\r' as i8);
-    let v_lf = _mm256_set1_epi8(b'\n' as i8);
-    while pos + 32 <= len {
-        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
-        let ok = _mm256_or_si256(
-            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_sp), _mm256_cmpeq_epi8(chunk, v_tb)),
-            _mm256_or_si256(_mm256_cmpeq_epi8(chunk, v_cr), _mm256_cmpeq_epi8(chunk, v_lf)),
-        );
-        let mask = _mm256_movemask_epi8(ok) as u32;
-        if mask == u32::MAX {
-            pos += 32;
-        } else {
-            return pos + (!mask).trailing_zeros() as usize;
-        }
-    }
-    pos
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn scan_ascii_ident_avx2(bytes: &[u8], mut pos: usize) -> usize {
-    use core::arch::x86_64::*;
-    let len = bytes.len();
-    let v_0_m1 = _mm256_set1_epi8((b'0' - 1) as i8);
-    let v_9_p1 = _mm256_set1_epi8((b'9' + 1) as i8);
-    let v_a_m1 = _mm256_set1_epi8((b'a' - 1) as i8);
-    let v_z_p1 = _mm256_set1_epi8((b'z' + 1) as i8);
-    let v_ua_m1 = _mm256_set1_epi8((b'A' - 1) as i8);
-    let v_uz_p1 = _mm256_set1_epi8((b'Z' + 1) as i8);
-    let v_us = _mm256_set1_epi8(b'_' as i8);
-    while pos + 32 <= len {
-        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
-        let is_dig = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_0_m1), _mm256_cmpgt_epi8(v_9_p1, chunk));
-        let is_lo = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_a_m1), _mm256_cmpgt_epi8(v_z_p1, chunk));
-        let is_hi = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_ua_m1), _mm256_cmpgt_epi8(v_uz_p1, chunk));
-        let is_us = _mm256_cmpeq_epi8(chunk, v_us);
-        let ok = _mm256_or_si256(_mm256_or_si256(is_dig, is_us), _mm256_or_si256(is_lo, is_hi));
-        let mask = _mm256_movemask_epi8(ok) as u32;
-        if mask == u32::MAX {
-            pos += 32;
-        } else {
-            return pos + (!mask).trailing_zeros() as usize;
-        }
-    }
-    pos
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-unsafe fn scan_ascii_digits_avx2(bytes: &[u8], mut pos: usize) -> usize {
-    use core::arch::x86_64::*;
-    let len = bytes.len();
-    let v_0_m1 = _mm256_set1_epi8((b'0' - 1) as i8);
-    let v_9_p1 = _mm256_set1_epi8((b'9' + 1) as i8);
-    let v_us = _mm256_set1_epi8(b'_' as i8);
-    while pos + 32 <= len {
-        let chunk = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(pos) as *const __m256i) };
-        let is_dig = _mm256_and_si256(_mm256_cmpgt_epi8(chunk, v_0_m1), _mm256_cmpgt_epi8(v_9_p1, chunk));
-        let ok = _mm256_or_si256(is_dig, _mm256_cmpeq_epi8(chunk, v_us));
-        let mask = _mm256_movemask_epi8(ok) as u32;
-        if mask == u32::MAX {
-            pos += 32;
-        } else {
-            return pos + (!mask).trailing_zeros() as usize;
-        }
-    }
-    pos
-}
-
-/// Skips horizontal whitespace `[ \t]` and stops before `\r` or `\n`.
+/// Skips ASCII digits and underscores.
 #[inline(always)]
-pub fn scan_ascii_ws(bytes: &[u8], mut pos: usize) -> usize {
-    let len = bytes.len();
-    #[cfg(target_arch = "x86_64")]
-    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        pos = unsafe { scan_ascii_ws_avx2(bytes, pos) };
-    }
-    while pos + 8 <= len {
-        let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        let ok = swar_eq_byte(word, b' ') | swar_eq_byte(word, b'\t');
-        if ok == 0x8080_8080_8080_8080 {
-            pos += 8;
-        } else {
-            return pos + first_zero_lane(ok);
-        }
-    }
-    while pos < len {
-        let b = bytes[pos];
-        if b == b' ' || b == b'\t' {
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    pos
-}
-
-/// Skips spaces, tabs and line breaks `[ \t\r\n]`.
-#[inline(always)]
-pub fn scan_ascii_ws_nl(bytes: &[u8], mut pos: usize) -> usize {
-    let len = bytes.len();
-    #[cfg(target_arch = "x86_64")]
-    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        pos = unsafe { scan_ascii_ws_nl_avx2(bytes, pos) };
-    }
-    while pos + 8 <= len {
-        let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        let ok = swar_eq_byte(word, b' ')
-            | swar_eq_byte(word, b'\t')
-            | swar_eq_byte(word, b'\r')
-            | swar_eq_byte(word, b'\n');
-        if ok == 0x8080_8080_8080_8080 {
-            pos += 8;
-        } else {
-            return pos + first_zero_lane(ok);
-        }
-    }
-    while pos < len {
-        let b = bytes[pos];
-        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    pos
-}
-
-/// Skips ASCII identifier bytes `[a-zA-Z0-9_]`. The DFA handles non-ASCII input.
-#[inline(always)]
-pub fn scan_ascii_ident(bytes: &[u8], mut pos: usize) -> usize {
-    let len = bytes.len();
-    #[cfg(target_arch = "x86_64")]
-    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        pos = unsafe { scan_ascii_ident_avx2(bytes, pos) };
-    }
-    while pos + 8 <= len {
-        let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        let non_ascii = word & 0x8080_8080_8080_8080;
-        let ascii_word = word & 0x7F7F_7F7F_7F7F_7F7F;
-        let ok = (swar_in_ascii_range(ascii_word, b'a', b'z')
-            | swar_in_ascii_range(ascii_word, b'A', b'Z')
-            | swar_in_ascii_range(ascii_word, b'0', b'9')
-            | swar_eq_byte(ascii_word, b'_'))
-            & !non_ascii;
-        if ok == 0x8080_8080_8080_8080 {
-            pos += 8;
-        } else {
-            return pos + first_zero_lane(ok);
-        }
-    }
-    while pos < len {
-        let b = bytes[pos];
-        if b.is_ascii_alphanumeric() || b == b'_' {
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    pos
-}
-
-/// Skips ASCII digits and underscores `[0-9_]`.
-#[inline(always)]
-pub fn scan_ascii_digits(bytes: &[u8], mut pos: usize) -> usize {
-    let len = bytes.len();
-    #[cfg(target_arch = "x86_64")]
-    if len.saturating_sub(pos) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        pos = unsafe { scan_ascii_digits_avx2(bytes, pos) };
-    }
-    while pos + 8 <= len {
-        let word = u64::from_ne_bytes(bytes[pos..pos + 8].try_into().unwrap());
-        let non_ascii = word & 0x8080_8080_8080_8080;
-        let ascii_word = word & 0x7F7F_7F7F_7F7F_7F7F;
-        let ok = (swar_in_ascii_range(ascii_word, b'0', b'9') | swar_eq_byte(ascii_word, b'_'))
-            & !non_ascii;
-        if ok == 0x8080_8080_8080_8080 {
-            pos += 8;
-        } else {
-            return pos + first_zero_lane(ok);
-        }
-    }
-    while pos < len {
-        let b = bytes[pos];
-        if b.is_ascii_digit() || b == b'_' {
-            pos += 1;
-        } else {
-            break;
-        }
-    }
-    pos
+pub fn scan_ascii_digits(bytes: &[u8], pos: usize) -> usize {
+    scan_class(bytes, pos, &class::DIGITS, false)
 }
 
 /// Returns the first index of `b1`, or `bytes.len()` at end of input.
@@ -289,6 +64,69 @@ pub fn scan_until_any3(bytes: &[u8], pos: usize, b1: u8, b2: u8, b3: u8) -> usiz
     }
 }
 
+/// Scan after an opening delimiter, skipping runs that cannot start a marker.
+pub fn scan_delimited(
+    bytes: &[u8],
+    mut pos: usize,
+    open: &[u8],
+    close: &[u8],
+    nested: bool,
+) -> Option<usize> {
+    let first = *close.first()?;
+    let mut depth = 1usize;
+    while pos < bytes.len() {
+        pos = if nested {
+            scan_until_any2(bytes, pos, *open.first()?, first)
+        } else {
+            scan_until_byte(bytes, pos, first)
+        };
+        if pos == bytes.len() {
+            return None;
+        } else if nested && bytes[pos..].starts_with(open) {
+            depth += 1;
+            pos += open.len();
+        } else if bytes[pos..].starts_with(close) {
+            pos += close.len();
+            depth -= 1;
+            if depth == 0 {
+                return Some(pos);
+            }
+        } else {
+            pos += 1;
+        }
+    }
+    None
+}
+
+/// Count a repeated byte before the opening quote and require the same
+/// suffix on the closing quote. Also report the furthest offset examined.
+pub fn scan_counted(
+    bytes: &[u8],
+    start: usize,
+    count: u8,
+    minimum: usize,
+    quote: u8,
+) -> (Option<usize>, usize) {
+    let mut pos = start;
+    while bytes.get(pos) == Some(&count) {
+        pos += 1;
+    }
+    if pos - start < minimum || bytes.get(pos) != Some(&quote) {
+        return (None, pos);
+    }
+    let suffix = &bytes[start..pos];
+    loop {
+        pos = scan_until_byte(bytes, pos + 1, quote);
+        if pos == bytes.len() {
+            return (None, pos);
+        }
+        if bytes[pos + 1..].starts_with(suffix) {
+            let end = pos + 1 + suffix.len();
+            return (Some(end), end);
+        }
+    }
+}
+
 // =========================================================================
 // C ABI exports for the Cranelift JIT.
 // =========================================================================
@@ -302,30 +140,45 @@ unsafe fn slice_from_raw<'a>(ptr: *const u8, len: u32) -> &'a [u8] {
     }
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_ascii_ws(ptr: *const u8, len: u32, pos: u32) -> u32 {
     let bytes = unsafe { slice_from_raw(ptr, len) };
     scan_ascii_ws(bytes, pos as usize) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_ascii_ws_nl(ptr: *const u8, len: u32, pos: u32) -> u32 {
     let bytes = unsafe { slice_from_raw(ptr, len) };
     scan_ascii_ws_nl(bytes, pos as usize) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_ascii_ident(ptr: *const u8, len: u32, pos: u32) -> u32 {
     let bytes = unsafe { slice_from_raw(ptr, len) };
     scan_ascii_ident(bytes, pos as usize) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_ascii_digits(ptr: *const u8, len: u32, pos: u32) -> u32 {
     let bytes = unsafe { slice_from_raw(ptr, len) };
     scan_ascii_digits(bytes, pos as usize) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_until_byte(
     ptr: *const u8,
@@ -337,6 +190,9 @@ pub unsafe extern "C" fn lignin_simd_scan_until_byte(
     scan_until_byte(bytes, pos as usize, b1) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_until_any2(
     ptr: *const u8,
@@ -349,6 +205,9 @@ pub unsafe extern "C" fn lignin_simd_scan_until_any2(
     scan_until_any2(bytes, pos as usize, b1, b2) as u32
 }
 
+/// # Safety
+/// A non-null `ptr` must reference `len` readable bytes in one allocation
+/// that stay immutable for the duration of the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lignin_simd_scan_until_any3(
     ptr: *const u8,
@@ -365,6 +224,63 @@ pub unsafe extern "C" fn lignin_simd_scan_until_any3(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delimiters_handle_nesting_false_closers_and_eof() {
+        let body = format!("{}/* 子 */ end */", "text / and * ".repeat(128));
+        let s = format!("/*{body}tail");
+        assert_eq!(
+            scan_delimited(s.as_bytes(), 2, b"/*", b"*/", true),
+            Some(2 + body.len())
+        );
+        assert_eq!(
+            scan_delimited(&s.as_bytes()[..body.len()], 2, b"/*", b"*/", true),
+            None
+        );
+        assert_eq!(
+            scan_delimited(b"<a<<b>>c>>", 1, b"<<", b">>", false),
+            Some(7)
+        );
+        assert_eq!(scan_delimited(b"/*/", 2, b"/*", b"*/", true), None);
+
+        let raw = br###"r##"first"# second"##"###;
+        assert_eq!(
+            scan_counted(raw, 1, b'#', 0, b'"'),
+            (Some(raw.len()), raw.len())
+        );
+        assert_eq!(
+            scan_counted(&raw[..raw.len() - 1], 1, b'#', 0, b'"'),
+            (None, raw.len() - 1)
+        );
+        assert_eq!(scan_counted(b"r\"x\"", 1, b'#', 1, b'"'), (None, 1));
+        assert_eq!(scan_counted(b"r\"x\"", 1, b'#', 0, b'"'), (Some(4), 4));
+    }
+
+    #[test]
+    fn ascii_primitives_stop_on_exact_class_boundaries() {
+        for b in 0..=255u8 {
+            for pos in [0, 4, 5, 15, 16, 31, 32, 63, 64, 127] {
+                let expected = |matches| if matches { 160 } else { pos };
+                let mut data = [b' '; 160];
+                data[pos] = b;
+                assert_eq!(scan_ascii_ws(&data, 0), expected(matches!(b, b' ' | b'\t')));
+                assert_eq!(
+                    scan_ascii_ws_nl(&data, 0),
+                    expected(matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                );
+                data.fill(b'0');
+                data[pos] = b;
+                assert_eq!(
+                    scan_ascii_digits(&data, 0),
+                    expected(b.is_ascii_digit() || b == b'_')
+                );
+                assert_eq!(
+                    scan_ascii_ident(&data, 0),
+                    expected(b.is_ascii_alphanumeric() || b == b'_')
+                );
+            }
+        }
+    }
 
     #[test]
     fn all_seven_simd_primitives() {

@@ -1,3 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
 bench-tree-sitter = "run --locked --release --package xtask --features tree-sitter -- bench-tree-sitter"
+
+# Language packs already use SIMD128. Enable it for the host lexer as well.
+[target.wasm32-unknown-unknown]
+rustflags = ["-Ctarget-feature=+simd128"]

@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 lignin-base.workspace = true
 lignin-grammar-ir.workspace = true
+lignin-syntax.workspace = true

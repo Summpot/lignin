@@ -34,6 +34,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind}};"
     );
     let _ = writeln!(out, "use lignin_syntax::simd;");
+    let _ = writeln!(out, "use lignin_syntax::dfa::Scan;");
     let _ = writeln!(out, "use lignin_syntax::incremental::ListTrace;");
     let _ = writeln!(out, "use super::ast::static_token_text;");
     let _ = writeln!(out);
@@ -62,7 +63,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     out.push_str(
         r#"    digest: GRAMMAR_DIGEST,
-    raw_tokens: |source| raw_tokens(source).collect(),
+    raw_tokens: |source| lignin_std::driver::collect_raw_tokens(source.len(), raw_tokens(source)),
     parse_file,
     parse_file_with_reuse,
     parse_interface,
@@ -71,20 +72,21 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
 };
 "#,
     );
-    // Emit the main and per-mode DFAs with Unicode XID classes and SIMD scans for self-loops.
-    emit_dfa_tables(&mut out, "", &compiled.dfa);
+    // The initial mode is also the lexer for raw tokens.
+    let default_dfa = &compiled.modes[0].dfa;
+    emit_dfa_tables(&mut out, "", default_dfa);
     let has_multi_mode = compiled.modes.len() > 1;
     if has_multi_mode {
-        for m in &compiled.modes {
+        for m in &compiled.modes[1..] {
             let pfx = format!("M{}_", m.id);
             emit_dfa_tables(&mut out, &pfx, &m.dfa);
         }
         let _ = writeln!(
             out,
-            "fn dfa_step_mode(mode: u16, source: &str, pos: usize) -> (u16, usize, usize) {{"
+            "#[inline]\nfn dfa_step_mode(mode: u16, source: &str, pos: usize) -> (u16, usize, usize) {{"
         );
         let _ = writeln!(out, "    match mode {{");
-        for m in &compiled.modes {
+        for m in &compiled.modes[1..] {
             let pfx = format!("M{}_", m.id);
             let _ = writeln!(out, "        {} => dfa_step_{pfx}(source, pos),", m.id);
         }
@@ -237,92 +239,78 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
                 let close_bytes = d.close_quote.as_bytes();
                 let cch = d.count_char;
                 let min_c = d.min_count;
-                let _ = writeln!(out, "    {{");
-                let _ = writeln!(out, "        let pfx: &[u8] = &{pfx:?};");
-                if d.nested && cch == 0 {
-                    let _ = writeln!(out, "        let cls: &[u8] = &{close_bytes:?};");
-                    let _ = writeln!(out, "        if bytes[pos..].starts_with(pfx) {{");
-                    let _ = writeln!(out, "            let mut i = pos + pfx.len();");
-                    let _ = writeln!(out, "            let mut depth = 1usize;");
-                    let _ = writeln!(out, "            while i < bytes.len() && depth > 0 {{");
+                let _ = writeln!(out, "    if bytes[pos..].starts_with(&{pfx:?}) {{");
+                let start = pfx.len();
+                if cch == 0 {
                     let _ = writeln!(
                         out,
-                        "                if bytes[i..].starts_with(pfx) {{ depth += 1; i += pfx.len(); }}"
+                        "        let end = simd::scan_delimited(bytes, pos + {start}, &{pfx:?}, &{close_bytes:?}, {});",
+                        d.nested
                     );
-                    let _ = writeln!(
-                        out,
-                        "                else if bytes[i..].starts_with(cls) {{ depth -= 1; i += cls.len(); }}"
-                    );
-                    let _ = writeln!(out, "                else {{ i += 1; }}");
-                    let _ = writeln!(out, "            }}");
-                    let _ = writeln!(
-                        out,
-                        "            read.set(read.get().max(i)); if depth == 0 {{ return Some(({}, i)); }}",
-                        dt.kind
-                    );
-                    let _ = writeln!(out, "        }}");
+                    let _ = writeln!(out, "        let through = end.unwrap_or(bytes.len());");
                 } else {
                     let q = close_bytes.first().copied().unwrap_or(b'"');
-                    let _ = writeln!(out, "        if bytes[pos..].starts_with(pfx) {{");
-                    let _ = writeln!(out, "            let mut i = pos + pfx.len();");
-                    let _ = writeln!(out, "            let mut hashes = 0usize;");
-                    if cch != 0 {
-                        let _ = writeln!(
-                            out,
-                            "            while i < bytes.len() && bytes[i] == {cch} {{"
-                        );
-                        let _ = writeln!(out, "                hashes += 1;");
-                        let _ = writeln!(out, "                i += 1;");
-                        let _ = writeln!(out, "            }}");
-                    }
-                    let _ = writeln!(out, "            read.set(read.get().max(i));");
-                    let minimum = if min_c == 0 {
-                        String::new()
-                    } else {
-                        format!("hashes >= {min_c} && ")
-                    };
                     let _ = writeln!(
                         out,
-                        "            if {minimum}i < bytes.len() && bytes[i] == {q} {{"
+                        "        let (end, through) = simd::scan_counted(bytes, pos + {start}, {cch}, {min_c}, {q});"
                     );
-                    let _ = writeln!(out, "                i += 1;");
-                    let _ = writeln!(out, "                while i < bytes.len() {{");
-                    let _ = writeln!(
-                        out,
-                        "                    i = simd::scan_until_byte(bytes, i, {q});"
-                    );
-                    let _ = writeln!(out, "                    if i >= bytes.len() {{ break; }}");
-                    let _ = writeln!(out, "                    let mut h = 0usize;");
-                    let _ = writeln!(out, "                    let mut j = i + 1;");
-                    if cch != 0 {
-                        let _ = writeln!(
-                            out,
-                            "                    while j < bytes.len() && bytes[j] == {cch} && h < hashes {{"
-                        );
-                        let _ = writeln!(out, "                        h += 1;");
-                        let _ = writeln!(out, "                        j += 1;");
-                        let _ = writeln!(out, "                    }}");
-                    }
-                    let _ = writeln!(out, "                    if h == hashes {{");
-                    let _ = writeln!(
-                        out,
-                        "                        read.set(read.get().max(j)); return Some(({}, j));",
-                        dt.kind
-                    );
-                    let _ = writeln!(out, "                    }}");
-                    let _ = writeln!(out, "                    i += 1;");
-                    let _ = writeln!(out, "                }}");
-                    let _ = writeln!(out, "                read.set(bytes.len());");
-                    let _ = writeln!(out, "            }}");
-                    let _ = writeln!(out, "        }}");
                 }
+                let _ = writeln!(out, "        read.set(read.get().max(through));");
+                let _ = writeln!(
+                    out,
+                    "        if let Some(end) = end {{ return Some(({}, end)); }}",
+                    dt.kind
+                );
                 let _ = writeln!(out, "    }}");
             }
         }
+
         let _ = writeln!(out, "    None");
         let _ = writeln!(out, "}}");
         let _ = writeln!(out);
     }
+
+    // Both parser lookahead and raw token readers use this entry point.
+    // A standalone lexer needs no parser stack, event arena or scan cache.
+    out.push_str("#[inline(always)]\nfn raw_scan_at(source: &str, pos: usize, mode: u16, read: &std::cell::Cell<usize>) -> (u16, usize) {\n");
+    if has_delimited {
+        // A counted delimiter can have an empty fixed prefix. Only filter
+        // by the first byte when every delimiter has one.
+        let starts = compiled
+            .tokens
+            .iter()
+            .filter_map(|t| t.delimited.as_ref())
+            .map(|d| d.open_prefix.as_bytes().first().copied())
+            .collect::<Option<std::collections::BTreeSet<_>>>();
+        out.push_str("    if ");
+        if let Some(bytes) = starts {
+            let pat = bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let _ = write!(out, "matches!(source.as_bytes()[pos], {pat}) && ");
+        }
+        out.push_str(
+            "let Some(hit) = try_lex_delimited(source.as_bytes(), pos, read) { return hit; }\n",
+        );
+    }
+    if has_multi_mode {
+        out.push_str("    let (acc, end, through) = dfa_step_mode(mode, source, pos);\n");
+    } else {
+        out.push_str("    let (acc, end, through) = dfa_step_(source, pos);\n");
+    }
+    out.push_str(
+        r#"    read.set(read.get().max(through));
+    if acc != 0 {
+        (acc, end)
+    } else {
+        (0x0FFD, pos + source[pos..].chars().next().unwrap().len_utf8())
+    }
+}
+
+"#,
+    );
 
     // Token kinds that trigger lexical semicolon insertion.
     let has_lex_asi = lir.has_lexical_asi;
@@ -448,56 +436,20 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
-    // raw_scan_at
     let _ = writeln!(out, "    #[inline(always)]");
     let _ = writeln!(
         out,
         "    fn raw_scan_at(&self, pos: usize, mode: u16) -> (u16, usize) {{"
     );
-    if has_delimited {
-        let _ = writeln!(
-            out,
-            "        if let Some((k, end)) = try_lex_delimited(self.bytes, pos, &self.read_through) {{"
-        );
-        let _ = writeln!(out, "            return (k, end);");
-        let _ = writeln!(out, "        }}");
-    }
-    if has_multi_mode {
-        let _ = writeln!(
-            out,
-            "        let (acc, end, through) = dfa_step_mode(mode, self.source, pos);"
-        );
-    } else {
-        let _ = writeln!(out, "        let _ = mode;");
-        let _ = writeln!(
-            out,
-            "        let (acc, end, through) = dfa_step_(self.source, pos);"
-        );
-    }
     let _ = writeln!(
         out,
-        "        self.read_through.set(self.read_through.get().max(through));"
+        "        raw_scan_at(self.source, pos, mode, &self.read_through)"
     );
-    let _ = writeln!(out, "        if acc != 0 && end > pos {{");
-    let _ = writeln!(out, "            (acc, end)");
-    let _ = writeln!(out, "        }} else {{");
-    let _ = writeln!(
-        out,
-        "            let step = if self.bytes[pos] < 128 {{ 1 }} else {{"
-    );
-    let _ = writeln!(
-        out,
-        "                self.source[pos..].chars().next().map_or(1, |c| c.len_utf8())"
-    );
-    let _ = writeln!(out, "            }};");
-    let _ = writeln!(out, "            (0x0FFD, pos + step)");
-    let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
-    let _ = writeln!(out);
 
     let inline_trivia = |kind| {
         compiled.tokens.iter().any(|t| {
-            t.is_trivia && t.trivia_kind == kind && compiled.dfa.can_inline_trivia(t.kind, kind)
+            t.is_trivia && t.trivia_kind == kind && default_dfa.can_inline_trivia(t.kind, kind)
         })
     };
     let inline_ws = inline_trivia(0);
@@ -1230,8 +1182,8 @@ impl lignin_syntax::peg::Input for ParseState<'_> {
 
     out.push_str(
         r#"pub fn raw_tokens(source: &str) -> impl Iterator<Item = lignin_std::RawToken> + '_ {
-    let st = ParseState::new_with_cap(source, None, 0);
-    lignin_std::driver::scan_raw_tokens(source, move |pos| st.raw_scan_at(pos, 0))
+    let read = std::cell::Cell::new(0);
+    lignin_std::driver::scan_raw_tokens(source, move |pos| raw_scan_at(source, pos, 0, &read))
 }
 
 "#,
@@ -1410,13 +1362,32 @@ impl lignin_syntax::peg::Input for ParseState<'_> {
 
 fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::CompiledDfa) {
     let num_states = dfa.states.len();
-    let use_u8 = num_states < 255;
-    let _ = writeln!(out, "static {pfx}DFA_ACCEPT: [u16; {num_states}] = [");
-    for acc in &dfa.accept {
-        let _ = writeln!(out, "    {acc},");
+    use lignin_syntax::dfa::{Plan, Scan};
+    let use_u8 = num_states <= u8::MAX as usize;
+    let plan = Plan::new(&dfa.states, &dfa.accept, |s| dfa.unicode_edges(s));
+    let _ = writeln!(
+        out,
+        "static {pfx}DFA_STATES: [(u16, u16); {num_states}] = ["
+    );
+    for (acc, action) in plan.states {
+        let _ = writeln!(out, "    ({acc}, {action}),");
     }
     let _ = writeln!(out, "];");
-    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "static {pfx}DFA_SCANS: [Scan; {}] = [",
+        plan.scans.len()
+    );
+    for scan in plan.scans {
+        let _ = match scan {
+            Scan::Rest => writeln!(out, "    Scan::Rest,"),
+            Scan::Until(a) => writeln!(out, "    Scan::Until({a}),"),
+            Scan::Until2(a, b) => writeln!(out, "    Scan::Until2({a}, {b}),"),
+            Scan::Until3(a, b, c) => writeln!(out, "    Scan::Until3({a}, {b}, {c}),"),
+            Scan::Class(bits, unicode) => writeln!(out, "    Scan::Class({bits:?}, {unicode}),"),
+        };
+    }
+    let _ = writeln!(out, "];");
 
     let has_xid =
         dfa.xid_start_next != dfa.non_ascii_next || dfa.xid_continue_next != dfa.non_ascii_next;
@@ -1434,14 +1405,6 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     if has_xid {
         emit_column("XID_START", &dfa.xid_start_next);
         emit_column("XID_CONT", &dfa.xid_continue_next);
-    }
-    let mut columns = std::collections::BTreeMap::new();
-    for (&ch, edges) in &dfa.unicode_next {
-        columns.entry(edges).or_insert_with(|| {
-            let name = format!("U{:X}", ch as u32);
-            emit_column(&name, edges);
-            name
-        });
     }
     let _ = writeln!(out);
     let _ = writeln!(
@@ -1461,39 +1424,6 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     let _ = writeln!(out, "];");
     let _ = writeln!(out);
 
-    // Identify DFA self-loops for SIMD or SWAR scans of identifiers, numbers and line comments.
-    let mut ident_loop_states: Vec<(usize, u16)> = Vec::new();
-    let mut line_comment_loop_states: Vec<(usize, u16)> = Vec::new();
-    for st in 0..num_states {
-        let acc = dfa.accept[st];
-        if acc == u16::MAX {
-            continue;
-        }
-        let row = &dfa.states[st];
-        let is_ident_loop = (0..128usize).all(|b| {
-            let ch = b as u8;
-            if ch.is_ascii_alphanumeric() || ch == b'_' {
-                row[b] as usize == st
-            } else {
-                row[b] == u16::MAX
-            }
-        });
-        if is_ident_loop {
-            ident_loop_states.push((st, acc));
-            continue;
-        }
-        let is_line_comment_loop = (0..128usize).all(|b| {
-            if b as u8 == b'\n' {
-                row[b] == u16::MAX
-            } else {
-                row[b] as usize == st
-            }
-        }) && dfa.all_unicode_go_to(st, st as u16);
-        if is_line_comment_loop {
-            line_comment_loop_states.push((st, acc));
-        }
-    }
-
     let _ = writeln!(out, "#[inline(always)]");
     let _ = writeln!(
         out,
@@ -1502,80 +1432,34 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
     if num_states == 0 {
         let _ = writeln!(out, "    let _ = (source, pos); (0, pos, pos)");
     } else {
-        let _ = writeln!(out, "    let bytes = source.as_bytes();");
-        let _ = writeln!(out, "    let len = bytes.len();");
-        let _ = writeln!(out, "    let mut st = 0usize;");
-        let _ = writeln!(out, "    let mut i = pos;");
-        let _ = writeln!(out, "    let mut last_acc = 0u16;");
-        let _ = writeln!(out, "    let mut last_end = pos;");
-        let _ = writeln!(out, "    while i < len {{");
-        let _ = writeln!(out, "        let b = bytes[i];");
-        let dead = if use_u8 { "255" } else { "u16::MAX" };
-        let _ = writeln!(out, "        let (next, step) = if b < 128 {{");
-        let _ = writeln!(out, "            ({pfx}DFA_ASCII[st][b as usize], 1usize)");
-        let _ = writeln!(out, "        }} else {{");
         let _ = writeln!(
             out,
-            "            let ch = source[i..].chars().next().unwrap();"
+            "    lignin_syntax::dfa::scan(source, pos, &{pfx}DFA_ASCII, &{pfx}DFA_STATES, &{pfx}DFA_SCANS, |st, ch| match (st, ch) {{"
         );
-        let _ = writeln!(out, "            let nx = match ch {{");
-        for (&ch, edges) in &dfa.unicode_next {
-            let name = &columns[edges];
-            let _ = writeln!(out, "                {ch:?} => {pfx}DFA_{name}[st],");
+        for (&(st, ch), &next) in &dfa.unicode_next {
+            let _ = writeln!(out, "        ({st}, {ch:?}) => {},", value(next));
         }
         if has_xid {
             let _ = writeln!(
                 out,
-                "                _ => match lignin_base::text::UnicodeClass::of(ch) {{"
+                "        _ => match lignin_base::text::UnicodeClass::of(ch) {{"
             );
             let _ = writeln!(
                 out,
-                "                    lignin_base::text::UnicodeClass::XidStart => {pfx}DFA_XID_START[st],"
+                "            lignin_base::text::UnicodeClass::XidStart => {pfx}DFA_XID_START[st],"
             );
             let _ = writeln!(
                 out,
-                "                    lignin_base::text::UnicodeClass::XidContinue => {pfx}DFA_XID_CONT[st],"
+                "            lignin_base::text::UnicodeClass::XidContinue => {pfx}DFA_XID_CONT[st],"
             );
-            let _ = writeln!(out, "                    _ => {pfx}DFA_NON_ASCII[st],");
-            let _ = writeln!(out, "                }},");
+            let _ = writeln!(out, "            _ => {pfx}DFA_NON_ASCII[st],");
+            let _ = writeln!(out, "        }},");
         } else {
-            let _ = writeln!(out, "                _ => {pfx}DFA_NON_ASCII[st],");
+            let _ = writeln!(out, "        _ => {pfx}DFA_NON_ASCII[st],");
         }
-        let _ = writeln!(out, "            }};");
-        let _ = writeln!(out, "            (nx, ch.len_utf8())");
-        let _ = writeln!(out, "        }};");
-        let _ = writeln!(out, "        if next == {dead} {{ break; }}");
-        let _ = writeln!(out, "        st = next as usize;");
-        let _ = writeln!(out, "        i += step;");
-        let _ = writeln!(out, "        let acc = {pfx}DFA_ACCEPT[st];");
-        let _ = writeln!(out, "        if acc != u16::MAX {{");
-        let _ = writeln!(out, "            last_acc = acc;");
-        let _ = writeln!(out, "            last_end = i;");
-        let _ = writeln!(out, "        }}");
-        for (lst, lacc) in &ident_loop_states {
-            let _ = writeln!(out, "        if st == {lst} {{");
-            let _ = writeln!(out, "            i = simd::scan_ascii_ident(bytes, i);");
-            let _ = writeln!(out, "            last_acc = {lacc};");
-            let _ = writeln!(out, "            last_end = i;");
-            if dfa.all_unicode_go_to(*lst, u16::MAX) {
-                let _ = writeln!(out, "            break;");
-            }
-            let _ = writeln!(out, "        }}");
-        }
-        for (lst, lacc) in &line_comment_loop_states {
-            let _ = writeln!(out, "        if st == {lst} {{");
-            let _ = writeln!(
-                out,
-                "            i = simd::scan_until_byte(bytes, i, b'\\n');"
-            );
-            let _ = writeln!(out, "            last_acc = {lacc};");
-            let _ = writeln!(out, "            last_end = i;");
-            let _ = writeln!(out, "            break;");
-            let _ = writeln!(out, "        }}");
-        }
-        let _ = writeln!(out, "    }}");
-        let _ = writeln!(out, "    (last_acc, last_end, i)");
+        let _ = writeln!(out, "    }})");
     }
+
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 }

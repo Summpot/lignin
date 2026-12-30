@@ -8,8 +8,8 @@ use lignin_grammar_ir::{
     CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledSeqItem,
     CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutRuleKind, LexModeAction, LirExpr,
     LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType,
-    MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SimdScanHint,
-    SurfaceGrammarIr, TemplateForm, TokenPattern, assert_lir_well_formed,
+    MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SurfaceGrammarIr,
+    TemplateForm, TokenPattern, assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -19,7 +19,7 @@ mod peg;
 use lignin_base::peg::Action;
 mod semantics;
 
-use crate::regex_dfa::{DfaBuilder, detect_simd_hint, lower_delimited};
+use crate::regex_dfa::{DfaBuilder, lower_delimited};
 use crate::validate::{ValidationError, validate_surface_grammar};
 
 #[derive(Clone, Debug, Error)]
@@ -42,6 +42,8 @@ pub enum LowerError {
     UnresolvedImport(String),
     #[error("regex error for token `{token}`: {message}")]
     Regex { token: String, message: String },
+    #[error("lexer mode `{mode}`: {message}")]
+    Lexer { mode: String, message: String },
     #[error("unknown literal `{literal}` in rule `{rule}` (must match a declared static token)")]
     UnknownLiteral { rule: String, literal: String },
     #[error("LIR verification failed: {}", lignin_base::diag::format_errors(.0))]
@@ -98,10 +100,7 @@ pub fn lower_grammar(
     let mut tokens = Vec::new();
     let mut token_kind_by_name: BTreeMap<String, u16> = BTreeMap::new();
     let mut literal_to_kind: BTreeMap<String, u16> = BTreeMap::new();
-    let mut dfa_builder = DfaBuilder::new();
-    let mut modes = Vec::new();
     let mut next_kind = 1u16;
-    let mut prio = 0usize;
 
     let mut all_tok_forms = Vec::new();
     for lex in &ir.lexers {
@@ -133,26 +132,14 @@ pub fn lower_grammar(
         };
 
         let mut static_text = None;
-        let mut regex = None;
         let mut delimited = None;
-        let mut simd_hint = SimdScanHint::None;
 
         match &tf.pattern {
             TokenPattern::Literal(lit) => {
                 static_text = Some(lit.clone());
                 literal_to_kind.entry(lit.clone()).or_insert(kind);
-                dfa_builder.add_literal(lit, prio, kind);
             }
-            TokenPattern::Regex(rx) => {
-                regex = Some(rx.clone());
-                simd_hint = detect_simd_hint(rx);
-                dfa_builder
-                    .add_regex(rx, prio, kind)
-                    .map_err(|m| LowerError::Regex {
-                        token: tf.name.clone(),
-                        message: m,
-                    })?;
-            }
+            TokenPattern::Regex(_) => {}
             TokenPattern::Delimited {
                 open,
                 close,
@@ -167,7 +154,6 @@ pub fn lower_grammar(
                     );
             }
         }
-        prio += 1;
 
         tokens.push(CompiledToken {
             kind,
@@ -178,9 +164,7 @@ pub fn lower_grammar(
             has_newline: tf.newline,
             newline_if_contains: tf.newline_if_contains.clone(),
             static_text,
-            regex,
             delimited,
-            simd_hint,
         });
     }
 
@@ -204,83 +188,13 @@ pub fn lower_grammar(
                 has_newline: false,
                 newline_if_contains: None,
                 static_text: None,
-                regex: None,
                 delimited: None,
-                simd_hint: SimdScanHint::None,
             });
         }
     }
 
-    let dfa = dfa_builder.build();
-    // Build a stateless DFA per mode. Follow `:extends` transitively and give child rules
-    // priority over inherited rules.
-    let mut mode_id_by_name: BTreeMap<String, u16> = BTreeMap::new();
-    let mut next_mode_id = 0u16;
-    for lex in &ir.lexers {
-        for m in &lex.modes {
-            if !mode_id_by_name.contains_key(&m.name) {
-                mode_id_by_name.insert(m.name.clone(), next_mode_id);
-                next_mode_id += 1;
-            }
-        }
-    }
-    for lex in &ir.lexers {
-        let mode_by_name: BTreeMap<&str, &lignin_grammar_ir::ModeForm> =
-            lex.modes.iter().map(|m| (m.name.as_str(), m)).collect();
-        for m in &lex.modes {
-            let mode_id = mode_id_by_name[&m.name];
-            let mut mdfa = DfaBuilder::new();
-            let mut mkinds = Vec::new();
-            let mut seen_names = BTreeSet::new();
-            let mut mprio = 0usize;
-
-            // Collect transitive chain: child first (highest priority), then parent, grandparent...
-            let mut chain = Vec::new();
-            let mut cur_name: Option<&str> = Some(m.name.as_str());
-            let mut visited_modes = BTreeSet::new();
-            while let Some(cn) = cur_name {
-                if !visited_modes.insert(cn) {
-                    break;
-                }
-                if let Some(&mf) = mode_by_name.get(cn) {
-                    chain.push(mf);
-                    cur_name = mf.extends.as_deref();
-                } else {
-                    break;
-                }
-            }
-
-            // Global lexer trivia first
-            for tf in &lex.trivia {
-                if seen_names.insert(tf.name.as_str())
-                    && let Some(&tk) = token_kind_by_name.get(&tf.name)
-                {
-                    mkinds.push(tk);
-                    add_token_pattern_to_dfa(&mut mdfa, &tf.pattern, mprio, tk);
-                    mprio += 1;
-                }
-            }
-            // Mode chain: child rules take lower mprio (higher priority) than inherited parent rules
-            for mf in chain {
-                for tf in mf.trivia.iter().chain(mf.tokens.iter()) {
-                    if seen_names.insert(tf.name.as_str())
-                        && let Some(&tk) = token_kind_by_name.get(&tf.name)
-                    {
-                        mkinds.push(tk);
-                        add_token_pattern_to_dfa(&mut mdfa, &tf.pattern, mprio, tk);
-                        mprio += 1;
-                    }
-                }
-            }
-            modes.push(lignin_grammar_ir::CompiledMode {
-                id: mode_id,
-                name: m.name.clone(),
-                extends: m.extends.clone(),
-                dfa: mdfa.build(),
-                token_kinds: mkinds,
-            });
-        }
-    }
+    let modes = compile_modes(ir, &token_kind_by_name)?;
+    let mode_id_by_name = modes.iter().map(|m| (m.name.clone(), m.id)).collect();
 
     // Compile the top-level automatic semicolon insertion rule, as used by Go.
     let asi = ir.asi.as_ref().map(|a| CompiledAsi {
@@ -1089,7 +1003,6 @@ pub fn lower_grammar(
         tokens,
         virtual_tokens,
         token_kind_by_name,
-        dfa,
         modes,
         mode_id_by_name,
         asi,
@@ -1115,14 +1028,102 @@ pub fn lower_grammar(
     Ok(LowerOutput { compiled, lir })
 }
 
-fn add_token_pattern_to_dfa(mdfa: &mut DfaBuilder, pat: &TokenPattern, prio: usize, tk: u16) {
-    match pat {
-        TokenPattern::Literal(l) => mdfa.add_literal(l, prio, tk),
-        TokenPattern::Regex(rx) => {
-            let _ = mdfa.add_regex(rx, prio, tk);
+/// Build only the reachable mode tables. Unioning all modes also combines
+/// mutually exclusive regexes and can cause a large subset construction.
+fn compile_modes(
+    ir: &SurfaceGrammarIr,
+    kinds: &BTreeMap<String, u16>,
+) -> Result<Vec<lignin_grammar_ir::CompiledMode>, LowerError> {
+    let mut names = Vec::new();
+    let mut by_name = BTreeMap::<&str, Vec<_>>::new();
+    for lexer in &ir.lexers {
+        for mode in &lexer.modes {
+            let entries = by_name.entry(&mode.name).or_default();
+            if entries.is_empty() {
+                names.push(mode.name.as_str());
+            }
+            entries.push((lexer, mode));
         }
-        TokenPattern::Delimited { .. } => {}
     }
+    // A grammar with just global trivia (or no tokens) still has mode zero.
+    if names.is_empty() {
+        names.push("default");
+    }
+    let mut modes = Vec::with_capacity(names.len());
+    for name in names {
+        let mut builder = DfaBuilder::new();
+        let mut token_kinds = Vec::new();
+        // Token kinds are dense and start at one. Only the first definition
+        // of a kind in the inheritance chain contributes to this mode.
+        let mut seen = vec![false; kinds.len() + 1];
+        let mut add = |t: &lignin_grammar_ir::TokenForm| -> Result<(), LowerError> {
+            let kind = kinds[&t.name];
+            if seen[kind as usize] {
+                return Ok(());
+            }
+            seen[kind as usize] = true;
+            let priority = token_kinds.len();
+            match &t.pattern {
+                TokenPattern::Literal(text) => builder.add_literal(text, priority, kind),
+                TokenPattern::Regex(rx) => {
+                    builder
+                        .add_regex(rx, priority, kind)
+                        .map_err(|message| LowerError::Regex {
+                            token: t.name.clone(),
+                            message,
+                        })?
+                }
+                TokenPattern::Delimited { .. } => {}
+            }
+            token_kinds.push(kind);
+            Ok(())
+        };
+
+        // Global trivia, then the child mode, then its ancestors. Validation
+        // rejects missing parents and inheritance cycles before lowering.
+        if by_name.is_empty() {
+            for lexer in &ir.lexers {
+                for t in &lexer.trivia {
+                    add(t)?;
+                }
+            }
+        } else {
+            for (lexer, _) in &by_name[name] {
+                for t in &lexer.trivia {
+                    add(t)?;
+                }
+            }
+        }
+        let parent = |mode: &str| {
+            by_name
+                .get(mode)?
+                .iter()
+                .rev()
+                .find_map(|(_, m)| m.extends.as_deref())
+        };
+        let mut current = Some(name);
+        while let Some(mode) = current
+            && let Some(entries) = by_name.get(mode)
+        {
+            for (_, m) in entries {
+                for t in m.trivia.iter().chain(&m.tokens) {
+                    add(t)?;
+                }
+            }
+            current = parent(mode);
+        }
+        modes.push(lignin_grammar_ir::CompiledMode {
+            id: modes.len() as u16,
+            name: name.to_owned(),
+            extends: parent(name).map(str::to_owned),
+            dfa: builder.build().map_err(|message| LowerError::Lexer {
+                mode: name.to_owned(),
+                message,
+            })?,
+            token_kinds,
+        });
+    }
+    Ok(modes)
 }
 
 fn lower_ctx_params(
@@ -3261,7 +3262,7 @@ fn build_parser_lir(
         predicates: ctx.predicates,
         language_name: compiled.language_name.clone(),
         root_func,
-        mode_count: compiled.modes.len().max(1) as u16,
+        mode_count: compiled.modes.len() as u16,
         has_lexical_asi,
         asi_token,
         asi_triggers,

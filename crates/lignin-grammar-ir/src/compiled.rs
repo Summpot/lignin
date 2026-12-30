@@ -12,7 +12,7 @@ pub struct CompiledGrammarIr {
     pub tokens: Vec<CompiledToken>,
     pub virtual_tokens: Vec<(String, u16)>,
     pub token_kind_by_name: BTreeMap<String, u16>,
-    pub dfa: CompiledDfa,
+    /// One DFA per mode, indexed by mode ID. Mode zero is the initial lexer.
     pub modes: Vec<CompiledMode>,
     pub mode_id_by_name: BTreeMap<String, u16>,
     pub asi: Option<CompiledAsi>,
@@ -43,18 +43,6 @@ pub struct CompiledAsi {
     pub triggers: Vec<u16>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SimdScanHint {
-    None,
-    AsciiWs,
-    AsciiWsNl,
-    AsciiIdent,
-    AsciiDigits,
-    UntilByte(u8),
-    UntilAny2(u8, u8),
-    UntilAny3(u8, u8, u8),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(
     feature = "runtime-tables",
@@ -78,9 +66,7 @@ pub struct CompiledToken {
     pub has_newline: bool,
     pub newline_if_contains: Option<String>,
     pub static_text: Option<String>,
-    pub regex: Option<String>,
     pub delimited: Option<CompiledDelimited>,
-    pub simd_hint: SimdScanHint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +78,7 @@ pub struct CompiledMode {
     pub token_kinds: Vec<u16>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     feature = "runtime-tables",
     derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)
@@ -106,8 +92,9 @@ pub struct CompiledDfa {
     pub xid_start_next: Vec<u16>,
     /// Transitions for `XID_Continue` characters outside `XID_Start`.
     pub xid_continue_next: Vec<u16>,
-    /// Exact non-ASCII scalar transitions take precedence over character classes.
-    pub unicode_next: BTreeMap<char, Vec<u16>>,
+    /// Only edges that differ from the scalar's Unicode class. A long literal
+    /// needs one exception per scalar, independent of the number of states.
+    pub unicode_next: BTreeMap<(u16, char), u16>,
     /// Token kind accepted by each state, or `u16::MAX` for a nonaccepting state.
     pub accept: Vec<u16>,
 }
@@ -115,13 +102,17 @@ pub struct CompiledDfa {
 impl CompiledDfa {
     pub fn next_unicode(&self, state: usize, ch: char) -> u16 {
         use lignin_base::text::UnicodeClass;
-        if let Some(row) = self.unicode_next.get(&ch) {
-            return row[state];
+        if let Some(&next) = self.unicode_next.get(&(state as u16, ch)) {
+            return next;
+        }
+        let other = self.non_ascii_next[state];
+        if self.xid_start_next[state] == other && self.xid_continue_next[state] == other {
+            return other;
         }
         match UnicodeClass::of(ch) {
             UnicodeClass::XidStart => self.xid_start_next[state],
             UnicodeClass::XidContinue => self.xid_continue_next[state],
-            UnicodeClass::Other => self.non_ascii_next[state],
+            UnicodeClass::Other => other,
         }
     }
 
@@ -145,12 +136,23 @@ impl CompiledDfa {
             })
     }
 
-    /// Byte-oriented scans can skip UTF-8 only when every scalar has the same edge.
+    /// Class edges followed by exact scalar overrides for this state.
+    pub fn unicode_edges(&self, state: usize) -> impl Iterator<Item = (Option<char>, u16)> + '_ {
+        [
+            (None, self.non_ascii_next[state]),
+            (None, self.xid_start_next[state]),
+            (None, self.xid_continue_next[state]),
+        ]
+        .into_iter()
+        .chain(
+            self.unicode_next
+                .range((state as u16, char::MIN)..=(state as u16, char::MAX))
+                .map(|(&(_, ch), &edge)| (Some(ch), edge)),
+        )
+    }
+
     pub fn all_unicode_go_to(&self, state: usize, next: u16) -> bool {
-        self.non_ascii_next[state] == next
-            && self.xid_start_next[state] == next
-            && self.xid_continue_next[state] == next
-            && self.unicode_next.values().all(|row| row[state] == next)
+        self.unicode_edges(state).all(|(_, edge)| edge == next)
     }
 }
 

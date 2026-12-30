@@ -2,6 +2,7 @@ pub mod abi;
 pub mod ast_id;
 mod boundary;
 mod cover;
+pub mod dfa;
 pub mod green;
 pub mod incremental;
 pub mod overlay;

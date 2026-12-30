@@ -8,6 +8,8 @@ mod bench_report;
 mod bench_tree_sitter;
 mod bindings;
 #[cfg(test)]
+mod lexer;
+#[cfg(test)]
 mod list_edits;
 mod stages;
 mod verify_corpus;

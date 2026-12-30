@@ -1,11 +1,13 @@
 //! Regex compilation via NFA construction and DFA determinization. The DFA uses a 128-entry ASCII
 //! table, Unicode character classes and SIMD scans for eligible self-loops.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
 
-use lignin_grammar_ir::{CompiledDelimited, CompiledDfa, SimdScanHint};
+use lignin_base::text::UnicodeClass;
+use lignin_grammar_ir::{CompiledDelimited, CompiledDfa};
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum RegexAst {
     Empty,
     ByteClass(ByteSet),
@@ -17,10 +19,9 @@ enum RegexAst {
 }
 
 /// ASCII bitmap, disjoint Unicode classes and explicit non-ASCII scalars.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct ByteSet {
-    ascii_lo: u64,
-    ascii_hi: u64,
+    ascii: u128,
     non_ascii: bool,
     xid_start: bool,
     xid_continue: bool,
@@ -28,21 +29,9 @@ struct ByteSet {
 }
 
 impl ByteSet {
-    fn empty() -> Self {
-        Self {
-            ascii_lo: 0,
-            ascii_hi: 0,
-            non_ascii: false,
-            xid_start: false,
-            xid_continue: false,
-            specific: BTreeMap::new(),
-        }
-    }
-
     fn all() -> Self {
         Self {
-            ascii_lo: u64::MAX,
-            ascii_hi: u64::MAX,
+            ascii: u128::MAX,
             non_ascii: true,
             xid_start: true,
             xid_continue: true,
@@ -51,16 +40,12 @@ impl ByteSet {
     }
 
     fn add_byte(&mut self, b: u8) {
-        if b < 64 {
-            self.ascii_lo |= 1u64 << b;
-        } else {
-            debug_assert!(b.is_ascii());
-            self.ascii_hi |= 1u64 << (b - 64);
-        }
+        debug_assert!(b.is_ascii());
+        self.ascii |= 1u128 << b;
     }
 
     fn scalar(ch: char) -> Self {
-        let mut set = Self::empty();
+        let mut set = Self::default();
         if ch.is_ascii() {
             set.add_byte(ch as u8);
         } else {
@@ -69,35 +54,29 @@ impl ByteSet {
         set
     }
 
-    fn contains_unicode(&self, ch: char) -> bool {
-        use lignin_base::text::UnicodeClass;
-        self.specific
-            .get(&ch)
-            .copied()
-            .unwrap_or_else(|| match UnicodeClass::of(ch) {
-                UnicodeClass::XidStart => self.xid_start,
-                UnicodeClass::XidContinue => self.xid_continue,
-                UnicodeClass::Other => self.non_ascii,
-            })
+    fn contains_class(&self, class: UnicodeClass) -> bool {
+        match class {
+            UnicodeClass::XidStart => self.xid_start,
+            UnicodeClass::XidContinue => self.xid_continue,
+            UnicodeClass::Other => self.non_ascii,
+        }
     }
 
     fn add_range(&mut self, lo: u8, hi: u8) {
-        for b in lo..=hi {
-            self.add_byte(b);
-        }
+        self.ascii |= (u128::MAX << lo) & (u128::MAX >> (127 - hi));
     }
 
     fn single_ascii(&self) -> Option<u8> {
         if self.non_ascii || self.xid_start || self.xid_continue || !self.specific.is_empty() {
             return None;
         }
-        let bits = u128::from(self.ascii_lo) | (u128::from(self.ascii_hi) << 64);
-        (bits.count_ones() == 1).then(|| bits.trailing_zeros() as u8)
+        self.ascii
+            .is_power_of_two()
+            .then(|| self.ascii.trailing_zeros() as u8)
     }
 
     fn negate(&mut self) {
-        self.ascii_lo = !self.ascii_lo;
-        self.ascii_hi = !self.ascii_hi;
+        self.ascii = !self.ascii;
         self.non_ascii = !self.non_ascii;
         self.xid_start = !self.xid_start;
         self.xid_continue = !self.xid_continue;
@@ -106,48 +85,41 @@ impl ByteSet {
         }
     }
 
-    fn union_with(&mut self, other: &Self) {
-        if !self.specific.is_empty() || !other.specific.is_empty() {
-            self.specific = self
-                .specific
-                .keys()
-                .chain(other.specific.keys())
-                .map(|&ch| (ch, self.contains_unicode(ch) || other.contains_unicode(ch)))
-                .collect();
+    fn union_with(&mut self, other: Self) {
+        // Class items are either a single scalar or a class without scalar overrides.
+        // Inserting a literal must not rebuild the map of all preceding literals.
+        if other.non_ascii || other.xid_start || other.xid_continue {
+            self.specific
+                .retain(|&ch, _| !other.contains_class(UnicodeClass::of(ch)));
         }
-        self.ascii_lo |= other.ascii_lo;
-        self.ascii_hi |= other.ascii_hi;
+        for (ch, yes) in other.specific {
+            debug_assert!(yes);
+            self.specific.insert(ch, true);
+        }
+        self.ascii |= other.ascii;
         self.non_ascii |= other.non_ascii;
         self.xid_start |= other.xid_start;
         self.xid_continue |= other.xid_continue;
     }
-
-    fn contains(&self, b: u8) -> bool {
-        if b < 64 {
-            (self.ascii_lo & (1u64 << b)) != 0
-        } else if b < 128 {
-            (self.ascii_hi & (1u64 << (b - 64))) != 0
-        } else {
-            self.non_ascii
-        }
-    }
 }
 
 struct RegexParser<'a> {
-    bytes: &'a [u8],
+    src: &'a str,
     pos: usize,
 }
 
 impl<'a> RegexParser<'a> {
-    fn new(src: &'a str) -> Self {
-        Self {
-            bytes: src.as_bytes(),
-            pos: 0,
+    fn parse(src: &'a str) -> Result<RegexAst, String> {
+        let mut parser = Self { src, pos: 0 };
+        let ast = parser.parse_alt()?;
+        if parser.peek().is_some() {
+            return Err("unmatched ')' in regex".into());
         }
+        Ok(ast)
     }
 
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.src.as_bytes().get(self.pos).copied()
     }
 
     fn bump(&mut self) -> Option<u8> {
@@ -157,16 +129,16 @@ impl<'a> RegexParser<'a> {
     }
 
     fn parse_alt(&mut self) -> Result<RegexAst, String> {
-        let mut alts = vec![self.parse_seq()?];
+        let first = self.parse_seq()?;
+        if self.peek() != Some(b'|') {
+            return Ok(first);
+        }
+        let mut alts = vec![first];
         while self.peek() == Some(b'|') {
             self.bump();
             alts.push(self.parse_seq()?);
         }
-        Ok(if alts.len() == 1 {
-            alts.pop().unwrap()
-        } else {
-            RegexAst::Alt(alts)
-        })
+        Ok(RegexAst::Alt(alts))
     }
 
     fn parse_seq(&mut self) -> Result<RegexAst, String> {
@@ -218,7 +190,7 @@ impl<'a> RegexParser<'a> {
             b'[' => Ok(RegexAst::ByteClass(self.parse_char_class()?)),
             b'.' => {
                 let mut s = ByteSet::all();
-                s.ascii_lo &= !(1u64 << b'\n');
+                s.ascii &= !(1u128 << b'\n');
                 Ok(RegexAst::ByteClass(s))
             }
             b'\\' => Ok(RegexAst::ByteClass(self.parse_escape()?)),
@@ -230,8 +202,9 @@ impl<'a> RegexParser<'a> {
         if first.is_ascii() {
             return Ok(ByteSet::scalar(char::from(first)));
         }
-        let ch = core::str::from_utf8(&self.bytes[self.pos - 1..])
-            .ok()
+        let ch = self
+            .src
+            .get(self.pos - 1..)
             .and_then(|s| s.chars().next())
             .ok_or("invalid UTF-8 in regex")?;
         self.pos += ch.len_utf8() - 1;
@@ -242,52 +215,45 @@ impl<'a> RegexParser<'a> {
         let b = self
             .bump()
             .ok_or_else(|| "trailing backslash in regex".to_string())?;
-        let mut s = ByteSet::empty();
+        let mut s = ByteSet::default();
         match b {
             b'n' => s.add_byte(b'\n'),
             b'r' => s.add_byte(b'\r'),
             b't' => s.add_byte(b'\t'),
             b'f' => s.add_byte(0x0C),
-            b's' => {
-                for c in [b' ', b'\t', b'\r', b'\n'] {
+            b's' | b'S' => {
+                for &c in b" \t\r\n" {
                     s.add_byte(c);
                 }
-            }
-            b'S' => {
-                for c in [b' ', b'\t', b'\r', b'\n'] {
-                    s.add_byte(c);
+                if b == b'S' {
+                    s.negate();
                 }
-                s.negate();
             }
-            b'd' => s.add_range(b'0', b'9'),
-            b'D' => {
+            b'd' | b'D' => {
                 s.add_range(b'0', b'9');
-                s.negate();
+                if b == b'D' {
+                    s.negate();
+                }
             }
-            b'w' => {
+            b'w' | b'W' => {
                 s.add_range(b'a', b'z');
                 s.add_range(b'A', b'Z');
                 s.add_range(b'0', b'9');
                 s.add_byte(b'_');
+                if b == b'W' {
+                    s.negate();
+                }
             }
-            b'W' => {
-                s.add_range(b'a', b'z');
-                s.add_range(b'A', b'Z');
-                s.add_range(b'0', b'9');
-                s.add_byte(b'_');
-                s.negate();
-            }
+
             b'p' if self.peek() == Some(b'{') => {
                 self.bump(); // '{'
                 let start = self.pos;
-                while let Some(c) = self.peek() {
-                    self.bump();
-                    if c == b'}' {
-                        break;
-                    }
-                }
-                let end = self.pos.saturating_sub(1);
-                let prop = core::str::from_utf8(&self.bytes[start..end]).unwrap_or("");
+                let end = start
+                    + self.src[start..]
+                        .find('}')
+                        .ok_or("unclosed Unicode property")?;
+                let prop = &self.src[start..end];
+                self.pos = end + 1;
                 match prop {
                     "XID_Start" | "L" | "Lu" | "Ll" => {
                         s.add_range(b'a', b'z');
@@ -319,13 +285,12 @@ impl<'a> RegexParser<'a> {
                 while self.peek().is_some_and(|b| b.is_ascii_hexdigit()) {
                     self.bump();
                 }
-                let hex = &self.bytes[start..self.pos];
+                let hex = &self.src[start..self.pos];
                 if self.bump() != Some(b'}') || hex.len() > 6 {
                     return Err("invalid Unicode escape".into());
                 }
-                let ch = core::str::from_utf8(hex)
+                let ch = u32::from_str_radix(hex, 16)
                     .ok()
-                    .and_then(|s| u32::from_str_radix(s, 16).ok())
                     .and_then(char::from_u32)
                     .ok_or("invalid Unicode scalar")?;
                 return Ok(ByteSet::scalar(ch));
@@ -358,7 +323,7 @@ impl<'a> RegexParser<'a> {
     }
 
     fn parse_char_class(&mut self) -> Result<ByteSet, String> {
-        let mut set = ByteSet::empty();
+        let mut set = ByteSet::default();
         let neg = if self.peek() == Some(b'^') {
             self.bump();
             true
@@ -375,7 +340,11 @@ impl<'a> RegexParser<'a> {
             }
             let item = self.parse_class_item()?;
             if self.peek() == Some(b'-')
-                && self.bytes.get(self.pos + 1).is_some_and(|&b| b != b']')
+                && self
+                    .src
+                    .as_bytes()
+                    .get(self.pos + 1)
+                    .is_some_and(|&b| b != b']')
                 && let Some(start) = item.single_ascii()
             {
                 self.bump();
@@ -385,217 +354,279 @@ impl<'a> RegexParser<'a> {
                     .ok_or("expected an ASCII character at the end of a range")?;
                 set.add_range(start.min(end), start.max(end));
             } else {
-                set.union_with(&item);
+                set.union_with(item);
             }
         }
         Err("unclosed `[` in regex".to_string())
     }
 }
 
-struct NfaState {
-    eps: Vec<usize>,
-    trans: Vec<(ByteSet, usize)>,
-    accept: Option<(usize, u16)>, // (priority, token_kind) — smaller priority wins
+// Thread the continuation through the expression, so concatenation costs no
+// epsilon edges and a literal needs just one consuming state per scalar.
+enum NfaState {
+    Consume(ByteSet, usize),
+    Split(usize, usize),
+    Alternatives(Vec<usize>),
+    Accept(usize, u16),
 }
 
+#[derive(Default)]
 pub struct DfaBuilder {
     nfa: Vec<NfaState>,
-    start_eps: Vec<usize>,
-}
-
-impl Default for DfaBuilder {
-    fn default() -> Self {
-        Self::new()
-    }
+    starts: Vec<usize>,
 }
 
 impl DfaBuilder {
     pub fn new() -> Self {
-        Self {
-            nfa: Vec::new(),
-            start_eps: Vec::new(),
-        }
+        Self::default()
     }
 
-    fn new_state(&mut self) -> usize {
+    fn push(&mut self, state: NfaState) -> usize {
         let id = self.nfa.len();
-        self.nfa.push(NfaState {
-            eps: Vec::new(),
-            trans: Vec::new(),
-            accept: None,
-        });
+        self.nfa.push(state);
         id
     }
 
     pub fn add_literal(&mut self, text: &str, priority: usize, kind: u16) {
-        let ast = RegexAst::Seq(
-            text.chars()
-                .map(|ch| RegexAst::ByteClass(ByteSet::scalar(ch)))
-                .collect(),
-        );
-        let (s, e) = self.emit_ast(&ast);
-        self.start_eps.push(s);
-        self.nfa[e].accept = Some((priority, kind));
+        let mut next = self.push(NfaState::Accept(priority, kind));
+        for ch in text.chars().rev() {
+            next = self.push(NfaState::Consume(ByteSet::scalar(ch), next));
+        }
+        self.starts.push(next);
     }
 
     pub fn add_regex(&mut self, pattern: &str, priority: usize, kind: u16) -> Result<(), String> {
-        let ast = RegexParser::new(pattern).parse_alt()?;
-        let (s, e) = self.emit_ast(&ast);
-        self.start_eps.push(s);
-        self.nfa[e].accept = Some((priority, kind));
+        let ast = RegexParser::parse(pattern)?;
+        let accept = self.push(NfaState::Accept(priority, kind));
+        let start = self.emit_ast(ast, accept);
+        self.starts.push(start);
         Ok(())
     }
 
-    fn emit_ast(&mut self, ast: &RegexAst) -> (usize, usize) {
+    fn emit_ast(&mut self, ast: RegexAst, next: usize) -> usize {
         match ast {
-            RegexAst::Empty => {
-                let s = self.new_state();
-                (s, s)
-            }
-            RegexAst::ByteClass(set) => {
-                let s = self.new_state();
-                let e = self.new_state();
-                self.nfa[s].trans.push((set.clone(), e));
-                (s, e)
-            }
-            RegexAst::Seq(items) => {
-                if items.is_empty() {
-                    let s = self.new_state();
-                    return (s, s);
-                }
-                let (first_s, mut cur_e) = self.emit_ast(&items[0]);
-                for it in &items[1..] {
-                    let (s, e) = self.emit_ast(it);
-                    self.nfa[cur_e].eps.push(s);
-                    cur_e = e;
-                }
-                (first_s, cur_e)
-            }
+            RegexAst::Empty => next,
+            RegexAst::ByteClass(set) => self.push(NfaState::Consume(set, next)),
+            RegexAst::Seq(items) => items
+                .into_iter()
+                .rev()
+                .fold(next, |tail, item| self.emit_ast(item, tail)),
             RegexAst::Alt(items) => {
-                let s = self.new_state();
-                let e = self.new_state();
-                for it in items {
-                    let (is, ie) = self.emit_ast(it);
-                    self.nfa[s].eps.push(is);
-                    self.nfa[ie].eps.push(e);
-                }
-                (s, e)
+                let starts = items
+                    .into_iter()
+                    .map(|it| self.emit_ast(it, next))
+                    .collect();
+                self.push(NfaState::Alternatives(starts))
             }
-            RegexAst::Star(inner) => {
-                let s = self.new_state();
-                let e = self.new_state();
-                let (is, ie) = self.emit_ast(inner);
-                self.nfa[s].eps.push(is);
-                self.nfa[s].eps.push(e);
-                self.nfa[ie].eps.push(is);
-                self.nfa[ie].eps.push(e);
-                (s, e)
-            }
-            RegexAst::Plus(inner) => {
-                let s = self.new_state();
-                let e = self.new_state();
-                let (is, ie) = self.emit_ast(inner);
-                self.nfa[s].eps.push(is);
-                self.nfa[ie].eps.push(is);
-                self.nfa[ie].eps.push(e);
-                (s, e)
-            }
+            RegexAst::Star(inner) => self.repeat(*inner, next, true),
+            RegexAst::Plus(inner) => self.repeat(*inner, next, false),
             RegexAst::Opt(inner) => {
-                let s = self.new_state();
-                let e = self.new_state();
-                let (is, ie) = self.emit_ast(inner);
-                self.nfa[s].eps.push(is);
-                self.nfa[s].eps.push(e);
-                self.nfa[ie].eps.push(e);
-                (s, e)
+                let start = self.emit_ast(*inner, next);
+                self.push(NfaState::Split(start, next))
             }
         }
     }
 
-    fn epsilon_closure(&self, seeds: &[usize]) -> BTreeSet<usize> {
-        let mut set = BTreeSet::new();
-        let mut stack = seeds.to_vec();
-        while let Some(st) = stack.pop() {
-            if set.insert(st) {
-                for &nx in &self.nfa[st].eps {
-                    stack.push(nx);
-                }
-            }
-        }
-        set
+    fn repeat(&mut self, inner: RegexAst, next: usize, optional: bool) -> usize {
+        let split = self.push(NfaState::Split(next, next));
+        let start = self.emit_ast(inner, split);
+        self.nfa[split] = NfaState::Split(start, next);
+        if optional { split } else { start }
     }
 
-    /// Builds a DFA by subset construction. Ordered maps and sets make state numbering
-    /// reproducible.
-    pub fn build(self) -> CompiledDfa {
-        let start_set = self.epsilon_closure(&self.start_eps);
-        let mut state_map: BTreeMap<BTreeSet<usize>, u16> = BTreeMap::new();
-        let mut queue: VecDeque<BTreeSet<usize>> = VecDeque::new();
-        let mut states: Vec<[u16; 128]> = Vec::new();
-        let mut non_ascii_next: Vec<u16> = Vec::new();
-        let mut xid_start_next: Vec<u16> = Vec::new();
-        let mut xid_continue_next: Vec<u16> = Vec::new();
-        let mut accept: Vec<u16> = Vec::new();
-
-        state_map.insert(start_set.clone(), 0);
-        queue.push_back(start_set);
-        let mut unicode_next: BTreeMap<char, Vec<u16>> = self
-            .nfa
-            .iter()
-            .flat_map(|ns| &ns.trans)
-            .flat_map(|(set, _)| set.specific.keys())
-            .map(|&ch| (ch, Vec::new()))
-            .collect();
-
-        while let Some(cur_set) = queue.pop_front() {
-            debug_assert_eq!(states.len(), state_map[&cur_set] as usize);
-            let best = cur_set
-                .iter()
-                .filter_map(|&ns| self.nfa[ns].accept)
-                .min_by_key(|&(priority, _)| priority);
-            accept.push(best.map_or(u16::MAX, |(_, kind)| kind));
-
-            let mut seeds = Vec::new();
-            let mut transition = |matches: &dyn Fn(&ByteSet) -> bool| {
-                seeds.clear();
-                for &ns in &cur_set {
-                    for (set, target) in &self.nfa[ns].trans {
-                        if matches(set) {
-                            seeds.push(*target);
+    /// Number subsets in breadth-first order, visiting edges in scalar order.
+    /// No state numbering or generated output depends on hash table iteration.
+    pub fn build(self) -> Result<CompiledDfa, String> {
+        let mut subsets = Subsets::new(&self.nfa, self.starts);
+        subsets.intern()?;
+        let mut dfa = CompiledDfa::default();
+        let mut specific = Vec::new();
+        let mut edges = Vec::new();
+        while let Some(current) = subsets.pending.pop_front() {
+            let state = dfa.states.len() as u16;
+            let mut best = (usize::MAX, u16::MAX);
+            let mut remaining = 0u128;
+            specific.clear();
+            edges.clear();
+            let active = match &current {
+                Subset::One(id) => std::slice::from_ref(id),
+                Subset::Many(ids) => &**ids,
+            };
+            for &id in active {
+                match &self.nfa[id] {
+                    NfaState::Accept(priority, kind) => {
+                        // State IDs break priority ties in declaration order.
+                        if *priority < best.0 || best.1 == u16::MAX {
+                            best = (*priority, *kind);
                         }
                     }
+                    NfaState::Consume(set, target) => {
+                        edges.push((set, *target));
+                        remaining |= set.ascii;
+                        specific.extend(
+                            set.specific
+                                .iter()
+                                .map(|(&ch, &yes)| (ch, yes.then_some(*target))),
+                        );
+                    }
+                    _ => unreachable!("epsilon states are excluded from subsets"),
                 }
-                if seeds.is_empty() {
-                    return u16::MAX;
+            }
+            dfa.accept.push(best.1);
+
+            // Partition just the outgoing ASCII alphabet of this state. Every
+            // byte in a partition activates exactly the same NFA edges.
+            let mut row = [u16::MAX; 128];
+            while remaining != 0 {
+                let representative = 1u128 << remaining.trailing_zeros();
+                let mut group = remaining;
+                for &(set, target) in &edges {
+                    if set.ascii & representative != 0 {
+                        subsets.stack.push(target);
+                        group &= set.ascii;
+                    } else {
+                        group &= !set.ascii;
+                    }
                 }
-                let closure = self.epsilon_closure(&seeds);
-                if let Some(&existing) = state_map.get(&closure) {
-                    return existing;
+                let next = subsets.intern()?;
+                remaining &= !group;
+                while group != 0 {
+                    row[group.trailing_zeros() as usize] = next;
+                    group &= group - 1;
                 }
-                let id = state_map.len() as u16;
-                state_map.insert(closure.clone(), id);
-                queue.push_back(closure);
-                id
+            }
+            dfa.states.push(row);
+
+            // Group explicit Unicode literals by scalar. Only class edges
+            // can contribute further targets to a group. In particular,
+            // a choice of N distinct literals must not rescan N edges each.
+            edges.retain(|(set, _)| set.non_ascii || set.xid_start || set.xid_continue);
+            let mut transition = |class, exact: &[(char, Option<usize>)]| {
+                for &(set, target) in &edges {
+                    if set.contains_class(class)
+                        && exact
+                            .first()
+                            .is_none_or(|(ch, _)| !set.specific.contains_key(ch))
+                    {
+                        subsets.stack.push(target);
+                    }
+                }
+                subsets
+                    .stack
+                    .extend(exact.iter().filter_map(|&(_, target)| target));
+                subsets.intern()
             };
-            states.push(std::array::from_fn(|b| {
-                transition(&|s| s.contains(b as u8))
-            }));
-            non_ascii_next.push(transition(&|s| s.non_ascii));
-            xid_start_next.push(transition(&|s| s.xid_start));
-            xid_continue_next.push(transition(&|s| s.xid_continue));
-            for (&ch, table) in &mut unicode_next {
-                table.push(transition(&|s| s.contains_unicode(ch)));
+            let other = transition(UnicodeClass::Other, &[])?;
+            let start = transition(UnicodeClass::XidStart, &[])?;
+            let cont = transition(UnicodeClass::XidContinue, &[])?;
+            dfa.non_ascii_next.push(other);
+            dfa.xid_start_next.push(start);
+            dfa.xid_continue_next.push(cont);
+            specific.sort_unstable_by_key(|&(ch, _)| ch);
+            for group in specific.chunk_by(|a, b| a.0 == b.0) {
+                let ch = group[0].0;
+                let class = UnicodeClass::of(ch);
+                let default = match class {
+                    UnicodeClass::Other => other,
+                    UnicodeClass::XidStart => start,
+                    UnicodeClass::XidContinue => cont,
+                };
+                let next = transition(class, group)?;
+                if next != default {
+                    dfa.unicode_next.insert((state, ch), next);
+                }
             }
         }
+        Ok(dfa)
+    }
+}
 
-        CompiledDfa {
-            states,
-            non_ascii_next,
-            xid_start_next,
-            xid_continue_next,
-            unicode_next,
-            accept,
+/// Literal chains need neither a hash lookup nor a heap allocation per state.
+enum Subset {
+    One(usize),
+    Many(Rc<[usize]>),
+}
+
+/// Scratch storage for subset construction. Only consuming and accepting
+/// states affect the future of a match. Cache single-target transitions, the
+/// common case for identifiers, strings and keyword prefixes.
+struct Subsets<'a> {
+    nfa: &'a [NfaState],
+    ids: HashMap<Rc<[usize]>, u16>,
+    pending: VecDeque<Subset>,
+    count: u16,
+    single: Vec<u16>,
+    seen: Vec<usize>,
+    generation: usize,
+    stack: Vec<usize>,
+    closure: Vec<usize>,
+}
+
+impl<'a> Subsets<'a> {
+    fn new(nfa: &'a [NfaState], starts: Vec<usize>) -> Self {
+        Self {
+            nfa,
+            ids: HashMap::new(),
+            pending: VecDeque::new(),
+            count: 0,
+            single: vec![u16::MAX; nfa.len()],
+            seen: vec![0; nfa.len()],
+            generation: 0,
+            stack: starts,
+            closure: Vec::new(),
         }
+    }
+
+    fn enqueue(&mut self, subset: Subset) -> Result<u16, String> {
+        let id = self.count;
+        self.count = id.checked_add(1).ok_or("lexer DFA exceeds 65535 states")?;
+        self.pending.push_back(subset);
+        Ok(id)
+    }
+
+    fn intern(&mut self) -> Result<u16, String> {
+        let seed = match self.stack.as_slice() {
+            [] if self.count != 0 => return Ok(u16::MAX),
+            &[id] if self.single[id] != u16::MAX => {
+                self.stack.clear();
+                return Ok(self.single[id]);
+            }
+            &[id] => Some(id),
+            _ => None,
+        };
+        self.generation += 1;
+        self.closure.clear();
+        while let Some(id) = self.stack.pop() {
+            if self.seen[id] == self.generation {
+                continue;
+            }
+            self.seen[id] = self.generation;
+            match &self.nfa[id] {
+                NfaState::Split(a, b) => self.stack.extend([*a, *b]),
+                NfaState::Alternatives(branches) => self.stack.extend_from_slice(branches),
+                _ => self.closure.push(id),
+            }
+        }
+        let id = if let &[only] = self.closure.as_slice() {
+            if self.single[only] == u16::MAX {
+                self.single[only] = self.enqueue(Subset::One(only))?;
+            }
+            self.single[only]
+        } else {
+            self.closure.sort_unstable();
+            if let Some(&id) = self.ids.get(self.closure.as_slice()) {
+                id
+            } else {
+                let key = Rc::<[usize]>::from(self.closure.as_slice());
+                let id = self.enqueue(Subset::Many(Rc::clone(&key)))?;
+                self.ids.insert(key, id);
+                id
+            }
+        };
+        if let Some(seed) = seed {
+            self.single[seed] = id;
+        }
+        Ok(id)
     }
 }
 
@@ -611,31 +642,8 @@ fn ast_is_nullable(ast: &RegexAst) -> bool {
 
 /// Checks whether a regex can match the empty string and stall the lexer.
 pub fn is_regex_nullable(pattern: &str) -> Result<bool, String> {
-    let ast = RegexParser::new(pattern).parse_alt()?;
+    let ast = RegexParser::parse(pattern)?;
     Ok(ast_is_nullable(&ast))
-}
-
-/// Selects one of the seven SIMD scans for a recognized lexer pattern.
-pub fn detect_simd_hint(pattern: &str) -> SimdScanHint {
-    match pattern {
-        r"[ \t]+" | r"[ \t]*" => SimdScanHint::AsciiWs,
-        r"[ \t\r\n]+" | r"[ \t\r\n]*" | r"\s+" => SimdScanHint::AsciiWsNl,
-        r"[0-9_]+" | r"[0-9]+" => SimdScanHint::AsciiDigits,
-        p if p.starts_with(';') || p.starts_with("//") => SimdScanHint::UntilByte(b'\n'),
-        p if p.starts_with('#') && p.contains(r"[^\n]") => SimdScanHint::UntilByte(b'\n'),
-        p if p.contains(r#"[^\"\\{]"#) || p.contains(r#"[^"\\{]"#) => {
-            SimdScanHint::UntilAny3(b'"', b'\\', b'{')
-        }
-        p if p.contains(r"[^'\\{]") => SimdScanHint::UntilAny3(b'\'', b'\\', b'{'),
-        p if p.contains(r#"[^\"\\]"#) => SimdScanHint::UntilAny2(b'"', b'\\'),
-        p if p.contains(r"[^'\\]") => SimdScanHint::UntilAny2(b'\'', b'\\'),
-        p if (p.contains("a-zA-Z") || p.contains("XID_Start"))
-            && (p.contains("0-9") || p.contains("XID_Continue")) =>
-        {
-            SimdScanHint::AsciiIdent
-        }
-        _ => SimdScanHint::None,
-    }
 }
 
 /// Compiles counted delimiters like `(#+)`, `(#*)` and `(=*)` and nested ones like `/* ... */`.
@@ -710,7 +718,7 @@ mod tests {
             .unwrap();
         b.add_regex(r"//[^\r\n\u{2028}\u{2029}]*", 2, 3).unwrap();
         b.add_regex("[\\u{2028}\u{2029}]+", 3, 4).unwrap();
-        let dfa = b.build();
+        let dfa = b.build().unwrap();
         assert_eq!(run_dfa(&dfa, "\u{03bb}"), Some((1, 2)));
         assert_eq!(run_dfa(&dfa, "\u{03bb}\u{0301}"), Some((2, 4)));
         assert_eq!(run_dfa(&dfa, "\u{0301}"), None);
@@ -724,7 +732,7 @@ mod tests {
     fn escaped_character_class_ranges_use_decoded_endpoints() {
         let mut b = DfaBuilder::new();
         b.add_regex(r"[^\x00-\x1f]+", 0, 1).unwrap();
-        let dfa = b.build();
+        let dfa = b.build().unwrap();
         for byte in 0..=127u8 {
             let input = (byte as char).to_string();
             assert_eq!(run_dfa(&dfa, &input), (byte >= 32).then_some((1, 1)));
@@ -738,11 +746,88 @@ mod tests {
         b.add_regex(r"-?[0-9]+", 1, 2).unwrap();
         b.add_regex(r"[a-zA-Z_][a-zA-Z0-9_-]*", 2, 3).unwrap();
         b.add_regex(r";[^\n]*", 3, 4).unwrap();
-        let dfa = b.build();
+        let dfa = b.build().unwrap();
 
         assert_eq!(run_dfa(&dfa, "(foo"), Some((1, 1)));
         assert_eq!(run_dfa(&dfa, "-123x"), Some((2, 4)));
         assert_eq!(run_dfa(&dfa, "hello-world)"), Some((3, 11)));
         assert_eq!(run_dfa(&dfa, "; comment\nnext"), Some((4, 9)));
+    }
+
+    #[test]
+    fn nullable_loops_terminate_and_priority_only_breaks_equal_length_ties() {
+        let build = || {
+            let mut b = DfaBuilder::new();
+            b.add_literal("if", 3, 10);
+            b.add_regex(r"(if|for)", 1, 11).unwrap();
+            b.add_literal("if", 1, 12);
+            b.add_regex(r"[a-z]+", 4, 13).unwrap();
+            b.add_regex(r"((a?|b*)+)*!", 0, 14).unwrap();
+            b.build().unwrap()
+        };
+        let dfa = build();
+        assert_eq!(dfa, build());
+        assert_eq!(run_dfa(&dfa, "if "), Some((11, 2)));
+        assert_eq!(run_dfa(&dfa, "iffy"), Some((13, 4)));
+        assert_eq!(run_dfa(&dfa, "abba!"), Some((14, 5)));
+        assert_eq!(run_dfa(&dfa, "!"), Some((14, 1)));
+        assert!(!is_regex_nullable(r"((a?|b*)+)*!").unwrap());
+        assert!(is_regex_nullable(r"(a?|b*)+").unwrap());
+    }
+
+    #[test]
+    fn unicode_literals_store_only_overrides() {
+        let word: String = (0x4e00..0x5000)
+            .map(|n| char::from_u32(n).unwrap())
+            .collect();
+        let mut b = DfaBuilder::new();
+        b.add_literal(&word, 0, 1);
+        let dfa = b.build().unwrap();
+        assert_eq!(dfa.states.len(), 513);
+        assert_eq!(dfa.unicode_next.len(), 512);
+        assert_eq!(run_dfa(&dfa, &word), Some((1, word.len())));
+        assert_eq!(run_dfa(&dfa, &word[3..]), None);
+    }
+
+    #[test]
+    fn unicode_overrides_combine_literals_and_class_edges() {
+        let mut b = DfaBuilder::new();
+        b.add_regex(r"(λ|中|🍎)x", 0, 1).unwrap();
+        b.add_regex(r"[^λ🍎]y", 1, 2).unwrap();
+        b.add_regex(r"[\p{XID_Start}λ🍎]z", 2, 3).unwrap();
+        let dfa = b.build().unwrap();
+        for ch in ['λ', '中', '🍎', 'β', '\u{301}'] {
+            let len = ch.len_utf8() + 1;
+            assert_eq!(
+                run_dfa(&dfa, &format!("{ch}x")),
+                "λ中🍎".contains(ch).then_some((1, len))
+            );
+            assert_eq!(
+                run_dfa(&dfa, &format!("{ch}y")),
+                (!"λ🍎".contains(ch)).then_some((2, len))
+            );
+            assert_eq!(
+                run_dfa(&dfa, &format!("{ch}z")),
+                (ch != '\u{301}').then_some((3, len))
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_patterns_do_not_leave_partial_rules() {
+        let mut b = DfaBuilder::new();
+        for pattern in [r"(ab", r"ab)c", r"ab[", r"ab\p{XID_Start", r"ab\x0"] {
+            assert!(b.add_regex(pattern, 0, 1).is_err());
+            assert!(is_regex_nullable(pattern).is_err());
+        }
+        b.add_literal("a", 1, 2);
+        assert_eq!(run_dfa(&b.build().unwrap(), "abc"), Some((2, 1)));
+    }
+
+    #[test]
+    fn state_ids_cannot_collide_with_dead_edges() {
+        let mut b = DfaBuilder::new();
+        b.add_literal(&"a".repeat(u16::MAX as usize), 0, 1);
+        assert!(b.build().unwrap_err().contains("65535"));
     }
 }

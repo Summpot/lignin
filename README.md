@@ -401,7 +401,7 @@ reuse path. All three backends short-circuit read-only lookahead guards
 and preserve layout checks that can report diagnostics. A boundary that
 depends on parse-local parameters, symbols, a pending trial or a predicate
 that crosses the boundary requires the enclosing parse. Rebuild Wasm
-language packs for the `lignin.host.v8` host tables.
+language packs for the `lignin.host.v9` host tables.
 
 ### Highlight a parsed tree
 
@@ -537,6 +537,33 @@ and Lignin have different node schemas. The corpus test does not compare
 their AST shapes. Tests under `grammars/*/tests` and
 [`lignin-bundled`](crates/lignin-bundled/tests/extended_frontends.rs)
 check node shapes and negative examples independently of these checkouts.
+
+### Benchmark regex compilation and token scanning
+
+```sh
+cargo bench --locked -p lignin-cli --bench regex
+cargo bench --locked -p lignin-cli --bench quant_bench
+```
+
+The `regex_compile` group measures DFA construction, a long Unicode
+literal and lowering the JavaScript grammar. The `regex_scan` group
+times the generated raw token readers on short inputs, source fragments,
+identifiers, numbers, comments and strings. It consumes token kinds and
+end offsets without building a syntax tree. The `regex_collect` group
+includes allocating the complete token list used by rewrite drivers.
+Pass a filter such as `-- regex_scan` to the first command to run one group.
+
+The lexer derives its fast paths from each mode's transitions. It checks
+the DFA edges for escapes that leave and reenter a loop. Run
+`cargo test --locked -p xtask lexer::` to compare the accelerated scans
+with scalar transitions in all bundled modes, including the furthest
+offset read during lookahead. Use `quant_bench` to measure complete Go
+and Python parses.
+
+The workspace enables SIMD128 for `wasm32-unknown-unknown`, matching the
+instructions used in Wasm language packs. When building the Rust crates
+outside this workspace, use `-Ctarget-feature=+simd128` on that target
+to enable the same vector scans.
 
 ### Benchmark against Tree-sitter
 

@@ -1229,7 +1229,10 @@ dependencies = [
  "lignin-bundled",
  "lignin-codegen",
  "lignin-db",
+ "lignin-grammar-lower",
  "lignin-lang-go",
+ "lignin-lang-javascript",
+ "lignin-lang-json",
  "lignin-lang-lig",
  "lignin-lang-python",
  "lignin-ql",
@@ -1349,6 +1352,7 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-std",
+ "lignin-syntax",
  "rkyv",
  "serde",
  "thiserror",
@@ -1573,6 +1577,7 @@ version = "0.1.0"
 dependencies = [
  "lignin-base",
  "lignin-grammar-ir",
+ "lignin-syntax",
 ]
 
 [[package]]

@@ -94,6 +94,18 @@ pub fn scan_raw_tokens(
     .fuse()
 }
 
+/// Materialize the token stream for rewrite drivers. Source files average
+/// a few bytes per token. Bound the estimate for long strings and comments.
+pub fn collect_raw_tokens(
+    source_len: usize,
+    tokens: impl Iterator<Item = RawToken>,
+) -> Vec<RawToken> {
+    let capacity = source_len.min((source_len / 3).clamp(4, 1024));
+    let mut result = Vec::with_capacity(capacity);
+    result.extend(tokens);
+    result
+}
+
 pub trait RewriteDriver: Send + Sync {
     fn rewrite_syntax(&self) -> RewriteSyntax<'_>;
     fn raw_tokens(&self, source: &str) -> Vec<RawToken>;
