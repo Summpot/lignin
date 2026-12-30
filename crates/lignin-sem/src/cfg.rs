@@ -45,103 +45,8 @@ pub struct CfgBranchEdge {
     pub to: CfgNodeId,
 }
 
-/// A storage reference before project-level name and overload resolution. A declaration
-/// index is local to this body. Parameters, fields and captured names can be bound by the caller.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct CfgPlace {
-    pub name: String,
-    pub declaration: Option<LocalNodeIndex>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArgumentMode {
-    Value,
-    In,
-    Ref,
-    Out,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CfgArgument {
-    pub syntax: LocalNodeIndex,
-    pub name: Option<String>,
-    pub mode: ArgumentMode,
-    pub place: Option<CfgPlace>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CfgCondition {
-    Boolean,
-    IsNull(CfgPlace),
-    NotNull(CfgPlace),
-    /// Built-in presence test, including null-conditional access and resource cleanup.
-    HasValue(CfgPlace),
-}
-
-/// One evaluation step. The originating syntax is available through `BodyCfg::node_to_local`.
-/// A successful invocation and its writebacks occur only on the normal successor path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CfgInstruction {
-    Condition(CfgCondition),
-    Dereference {
-        target: CfgPlace,
-        member: String,
-        conditional: bool,
-    },
-    Invoke {
-        receiver: Option<CfgPlace>,
-        name: String,
-        arguments: Vec<CfgArgument>,
-    },
-    ConstructInstance {
-        ty: String,
-        arguments: Vec<CfgArgument>,
-    },
-    CallReturned {
-        call: CfgNodeId,
-    },
-    WriteBack {
-        call: CfgNodeId,
-        argument: usize,
-        target: CfgPlace,
-    },
-    /// `source` is set for a direct copy of a storage location.
-    Assign {
-        target: CfgPlace,
-        value: Option<LocalNodeIndex>,
-        source: Option<CfgPlace>,
-    },
-    Capture {
-        places: Vec<CfgPlace>,
-    },
-    AcquireResource {
-        target: CfgPlace,
-    },
-    DisposeResource {
-        target: CfgPlace,
-        asynchronous: bool,
-    },
-    /// Store into a member or other storage outside the current lexical scope.
-    Store {
-        target: CfgPlace,
-        value: LocalNodeIndex,
-        source: Option<CfgPlace>,
-    },
-    /// Evaluate a return before unwinding the active scopes.
-    Return {
-        value: Option<LocalNodeIndex>,
-        source: Option<CfgPlace>,
-    },
-    /// Deliver the saved result of a value-returning instruction to its caller.
-    /// Unwinding that throws or otherwise replaces the return bypasses this step.
-    ReturnCompleted {
-        pending: CfgNodeId,
-    },
-    Throw {
-        value: Option<LocalNodeIndex>,
-    },
-    Await,
-}
+mod instruction;
+pub use instruction::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EulerInterval {
@@ -156,6 +61,8 @@ impl EulerInterval {
     }
 }
 
+pub type BodySignatures =
+    fn(&lignin_syntax::LigninFileTree) -> BTreeMap<BoundaryId, crate::ssa::FunctionSignature>;
 pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
 
 /// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
@@ -163,6 +70,8 @@ pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
 pub struct CfgSyntaxKinds {
     /// Lower typed expressions and statements into the shared instruction builder.
     pub lower_body: Option<BodyLowering>,
+    /// Called with the body in its enclosing file, before detaching the subtree.
+    pub signatures: Option<BodySignatures>,
     pub block_kinds: Vec<u16>,
     pub branch_kinds: Vec<u16>,
     pub loop_kinds: Vec<u16>,
@@ -1017,16 +926,19 @@ mod tests {
             lower_body: Some(|b, root| {
                 let cleanup = root.clone();
                 b.protect(Some(root), move |b| {
-                    b.emit(&cleanup, CfgInstruction::Await);
+                    b.emit(
+                        &cleanup,
+                        CfgInstruction::new(Opcode::Await, [Operand::Unknown]),
+                    );
                 });
                 let yes = b.node(None);
                 let no = b.node(None);
-                b.branch_on(root, CfgCondition::Boolean, yes, no);
+                b.branch_on(root, Operand::Unknown, yes, no);
                 b.resume(yes);
-                b.fallible(root, CfgInstruction::Condition(CfgCondition::Boolean));
-                b.return_value(root, None, None);
+                b.fallible(root, CfgInstruction::new(Opcode::Unknown, []));
+                b.return_value(root, None);
                 b.resume(no);
-                b.return_value(root, None, None);
+                b.return_value(root, None);
             }),
             ..Default::default()
         };
@@ -1038,8 +950,8 @@ mod tests {
                 .filter_map(|(&id, op)| test(op).then_some(id))
                 .collect::<Vec<_>>()
         };
-        let returns = sites(|op| matches!(op, CfgInstruction::Return { .. }));
-        let cleanups = sites(|op| matches!(op, CfgInstruction::Await));
+        let returns = sites(|op| op.op == Opcode::Return);
+        let cleanups = sites(|op| op.op == Opcode::Await);
         assert_eq!(returns.len(), 2);
         assert_eq!(cleanups.len(), 2);
         assert!(
@@ -1069,7 +981,7 @@ mod tests {
         let cleanup = node.clone();
         b.protect(None, move |b| b.throw_value(&cleanup, None));
         b.try_catch(
-            |b| b.return_value(&node, None, None),
+            |b| b.return_value(&node, None),
             [()],
             |_, _, _| {},
             |_, _| panic!("unexpected catch"),

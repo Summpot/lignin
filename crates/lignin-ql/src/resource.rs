@@ -3,11 +3,11 @@ use super::fact::{
     CanonicalPredicateSet, SessionAgnosticFactSink, SessionAgnosticRow, SessionAgnosticValue,
     cfg_node_value, pred_key,
 };
-use lignin_base::{LocalNodeIndex, NodeId};
-use lignin_sem::{BodyCfg, CfgBranchKind, CfgCondition, CfgInstruction, CfgNodeId, CfgPlace};
+use lignin_base::NodeId;
+use lignin_sem::{BodyCfg, CfgBranchKind};
 use lignin_syntax::{DecodedSlot, GreenSubtree, LocalAstIdMap};
 use smallvec::smallvec;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Statement {
@@ -31,24 +31,6 @@ pub enum Event<'a> {
 }
 
 pub type TokenRule = for<'a> fn(Statement, &[&'a str], &mut dyn FnMut(Event<'a>));
-
-#[derive(Clone, Copy, Debug)]
-pub enum ResourceRule {
-    Tokens(TokenRule),
-    /// Ownership guaranteed by the language, without inferring any API contracts.
-    Instructions,
-}
-
-/// Effects supplied by a project resolver for a particular bound call or constructor.
-/// A release attempt discharges the obligation even if the release itself throws.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ResourceEffect {
-    #[default]
-    Unknown,
-    OwnedResult,
-    ReleaseReceiver,
-    TakeArgument(usize),
-}
 
 /// Languages can opt into these forms of direct handle transfer.
 pub fn returned_names<'a>(
@@ -87,7 +69,7 @@ pub fn stored_name<'a>(lhs: &[&str], mut rhs: &[&'a str], separator: &str) -> Op
 pub struct ResourceProjection<'a> {
     pub syntax: &'a dyn lignin_std::SyntaxDriver,
     pub kinds: &'a lignin_sem::CfgSyntaxKinds,
-    pub rule: ResourceRule,
+    pub rule: TokenRule,
 }
 
 impl ResourceProjection<'_> {
@@ -110,10 +92,7 @@ impl ResourceProjection<'_> {
         {
             return;
         }
-        let ResourceRule::Tokens(rule) = self.rule else {
-            project_instruction_resources(cfg, active, out, |_, _| ResourceEffect::Unknown);
-            return;
-        };
+        let rule = self.rule;
         let arena = &tree.arena;
         let mut resources = BTreeMap::new();
         let mut errors = BTreeMap::new();
@@ -225,241 +204,17 @@ impl ResourceProjection<'_> {
     }
 }
 
-/// Project intrinsic scope cleanups and the caller's resolved API contracts.
-/// The resolver receives the call's body-local syntax ID and its instruction.
-pub fn project_instruction_resources(
-    cfg: &BodyCfg,
-    active: &CanonicalPredicateSet,
-    out: &mut SessionAgnosticFactSink,
-    mut resolve: impl FnMut(LocalNodeIndex, &CfgInstruction) -> ResourceEffect,
-) {
-    use CfgInstruction as Op;
-    let [open, close, escape, failed] =
-        ["acquire_ok", "closes_res", "escapes_res", "acquire_failed"].map(|p| pred_key(p, 2));
-    if ![open, close, escape, failed]
-        .iter()
-        .any(|k| active.contains(*k))
-    {
-        return;
-    }
-    let contracts = CallContracts::collect(cfg, &mut resolve);
-    let mut successors = Vec::new();
-    for (&site, op) in &cfg.instructions {
-        let Some(&origin) = cfg.node_to_local.get(&site) else {
-            continue;
-        };
-        let Some(target) = contracts.acquisition(origin, op) else {
-            continue;
-        };
-        // Several executions of a finally clause have one diagnostic location.
-        let resource = SessionAgnosticValue::LocalNode(origin);
-        if active.contains(open) {
-            out.push(
-                open,
-                SessionAgnosticRow(smallvec![resource.clone(), cfg_node_value(cfg, site)]),
-            );
-        }
-        if ![close, escape, failed].iter().any(|k| active.contains(*k)) {
-            continue;
-        }
-        if successors.is_empty() {
-            successors.resize_with(cfg.node_count, Vec::new);
-            for edge in &cfg.edges {
-                successors[edge.from.0 as usize].push(edge.to);
-            }
-        }
-        let aliases = must_aliases(cfg, &successors, site, target);
-        let mut emit = |key, id| {
-            if active.contains(key) {
-                out.push(
-                    key,
-                    SessionAgnosticRow(smallvec![cfg_node_value(cfg, id), resource.clone()]),
-                );
-            }
-        };
-        for (&id, places) in &aliases {
-            match cfg.instructions.get(&id) {
-                Some(Op::DisposeResource { target, .. }) if places.contains(target) => {
-                    emit(close, id)
-                }
-                Some(Op::Store {
-                    source: Some(p), ..
-                }) if places.contains(p) => emit(escape, id),
-                Some(Op::ReturnCompleted { pending })
-                    if let Some(Op::Return {
-                        source: Some(p), ..
-                    }) = cfg.instructions.get(pending)
-                        && aliases
-                            .get(pending)
-                            .is_some_and(|before| before.contains(p)) =>
-                {
-                    // A cleanup can overwrite the local or cancel the return entirely.
-                    emit(escape, id)
-                }
-                Some(Op::Invoke {
-                    receiver: Some(p), ..
-                }) if places.contains(p)
-                    && contracts.effect(cfg, id) == ResourceEffect::ReleaseReceiver =>
-                {
-                    emit(close, id)
-                }
-                Some(Op::CallReturned { call })
-                    if let Some(p) = contracts.taken_argument(cfg, *call)
-                        && places.contains(p) =>
-                {
-                    emit(escape, id)
-                }
-                Some(Op::Condition(test)) => {
-                    let (p, absent) = match test {
-                        CfgCondition::HasValue(p) | CfgCondition::NotNull(p) => {
-                            (p, CfgBranchKind::False)
-                        }
-                        CfgCondition::IsNull(p) => (p, CfgBranchKind::True),
-                        _ => continue,
-                    };
-                    if places.contains(p)
-                        && let Some(edge) = cfg
-                            .branch_edges
-                            .iter()
-                            .find(|e| e.from == id && e.kind == absent)
-                    {
-                        emit(failed, edge.to);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct CallContracts {
-    effects: BTreeMap<LocalNodeIndex, ResourceEffect>,
-    scoped: BTreeSet<LocalNodeIndex>,
-}
-
-impl CallContracts {
-    fn collect(
-        cfg: &BodyCfg,
-        resolve: &mut impl FnMut(LocalNodeIndex, &CfgInstruction) -> ResourceEffect,
-    ) -> Self {
-        use CfgInstruction as Op;
-        let mut contracts = Self::default();
-        for (id, op) in &cfg.instructions {
-            let Some(&origin) = cfg.node_to_local.get(id) else {
-                continue;
-            };
-            match op {
-                Op::AcquireResource { .. } => {
-                    contracts.scoped.insert(origin);
-                }
-                Op::ConstructInstance { .. } | Op::Invoke { .. } => {
-                    contracts
-                        .effects
-                        .entry(origin)
-                        .or_insert_with(|| resolve(origin, op));
-                }
-                _ => {}
-            }
-        }
-        contracts
-    }
-
-    fn effect(&self, cfg: &BodyCfg, id: CfgNodeId) -> ResourceEffect {
-        cfg.node_to_local
-            .get(&id)
-            .and_then(|i| self.effects.get(i))
-            .copied()
-            .unwrap_or_default()
-    }
-
-    fn acquisition<'a>(
-        &self,
-        origin: LocalNodeIndex,
-        op: &'a CfgInstruction,
-    ) -> Option<&'a CfgPlace> {
-        use CfgInstruction as Op;
-        match op {
-            Op::AcquireResource { target } => Some(target),
-            // Intrinsic registration and the corresponding assignment refer to one resource.
-            Op::Assign {
-                target,
-                value: Some(value),
-                ..
-            } if !self.scoped.contains(&origin)
-                && self.effects.get(value) == Some(&ResourceEffect::OwnedResult) =>
-            {
-                Some(target)
-            }
-            _ => None,
-        }
-    }
-
-    fn taken_argument<'a>(&self, cfg: &'a BodyCfg, call: CfgNodeId) -> Option<&'a CfgPlace> {
-        use CfgInstruction as Op;
-        let ResourceEffect::TakeArgument(index) = self.effect(cfg, call) else {
-            return None;
-        };
-        let (Op::Invoke { arguments, .. } | Op::ConstructInstance { arguments, .. }) =
-            cfg.instructions.get(&call)?
-        else {
-            return None;
-        };
-        arguments.get(index)?.place.as_ref()
-    }
-}
-
-/// A copy is conclusive only if it denotes the resource on every incoming path
-/// from this acquisition. The first store establishes the alias instead of killing it.
-fn must_aliases<'a>(
-    cfg: &'a BodyCfg,
-    successors: &[Vec<CfgNodeId>],
-    site: CfgNodeId,
-    target: &'a CfgPlace,
-) -> BTreeMap<CfgNodeId, BTreeSet<&'a CfgPlace>> {
-    use CfgInstruction as Op;
-    let mut aliases = BTreeMap::from([(site, BTreeSet::from([target]))]);
-    let mut pending = vec![site];
-    while let Some(id) = pending.pop() {
-        let mut after = aliases[&id].clone();
-        match cfg.instructions.get(&id) {
-            Some(Op::Assign { target, source, .. }) if id != site => {
-                if source.as_ref().is_some_and(|s| after.contains(s)) {
-                    after.insert(target);
-                } else {
-                    after.remove(target);
-                }
-            }
-            Some(Op::WriteBack { target, .. }) => {
-                after.remove(target);
-            }
-            _ => {}
-        }
-        for &next in &successors[id.0 as usize] {
-            if next == site {
-                continue;
-            }
-            if let Some(old) = aliases.get_mut(&next) {
-                let len = old.len();
-                old.retain(|p| after.contains(p));
-                if len == old.len() {
-                    continue;
-                }
-            } else {
-                aliases.insert(next, after.clone());
-            }
-            pending.push(next);
-        }
-    }
-    aliases
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use lignin_base::BoundaryId;
-    use lignin_sem::CfgBuilder;
+    use lignin_sem::{
+        CfgBuilder, CfgInstruction, Opcode, Operand,
+        flow::{ExternalSummaryProvider, FunctionSummary, Target},
+        ssa::Symbol,
+    };
     use lignin_syntax::{HostRuntime, SyntaxNode, TreeSink, TreeSinkConfig};
+    use std::collections::BTreeSet;
 
     #[test]
     fn contracts_bind_once_per_syntax_and_apply_to_every_cleanup_continuation() {
@@ -480,38 +235,52 @@ mod tests {
         let open_id = builder.local(open).unwrap();
         let release_id = builder.local(release).unwrap();
         let target = builder.declare(assignment, "x".into());
-        builder.invoke(open, None, "f".into(), vec![]);
-        builder.emit(
-            assignment,
-            CfgInstruction::Assign {
-                target: target.clone(),
-                value: Some(open_id),
-                source: None,
-            },
-        );
+        let value = builder.invoke(open, None, "f".into(), vec![]);
+        builder.assign(assignment, target.clone(), value);
         builder.protect(None, move |b| {
-            b.invoke(release, Some(target.clone()), "f".into(), vec![])
+            b.invoke(
+                release,
+                Some(Operand::Local(target.clone())),
+                "f".into(),
+                vec![],
+            );
         });
-        builder.fallible(&root, CfgInstruction::Await);
-        let cfg = builder.finish(BoundaryId::ROOT);
-        let acquired = pred_key("acquire_ok", 2);
-        let closed = pred_key("closes_res", 2);
+        builder.fallible(
+            &root,
+            CfgInstruction::new(Opcode::Await, [Operand::Unknown]),
+        );
+        let mut ssa = builder.finish(BoundaryId::ROOT).into_ssa();
+        ssa.bindings
+            .symbols
+            .insert(open_id, Symbol::External("a".into()));
+        ssa.bindings
+            .symbols
+            .insert(release_id, Symbol::External("b".into()));
+        let acquired = pred_key("flow_acquire", 2);
+        let closed = pred_key("flow_release", 2);
         let active = CanonicalPredicateSet(BTreeSet::from([acquired, closed]));
         let mut sink = SessionAgnosticFactSink::default();
-        let mut resolved = BTreeSet::new();
-        project_instruction_resources(&cfg, &active, &mut sink, |site, _| {
-            assert!(resolved.insert(site));
-            if site == open_id {
-                ResourceEffect::OwnedResult
-            } else {
-                assert_eq!(site, release_id);
-                ResourceEffect::ReleaseReceiver
+        #[derive(Default)]
+        struct Contracts(std::sync::Mutex<BTreeSet<Symbol>>);
+        impl ExternalSummaryProvider for Contracts {
+            fn summary(&self, symbol: &Symbol) -> Option<FunctionSummary> {
+                assert!(self.0.lock().unwrap().insert(symbol.clone()));
+                let mut summary = FunctionSummary::default();
+                if symbol == &Symbol::External("a".into()) {
+                    summary.returns_owned = true;
+                } else {
+                    summary.releases.insert(Target::Receiver);
+                }
+                Some(summary)
             }
-        });
+        }
+        let calls = ssa.external_calls(&Contracts::default());
+        let result = ssa.analyze(&calls);
+        crate::project_flow_facts(&ssa, &result, &active, &mut sink);
         let facts = sink.finalize();
         assert_eq!(facts[&acquired].rows.len(), 1);
         assert_eq!(facts[&closed].rows.len(), 2);
-        let resource = &facts[&acquired].rows.values()[0];
+        let resource = &facts[&acquired].rows.values()[1];
         assert!(facts[&closed].rows.iter().all(|row| row[1] == *resource));
     }
 }

@@ -4,14 +4,37 @@ use lignin_base::FileId;
 use lignin_lang_csharp::{CsharpLanguage, parse_csharp};
 use lignin_ql::{
     BoundaryInternTable, DatalogEngine, STDLIB_MAY_LEAK_LIGQ, SessionAgnosticFactSink,
-    StaticQueryLanguage, active_predicate_names, load_slice_into_engine, parse_ligq,
-    plan_active_predicates, project_cfg_facts,
-    resource::{ResourceEffect, ResourceProjection, project_instruction_resources},
+    active_predicate_names, is_flow_predicate, load_slice_into_engine, parse_ligq,
+    plan_active_predicates, project_cfg_facts, project_flow_facts,
 };
+use lignin_sem::flow::{FunctionSummary, Target};
 use lignin_sem::{BodyCfg, StaticSemanticLanguage};
-use lignin_std::StaticSyntaxAdapter;
 
-fn results(body: &str, query: &str, contracts: &[ResourceEffect]) -> usize {
+#[derive(Clone, Copy)]
+enum Contract {
+    Own,
+    Release,
+    Take(usize),
+    Unknown,
+}
+impl Contract {
+    fn summary(self) -> Option<FunctionSummary> {
+        let mut s = FunctionSummary::default();
+        match self {
+            Self::Unknown => return None,
+            Self::Own => s.returns_owned = true,
+            Self::Release => {
+                s.releases.insert(Target::Receiver);
+            }
+            Self::Take(i) => {
+                s.captures.insert(Target::Argument(i));
+            }
+        }
+        Some(s)
+    }
+}
+
+fn results(body: &str, query: &str, contracts: &[Contract]) -> usize {
     let source = format!("class C {{ object M(bool ok) {{ {body} }} }}");
     let file = parse_csharp(&source);
     assert!(
@@ -26,32 +49,30 @@ fn results(body: &str, query: &str, contracts: &[ResourceEffect]) -> usize {
     let program = parse_ligq(query).unwrap();
     let active = plan_active_predicates(&program);
     project_cfg_facts(&cfg, &active, &mut sink);
-    if contracts.is_empty() {
-        ResourceProjection {
-            syntax: &StaticSyntaxAdapter::<CsharpLanguage>::default(),
-            kinds: &kinds,
-            rule: CsharpLanguage::PROJECTION.resources.unwrap(),
-        }
-        .project(&cfg, &b.subtree, &b.ast_ids, &active, &mut sink);
-    } else {
-        use lignin_sem::CfgInstruction as Op;
-        // The binding fixture supplies one contract per call site in syntax order.
-        let calls: std::collections::BTreeSet<_> = cfg
-            .instructions
-            .iter()
-            .filter(|(_, op)| matches!(op, Op::Invoke { .. } | Op::ConstructInstance { .. }))
-            .map(|(id, _)| cfg.node_to_local[id])
-            .collect();
-        assert_eq!(calls.len(), contracts.len(), "{body}");
-        let effects: std::collections::BTreeMap<_, _> = calls.into_iter().zip(contracts).collect();
-        project_instruction_resources(&cfg, &active, &mut sink, |local, _| *effects[&local]);
+    let ssa = cfg.into_ssa();
+    let sites: std::collections::BTreeSet<_> = ssa
+        .instructions
+        .iter()
+        .filter(|(_, i)| i.op.arguments().is_some())
+        .map(|(id, _)| ssa.cfg.node_to_local[id])
+        .collect();
+    if !contracts.is_empty() {
+        assert_eq!(sites.len(), contracts.len(), "{body}");
     }
+    let effects: std::collections::BTreeMap<_, _> = sites.into_iter().zip(contracts).collect();
+    let calls = ssa
+        .instructions
+        .iter()
+        .filter(|(_, i)| i.op.arguments().is_some())
+        .filter_map(|(&id, _)| Some((id, effects.get(&ssa.cfg.node_to_local[&id])?.summary()?)))
+        .collect();
+    project_flow_facts(&ssa, &ssa.analyze(&calls), &active, &mut sink);
     let facts = sink.finalize();
     let mut ids = BoundaryInternTable::new();
     let mut engine = DatalogEngine::new();
     for (key, name) in active_predicate_names(&program) {
         if let Some(slice) = facts.get(&key) {
-            assert!(lignin_ql::is_cfg_predicate(key));
+            assert!(lignin_ql::is_cfg_predicate(key) || is_flow_predicate(key));
             load_slice_into_engine(&mut engine, &mut ids, FileId(1), b.id, &name, slice);
         }
     }
@@ -66,8 +87,18 @@ fn results(body: &str, query: &str, contracts: &[ResourceEffect]) -> usize {
 
 #[test]
 fn standard_leak_query_follows_cleanup_exception_and_escape_paths() {
-    use ResourceEffect::{OwnedResult as Own, ReleaseReceiver as Release, Unknown};
-    let cases: &[(&str, &[ResourceEffect], usize)] = &[
+    use Contract::{Own, Release, Unknown};
+    let cases: &[(&str, &[Contract], usize)] = &[
+        (
+            "R r=null; if(ok)r=Open(); if(ok)r.Free();",
+            &[Own, Release],
+            0,
+        ),
+        (
+            "R r=null; if(ok)r=Open(); ok=false; if(ok)r.Free();",
+            &[Own, Release],
+            1,
+        ),
         ("using var stream = Open(); Work();", &[], 0),
         (
             "await using (var stream = Open()) { if(ok) return 1; Work(); }",
@@ -130,7 +161,7 @@ fn standard_leak_query_follows_cleanup_exception_and_escape_paths() {
         ("var d = ((Open()));", &[Own], 1),
         (
             "var d = Open(); try { Take((d)); } catch { d.Free(); }",
-            &[Own, ResourceEffect::TakeArgument(0), Release],
+            &[Own, Contract::Take(0), Release],
             0,
         ),
         ("\n#if A\nusing var d = Open();\n#endif\nWork();", &[], 0),
@@ -167,14 +198,10 @@ fn standard_leak_query_follows_cleanup_exception_and_escape_paths() {
             1,
         ),
         ("var a = Open(); var b = Open();", &[Unknown, Own], 1),
-        (
-            "var d = Open(); Take(d);",
-            &[Own, ResourceEffect::TakeArgument(0)],
-            1,
-        ),
+        ("var d = Open(); Take(d);", &[Own, Contract::Take(0)], 1),
         (
             "var d = Open(); try { Take(d); } catch { d.Free(); }",
-            &[Own, ResourceEffect::TakeArgument(0), Release],
+            &[Own, Contract::Take(0), Release],
             0,
         ),
     ];
@@ -207,5 +234,76 @@ fn separate_finally_executions_share_source_but_keep_their_destinations() {
 "#,
             &[]
         ) > 0
+    );
+}
+
+#[test]
+fn ssa_value_flow_reaches_the_use_and_keeps_its_refined_operand() {
+    let query = r#"
+(rule (reaches_value ?x ?y) (ssa_flow ?x ?y))
+(rule (reaches_value ?x ?z) (reaches_value ?x ?y) (ssa_flow ?y ?z))
+(query
+    (ssa_phi ?merged ?edge ?source)
+    (reaches_value ?merged ?receiver)
+    (ssa_operand ?site 0 ?receiver)
+    (ssa_call ?site "Use")
+    (flow_null ?site 0 "NonNull")
+    (cfg_node_syntax ?site ?syntax)
+    (emit-diagnostic :kind "verified" :node ?syntax))
+"#;
+    assert_eq!(
+        results("var x=ok ? new D() : null; if(ok)x.Use();", query, &[]),
+        1
+    );
+    assert_eq!(
+        results("var x=ok ? new D() : null; x.Use();", query, &[]),
+        0
+    );
+}
+
+#[test]
+fn typestate_transitions_and_summary_relations_bind_to_diagnostic_sites() {
+    let query = r#"
+(query
+    (flow_state ?new ?object "ownership" "owned")
+    (flow_state ?done ?object "ownership" "escaped")
+    (summary_effect ?body "returns_owned" "result")
+    (cfg_node_boundary ?done ?body)
+    (cfg_node_syntax ?new ?syntax)
+    (emit-diagnostic :kind "returned" :node ?syntax))
+"#;
+    assert_eq!(
+        results("var x=Open(); return x;", query, &[Contract::Own]),
+        1
+    );
+    assert_eq!(
+        results("var x=Open(); return x;", query, &[Contract::Unknown]),
+        0
+    );
+}
+
+#[test]
+fn feasible_value_flow_uses_the_stored_symbol_and_respects_overwrites() {
+    let query = r#"
+(query
+    (ssa_op ?alloc "Alloc")
+    (ssa_result ?alloc ?obj)
+    (ssa_op ?load "Load")
+    (ssa_result ?load ?read)
+    (flow_value ?obj ?read)
+    (cfg_node_syntax ?load ?syntax)
+    (emit-diagnostic :kind "loaded" :node ?syntax))
+"#;
+    assert_eq!(
+        results("var x=Get(); var y=x; y.F=new D(); Use(x.F);", query, &[]),
+        1
+    );
+    assert_eq!(
+        results(
+            "var x=Get(); var y=x; y.F=new D(); x.F=null; Use(y.F);",
+            query,
+            &[]
+        ),
+        0
     );
 }

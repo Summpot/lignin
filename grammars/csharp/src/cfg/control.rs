@@ -30,7 +30,9 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
             }
             K::ConditionalBody => alternatives(cfg, n),
             K::LocalDecl => declaration(cfg, n, None),
-            _ => expression(cfg, n),
+            _ => {
+                expression(cfg, n);
+            }
         }
         return;
     };
@@ -173,7 +175,7 @@ fn loop_stmt(
             if let Some(test) = test {
                 condition(cfg, &test, yes, no);
             } else if kind(n) == K::ForeachStmt {
-                cfg.branch_on(n, CfgCondition::Boolean, yes, no);
+                cfg.branch_on(n, V::Unknown, yes, no);
             } else {
                 cfg.jump(yes);
             }
@@ -185,7 +187,7 @@ fn loop_stmt(
         },
         |cfg| {
             if let Some(update) = update {
-                expression(cfg, &update)
+                expression(cfg, &update);
             }
         },
     );
@@ -195,8 +197,8 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
     let (Ok(cond), Ok(block)) = (stmt.cond(), stmt.body()) else {
         return;
     };
-    expression(cfg, cond.syntax());
-    let Some(dispatch) = cfg.emit(stmt.syntax(), Op::Condition(CfgCondition::Boolean)) else {
+    let selector = expression(cfg, cond.syntax());
+    let Some(dispatch) = cfg.emit(stmt.syntax(), Inst::new(Op::Switch, [selector])) else {
         return;
     };
     let after = cfg.node(None);

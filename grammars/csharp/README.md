@@ -23,7 +23,7 @@ directives that test the same symbol.
 ```rust
 use lignin_base::FileId;
 use lignin_lang_csharp::{CsharpPreprocessor, executable_bodies};
-use lignin_sem::CfgInstruction;
+use lignin_sem::Opcode;
 use std::collections::BTreeMap;
 
 let source = "class C { int Count() { using var f = Open(); return Read(f); } }";
@@ -34,7 +34,7 @@ for body in executable_bodies(FileId(1), &tree) {
     let nodes: BTreeMap<_, _> = body.nodes().collect();
     let cfg = body.cfg();
     for (site, op) in &cfg.instructions {
-        if let CfgInstruction::Invoke { name, .. } = op {
+        if let Opcode::Call { name, .. } = &op.op {
             let syntax = &nodes[&cfg.node_to_local[site]];
             println!("{name} at {:?}", syntax.text_range());
         }
@@ -56,43 +56,73 @@ lets the lowering recognize captured parameters. Detached green subtrees
 have only body-local information. A place with no local declaration can be
 resolved against enclosing scopes and project symbols by the host.
 
-## Supply resource contracts
+## Analyze values and effects
 
-The CFG records successful scoped acquisitions, presence tests and
-synchronous or asynchronous disposal. Ordinary calls and constructors
-need a binding to establish ownership. Under the `ql` feature, provide the
-effects of resolved calls by their body-local syntax IDs.
+The `sem` feature also provides `body.ssa()`. Copies of a local share a
+symbol until the next definition. The analysis records the receiver's
+nullness at each access, including refinements along the incoming edge.
 
 ```rust
-use lignin_base::LocalNodeIndex;
-use lignin_ql::{CanonicalPredicateSet, SessionAgnosticFactSink, project_cfg_facts};
-use lignin_ql::resource::{ResourceEffect, project_instruction_resources};
-use lignin_sem::BodyCfg;
-use std::collections::BTreeMap;
+use lignin_base::FileId;
+use lignin_lang_csharp::{parse_csharp, executable_bodies};
+use lignin_sem::{Opcode, flow::{Calls, Nullness}};
+
+let tree = parse_csharp("class C { void M(object x) { bool ok = x != null; if (ok) x.Use(); } }");
+let body = executable_bodies(FileId(1), &tree)[0].ssa();
+let facts = body.analyze(&Calls::new());
+let site = body.instructions.iter()
+    .find(|(_, i)| matches!(i.op, Opcode::Call { .. })).unwrap().0;
+assert_eq!(facts.dereferences[site], Nullness::NonNull);
+```
+
+With the `workspace` feature, register `CsharpLanguage` and call
+`snapshot.analyze_body(file, boundary)`. The workspace indexes method
+signatures and solves the reachable call graph, including recursive groups.
+The built-in lookup covers unique matches by declaring type, name, actual
+parameters and available type information. Supply compiler bindings for
+virtual dispatch, extension methods, generic substitutions and project
+references. Ambiguous calls have unknown effects.
+
+## Supply bound contracts
+
+`ExternalSummaryProvider` supplies stable method identities and
+`FunctionSummary` values. Register an immutable provider with
+`Workspace::set_external_summary_provider` or pass the resolved calls to
+`SsaBody::analyze` directly. The same flow results feed Rust and LigninQL.
+
+```rust
+use lignin_ql::{CanonicalPredicateSet, SessionAgnosticFactSink, project_cfg_facts, project_flow_facts};
+use lignin_sem::{flow::ExternalSummaryProvider, ssa::SsaBody};
 
 fn facts(
-    cfg: &BodyCfg,
+    body: &SsaBody,
     active: &CanonicalPredicateSet,
-    contracts: &BTreeMap<LocalNodeIndex, ResourceEffect>,
+    provider: &dyn ExternalSummaryProvider,
 ) -> SessionAgnosticFactSink {
+    let calls = body.external_calls(provider);
+    let result = body.analyze(&calls);
     let mut sink = SessionAgnosticFactSink::default();
-    project_cfg_facts(cfg, active, &mut sink);
-    project_instruction_resources(cfg, active, &mut sink, |site, _| {
-        contracts.get(&site).copied().unwrap_or_default()
-    });
+    project_cfg_facts(&body.cfg, active, &mut sink);
+    project_flow_facts(body, &result, active, &mut sink);
     sink
 }
 ```
 
-Use `OwnedResult` for an owned return value assigned to a local,
-`ReleaseReceiver` for an explicit release attempt and `TakeArgument(i)`
-for a call that accepts ownership of the zero-based source argument on
-successful return. Unresolved calls have the `Unknown` effect. The default
-single-file adapter supplies syntax-based scoped cleanup only. Project
-references, overload resolution and external assembly metadata belong to
-the host's binding layer.
+The optional `pe` feature reads managed assemblies from bytes. Use
+`PeContracts::from_bytes` and `add_assembly` to build an index. A bound
+MethodDef is identified by its module version ID and metadata token.
+Use `PeContracts::symbol` with the 16 raw MVID bytes and the full token
+or select a `PeMethod::symbol` from `methods()`. Pass the invocation's
+`CanonicalAstId` and the selected symbol to `bind_site` for workspace
+use. For a detached SSA body, populate `body.bindings.symbols` by local
+syntax ID. Refresh the bindings after editing call sites.
 
-For a returned handle, `Return` saves the value before unwinding.
-`ReturnCompleted` transfers that value to the caller after cleanup.
-A throwing `finally` can cancel the transfer. Reassigning the local in
-`finally` leaves the saved value intact.
+The reader recognizes framework nullable annotations, `NotNull`,
+`NotNullWhen`, `DoesNotReturn`, `DoesNotReturnIf` and disposable interface
+implementations in the assembly. It reads metadata without executing
+assembly code. The host resolves references across assemblies and supplies
+contracts for custom factories, ownership transfer and other APIs.
+
+A scoped cleanup saves the value at registration. `Return` saves the
+result before unwinding and `ReturnCompleted` transfers it to the caller
+after successful cleanup. A throwing `finally` can cancel the transfer.

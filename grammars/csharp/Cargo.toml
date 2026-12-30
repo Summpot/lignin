@@ -9,8 +9,10 @@ default = ["sem", "ql"]
 sem = ["dep:lignin-sem"]
 ql = ["sem", "dep:lignin-ql"]
 workspace = ["ql", "dep:lignin-db"]
+pe = ["sem", "dep:cildec"]
 
 [dependencies]
+cildec = { version = "0.1.0", optional = true }
 lignin-base.workspace = true
 lignin-syntax.workspace = true
 lignin-std.workspace = true

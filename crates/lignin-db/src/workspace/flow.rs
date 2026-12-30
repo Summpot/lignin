@@ -1,0 +1,544 @@
+//! Demand-driven interprocedural flow. Snapshots index signatures, then expand
+//! the call graph from requested roots. Salsa tracks the bodies in each SCC and
+//! the values of the summaries crossing SCC boundaries.
+
+use super::{RevisionDelta, Workspace, WorkspaceSnapshot};
+use crate::{
+    BoundaryBlockInput, LigninDb, body_scope_graph_query, body_semantic_resolution_query,
+    boundary_cfg_query, materialize_body_resolution, materialize_body_scope_graph,
+};
+use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, LanguageId, LocalNodeIndex};
+use lignin_sem::{
+    CfgNodeId as Node, Opcode,
+    flow::{Calls, ExternalSummaryProvider, FlowConfig, FlowResult, FunctionSummary, analyze},
+    ssa::{ArgumentOrder, Bindings, Definition, FunctionSignature, Slot, SsaBody, Symbol},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyAnalysis {
+    pub ssa: Arc<SsaBody>,
+    pub flow: FlowResult,
+    pub callees: BTreeMap<Node, Id>,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Settings {
+    pub config: Arc<FlowConfig>,
+    pub provider: Option<Arc<dyn ExternalSummaryProvider>>,
+}
+
+#[derive(Default)]
+pub(super) struct Index {
+    methods: BTreeMap<Id, Method>,
+    names: BTreeMap<(LanguageId, String, String), Vec<Id>>,
+}
+
+struct Method {
+    block: BoundaryBlockInput,
+    language: LanguageId,
+    signature: Arc<FunctionSignature>,
+    plan: OnceLock<Plan>,
+    analysis: OnceLock<Arc<BodyAnalysis>>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Plan {
+    block: BoundaryBlockInput,
+    signature: Arc<FunctionSignature>,
+    bindings: Arc<Bindings>,
+    contracts: Calls,
+    targets: BTreeMap<Node, (Id, ArgumentOrder)>,
+}
+
+fn identity(file: FileId, boundary: BoundaryId) -> Id {
+    Id::new(file, boundary, LocalNodeIndex(0))
+}
+
+#[salsa::tracked]
+pub fn boundary_ssa_query(
+    db: &dyn LigninDb,
+    block: BoundaryBlockInput,
+    signature: Arc<FunctionSignature>,
+    host: Arc<Bindings>,
+) -> Arc<SsaBody> {
+    let cfg = boundary_cfg_query(db, block);
+    let lang = *block.language(db);
+    let mut bindings = if db
+        .shared()
+        .languages()
+        .get(&lang)
+        .is_some_and(|b| b.semantic.is_some())
+    {
+        let graph = materialize_body_scope_graph(db, block, body_scope_graph_query(db, block));
+        let resolved =
+            materialize_body_resolution(db, block, body_semantic_resolution_query(db, block));
+        Bindings::from_resolution(&graph, &resolved)
+    } else {
+        Bindings::default()
+    };
+    bindings.symbols.extend(host.symbols.clone());
+    bindings.types.extend(host.types.clone());
+    bindings.type_names.extend(host.type_names.clone());
+    Arc::new(SsaBody::build(cfg.clone(), (*signature).clone(), bindings))
+}
+
+impl Plan {
+    fn ssa(&self, db: &dyn LigninDb) -> Arc<SsaBody> {
+        boundary_ssa_query(
+            db,
+            self.block,
+            self.signature.clone(),
+            self.bindings.clone(),
+        )
+        .clone()
+    }
+}
+
+/// External summaries and each direct callee outside the group are part of
+/// the key. Edits preserving a callee's summary reuse the caller's result.
+#[salsa::tracked]
+fn component_query(
+    db: &dyn LigninDb,
+    anchor: BoundaryBlockInput,
+    plans: Arc<BTreeMap<Id, Plan>>,
+    config: Arc<FlowConfig>,
+) -> Arc<BTreeMap<Id, Arc<BodyAnalysis>>> {
+    let _ = anchor;
+    let bodies: BTreeMap<_, _> = plans.iter().map(|(&id, p)| (id, p.ssa(db))).collect();
+    let recursive = plans.len() > 1
+        || plans
+            .iter()
+            .any(|(id, p)| p.targets.values().any(|(t, _)| t == id));
+    let mut summaries: BTreeMap<_, _> = plans
+        .keys()
+        .map(|&id| {
+            (
+                id,
+                FunctionSummary {
+                    never_returns: true,
+                    no_throw: true,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let limit = (plans.len() * 2 + 4).max(crate::MAX_CYCLE_ITERS);
+    for iteration in 1..=limit + 1 {
+        salsa::Database::unwind_if_revision_cancelled(db);
+        let mut results = BTreeMap::new();
+        let fallback = iteration > limit;
+        for (&id, p) in plans.iter() {
+            let mut calls = p.contracts.clone();
+            for (&site, (t, order)) in &p.targets {
+                if !fallback && let Some(s) = summaries.get(t) {
+                    calls.insert(site, s.for_arguments(order));
+                }
+            }
+            let ssa = bodies[&id].clone();
+            let flow = analyze(&ssa, &calls, &config);
+            let callees = p.targets.iter().map(|(&site, (t, _))| (site, *t)).collect();
+            results.insert(
+                id,
+                BodyAnalysis {
+                    ssa,
+                    flow,
+                    callees,
+                    iterations: iteration,
+                    converged: !fallback,
+                },
+            );
+        }
+        let next = results
+            .iter()
+            .map(|(&id, r)| (id, r.flow.summary.clone()))
+            .collect();
+        if !recursive || fallback || summaries == next {
+            return Arc::new(
+                results
+                    .into_iter()
+                    .map(|(id, body)| (id, Arc::new(body)))
+                    .collect(),
+            );
+        }
+        summaries = next;
+    }
+    unreachable!()
+}
+
+impl Workspace {
+    /// Replace the immutable metadata view for future snapshots.
+    pub fn set_external_summary_provider(
+        &mut self,
+        provider: Option<Arc<dyn ExternalSummaryProvider>>,
+    ) {
+        self.flow_settings.provider = provider;
+        self.pending.layout = true;
+        self.publish();
+    }
+    pub fn set_flow_config(&mut self, config: FlowConfig) {
+        self.flow_settings.config = Arc::new(config);
+        self.pending.layout = true;
+        self.publish();
+    }
+}
+
+impl WorkspaceSnapshot {
+    fn methods(&self) -> &Index {
+        self.flow_index.get_or_init(|| {
+            let mut index = Index::default();
+            for (&file, skeleton) in self.file_skeleton_inputs.iter() {
+                let language = *skeleton.language(&self.db);
+                let bundle = &self.languages[&language];
+                if bundle.cfg_kinds.lower_body.is_none()
+                    || self.vfs.entry(file).is_some_and(|e| e.interface_only)
+                {
+                    continue;
+                }
+                let mut signatures = if let Some(signatures) = bundle.cfg_kinds.signatures {
+                    if let Some(tree) = self.tree(file) {
+                        signatures(tree)
+                    } else {
+                        let text = self.vfs.load_analysis_text(file).unwrap_or_else(|_| {
+                            std::panic::resume_unwind(Box::new(salsa::Cancelled::Local))
+                        });
+                        signatures(&bundle.syntax.parse_file(&text, None))
+                    }
+                } else {
+                    BTreeMap::new()
+                };
+                for boundary in self.boundary_ids_for_file(file) {
+                    if boundary == BoundaryId::ROOT {
+                        continue;
+                    }
+                    let id = identity(file, boundary);
+                    let signature = signatures.remove(&boundary).unwrap_or_default();
+                    if !signature.name.is_empty() {
+                        index
+                            .names
+                            .entry((language, signature.owner.clone(), signature.name.clone()))
+                            .or_default()
+                            .push(id);
+                    }
+                    index.methods.insert(
+                        id,
+                        Method {
+                            block: self.boundary_block_inputs[&(file, boundary)],
+                            language,
+                            signature: Arc::new(signature),
+                            plan: OnceLock::new(),
+                            analysis: OnceLock::new(),
+                        },
+                    );
+                }
+            }
+            index
+        })
+    }
+
+    pub fn ssa(&self, file: FileId, boundary: BoundaryId) -> Option<Arc<SsaBody>> {
+        let id = identity(file, boundary);
+        let index = self.methods();
+        index.methods.get(&id)?;
+        Some(index.plan(self, id).ssa(&self.db))
+    }
+
+    /// Solve this body and its reachable callees in the pinned revision.
+    pub fn analyze_body(&self, file: FileId, boundary: BoundaryId) -> Option<Arc<BodyAnalysis>> {
+        let id = identity(file, boundary);
+        let index = self.methods();
+        let method = index.methods.get(&id)?;
+        if method.analysis.get().is_none() {
+            index.solve(self, [id]);
+        }
+        method.analysis.get().cloned()
+    }
+
+    pub fn function_summary(&self, file: FileId, boundary: BoundaryId) -> Option<FunctionSummary> {
+        Some(self.analyze_body(file, boundary)?.flow.summary.clone())
+    }
+
+    pub(super) fn project_flows(
+        &self,
+        delta: &RevisionDelta,
+        full: bool,
+        active: &lignin_ql::CanonicalPredicateSet,
+        slices: &mut Vec<(FileId, BoundaryId, Arc<lignin_ql::SessionAgnosticFactSlice>)>,
+    ) {
+        let index = self.methods();
+        let affected = if full || delta.layout || !delta.interfaces.is_empty() {
+            index.methods.keys().copied().collect()
+        } else {
+            let mut callers: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+            for &id in index.methods.keys() {
+                for (target, _) in index.plan(self, id).targets.values() {
+                    callers.entry(*target).or_default().push(id);
+                }
+            }
+            let mut work: Vec<_> = delta
+                .blocks
+                .iter()
+                .map(|&(file, b)| identity(file, b))
+                .collect();
+            let mut affected = BTreeSet::new();
+            while let Some(id) = work.pop() {
+                if index.methods.contains_key(&id) && affected.insert(id) {
+                    work.extend(callers.get(&id).into_iter().flatten().copied());
+                }
+            }
+            affected
+        };
+        index.solve(self, affected.iter().copied());
+        for id in affected {
+            let Some(result) = index.methods[&id].analysis.get() else {
+                continue;
+            };
+            let mut sink = lignin_ql::SessionAgnosticFactSink::default();
+            lignin_ql::project_flow_facts(&result.ssa, &result.flow, active, &mut sink);
+            let mut projected = sink.finalize();
+            for &predicate in &active.0 {
+                if let Some(slice) = projected.remove(&predicate) {
+                    slices.push((id.file, id.boundary, slice));
+                } else if !full {
+                    slices.push((
+                        id.file,
+                        id.boundary,
+                        Arc::new(lignin_ql::SessionAgnosticFactSlice {
+                            predicate,
+                            rows: Default::default(),
+                        }),
+                    ));
+                }
+            }
+        }
+    }
+}
+
+impl Index {
+    fn plan(&self, snap: &WorkspaceSnapshot, id: Id) -> &Plan {
+        let method = &self.methods[&id];
+        method.plan.get_or_init(|| {
+            let provider = snap.flow_settings.provider.as_deref();
+            let mut bindings = Bindings::default();
+            if let Some(p) = provider {
+                p.bindings(id, &mut bindings);
+            }
+            let ssa = boundary_ssa_query(
+                &snap.db,
+                method.block,
+                method.signature.clone(),
+                Arc::new(bindings.clone()),
+            );
+            let mut contracts = Calls::new();
+            let mut targets = BTreeMap::new();
+            let mut resolved = BTreeMap::new();
+            for (&site, inst) in &ssa.instructions {
+                if inst.op.arguments().is_none() {
+                    continue;
+                }
+                let Some(&origin) = ssa.cfg.node_to_local.get(&site) else {
+                    continue;
+                };
+                let (target, summary) = resolved.entry(origin).or_insert_with(|| {
+                    let symbol = ssa
+                        .symbol(site)
+                        .cloned()
+                        .or_else(|| provider.and_then(|p| p.bind(ssa, site)));
+                    let source = match &symbol {
+                        Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
+                            let sig = &self.methods[t].signature;
+                            order(ssa, site, sig, false).map(|indices| (*t, indices))
+                        }
+                        None => self.resolve(method.language, ssa, site, &bindings),
+                        _ => None,
+                    };
+                    if let Some((t, _)) = source {
+                        bindings.symbols.insert(origin, Symbol::Source(t));
+                        let ty = &self.methods[&t].signature.return_type;
+                        if !ty.is_empty() {
+                            bindings
+                                .type_names
+                                .entry(origin)
+                                .or_insert_with(|| ty.clone());
+                        }
+                        (source, None)
+                    } else if let Some(symbol) = symbol {
+                        let summary = provider.and_then(|p| p.call_summary(&symbol, ssa, site));
+                        bindings.symbols.insert(origin, symbol);
+                        (None, summary)
+                    } else {
+                        (None, None)
+                    }
+                });
+                if let Some(t) = target {
+                    targets.insert(site, t.clone());
+                }
+                if let Some(s) = summary {
+                    contracts.insert(site, s.clone());
+                }
+            }
+            Plan {
+                block: method.block,
+                signature: method.signature.clone(),
+                bindings: Arc::new(bindings),
+                contracts,
+                targets,
+            }
+        })
+    }
+
+    fn resolve(
+        &self,
+        language: LanguageId,
+        ssa: &SsaBody,
+        site: Node,
+        bindings: &Bindings,
+    ) -> Option<(Id, ArgumentOrder)> {
+        let inst = &ssa.instructions[&site];
+        let (owner, name, require_static) = match &inst.op {
+            Opcode::Call {
+                name,
+                receiver: false,
+                ..
+            } => (
+                ssa.signature.owner.as_str(),
+                name.as_str(),
+                ssa.signature.is_static.then_some(true),
+            ),
+            Opcode::Call {
+                name,
+                receiver: true,
+                ..
+            } => {
+                let base = inst.inputs[0];
+                if let Some(ty) = ssa.type_name(base).or_else(|| {
+                    ssa.origin(ssa.canonical(base))
+                        .and_then(|origin| bindings.type_names.get(&origin))
+                        .map(String::as_str)
+                }) {
+                    (ty, name.as_str(), Some(false))
+                } else {
+                    let Definition::Entry(Slot::Local(p)) = &ssa.definitions[&ssa.canonical(base)]
+                    else {
+                        return None;
+                    };
+                    if p.declaration.is_some() || p.temporary.is_some() {
+                        return None;
+                    }
+                    (p.name.as_str(), name.as_str(), Some(true))
+                }
+            }
+            Opcode::Alloc { ty, .. } => (ty.as_str(), ty.rsplit('.').next()?, Some(false)),
+            _ => return None,
+        };
+        if owner.is_empty() || name.is_empty() {
+            return None;
+        }
+        let namespace = ssa.signature.owner.rsplit_once('.').map(|(ns, _)| ns);
+        let mut owners = vec![owner.to_owned()];
+        if let Some(ns) = namespace
+            && !owner.contains('.')
+        {
+            owners.push(format!("{ns}.{owner}"));
+        }
+        let mut candidates = owners
+            .into_iter()
+            .filter_map(|ty| self.names.get(&(language, ty, name.to_owned())))
+            .flatten()
+            .filter_map(|&t| {
+                let signature = &self.methods[&t].signature;
+                if require_static.is_some_and(|required| required != signature.is_static)
+                    || signature.constructor != matches!(inst.op, Opcode::Alloc { .. })
+                {
+                    return None;
+                }
+                Some((t, order(ssa, site, signature, true)?))
+            });
+        let result = candidates.next()?;
+        if candidates.next().is_some() || self.methods[&result.0].signature.overridable {
+            return None;
+        }
+        Some(result)
+    }
+
+    fn solve(&self, snap: &WorkspaceSnapshot, roots: impl IntoIterator<Item = Id>) {
+        let mut stack = Vec::from_iter(roots);
+        let mut edges = BTreeMap::new();
+        while let Some(id) = stack.pop() {
+            if self.methods[&id].analysis.get().is_some() || edges.contains_key(&id) {
+                continue;
+            }
+            let children: BTreeSet<_> = self
+                .plan(snap, id)
+                .targets
+                .values()
+                .map(|(t, _)| *t)
+                .filter(|t| self.methods[t].analysis.get().is_none())
+                .collect();
+            stack.extend(children.iter().copied());
+            edges.insert(id, children);
+        }
+        let nodes: Vec<_> = edges.keys().copied().collect();
+        for group in crate::scc::components(&nodes, &edges) {
+            let mut plans = BTreeMap::new();
+            for &id in &group {
+                let mut plan = self.plan(snap, id).clone();
+                for (&site, (t, order)) in &plan.targets {
+                    if group.binary_search(t).is_err() {
+                        let callee = self.methods[t]
+                            .analysis
+                            .get()
+                            .expect("callee precedes caller");
+                        plan.contracts
+                            .insert(site, callee.flow.summary.for_arguments(order));
+                    }
+                }
+                plans.insert(id, plan);
+            }
+            let results = component_query(
+                &snap.db,
+                self.methods[&group[0]].block,
+                Arc::new(plans),
+                snap.flow_settings.config.clone(),
+            );
+            for (&id, analysis) in results.iter() {
+                let _ = self.methods[&id].analysis.set(analysis.clone());
+            }
+        }
+    }
+}
+
+fn order(
+    ssa: &SsaBody,
+    site: Node,
+    sig: &FunctionSignature,
+    check_types: bool,
+) -> Option<ArgumentOrder> {
+    let inst = &ssa.instructions[&site];
+    let args = inst.op.arguments()?;
+    if args.len() != sig.parameters.len() {
+        return None;
+    }
+    let offset = usize::from(matches!(inst.op, Opcode::Call { receiver: true, .. }));
+    let order = sig.argument_order(args)?;
+    for (&formal, &i) in &order {
+        let p = &sig.parameters[formal];
+        if p.mode != args[i].mode {
+            return None;
+        }
+        if check_types
+            && let Some(ty) = ssa.type_name(inst.inputs[i + offset])
+            && !ty.is_empty()
+            && !p.ty.is_empty()
+            && ty != p.ty
+        {
+            return None;
+        }
+    }
+    Some(order)
+}

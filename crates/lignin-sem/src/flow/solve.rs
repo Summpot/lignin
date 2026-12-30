@@ -1,0 +1,326 @@
+use super::state::State;
+use super::*;
+use crate::{
+    ArgumentMode, CfgEdgeKind,
+    ssa::{Definition, Slot},
+};
+use std::collections::VecDeque;
+
+#[derive(Default)]
+struct Partition {
+    paths: Vec<State>,
+    merged: bool,
+    changes: usize,
+}
+
+impl Partition {
+    fn admit(&mut self, state: State, budget: usize, config: &FlowConfig) -> Option<State> {
+        if self.paths.contains(&state) {
+            return None;
+        }
+        if !self.merged && self.paths.len() < budget.max(1) {
+            self.paths.push(state.clone());
+            return Some(state);
+        }
+        let mut changed = false;
+        if !self.merged {
+            self.merged = true;
+            while self.paths.len() > 1 {
+                let b = self.paths.pop().unwrap();
+                changed |= self.paths[0].join(&b, false, config);
+            }
+        }
+        changed |= self.paths[0].join(&state, self.changes >= config.widen_after, config);
+        if !changed {
+            return None;
+        }
+        self.changes += 1;
+        Some(self.paths[0].clone())
+    }
+}
+
+/// Trace each SSA use back to its definition. Only splits, joins and exits
+/// retain sets. Phi inputs are live on their own incoming edge.
+fn live_values(body: &SsaBody, cut: &[bool]) -> Vec<BTreeSet<ValueId>> {
+    let mut live = vec![BTreeSet::new(); cut.len()];
+    let mut pred = vec![Vec::new(); cut.len()];
+    for edge in &body.cfg.edges {
+        pred[edge.to.0 as usize].push(edge.from);
+    }
+    let mut seen = vec![None; cut.len()];
+    let mut work = Vec::new();
+    for (&id, def) in &body.definitions {
+        if matches!(def, Definition::Effect(_) | Definition::Entry(Slot::Memory)) {
+            continue;
+        }
+        if let Some(uses) = body.uses.get(&id) {
+            for u in uses {
+                if let Some(p) = u.predecessor {
+                    if !matches!(def,Definition::Instruction(n) if *n==p) {
+                        work.push(p);
+                    }
+                } else {
+                    work.push(u.node);
+                }
+            }
+        }
+        if body.outputs.values().any(|&v| v == id) {
+            work.push(body.cfg.normal_exit);
+        }
+        while let Some(node) = work.pop() {
+            let i = node.0 as usize;
+            if seen[i] == Some(id) || matches!(def,Definition::Instruction(n) if *n==node) {
+                continue;
+            }
+            seen[i] = Some(id);
+            if cut[i] {
+                live[i].insert(id);
+            }
+            if !matches!(def,Definition::Phi(n) if *n==node) {
+                work.extend_from_slice(&pred[i]);
+            }
+        }
+    }
+    live
+}
+
+/// Keep disjoint states at joins until the path budget is exhausted. After
+/// merging a partition all further incoming states monotonically grow it.
+/// Only joins need retained inputs. Straight-line transfers consume their state.
+pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult {
+    let mut engine = Engine {
+        body,
+        calls,
+        config,
+        result: FlowResult::default(),
+    };
+    let cfg = &body.cfg;
+    let branches: BTreeMap<_, _> = cfg
+        .branch_edges
+        .iter()
+        .map(|b| ((b.from, b.to), b.kind))
+        .collect();
+    let mut succ = vec![Vec::new(); cfg.node_count];
+    let mut degree = vec![0; cfg.node_count];
+    for e in &cfg.edges {
+        succ[e.from.0 as usize].push((
+            e.to,
+            e.kind == CfgEdgeKind::Exceptional,
+            branches.get(&(e.from, e.to)).copied(),
+        ));
+        degree[e.to.0 as usize] += 1;
+    }
+    let cuts: Vec<_> = (0..cfg.node_count)
+        .map(|i| {
+            degree[i] > 1
+                || succ[i].len() > 1
+                || Node(i as u32) == cfg.normal_exit
+                || Some(Node(i as u32)) == cfg.exception_exit
+        })
+        .collect();
+    let live = live_values(body, &cuts);
+    let initial = State::entry(body, config);
+    engine.result.values = initial.values.clone();
+    let mut work = VecDeque::from([(cfg.entry, initial)]);
+    let mut joins: BTreeMap<Node, Partition> = BTreeMap::new();
+    let mut normal = Vec::new();
+    let mut thrown = Vec::new();
+    while let Some((node, mut state)) = work.pop_front() {
+        engine.result.reachable.insert(node);
+        if node == cfg.normal_exit || Some(node) == cfg.exception_exit {
+            engine.obligations(&state, node);
+            if node == cfg.normal_exit {
+                normal.push(state);
+            } else {
+                thrown.push(state);
+            }
+            continue;
+        }
+        let successors = &succ[node.0 as usize];
+        for (index, &(next, exception, branch)) in successors.iter().enumerate() {
+            let mut out = if index + 1 == successors.len() {
+                std::mem::take(&mut state)
+            } else {
+                state.clone()
+            };
+            if !engine.step(&mut out, node, exception, branch) {
+                continue;
+            }
+            engine.result.feasible_edges.insert((node, next));
+            out.enter(body, next, node);
+            if let Some(phis) = body.phis.get(&next) {
+                for phi in phis.iter().filter(|p| p.slot != Slot::Memory) {
+                    engine
+                        .result
+                        .observe_value(phi.result, &out.get(phi.result));
+                }
+            }
+            if cuts[next.0 as usize] {
+                out.retain_live(body, &live[next.0 as usize]);
+            }
+            if degree[next.0 as usize] > 1 || next == cfg.entry {
+                let back = cfg.dominates(next, node);
+                if back && !cfg.pdom_intervals.contains_key(&next) {
+                    engine.obligations(&out, node);
+                }
+                let join = joins.entry(next).or_default();
+                let budget = if back {
+                    config.path_budget.min(config.widen_after.max(1))
+                } else {
+                    config.path_budget
+                };
+                let admitted = join.admit(out, budget, config);
+                if join.merged {
+                    engine.result.merged_at.insert(next);
+                }
+                let Some(merged) = admitted else {
+                    continue;
+                };
+                out = merged;
+            }
+            work.push_back((next, out));
+        }
+    }
+    infer(&mut engine.result.summary, body, &normal, &thrown);
+    engine.result
+}
+
+fn unanimous<T: Eq>(mut it: impl Iterator<Item = T>) -> Option<T> {
+    let first = it.next()?;
+    it.all(|x| x == first).then_some(first)
+}
+
+fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown: &[State]) {
+    summary.is_static = body.signature.is_static;
+    summary.never_returns = normal.is_empty();
+    summary.no_throw = thrown.is_empty();
+    if normal.is_empty() {
+        return;
+    }
+    // Only effects shared by every completing path escape the body. A
+    // common prefix of all exceptional paths also holds on failed calls.
+    if let Some(Some(trace)) = unanimous(normal.iter().map(|s| s.events.as_ref())) {
+        summary.events = trace.clone();
+        if !thrown.is_empty() {
+            for (i, event) in summary.events.iter_mut().enumerate() {
+                event.on_attempt = thrown.iter().all(|s| {
+                    s.events
+                        .as_ref()
+                        .is_some_and(|v| v.starts_with(&trace[..=i]))
+                });
+            }
+        }
+    }
+    let mut subjects = BTreeMap::new();
+    let mut conditions = BTreeSet::from([Target::Result]);
+    for (i, &id) in body.parameters.iter().enumerate() {
+        let t = Target::Argument(i);
+        subjects.insert(t, body.outputs.get(&i).copied().unwrap_or(id));
+        if body.signature.parameters[i].mode != ArgumentMode::Out {
+            conditions.insert(t);
+            if !thrown.is_empty()
+                && normal
+                    .iter()
+                    .all(|s| s.get(id).nullness == Nullness::NonNull)
+            {
+                summary.throws_if_null.insert(t);
+            }
+            if let Some(Some(truth)) = unanimous(normal.iter().map(|s| s.get(id).truth)) {
+                summary.requires_truth.insert(t, truth);
+            }
+        }
+    }
+    for (&t, &value) in &subjects {
+        if let Some(n) = unanimous(normal.iter().map(|s| s.get(value).nullness))
+            && n != Nullness::Maybe
+        {
+            summary.ensures.insert(t, n);
+        }
+    }
+    let returned: Vec<_> = normal.iter().filter_map(|s| s.returned.as_ref()).collect();
+    if returned.len() == normal.len() {
+        summary.return_null = unanimous(returned.iter().map(|v| v.nullness)).unwrap_or_default();
+        summary.return_truth = unanimous(returned.iter().map(|v| v.truth)).flatten();
+        summary.returns_owned = normal.iter().all(|s| s.returned_owned);
+        summary.return_alias = unanimous(returned.iter().map(|v| match v.points_to.first() {
+            Some(AbstractLoc::Parameter(i)) if v.points_to.len() == 1 => Some(Target::Argument(*i)),
+            Some(AbstractLoc::Receiver) if v.points_to.len() == 1 => Some(Target::Receiver),
+            _ => None,
+        }))
+        .flatten();
+        for v in returned {
+            summary.taint_from.extend(&v.dependencies);
+            if v.dependencies.is_empty() {
+                summary.taint_source |= v.taint;
+            }
+        }
+    }
+    for (target, loc) in std::iter::once((Target::Receiver, AbstractLoc::Receiver))
+        .chain((0..body.parameters.len()).map(|i| (Target::Argument(i), AbstractLoc::Parameter(i))))
+    {
+        let has = |s: &State, status: &str| {
+            s.machines
+                .get(&(loc, OWNERSHIP.into()))
+                .is_some_and(|states| states.len() == 1 && states.contains(status))
+        };
+        if normal.iter().chain(thrown).all(|s| has(s, "released")) {
+            summary.releases.insert(target);
+        }
+        if summary.return_alias != Some(target) && normal.iter().all(|s| has(s, "escaped")) {
+            summary.captures.insert(target);
+        }
+    }
+    for condition in conditions {
+        for truth in [false, true] {
+            let mut candidates = Vec::new();
+            for state in normal {
+                let test = match condition {
+                    Target::Result => state.returned.as_ref().and_then(|v| v.symbol),
+                    Target::Argument(i) => Some(body.parameters[i]),
+                    _ => None,
+                };
+                let Some(test) = test else {
+                    continue;
+                };
+                let mut s = state.clone();
+                if s.assume(test, truth) {
+                    candidates.push(s);
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            for (&subject, &id) in &subjects {
+                if condition == subject || summary.ensures.contains_key(&subject) {
+                    continue;
+                }
+                if let Some(n) = unanimous(candidates.iter().map(|s| s.get(id).nullness))
+                    && n != Nullness::Maybe
+                {
+                    summary.conditions.insert(Conditional {
+                        condition,
+                        truth,
+                        subject,
+                        nullness: n,
+                    });
+                }
+            }
+            if condition != Target::Result
+                && summary.return_null == Nullness::Maybe
+                && let Some(Some(n)) = unanimous(
+                    candidates
+                        .iter()
+                        .map(|s| s.returned.as_ref().map(|v| v.nullness)),
+                )
+                && n != Nullness::Maybe
+            {
+                summary.conditions.insert(Conditional {
+                    condition,
+                    truth,
+                    subject: Target::Result,
+                    nullness: n,
+                });
+            }
+        }
+    }
+}

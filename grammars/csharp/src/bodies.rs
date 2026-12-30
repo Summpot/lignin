@@ -57,6 +57,15 @@ impl CsharpBody<'_> {
         self.boundary.ast_ids.nodes(&self.syntax, text)
     }
 
+    #[cfg(feature = "sem")]
+    pub fn ssa(&self) -> lignin_sem::ssa::SsaBody {
+        lignin_sem::ssa::SsaBody::build(
+            std::sync::Arc::new(self.cfg()),
+            crate::cfg::signature(&self.syntax),
+            Default::default(),
+        )
+    }
+
     /// Build a graph with access to the declaration's parameter names.
     #[cfg(feature = "sem")]
     pub fn cfg(&self) -> lignin_sem::BodyCfg {

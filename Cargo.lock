@@ -297,6 +297,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cildec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa8ed235a4fd6644c38c94bf4827ebe5f6f6cc55eddd20db77cf0063d92070c2"
+
+[[package]]
 name = "clap"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1438,6 +1444,7 @@ dependencies = [
 name = "lignin-lang-csharp"
 version = "0.1.0"
 dependencies = [
+ "cildec",
  "lignin-base",
  "lignin-db",
  "lignin-ql",

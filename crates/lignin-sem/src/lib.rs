@@ -1,13 +1,16 @@
 pub mod cfg;
 pub mod driver;
+pub mod flow;
 pub mod hooks;
 pub mod scope;
+pub mod ssa;
 pub mod types;
 
 pub use cfg::{
-    ArgumentMode, BodyCfg, BodyLowering, CfgArgument, CfgBranchEdge, CfgBranchKind, CfgBuilder,
-    CfgCondition, CfgEdge, CfgEdgeKind, CfgInstruction, CfgNodeId, CfgPlace, CfgRoutes, CfgScope,
-    CfgSyntaxKinds, CfgTarget, EulerInterval,
+    ArgumentMode, Binary, BodyCfg, BodyLowering, CallArgument, CfgArgument, CfgBranchEdge,
+    CfgBranchKind, CfgBuilder, CfgEdge, CfgEdgeKind, CfgInstruction, CfgNodeId, CfgPlace,
+    CfgRoutes, CfgScope, CfgSyntaxKinds, CfgTarget, Constant, Destination, EulerInterval,
+    Instruction, Opcode, Operand, Unary,
 };
 pub use driver::{
     Assignment, AssignmentBinding, AssignmentSite, ImportSite, NarrowingGuard, ParsedImport,

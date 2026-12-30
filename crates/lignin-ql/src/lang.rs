@@ -23,11 +23,14 @@ pub const STDLIB_MAY_LEAK_LIGQ: &str = r#"
 
 (rule (leak_endpoint ?exit) (cfg_exit ?boundary ?exit))
 (rule (leak_endpoint ?loop) (cfg_nonterminating ?loop))
-(query
+(rule (leaking ?res)
   (live_res ?res ?exit)
   (leak_endpoint ?exit)
   (not (closes_res ?exit ?res))
-  (not (escapes_res ?exit ?res))
+  (not (escapes_res ?exit ?res)))
+(rule (leaking ?res) (flow_leak ?res ?exit))
+(query
+  (leaking ?res)
   (emit-diagnostic :kind "resource-leak" :node ?res))
 "#;
 

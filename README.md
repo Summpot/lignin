@@ -449,7 +449,7 @@ branch edges, dominators and postdominators.
 The [structured builder](crates/lignin-sem/src/cfg/builder.rs) manages
 normal and exceptional exits, branch joins, loop targets, writebacks,
 ordered handlers and cleanup continuations. A frontend supplies operand order and registers
-cleanup code with `protect` or `scoped_resource`. A jump runs the cleanups
+cleanup code with `protect` or `scoped_cleanup`. A jump runs the cleanups
 between the current scope and its target in reverse registration order.
 `labeled_block` tracks jump targets as resources are registered. For
 conditional compilation, `alternatives` joins the completing arms and
@@ -460,6 +460,48 @@ Use `cfg_normal_exit` and `cfg_exception_exit` to query individual exits.
 `cfg_exit` identifies the common postdominator root. `cfg_node_syntax`
 maps an execution site to its originating syntax node, including multiple
 executions of a single cleanup clause.
+
+### Analyze value flow
+
+The [SSA builder](crates/lignin-sem/src/ssa.rs) versions lexical bindings
+and memory over the explicit control graph. Each instruction retains its
+execution site. A phi maps incoming predecessors to values. The shared
+[flow engine](crates/lignin-sem/src/flow.rs) tracks predicates, abstract
+objects, fields, indices, integer intervals, initialization, taint and
+finite state machines. `FlowConfig` controls partitioning and widening.
+
+For a registered instruction frontend, call
+`WorkspaceSnapshot::analyze_body(file, boundary)` to obtain SSA, caller
+edges, flow facts and a function summary. The workspace solves recursive
+groups together and caches results by body and incoming summaries.
+External contracts use stable symbol identities. See the
+[C# examples](grammars/csharp/README.md) for standalone analysis,
+bound metadata contracts and LigninQL projection.
+
+A LigninQL rule can report a receiver whose incoming paths include
+unknown nullness. Join the execution site with its syntax for diagnostics.
+
+```lisp
+(query
+  (flow_deref ?site "Maybe")
+  (cfg_node_syntax ?site ?syntax)
+  (emit-diagnostic :kind "possible-null" :node ?syntax))
+```
+
+The [flow relations](crates/lignin-ql/src/flow.rs) use boundary-local
+identities for values and execution sites. `ssa_operand` and `flow_null`
+use zero-based operand positions. A receiver, when present, occupies
+position zero. `ssa_flow` relates definitions to their consumers,
+`ssa_phi` identifies incoming values by predecessor, and `ssa_memory`
+links a memory access to its input and output versions. `flow_edge`
+contains feasible edges. `flow_value` tracks symbols through feasible
+copies, merges, stores and loads. `ssa_target` links calls to bound
+methods. Join `summary_access` with `summary_segment` and `summary_index`
+to inspect each step of a read or write path.
+`flow_state` records state transitions and
+`flow_obligation` records outstanding obligations at exits. The standard
+leak query uses `flow_leak` on instruction frontends and token events on
+structural frontends.
 
 ### Highlight a parsed tree
 

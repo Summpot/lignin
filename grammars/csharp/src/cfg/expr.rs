@@ -19,230 +19,388 @@ fn member_name(tail: &Node) -> String {
     token(tail, 1).unwrap_or_else(|| "[]".into())
 }
 
-pub(super) fn copied_place(cfg: &CfgBuilder<'_>, n: &Node) -> Option<CfgPlace> {
-    match kind(n) {
-        K::NameExpr | K::MemberExpr | K::IndexExpr => Some(cfg.place(spelling(n))),
-        K::ExprList => operand(n).and_then(|v| copied_place(cfg, &v)),
-        K::ParenExpr => unparen(n).and_then(|v| copied_place(cfg, &v)),
-        _ => None,
-    }
-}
-
-pub(super) fn value_origin(cfg: &CfgBuilder<'_>, n: &Node) -> Option<lignin_base::LocalNodeIndex> {
-    if kind(n) == K::ParenExpr
-        && let Some(inner) = unparen(n)
-    {
-        return value_origin(cfg, &inner);
-    }
-    cfg.local(n)
-}
-
 pub(super) fn condition(cfg: &mut CfgBuilder<'_>, n: &Node, yes: Id, no: Id) {
     if cfg.current.is_none() {
         return;
     }
-    let k = kind(n);
-    if k == K::ParenExpr
-        && let Some(inner) = unparen(n)
-    {
-        condition(cfg, &inner, yes, no);
-    } else if k == K::UnaryExpr
-        && token(n, 0).as_deref() == Some("!")
-        && let Some(inner) = operand(n)
-    {
-        condition(cfg, &inner, no, yes);
-    } else if matches!(k, K::AndExpr | K::OrExpr)
-        && let [lhs, rhs] = children(n).as_slice()
-    {
-        let right = cfg.node(None);
-        if k == K::AndExpr {
-            condition(cfg, lhs, right, no);
-        } else {
-            condition(cfg, lhs, yes, right);
-        }
-        cfg.resume(right);
-        condition(cfg, rhs, yes, no);
-    } else if k == K::LiteralExpr && matches!(spelling(n).as_str(), "true" | "false") {
-        cfg.jump(if spelling(n) == "true" { yes } else { no });
-    } else {
-        expression(cfg, n);
-        let mut test = CfgCondition::Boolean;
-        if k == K::EqualityExpr
-            && let [a, b] = children(n).as_slice()
+    match kind(n) {
+        K::ParenExpr if let Some(inner) = unparen(n) => condition(cfg, &inner, yes, no),
+        K::UnaryExpr
+            if token(n, 0).as_deref() == Some("!")
+                && let Some(inner) = operand(n) =>
         {
-            let (a, b) = if spelling(a) == "null" {
-                (b, a)
+            condition(cfg, &inner, no, yes)
+        }
+        K::AndExpr | K::OrExpr if let [a, b] = children(n).as_slice() => {
+            let right = cfg.node(None);
+            if kind(n) == K::AndExpr {
+                condition(cfg, a, right, no);
             } else {
-                (a, b)
-            };
-            if spelling(b) == "null" {
-                let p = cfg.place(spelling(a));
-                test = if token(n, 1).as_deref() == Some("==") {
-                    CfgCondition::IsNull(p)
-                } else {
-                    CfgCondition::NotNull(p)
-                };
+                condition(cfg, a, yes, right);
             }
-        } else if k == K::IsExpr
-            && let [a, b] = children(n).as_slice()
-        {
-            let p = cfg.place(spelling(a));
-            test = match spelling(b).as_str() {
-                "isnull" => CfgCondition::IsNull(p),
-                "isnotnull" | "is{}" => CfgCondition::NotNull(p),
-                _ => test,
-            };
+            cfg.resume(right);
+            condition(cfg, b, yes, no);
         }
-        cfg.branch_on(n, test, yes, no);
+        K::LiteralExpr if matches!(spelling(n).as_str(), "true" | "false") => {
+            cfg.jump(if spelling(n) == "true" { yes } else { no })
+        }
+        _ => {
+            let value = expression(cfg, n);
+            cfg.branch_on(n, value, yes, no);
+        }
     }
 }
 
-pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) {
+fn binary(token: &str) -> Binary {
+    match token {
+        "==" => Binary::Eq,
+        "!=" => Binary::Ne,
+        "<" => Binary::Lt,
+        "<=" => Binary::Le,
+        ">" => Binary::Gt,
+        ">=" => Binary::Ge,
+        "+" => Binary::Add,
+        "-" => Binary::Sub,
+        "*" => Binary::Mul,
+        "/" => Binary::Div,
+        "%" => Binary::Rem,
+        "&" => Binary::And,
+        "|" => Binary::Or,
+        "^" => Binary::Xor,
+        "<<" => Binary::Shl,
+        ">>" | ">>>" => Binary::Shr,
+        _ => Binary::Other,
+    }
+}
+
+fn literal(n: &Node) -> Constant {
+    let s = spelling(n);
+    match s.as_str() {
+        "true" => Constant::Bool(true),
+        "false" => Constant::Bool(false),
+        "null" => Constant::Null,
+        _ if s.starts_with(['"', '@']) => Constant::Text(s),
+        _ => {
+            let digits = s.trim_end_matches(['u', 'U', 'L', 'l']).replace('_', "");
+            let number = if let Some(hex) = digits
+                .strip_prefix("0x")
+                .or_else(|| digits.strip_prefix("0X"))
+            {
+                i64::from_str_radix(hex, 16)
+            } else if let Some(bits) = digits
+                .strip_prefix("0b")
+                .or_else(|| digits.strip_prefix("0B"))
+            {
+                i64::from_str_radix(bits, 2)
+            } else {
+                digits.parse()
+            };
+            number.map_or(Constant::Other(s), Constant::Int)
+        }
+    }
+}
+
+fn fallible(cfg: &mut CfgBuilder<'_>, n: &Node, op: Op, inputs: impl Into<Vec<V>>) -> V {
+    cfg.fallible(n, Inst::new(op, inputs))
+        .map_or(V::Unknown, V::Result)
+}
+
+fn choose(
+    cfg: &mut CfgBuilder<'_>,
+    n: &Node,
+    test: impl FnOnce(&mut CfgBuilder<'_>, Id, Id),
+    left: impl FnOnce(&mut CfgBuilder<'_>) -> V,
+    right: impl FnOnce(&mut CfgBuilder<'_>) -> V,
+) -> V {
+    let slot = cfg.temporary(String::new());
+    cfg.if_else(
+        test,
+        |c| {
+            let v = left(c);
+            c.assign(n, slot.clone(), v);
+        },
+        |c| {
+            let v = right(c);
+            c.assign(n, slot.clone(), v);
+        },
+    );
+    cfg.value(n, Op::Copy, [V::Local(slot)])
+}
+
+pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     if cfg.current.is_none() {
-        return;
+        return V::Unknown;
     }
     match kind(n) {
-        K::NameExpr
-        | K::LiteralExpr
-        | K::Type
-        | K::NamedType
-        | K::TypeArgs
-        | K::DefaultExpr
-        | K::TypeQuery
-        | K::RawString
-        | K::Directive => {}
+        K::NameExpr => cfg.value(n, Op::Copy, [V::Local(cfg.place(spelling(n)))]),
+        K::Expr if matches!(token(n, 0).as_deref(), Some("this" | "base")) => {
+            cfg.value(n, Op::Receiver, [])
+        }
+        K::LiteralExpr | K::RawString => {
+            let c = literal(n);
+            let ty = match &c {
+                Constant::Bool(_) => Some("bool"),
+                Constant::Text(_) => Some("string"),
+                Constant::Int(i)
+                    if i32::try_from(*i).is_ok()
+                        && !spelling(n).ends_with(['u', 'U', 'l', 'L']) =>
+                {
+                    Some("int")
+                }
+                _ => None,
+            };
+            let mut inst = Inst::new(Op::Const(c), []);
+            inst.ty = ty.map(str::to_owned);
+            cfg.emit(n, inst).map_or(V::Unknown, V::Result)
+        }
+        K::Type | K::NamedType | K::TypeArgs | K::Directive => V::Unknown,
         K::ThrowExpr => {
-            let value = operand(n);
-            if let Some(v) = &value {
-                expression(cfg, v);
-            }
-            let value = value.as_ref().and_then(|v| cfg.local(v));
+            let value = operand(n).map(|v| expression(cfg, &v));
             cfg.throw_value(n, value);
+            V::Unknown
         }
         K::LambdaExpr | K::AnonymousMethod => capture(cfg, n),
         K::CallExpr | K::MemberExpr | K::IndexExpr | K::ConditionalAccessExpr => {
             let mut skip = None;
-            chain(cfg, n, &mut skip);
-            if let Some(done) = skip {
-                cfg.join(done);
-            }
+            let value = chain(cfg, n, &mut skip);
+            let Some(null) = skip else {
+                return value;
+            };
+            let slot = cfg.temporary(String::new());
+            let done = cfg.node(None);
+            cfg.assign(n, slot.clone(), value);
+            cfg.jump(done);
+            cfg.resume(null);
+            let absent = cfg.value(n, Op::Const(Constant::Null), []);
+            cfg.assign(n, slot.clone(), absent);
+            cfg.join(done);
+            cfg.value(n, Op::Copy, [V::Local(slot)])
         }
         K::NewExpr => creation(cfg, n),
-        K::AndExpr | K::OrExpr => {
-            let yes = cfg.node(None);
-            let no = cfg.node(None);
-            condition(cfg, n, yes, no);
-            cfg.resume(yes);
-            cfg.join(no);
-        }
+        K::AndExpr | K::OrExpr => choose(
+            cfg,
+            n,
+            |c, y, f| condition(c, n, y, f),
+            |c| c.value(n, Op::Const(Constant::Bool(true)), []),
+            |c| c.value(n, Op::Const(Constant::Bool(false)), []),
+        ),
         K::ConditionalExpr => {
             let parts = children(n);
             let [test, tail] = parts.as_slice() else {
-                return;
+                return V::Unknown;
             };
             let arms = children(tail);
-            let [left, right] = arms.as_slice() else {
-                return;
+            let [a, b] = arms.as_slice() else {
+                return V::Unknown;
             };
-            cfg.if_else(
-                |cfg, yes, no| condition(cfg, test, yes, no),
-                |cfg| expression(cfg, left),
-                |cfg| expression(cfg, right),
-            );
+            choose(
+                cfg,
+                n,
+                |c, y, f| condition(c, test, y, f),
+                |c| expression(c, a),
+                |c| expression(c, b),
+            )
         }
         K::SwitchExpr => switch_expression(cfg, n),
-        K::CoalesceExpr | K::AssignmentExpr => {
-            let parts = children(n);
-            let [lhs, rhs] = parts.as_slice() else { return };
-            // A simple store evaluates the location first but does not read it.
-            // The receiver check belongs to the store, after evaluating the RHS.
-            let store = if kind(n) == K::AssignmentExpr
-                && token(n, 1).as_deref() == Some("=")
-                && matches!(kind(lhs), K::MemberExpr | K::IndexExpr)
-                && let [base, tail] = children(lhs).as_slice()
-            {
-                expression(cfg, base);
-                expression(cfg, tail);
-                Some(Op::Dereference {
-                    target: cfg.place(spelling(base)),
-                    member: member_name(tail),
-                    conditional: false,
-                })
-            } else {
-                expression(cfg, lhs);
-                None
-            };
-            let target = cfg.place(spelling(lhs));
-            let mut skip = None;
-            if kind(n) == K::CoalesceExpr || token(n, 1).as_deref() == Some("??=") {
-                let done = cfg.node(None);
-                let assign = cfg.node(None);
-                cfg.branch_on(lhs, CfgCondition::HasValue(target.clone()), done, assign);
-                cfg.resume(assign);
-                skip = Some(done);
-            }
-            expression(cfg, rhs);
-            if let Some(store) = store {
-                dereference(cfg, lhs, store);
-            }
-            if kind(n) == K::AssignmentExpr {
-                if matches!(kind(lhs), K::MemberExpr | K::IndexExpr)
-                    && let Some(value) = cfg.local(rhs)
-                {
-                    cfg.emit(
-                        n,
-                        Op::Store {
-                            target,
-                            value,
-                            source: copied_place(cfg, rhs),
-                        },
-                    );
-                } else {
-                    assignment(cfg, n, target, Some(rhs), None);
-                }
-            }
-            if let Some(done) = skip {
-                cfg.join(done);
-            }
-        }
+        K::CoalesceExpr | K::AssignmentExpr => assignment(cfg, n),
         K::AwaitExpr => {
-            if let Some(value) = operand(n) {
-                expression(cfg, &value);
-            }
-            cfg.fallible(n, Op::Await);
+            let value = operand(n).map_or(V::Unknown, |v| expression(cfg, &v));
+            fallible(cfg, n, Op::Await, [value])
         }
         K::UpdateExpr | K::UnaryExpr => {
-            if let Some(value) = operand(n) {
-                expression(cfg, &value);
-                if matches!(
-                    token(n, usize::from(kind(n) == K::UpdateExpr)).as_deref(),
-                    Some("++" | "--")
-                ) {
-                    cfg.emit(
-                        n,
-                        Op::Assign {
-                            target: cfg.place(spelling(&value)),
-                            value: cfg.local(n),
-                            source: None,
-                        },
-                    );
-                }
+            let Some(inner) = operand(n) else {
+                return V::Unknown;
+            };
+            let post = kind(n) == K::UpdateExpr;
+            let op = token(n, usize::from(post)).unwrap_or_default();
+            if matches!(op.as_str(), "++" | "--") {
+                let Some(dest) = location(cfg, &inner) else {
+                    return V::Unknown;
+                };
+                let old = read(cfg, &inner, &dest);
+                let one = cfg.value(n, Op::Const(Constant::Int(1)), []);
+                let value = cfg.value(
+                    n,
+                    Op::Binary(if op == "++" { Binary::Add } else { Binary::Sub }),
+                    [old.clone(), one],
+                );
+                write(cfg, n, dest, value.clone());
+                if post { old } else { value }
+            } else {
+                let value = expression(cfg, &inner);
+                let unary = match op.as_str() {
+                    "!" if !post => Unary::Not,
+                    "-" => Unary::Neg,
+                    "~" => Unary::Complement,
+                    "!" | "+" => return value,
+                    _ => Unary::Other,
+                };
+                cfg.value(n, Op::Unary(unary), [value])
             }
         }
+        K::IsExpr | K::AsExpr | K::CastExpr => {
+            let parts = children(n);
+            let [a, b] = parts.as_slice() else {
+                return V::Unknown;
+            };
+            if kind(n) == K::CastExpr {
+                let value = expression(cfg, b);
+                return fallible(
+                    cfg,
+                    n,
+                    Op::Cast {
+                        ty: spelling(a),
+                        safe: false,
+                    },
+                    [value],
+                );
+            }
+            let value = expression(cfg, a);
+            let tail = spelling(b);
+            let op = match tail.as_str() {
+                "isnull" => Op::Unary(Unary::IsNull),
+                "isnotnull" | "is{}" => Op::Unary(Unary::Present),
+                _ if kind(n) == K::AsExpr => Op::Cast {
+                    ty: tail.trim_start_matches("as").into(),
+                    safe: true,
+                },
+                _ => Op::TypeTest(tail.trim_start_matches("is").into()),
+            };
+            cfg.value(n, op, [value])
+        }
+        K::MulExpr
+        | K::AddExpr
+        | K::ShiftExpr
+        | K::UnsignedShiftExpr
+        | K::RightShiftExpr
+        | K::GreaterEqualExpr
+        | K::RelationalExpr
+        | K::EqualityExpr
+        | K::BitAndExpr
+        | K::BitOrExpr
+        | K::BitXorExpr => {
+            let parts = children(n);
+            let [a, b] = parts.as_slice() else {
+                return V::Unknown;
+            };
+            let l = expression(cfg, a);
+            let r = expression(cfg, b);
+            let op = match kind(n) {
+                K::GreaterEqualExpr => Binary::Ge,
+                K::UnsignedShiftExpr | K::RightShiftExpr => Binary::Shr,
+                _ => binary(token(n, 1).as_deref().unwrap_or_default()),
+            };
+            if matches!(op, Binary::Div | Binary::Rem) {
+                fallible(cfg, n, Op::Binary(op), [l, r])
+            } else {
+                cfg.value(n, Op::Binary(op), [l, r])
+            }
+        }
+        K::ParenExpr if let Some(inner) = unparen(n) => expression(cfg, &inner),
         _ => {
-            for part in children(n) {
-                expression(cfg, &part);
+            let inputs: Vec<_> = children(n).iter().map(|p| expression(cfg, p)).collect();
+            if inputs.len() == 1 || kind(n) == K::ExprList {
+                inputs.into_iter().last().unwrap_or(V::Unknown)
+            } else {
+                cfg.value(n, Op::Unknown, inputs)
             }
         }
     }
 }
 
-fn switch_expression(cfg: &mut CfgBuilder<'_>, n: &Node) {
+fn location(cfg: &mut CfgBuilder<'_>, n: &Node) -> Option<Destination> {
+    match kind(n) {
+        K::NameExpr => Some(Destination::Local(cfg.place(spelling(n)))),
+        K::DeclaredValue => Some(Destination::Local(cfg.declare(n, token(n, 1)?))),
+        K::ParenExpr => location(cfg, &unparen(n)?),
+        K::MemberExpr | K::IndexExpr => {
+            let parts = children(n);
+            let [base, tail] = parts.as_slice() else {
+                return None;
+            };
+            let base = expression(cfg, base);
+            Some(Destination::Address(address(cfg, n, base, tail)))
+        }
+        _ => None,
+    }
+}
+
+fn read(cfg: &mut CfgBuilder<'_>, n: &Node, dest: &Destination) -> V {
+    match dest {
+        Destination::Local(p) => cfg.value(n, Op::Copy, [V::Local(p.clone())]),
+        Destination::Address(a) => fallible(cfg, n, Op::Load, [a.clone()]),
+    }
+}
+
+fn write(cfg: &mut CfgBuilder<'_>, n: &Node, dest: Destination, v: V) {
+    match dest {
+        Destination::Local(p) => {
+            cfg.assign(n, p, v);
+        }
+        Destination::Address(a) => {
+            fallible(cfg, n, Op::Store, [a, v]);
+        }
+    }
+}
+
+fn assignment(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
+    let parts = children(n);
+    let [lhs, rhs] = parts.as_slice() else {
+        return V::Unknown;
+    };
+    let op = token(n, 1).unwrap_or_default();
+    let dest = if kind(n) == K::AssignmentExpr {
+        location(cfg, lhs)
+    } else {
+        None
+    };
+    // An ordinary store checks its receiver after the RHS. Compound stores
+    // evaluate the address once and read the old value before the RHS.
+    let old = if op == "=" && dest.is_some() {
+        V::Unknown
+    } else if let Some(d) = &dest {
+        read(cfg, lhs, d)
+    } else {
+        expression(cfg, lhs)
+    };
+    if kind(n) == K::CoalesceExpr || op == "??=" {
+        let present = cfg.value(lhs, Op::Unary(Unary::Present), [old.clone()]);
+        return choose(
+            cfg,
+            n,
+            |c, y, f| c.branch_on(lhs, present, y, f),
+            |_| old,
+            |c| {
+                let v = expression(c, rhs);
+                if let Some(d) = dest {
+                    write(c, n, d, v.clone());
+                }
+                v
+            },
+        );
+    }
+    let mut value = expression(cfg, rhs);
+    if op != "=" {
+        value = cfg.value(
+            n,
+            Op::Binary(binary(op.trim_end_matches('='))),
+            [old, value],
+        );
+    }
+    if let Some(d) = dest {
+        write(cfg, n, d, value.clone());
+    }
+    value
+}
+
+fn switch_expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     let parts = children(n);
     let [value, tail] = parts.as_slice() else {
-        return;
+        return V::Unknown;
     };
-    expression(cfg, value);
+    let selector = expression(cfg, value);
+    cfg.value(n, Op::Switch, [selector]);
+    let slot = cfg.temporary(String::new());
     let done = cfg.node(None);
     for arm in children(tail).into_iter().filter_map(ast::SwitchArm::cast) {
         let next = cfg.node(None);
@@ -250,7 +408,7 @@ fn switch_expression(cfg: &mut CfgBuilder<'_>, n: &Node) {
         if arm.pattern().is_ok_and(|p| spelling(p.syntax()) == "_") {
             cfg.jump(matched);
         } else {
-            cfg.branch_on(arm.syntax(), CfgCondition::Boolean, matched, next);
+            cfg.branch_on(arm.syntax(), V::Unknown, matched, next);
         }
         cfg.resume(matched);
         if let Some(guard) = child(arm.syntax(), K::WhenClause).and_then(ast::WhenClause::cast)
@@ -261,7 +419,8 @@ fn switch_expression(cfg: &mut CfgBuilder<'_>, n: &Node) {
             cfg.resume(yes);
         }
         if let Ok(value) = arm.value() {
-            expression(cfg, value.syntax());
+            let v = expression(cfg, value.syntax());
+            cfg.assign(n, slot.clone(), v);
         }
         cfg.jump(done);
         cfg.resume(next);
@@ -270,18 +429,19 @@ fn switch_expression(cfg: &mut CfgBuilder<'_>, n: &Node) {
         cfg.transfer(unmatched, cfg.routes.thrown, Edge::Exceptional);
     }
     cfg.resume(done);
+    cfg.value(n, Op::Copy, [V::Local(slot)])
 }
 
 /// All suffixes in one conditional-access chain share the same null continuation.
 /// Parentheses and argument expressions begin independent chains.
-fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) {
+fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
     match kind(n) {
         K::CallExpr => {
             let Some(call) = ast::CallExpr::cast(n.clone()) else {
-                return;
+                return V::Unknown;
             };
             let (Ok(callee), Ok(args)) = (call.lhs(), call.op()) else {
-                return;
+                return V::Unknown;
             };
             let mut callee = syntax(callee);
             if kind(&callee) == K::InstantiationExpr
@@ -289,55 +449,56 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) {
             {
                 callee = base;
             }
-            if kind(&callee) == K::NameExpr && spelling(&callee) == "nameof" {
-                return;
-            }
-            let mut receiver = None;
-            let mut name = spelling(&callee);
-            let mut access = None;
-            if matches!(kind(&callee), K::MemberExpr | K::ConditionalAccessExpr)
-                && let [base, tail] = children(&callee).as_slice()
-                && (kind(tail) == K::MemberTail || child(tail, K::MemberTail).is_some())
-            {
-                let conditional = kind(&callee) == K::ConditionalAccessExpr;
-                let place = eval_receiver(cfg, base, conditional, skip);
-                name = member_name(tail);
-                receiver = Some(place.clone());
-                access = Some(Op::Dereference {
-                    target: place,
-                    member: name.clone(),
-                    conditional,
-                });
-            } else {
-                chain(cfg, &callee, skip);
-            }
-            // Evaluate the receiver first, then all arguments left-to-right. The
-            // receiver check for a regular instance call occurs at invocation.
-            let arguments = arguments(cfg, &args);
-            if let Some(access) = access {
-                cfg.emit(&callee, access);
-            }
-            cfg.invoke(n, receiver, name, arguments);
+            let (receiver, name) =
+                if matches!(kind(&callee), K::MemberExpr | K::ConditionalAccessExpr)
+                    && let [base, tail] = children(&callee).as_slice()
+                    && (kind(tail) == K::MemberTail || child(tail, K::MemberTail).is_some())
+                {
+                    let receiver =
+                        eval_receiver(cfg, base, kind(&callee) == K::ConditionalAccessExpr, skip);
+                    (Some(receiver), member_name(tail))
+                } else if kind(&callee) == K::NameExpr {
+                    let name = spelling(&callee);
+                    if name == "nameof" {
+                        return cfg.value(
+                            n,
+                            Op::Const(Constant::Text(spelling(args.syntax()))),
+                            [],
+                        );
+                    }
+                    (None, name)
+                } else {
+                    (Some(chain(cfg, &callee, skip)), String::new())
+                };
+            let args = arguments(cfg, &args);
+            cfg.invoke(n, receiver, name, args)
         }
         K::MemberExpr | K::IndexExpr | K::ConditionalAccessExpr => {
             let parts = children(n);
             let [lhs, tail] = parts.as_slice() else {
-                return;
+                return V::Unknown;
             };
-            let conditional = kind(n) == K::ConditionalAccessExpr;
-            let target = eval_receiver(cfg, lhs, conditional, skip);
-            expression(cfg, tail);
-            dereference(
-                cfg,
-                n,
-                Op::Dereference {
-                    target,
-                    member: member_name(tail),
-                    conditional,
-                },
-            );
+            let value = eval_receiver(cfg, lhs, kind(n) == K::ConditionalAccessExpr, skip);
+            let addr = address(cfg, n, value, tail);
+            fallible(cfg, n, Op::Load, [addr])
         }
         _ => expression(cfg, n),
+    }
+}
+
+fn address(cfg: &mut CfgBuilder<'_>, n: &Node, base: V, tail: &Node) -> V {
+    let inner = child(tail, K::IndexTail);
+    let tail = inner.as_ref().unwrap_or(tail);
+    if kind(tail) == K::IndexTail {
+        let mut inputs = vec![base];
+        for index in children(tail).into_iter().filter_map(ast::Argument::cast) {
+            if let Ok(value) = index.value() {
+                inputs.push(expression(cfg, value.syntax()));
+            }
+        }
+        cfg.value(n, Op::IndexAddr, inputs)
+    } else {
+        cfg.value(n, Op::FieldAddr(member_name(tail)), [base])
     }
 }
 
@@ -346,35 +507,27 @@ fn eval_receiver(
     base: &Node,
     conditional: bool,
     skip: &mut Option<Id>,
-) -> CfgPlace {
-    chain(cfg, base, skip);
-    let place = cfg.place(spelling(base));
+) -> V {
+    let value = chain(cfg, base, skip);
     if conditional {
         let null = *skip.get_or_insert_with(|| cfg.node(None));
         let present = cfg.node(None);
-        cfg.branch_on(base, CfgCondition::HasValue(place.clone()), present, null);
+        let test = cfg.value(base, Op::Unary(Unary::Present), [value.clone()]);
+        cfg.branch_on(base, test, present, null);
         cfg.resume(present);
     }
-    place
+    value
 }
 
-fn dereference(cfg: &mut CfgBuilder<'_>, n: &Node, op: Op) {
-    if matches!(&op, Op::Dereference { conditional, target, .. }
-        if *conditional || matches!(target.name.as_str(), "this" | "base"))
-    {
-        cfg.emit(n, op);
-    } else {
-        cfg.fallible(n, op);
-    }
-}
-
-pub(super) fn arguments(cfg: &mut CfgBuilder<'_>, args: &ast::CallArgs) -> Vec<CfgArgument> {
+pub(super) fn arguments(cfg: &mut CfgBuilder<'_>, args: &ast::CallArgs) -> Vec<CallArgument> {
     let mut result = Vec::new();
     for arg in args.items().flatten() {
         let Some(site) = cfg.local(arg.syntax()) else {
             continue;
         };
-        let Ok(value) = arg.value() else { continue };
+        let Ok(value) = arg.value() else {
+            continue;
+        };
         let value = value.syntax();
         let mode = match kind(value) {
             K::OutValue => ArgumentMode::Out,
@@ -390,27 +543,39 @@ pub(super) fn arguments(cfg: &mut CfgBuilder<'_>, args: &ast::CallArgs) -> Vec<C
             };
             inner
         };
-        expression(cfg, &expr);
-        let place = match kind(&expr) {
-            K::DeclaredValue => token(&expr, 1).map(|name| cfg.declare(&expr, name)),
-            _ => copied_place(cfg, &expr),
+        let write = if matches!(mode, ArgumentMode::Out | ArgumentMode::Ref) {
+            location(cfg, &expr)
+        } else {
+            None
+        };
+        let value = if mode == ArgumentMode::Out {
+            V::Uninitialized
+        } else if let Some(d) = &write {
+            read(cfg, &expr, d)
+        } else {
+            expression(cfg, &expr)
         };
         let name = arg
             .label()
             .and_then(|label| label.name().ok())
             .map(|t| t.text(text).to_owned());
-        result.push(CfgArgument {
-            syntax: site,
-            name,
-            mode,
-            place,
+        result.push(CallArgument {
+            info: CfgArgument {
+                syntax: site,
+                name,
+                mode,
+            },
+            value,
+            write,
         });
     }
     result
 }
 
-fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) {
-    let Some(creation) = operand(n) else { return };
+fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
+    let Some(creation) = operand(n) else {
+        return V::Unknown;
+    };
     let mut args = vec![];
     let mut ty = String::new();
     let mut initializer = None;
@@ -424,19 +589,33 @@ fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) {
                         args = arguments(cfg, &list);
                     }
                 }
-                K::Dimension => expression(cfg, &part),
+                K::Dimension => {
+                    expression(cfg, &part);
+                }
                 K::InitList => initializer = Some(part),
                 _ => ty = spelling(&part),
             }
         }
     }
-    cfg.construct(n, ty, args);
+    let instance = cfg.construct(n, ty, args);
     if let Some(init) = initializer {
-        expression(cfg, &init);
+        for item in children(&init) {
+            if let Some(value) = child(&item, K::AssignmentExpr)
+                && let [lhs, rhs] = children(&value).as_slice()
+                && kind(lhs) == K::NameExpr
+            {
+                let address = cfg.value(lhs, Op::FieldAddr(spelling(lhs)), [instance.clone()]);
+                let v = expression(cfg, rhs);
+                cfg.value(&value, Op::Store, [address, v]);
+            } else {
+                expression(cfg, &item);
+            }
+        }
     }
+    instance
 }
 
-fn capture(cfg: &mut CfgBuilder<'_>, n: &Node) {
+fn capture(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     // When the declaration is available, a callee may itself be a delegate
     // parameter. A type qualifier is not a captured variable.
     let enclosing = enclosing_names(n);
@@ -449,10 +628,10 @@ fn capture(cfg: &mut CfgBuilder<'_>, n: &Node) {
                 || enclosing
                     .as_ref()
                     .map_or(!direct_call, |names| names.contains(&name));
-            visible.then_some(local)
+            visible.then_some(V::Local(local))
         })
-        .collect();
-    cfg.emit(n, Op::Capture { places });
+        .collect::<Vec<_>>();
+    cfg.value(n, Op::Capture, places)
 }
 
 fn declared_name(n: &Node) -> Option<String> {

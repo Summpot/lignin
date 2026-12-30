@@ -1,0 +1,183 @@
+//! Evaluation steps before SSA construction. All inputs are in evaluation order.
+//! A destination is a lexical binding, never a spelling of a field path.
+
+use super::CfgNodeId;
+use lignin_base::LocalNodeIndex;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CfgPlace {
+    pub name: String,
+    pub declaration: Option<LocalNodeIndex>,
+    /// Private merge slots and saved operands have no source-level identity.
+    pub temporary: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Operand {
+    Local(CfgPlace),
+    Result(CfgNodeId),
+    Unknown,
+    Uninitialized,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArgumentMode {
+    #[default]
+    Value,
+    In,
+    Ref,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CfgArgument {
+    pub syntax: LocalNodeIndex,
+    pub name: Option<String>,
+    pub mode: ArgumentMode,
+}
+
+/// Actual argument and optional ref/out destination, evaluated before invocation.
+pub struct CallArgument {
+    pub info: CfgArgument,
+    pub value: Operand,
+    pub write: Option<Destination>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Destination {
+    Local(CfgPlace),
+    Address(Operand),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Constant {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+    Other(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unary {
+    Not,
+    Neg,
+    Complement,
+    IsNull,
+    Present,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Binary {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Other,
+}
+
+/// Call inputs are the optional receiver followed by the actual arguments.
+/// Addresses take the base object first. Stores take an address and a value.
+/// A call's normal successor materializes its result and any writebacks.
+/// Return saves the value across cleanup, ReturnCompleted delivers it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Opcode {
+    Const(Constant),
+    Receiver,
+    Copy,
+    Unary(Unary),
+    Binary(Binary),
+    Cast {
+        ty: String,
+        safe: bool,
+    },
+    TypeTest(String),
+    FieldAddr(String),
+    IndexAddr,
+    Load,
+    Store,
+    Call {
+        name: String,
+        receiver: bool,
+        arguments: Vec<CfgArgument>,
+    },
+    Alloc {
+        ty: String,
+        arguments: Vec<CfgArgument>,
+    },
+    CallResult,
+    WriteBack(usize),
+    Capture,
+    ScopeEnter,
+    Cleanup {
+        asynchronous: bool,
+    },
+    Await,
+    Branch,
+    Switch,
+    Return,
+    ReturnCompleted,
+    Throw,
+    Unknown,
+}
+
+impl Opcode {
+    pub fn writes_memory(&self) -> bool {
+        matches!(
+            self,
+            Self::Store
+                | Self::Call { .. }
+                | Self::Alloc { .. }
+                | Self::Cleanup { .. }
+                | Self::Await
+        )
+    }
+    pub fn reads_memory(&self) -> bool {
+        matches!(self, Self::Load) || self.writes_memory()
+    }
+    pub fn arguments(&self) -> Option<&[CfgArgument]> {
+        match self {
+            Self::Call { arguments, .. } | Self::Alloc { arguments, .. } => Some(arguments),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Instruction<V> {
+    pub op: Opcode,
+    pub inputs: Vec<V>,
+    pub target: Option<CfgPlace>,
+    pub ty: Option<String>,
+}
+
+impl<V> Instruction<V> {
+    pub fn new(op: Opcode, inputs: impl Into<Vec<V>>) -> Self {
+        Self {
+            op,
+            inputs: inputs.into(),
+            target: None,
+            ty: None,
+        }
+    }
+
+    pub fn bind(mut self, place: CfgPlace) -> Self {
+        self.target = Some(place);
+        self
+    }
+}
+
+pub type CfgInstruction = Instruction<Operand>;

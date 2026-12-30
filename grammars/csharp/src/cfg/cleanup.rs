@@ -29,7 +29,7 @@ fn select_handler(cfg: &mut CfgBuilder<'_>, handler: &ast::CatchClause, next: Id
     let clause = handler.syntax();
     if let Some(binding) = handler.binding() {
         let matched = cfg.node(Some(clause));
-        cfg.branch_on(clause, CfgCondition::Boolean, matched, next);
+        cfg.branch_on(clause, V::Unknown, matched, next);
         cfg.resume(matched);
         if let Some(name) = binding.name() {
             cfg.declare(binding.syntax(), name.text(text).to_owned());
@@ -60,19 +60,14 @@ pub(super) fn using_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::UsingStmt) {
                         declaration(cfg, decl.syntax(), Some(asynchronous))
                     }
                     ast::ForInit::ExprList(expr) => {
-                        expression(cfg, expr.syntax());
-                        // using (x) captures the value of x, even if the body reassigns it.
-                        let target = CfgPlace {
-                            name: spelling(expr.syntax()),
-                            declaration: cfg.local(expr.syntax()),
-                        };
-                        assignment(
-                            cfg,
-                            expr.syntax(),
-                            target,
-                            Some(expr.syntax()),
-                            Some(asynchronous),
-                        );
+                        let value = expression(cfg, expr.syntax());
+                        let label = children(expr.syntax())
+                            .into_iter()
+                            .next()
+                            .filter(|n| kind(n) == K::NameExpr)
+                            .map(|n| spelling(&n))
+                            .unwrap_or_default();
+                        cfg.scoped_cleanup(expr.syntax(), label, value, asynchronous);
                     }
                 }
             }
@@ -85,44 +80,34 @@ pub(super) fn using_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::UsingStmt) {
     }
 }
 
-pub(super) fn assignment(
-    cfg: &mut CfgBuilder<'_>,
-    site: &Node,
-    target: CfgPlace,
-    value: Option<&Node>,
-    using: Option<bool>,
-) {
-    cfg.emit(
-        site,
-        Op::Assign {
-            target: target.clone(),
-            value: value.and_then(|v| expr::value_origin(cfg, v)),
-            source: value.and_then(|v| copied_place(cfg, v)),
-        },
-    );
-    if let Some(asynchronous) = using {
-        cfg.scoped_resource(site, target, asynchronous);
-    }
-}
-
 pub(super) fn declaration(cfg: &mut CfgBuilder<'_>, decl: &Node, using: Option<bool>) {
     let local = if kind(decl) == K::VarDecl {
         child(decl, K::LocalDecl)
     } else {
         Some(decl.clone())
     };
+    let ty = local
+        .as_ref()
+        .and_then(|n| ast::LocalDecl::cast(n.clone()))
+        .and_then(|d| d.field_type().ok())
+        .map(|t| spelling(t.syntax()))
+        .filter(|s| s != "var");
     let Some(list) = local.and_then(|n| child(&n, K::Declarators)) else {
         return;
     };
     for var in children(&list).into_iter().filter_map(ast::Variable::cast) {
         let Ok(name) = var.name() else { continue };
-        let value = var.value().map(syntax);
-        if let Some(value) = &value {
-            expression(cfg, value);
+        let value = var
+            .value()
+            .map_or(V::Uninitialized, |init| expression(cfg, init.syntax()));
+        let name = spelling(name.syntax());
+        let target = cfg.declare(var.syntax(), name.clone());
+        let mut copy = Inst::new(Op::Copy, [value]).bind(target);
+        copy.ty = ty.clone();
+        if let Some(id) = cfg.emit(var.syntax(), copy)
+            && let Some(asynchronous) = using
+        {
+            cfg.scoped_cleanup(var.syntax(), name, V::Result(id), asynchronous);
         }
-        // Registration follows successful initialization. A later initializer can
-        // therefore unwind the preceding declarators but never itself.
-        let target = cfg.declare(var.syntax(), spelling(name.syntax()));
-        assignment(cfg, var.syntax(), target, value.as_ref(), using);
     }
 }

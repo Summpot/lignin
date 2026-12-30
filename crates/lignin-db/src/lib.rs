@@ -46,5 +46,6 @@ pub use vfs::{
     EncodingStatus, RootKind, SourceEncoding, Vfs, VfsFileEntry, VfsPath, VfsRevision, VfsSnapshot,
 };
 pub use workspace::{
-    DatalogBridge, DatalogSession, ResolvedSpan, Workspace, WorkspaceSnapshot, WorkspaceTransaction,
+    BodyAnalysis, DatalogBridge, DatalogSession, ResolvedSpan, Workspace, WorkspaceSnapshot,
+    WorkspaceTransaction, boundary_ssa_query,
 };

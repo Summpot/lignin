@@ -10,6 +10,8 @@ pub use preprocessor::{CsharpPreprocessor, parse_csharp_written};
 
 #[cfg(feature = "sem")]
 mod cfg;
+#[cfg(feature = "pe")]
+pub mod pe;
 
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::{BoundaryReuseCtx, LigninFileTree};
@@ -45,6 +47,7 @@ impl lignin_sem::StaticSemanticLanguage for CsharpLanguage {
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
         lignin_sem::CfgSyntaxKinds {
             lower_body: Some(cfg::lower),
+            signatures: Some(cfg::signatures),
             ..Default::default()
         }
     }
@@ -58,7 +61,7 @@ impl lignin_ql::StaticQueryLanguage for CsharpLanguage {
         list_wrappers: &[],
         argument_first: &["Expr", ""],
         argument_last: &["Argument", "RefValue", "OutValue"],
-        resources: Some(lignin_ql::resource::ResourceRule::Instructions),
+        resources: None,
         protected_import_tokens: &[],
     };
 }

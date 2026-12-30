@@ -2,8 +2,8 @@
 
 use lignin_lang_csharp::{CsharpLanguage, parse_csharp};
 use lignin_sem::{
-    ArgumentMode, BodyCfg, CfgBranchKind as Branch, CfgCondition, CfgEdgeKind as Edge,
-    CfgInstruction as Op, CfgNodeId as Id, StaticSemanticLanguage,
+    ArgumentMode, Binary, BodyCfg, CfgBranchKind as Branch, CfgEdgeKind as Edge, CfgNodeId as Id,
+    Opcode as Op, Operand, StaticSemanticLanguage, Unary,
 };
 use std::collections::BTreeSet;
 
@@ -44,7 +44,7 @@ fn method(body: &str) -> BodyCfg {
 fn sites(cfg: &BodyCfg, p: impl Fn(&Op) -> bool) -> Vec<Id> {
     cfg.instructions
         .iter()
-        .filter_map(|(&id, op)| p(op).then_some(id))
+        .filter_map(|(&id, op)| p(&op.op).then_some(id))
         .collect()
 }
 
@@ -57,8 +57,35 @@ fn one(cfg: &BodyCfg, p: impl Fn(&Op) -> bool) -> Id {
 fn call(cfg: &BodyCfg, method: &str) -> Id {
     one(
         cfg,
-        |op| matches!(op, Op::Invoke { name, .. } if name == method),
+        |op| matches!(op, Op::Call { name, .. } if name == method),
     )
+}
+
+fn matching(cfg: &BodyCfg, p: impl Fn(&lignin_sem::CfgInstruction) -> bool) -> Vec<Id> {
+    cfg.instructions
+        .iter()
+        .filter_map(|(&id, inst)| p(inst).then_some(id))
+        .collect()
+}
+
+fn guards_for(cfg: &BodyCfg, name: Option<&str>) -> Vec<Id> {
+    matching(cfg, |inst| {
+        let [Operand::Result(v)] = inst.inputs.as_slice() else {
+            return false;
+        };
+        let test = &cfg.instructions[v];
+        inst.op == Op::Branch
+            && test.op == Op::Unary(Unary::Present)
+            && name
+                .is_none_or(|s| matches!(test.inputs.first(),Some(Operand::Local(p)) if p.name==s))
+    })
+}
+
+fn comparison(cfg: &BodyCfg, op: Binary) -> Id {
+    let test = one(cfg, |k| *k == Op::Binary(op));
+    matching(cfg, |inst| {
+        inst.op == Op::Branch && inst.inputs == [Operand::Result(test)]
+    })[0]
 }
 
 fn branch(cfg: &BodyCfg, from: Id, k: Branch) -> Id {
@@ -105,7 +132,7 @@ fn normal(cfg: &BodyCfg, from: Id, to: Id) -> bool {
 fn catches_only_receive_exceptions_and_do_not_handle_each_other() {
     let g = method("try { A(); } catch { B(); } finally { D(); } After();");
     let (a, b, after) = (call(&g, "A"), call(&g, "B"), call(&g, "After"));
-    let ds = sites(&g, |op| matches!(op, Op::Invoke {name,..} if name == "D"));
+    let ds = sites(&g, |op| matches!(op, Op::Call {name,..} if name == "D"));
     assert!(!normal(&g, a, b));
     assert!(normal(&g, exceptional(&g, a), b));
     assert!(normal(&g, a, after) && normal(&g, b, after));
@@ -123,10 +150,10 @@ fn catches_only_receive_exceptions_and_do_not_handle_each_other() {
 #[test]
 fn return_values_are_evaluated_before_finally_without_resuming_fallthrough() {
     let g = method("try { if (b) return s.Length; A(); } finally { Cleanup(); } After();");
-    let ret = one(&g, |op| matches!(op, Op::Return { value: Some(_), .. }));
+    let ret = one(&g, |op| matches!(op, Op::Return));
     let read = one(
         &g,
-        |op| matches!(op, Op::Dereference { target, member, .. } if target.name == "s" && member == "Length"),
+        |op| matches!(op, Op::FieldAddr(member) if member == "Length"),
     );
     assert!(g.dominates(read, ret));
     assert!(normal(&g, ret, g.normal_exit));
@@ -134,7 +161,7 @@ fn return_values_are_evaluated_before_finally_without_resuming_fallthrough() {
     assert!(normal(&g, call(&g, "A"), call(&g, "After")));
     let cleaners = sites(
         &g,
-        |op| matches!(op, Op::Invoke {name,..} if name == "Cleanup"),
+        |op| matches!(op, Op::Call {name,..} if name == "Cleanup"),
     );
     assert!(!reaches(&g, ret, g.virtual_exit, &cleaners, false));
     assert!(cleaners.iter().any(|&id| g.post_dominates(id, ret)));
@@ -148,20 +175,14 @@ fn return_values_are_evaluated_before_finally_without_resuming_fallthrough() {
 #[test]
 fn throwing_cleanup_replaces_the_pending_return_and_rethrow_exits() {
     let g = method("try { return F(); } finally { throw e; } Dead();");
-    assert!(sites(&g, |op| matches!(op, Op::ReturnCompleted { .. })).is_empty());
+    assert!(sites(&g, |op| matches!(op, Op::ReturnCompleted)).is_empty());
     assert!(!normal(&g, g.entry, g.normal_exit));
     assert!(!g.dom_intervals.contains_key(&g.normal_exit));
     assert!(g.dom_intervals.contains_key(&g.exception_exit.unwrap()));
-    assert!(
-        sites(
-            &g,
-            |op| matches!(op, Op::Invoke {name,..} if name == "Dead")
-        )
-        .is_empty()
-    );
+    assert!(sites(&g, |op| matches!(op, Op::Call {name,..} if name == "Dead")).is_empty());
     let g = method("try { throw new E(); } catch { throw; } A();");
-    assert_eq!(sites(&g, |op| matches!(op, Op::Throw { .. })).len(), 2);
-    assert!(sites(&g, |op| matches!(op, Op::Invoke { .. })).is_empty());
+    assert_eq!(sites(&g, |op| matches!(op, Op::Throw)).len(), 2);
+    assert!(sites(&g, |op| matches!(op, Op::Call { .. })).is_empty());
     assert_ne!(g.normal_exit, g.exception_exit.unwrap());
 }
 
@@ -178,10 +199,7 @@ fn conditional_declarations_live_until_the_containing_block_ends() {
         assert_eq!(exceptional(&g, acquisition), g.exception_exit.unwrap());
     }
     for name in ["a", "b"] {
-        let guards = sites(&g, |op| {
-            matches!(op,
-            Op::Condition(CfgCondition::HasValue(p)) if p.name == name)
-        });
+        let guards = guards_for(&g, Some(name));
         assert!(!guards.is_empty());
         assert!(guards.iter().all(|&id| !normal(&g, id, work)));
         assert!(!reaches(&g, work, after, &guards, true));
@@ -203,14 +221,11 @@ fn conditional_declarations_live_until_the_containing_block_ends() {
     let g = method(&groups);
     let work = call(&g, "Work");
     assert!(
-        sites(&g, |op| matches!(op, Op::DisposeResource { .. }))
+        sites(&g, |op| matches!(op, Op::Cleanup { .. }))
             .iter()
             .all(|&id| !normal(&g, id, work))
     );
-    assert_eq!(
-        sites(&g, |op| matches!(op, Op::AcquireResource { .. })).len(),
-        20
-    );
+    assert_eq!(sites(&g, |op| matches!(op, Op::ScopeEnter)).len(), 20);
     assert!(g.node_count < 1000);
 }
 
@@ -229,10 +244,14 @@ fn using_declarations_register_after_acquisition_and_unwind_in_reverse_order() {
     let g = method("using R a = OpenA(), b = OpenB(); Work(); return 1;");
     let (a, b, work) = (call(&g, "OpenA"), call(&g, "OpenB"), call(&g, "Work"));
     let disposals = |s: &str| {
-        sites(
-            &g,
-            |op| matches!(op, Op::DisposeResource {target,asynchronous:false} if target.name == s),
-        )
+        matching(&g, |i| {
+            matches!(
+                i.op,
+                Op::Cleanup {
+                    asynchronous: false
+                }
+            ) && matches!(&i.inputs[0],Operand::Local(p) if p.name==s)
+        })
     };
     let da = disposals("a");
     let db = disposals("b");
@@ -260,12 +279,9 @@ fn using_declarations_register_after_acquisition_and_unwind_in_reverse_order() {
 fn disposal_is_guarded_on_return_and_exception_and_scoped_to_its_block() {
     let g = method("{ await using var d = Open(); if(b) return 1; Work(); } After();");
     let work = call(&g, "Work");
-    let ret = one(&g, |i| matches!(i, Op::Return { .. }));
+    let ret = one(&g, |i| matches!(i, Op::Return));
     let after = call(&g, "After");
-    let guards = sites(
-        &g,
-        |op| matches!(op, Op::Condition(CfgCondition::HasValue(p)) if p.name == "d"),
-    );
+    let guards = guards_for(&g, Some("d"));
     assert!(!reaches(&g, ret, g.normal_exit, &guards, true));
     assert!(!reaches(&g, work, after, &guards, true));
     assert!(!reaches(
@@ -281,7 +297,7 @@ fn disposal_is_guarded_on_return_and_exception_and_scoped_to_its_block() {
         let dispose = sites(&g, |op| {
             matches!(
                 op,
-                Op::DisposeResource {
+                Op::Cleanup {
                     asynchronous: true,
                     ..
                 }
@@ -295,41 +311,32 @@ fn disposal_is_guarded_on_return_and_exception_and_scoped_to_its_block() {
     let g = method("using (d) A(); B();");
     assert!(normal(&g, call(&g, "A"), call(&g, "B")));
     assert!(
-        sites(
-            &g,
-            |op| matches!(op, Op::DisposeResource{target,..} if target.name=="d")
-        )
+        matching(&g, |i| matches!(i.op, Op::Cleanup { .. })
+            && matches!(&i.inputs[0],Operand::Local(p) if p.name=="d"))
         .iter()
         .any(|&d| normal(&g, d, call(&g, "B")))
     );
     let g = method("var d = new System.IO.MemoryStream(); Work();");
-    assert!(sites(&g, |op| matches!(op, Op::DisposeResource { .. })).is_empty());
+    assert!(sites(&g, |op| matches!(op, Op::Cleanup { .. })).is_empty());
 }
 
 #[test]
 fn short_circuit_and_conditional_access_skip_the_entire_right_side() {
     let g = method("if (s != null && s.Length > 0) A(); else B();");
-    let test = one(
-        &g,
-        |op| matches!(op, Op::Condition(CfgCondition::NotNull(p)) if p.name=="s"),
-    );
-    let deref = one(&g, |op| matches!(op, Op::Dereference { .. }));
+    let test = comparison(&g, Binary::Ne);
+    let deref = one(&g, |op| matches!(op, Op::Load));
     assert!(normal(&g, branch(&g, test, Branch::True), deref));
     assert!(!normal(&g, branch(&g, test, Branch::False), deref));
     assert!(!normal(&g, branch(&g, test, Branch::False), call(&g, "A")));
     assert!(normal(&g, branch(&g, test, Branch::False), call(&g, "B")));
     let g = method("if(s == null || Check(s)) return 0; s?.F(A()).G(B());");
-    let null = one(&g, |op| {
-        matches!(op, Op::Condition(CfgCondition::IsNull(_)))
-    });
+    let null = comparison(&g, Binary::Eq);
     assert!(!normal(
         &g,
         branch(&g, null, Branch::True),
         call(&g, "Check")
     ));
-    let guard = one(&g, |op| {
-        matches!(op, Op::Condition(CfgCondition::HasValue(_)))
-    });
+    let guard = guards_for(&g, None)[0];
     for method in ["F", "A", "G", "B"] {
         assert!(!normal(
             &g,
@@ -348,14 +355,16 @@ fn short_circuit_and_conditional_access_skip_the_entire_right_side() {
 fn call_arguments_are_ordered_and_writebacks_require_success() {
     let g = method("Get().F(first: A(), ref s, out var v, B()); Done(v);");
     let f = call(&g, "F");
-    let Op::Invoke { arguments, .. } = &g.instructions[&f] else {
+    let Op::Call { arguments, .. } = &g.instructions[&f].op else {
         unreachable!()
     };
     assert_eq!(arguments[0].name.as_deref(), Some("first"));
     assert_eq!(arguments[1].mode, ArgumentMode::Ref);
     assert_eq!(arguments[2].mode, ArgumentMode::Out);
-    let returned = one(&g, |op| matches!(op,Op::CallReturned{call} if *call == f));
-    let writes = sites(&g, |op| matches!(op, Op::WriteBack { .. }));
+    let returned = matching(&g, |i| {
+        i.op == Op::CallResult && i.inputs == [Operand::Result(f)]
+    })[0];
+    let writes = sites(&g, |op| matches!(op, Op::WriteBack(_)));
     assert_eq!(writes.len(), 2);
     let order = [
         call(&g, "Get"),
@@ -398,14 +407,14 @@ fn break_continue_and_goto_unwind_only_regions_they_leave() {
         ));
         let a = call(&g, "A");
         let d = call(&g, "D");
-        let cleaners = sites(&g, |op| matches!(op,Op::Invoke{name,..} if name=="Clean"));
+        let cleaners = sites(&g, |op| matches!(op,Op::Call{name,..} if name=="Clean"));
         assert!(normal(&g, a, d));
         assert!(!reaches(&g, a, d, &cleaners, true));
     }
     let g = method("try { while (b) { A(); break; } B(); } finally { Clean(); }");
     assert!(normal(&g, call(&g, "A"), call(&g, "B")));
     assert!(
-        !sites(&g, |op| matches!(op,Op::Invoke{name,..} if name=="Clean"))
+        !sites(&g, |op| matches!(op,Op::Call{name,..} if name=="Clean"))
             .iter()
             .any(|&c| normal(&g, c, call(&g, "B")))
     );
@@ -418,9 +427,7 @@ fn labels_preserve_live_resources_and_backward_jumps_reach_skipped_blocks() {
     let b = call(&g, "B");
     assert!(normal(&g, b, a));
     assert!(g.dominates(b, a));
-    let guards = sites(&g, |op| {
-        matches!(op, Op::Condition(CfgCondition::HasValue(_)))
-    });
+    let guards = guards_for(&g, None);
     assert!(
         !guards
             .iter()
@@ -429,28 +436,29 @@ fn labels_preserve_live_resources_and_backward_jumps_reach_skipped_blocks() {
     assert!(!reaches(&g, a, g.normal_exit, &guards, true));
     let g = method("\n#if F\nusing var d = Open();\n#endif\ngoto end; end: Finish();");
     let finish = call(&g, "Finish");
-    let guards = sites(&g, |op| {
-        matches!(op, Op::Condition(CfgCondition::HasValue(_)))
-    });
+    let guards = guards_for(&g, None);
     assert!(!guards.iter().any(|&id| normal(&g, id, finish)));
     assert!(!reaches(&g, finish, g.normal_exit, &guards, true));
     let g = method("start: ; using var d = Open(); Work(); if (b) goto start;");
-    let guards = sites(&g, |op| {
-        matches!(op, Op::Condition(CfgCondition::HasValue(_)))
-    });
+    let guards = guards_for(&g, None);
     let (work, open) = (call(&g, "Work"), call(&g, "Open"));
     assert!(normal(&g, work, open));
     assert!(!reaches(&g, work, open, &guards, true));
     let g = method("return 1; unused: Never();");
-    assert!(sites(&g, |op| matches!(op, Op::Invoke { .. })).is_empty());
+    assert!(sites(&g, |op| matches!(op, Op::Call { .. })).is_empty());
 }
 
 #[test]
 fn catch_variables_are_scoped_to_filter_and_handler() {
     let g = method("try { Work(); } catch(E e) when (Check(e)) { A(e); } catch(E e) { B(e); }");
-    let place = |name| match &g.instructions[&call(&g, name)] {
-        Op::Invoke { arguments, .. } => arguments[0].place.as_ref().unwrap().declaration.unwrap(),
-        _ => unreachable!(),
+    let place = |name| {
+        let Operand::Result(v) = g.instructions[&call(&g, name)].inputs[0] else {
+            unreachable!()
+        };
+        let Operand::Local(p) = &g.instructions[&v].inputs[0] else {
+            unreachable!()
+        };
+        p.declaration.unwrap()
     };
     assert_eq!(place("Check"), place("A"));
     assert_ne!(place("A"), place("B"));
@@ -471,12 +479,17 @@ fn lambdas_capture_without_executing_and_methods_have_distinct_boundaries() {
     );
     for (cfg, name) in all.iter().zip(["A", "F", "B", "Use", "Local"]) {
         call(cfg, name);
-        assert_eq!(sites(cfg, |op| matches!(op, Op::Invoke { .. })).len(), 1);
+        assert_eq!(sites(cfg, |op| matches!(op, Op::Call { .. })).len(), 1);
     }
-    let capture = one(&all[2], |op| matches!(op, Op::Capture { .. }));
-    let Op::Capture { places } = &all[2].instructions[&capture] else {
-        unreachable!()
-    };
+    let capture = one(&all[2], |op| matches!(op, Op::Capture));
+    let places: Vec<_> = all[2].instructions[&capture]
+        .inputs
+        .iter()
+        .map(|v| match v {
+            Operand::Local(p) => p,
+            _ => unreachable!(),
+        })
+        .collect();
     assert_eq!(
         places.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
         ["p", "x"]

@@ -60,7 +60,7 @@ impl lignin_ql::StaticQueryLanguage for PythonLanguage {
         argument_first: &["Expr", ""],
         argument_last: &["ArgItem"],
         list_wrappers: &["ArgList"],
-        resources: Some(lignin_ql::resource::ResourceRule::Tokens(query::resources)),
+        resources: Some(query::resources),
         protected_import_tokens: &[],
     };
 }

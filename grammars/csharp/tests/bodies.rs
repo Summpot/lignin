@@ -123,8 +123,8 @@ fn project_symbol_edits_invalidate_unchanged_bodies() {
         let calls: Vec<_> = cfg
             .instructions
             .values()
-            .filter_map(|op| match op {
-                lignin_sem::CfgInstruction::Invoke { name, .. } => Some(name.as_str()),
+            .filter_map(|op| match &op.op {
+                lignin_sem::Opcode::Call { name, .. } => Some(name.as_str()),
                 _ => None,
             })
             .collect();
@@ -135,7 +135,7 @@ fn project_symbol_edits_invalidate_unchanged_bodies() {
 #[cfg(feature = "sem")]
 #[test]
 fn capture_uses_enclosing_parameters_and_ignores_static_qualifiers() {
-    use lignin_sem::CfgInstruction;
+    use lignin_sem::{Opcode, Operand};
     let src = r#"class C { void M(Action<int> f, int p) {
         int x = 1;
         Action a = () => { Console.WriteLine(x); f(p); };
@@ -152,10 +152,16 @@ fn capture_uses_enclosing_parameters_and_ignores_static_qualifiers() {
             .cfg()
             .instructions
             .into_values()
-            .filter_map(|op| match op {
-                CfgInstruction::Capture { places } => {
-                    Some(places.into_iter().map(|p| p.name).collect::<Vec<_>>())
-                }
+            .filter_map(|op| match op.op {
+                Opcode::Capture => Some(
+                    op.inputs
+                        .into_iter()
+                        .map(|p| match p {
+                            Operand::Local(p) => p.name,
+                            _ => unreachable!(),
+                        })
+                        .collect::<Vec<_>>(),
+                ),
                 _ => None,
             })
             .collect::<Vec<_>>()

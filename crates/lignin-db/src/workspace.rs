@@ -1,7 +1,9 @@
 //! Workspace updates, syntax ingestion, immutable snapshots and incremental Datalog sessions.
 
 mod dependencies;
+mod flow;
 mod interfaces;
+pub use flow::{BodyAnalysis, boundary_ssa_query};
 mod typing;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -343,6 +345,8 @@ type RevisionHistory = VecDeque<Arc<RevisionDelta>>;
 
 #[derive(Clone)]
 pub struct WorkspaceSnapshot {
+    flow_settings: flow::Settings,
+    flow_index: Arc<OnceLock<flow::Index>>,
     languages: Arc<crate::WorkspaceLanguages>,
     history: Arc<RevisionHistory>,
     interfaces: Arc<OnceLock<interfaces::Interfaces>>,
@@ -379,6 +383,7 @@ impl WorkspaceSnapshot {
     fn fork_workspace(&self, for_rewrite: bool) -> Result<Workspace, String> {
         let mut ws = Workspace::with_lru_budget(self.db.shared().lru.budget_bytes());
         ws.maintenance_threshold = usize::MAX;
+        ws.flow_settings = self.flow_settings.clone();
         ws.vfs = Vfs::from_snapshot(&self.vfs);
         let shared = self.db.shared();
         ws.publish_languages(self.languages.clone());
@@ -606,6 +611,25 @@ impl WorkspaceSnapshot {
                     ));
                 }
             }
+        }
+        // Interprocedural facts depend on other bodies. A file-local disk key
+        // cannot validate them when only a callee changes.
+        let (flow, local) = active_preds
+            .0
+            .iter()
+            .copied()
+            .partition(|&p| lignin_ql::is_flow_predicate(p));
+        let flow = CanonicalPredicateSet(flow);
+        if !flow.is_empty() {
+            self.project_flows(&delta, full, &flow, &mut slices);
+        }
+        let active_preds = &CanonicalPredicateSet(local);
+        if active_preds.is_empty() {
+            return DirtySliceBatch {
+                revision: self.revision,
+                full,
+                slices,
+            };
         }
         let shared = self.db.shared();
         let cache = shared.disk_cache.read().clone();
@@ -1095,7 +1119,7 @@ fn difference(old: &str, new: &str) -> lignin_syntax::TextEdit {
     }
 }
 
-const CACHE_VERSION: u32 = 0x0001_0019;
+const CACHE_VERSION: u32 = 0x0001_001a;
 
 #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
 fn grammar_cache_key(hash: &[u8]) -> Vec<u8> {
@@ -1189,6 +1213,7 @@ fn raw_imports(items: &[(String, u8)]) -> Arc<[RawImportSpec]> {
 }
 
 pub struct Workspace {
+    flow_settings: flow::Settings,
     project: dependencies::ProjectState,
     interner_soft_limit: usize,
     maintenance_threshold: usize,
@@ -1234,6 +1259,7 @@ impl Workspace {
         let shared = Arc::new(DbSharedState::new(vfs.snapshot(), budget_bytes));
         let db = LigninDatabase::new(shared.clone());
         Self {
+            flow_settings: Default::default(),
             interner_soft_limit: 256 * 1024 * 1024,
             project: Default::default(),
             maintenance_threshold: 256 * 1024 * 1024,
@@ -2328,6 +2354,8 @@ impl Workspace {
         let vfs = self.shared.vfs.load_full();
         let trees = self.trees.clone();
         WorkspaceSnapshot {
+            flow_settings: self.flow_settings.clone(),
+            flow_index: Default::default(),
             languages: self.languages.clone(),
             history: self.history.clone(),
             interfaces: self.interfaces.clone(),

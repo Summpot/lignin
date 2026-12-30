@@ -1,8 +1,8 @@
 //! Primitives shared by table-driven syntax traversal and instruction-based frontends.
 
 use super::{
-    ArgumentMode, BodyCfg, CfgBranchEdge, CfgBranchKind as Branch, CfgCondition, CfgEdge,
-    CfgEdgeKind as Edge, CfgInstruction as Op, CfgNodeId as Id, CfgPlace,
+    BodyCfg, CallArgument, CfgBranchEdge, CfgBranchKind as Branch, CfgEdge, CfgEdgeKind as Edge,
+    CfgInstruction as Inst, CfgNodeId as Id, CfgPlace, Destination, Opcode as Op, Operand, Unary,
 };
 use lignin_base::{BoundaryId, LocalNodeIndex};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, SyntaxNode as Node};
@@ -17,7 +17,7 @@ pub(super) struct Graph {
     edges: Vec<CfgEdge>,
     branches: Vec<CfgBranchEdge>,
     origins: BTreeMap<Id, LocalNodeIndex>,
-    instructions: BTreeMap<Id, Op>,
+    instructions: BTreeMap<Id, Inst>,
 }
 
 impl Graph {
@@ -140,6 +140,7 @@ pub struct CfgBuilder<'a> {
     pub routes: CfgRoutes,
     cleanups: Vec<Frame<'a>>,
     locals: Vec<CfgPlace>,
+    next_temporary: u32,
     labels: Vec<(String, CfgTarget)>,
     pending_labels: bool,
     jump_tables: Vec<BTreeMap<String, CfgTarget>>,
@@ -167,6 +168,7 @@ impl<'a> CfgBuilder<'a> {
             },
             cleanups: Vec::new(),
             locals: Vec::new(),
+            next_temporary: 0,
             labels: Vec::new(),
             pending_labels: false,
             jump_tables: Vec::new(),
@@ -200,7 +202,7 @@ impl<'a> CfgBuilder<'a> {
             .cloned()
             .unwrap_or(CfgPlace {
                 name,
-                declaration: None,
+                ..CfgPlace::default()
             })
     }
 
@@ -208,6 +210,7 @@ impl<'a> CfgBuilder<'a> {
         let place = CfgPlace {
             name,
             declaration: self.local(n),
+            temporary: None,
         };
         self.locals.push(place.clone());
         place
@@ -247,7 +250,7 @@ impl<'a> CfgBuilder<'a> {
         self.resume(dest);
     }
 
-    pub fn emit(&mut self, n: &Node, op: Op) -> Option<Id> {
+    pub fn emit(&mut self, n: &Node, op: Inst) -> Option<Id> {
         let from = self.current?;
         let id = self.node(Some(n));
         self.edge(from, id, Edge::Normal);
@@ -256,41 +259,43 @@ impl<'a> CfgBuilder<'a> {
         Some(id)
     }
 
-    pub fn fallible(&mut self, n: &Node, op: Op) -> Option<Id> {
+    pub fn fallible(&mut self, n: &Node, op: Inst) -> Option<Id> {
         let id = self.emit(n, op)?;
         self.transfer(id, self.routes.thrown, Edge::Exceptional);
         Some(id)
     }
 
-    pub fn branch_on(&mut self, n: &Node, condition: CfgCondition, yes: Id, no: Id) {
-        let absent = match condition {
-            CfgCondition::HasValue(_) | CfgCondition::NotNull(_) => Some(Branch::False),
-            CfgCondition::IsNull(_) => Some(Branch::True),
-            _ => None,
-        };
-        if let Some(id) = self.emit(n, Op::Condition(condition)) {
-            for (dest, branch) in [(yes, Branch::True), (no, Branch::False)] {
-                if absent == Some(branch) {
-                    // A null-path fact belongs to this edge, never to a shared join.
-                    let null = self.node(None);
-                    self.branch(id, null, branch);
-                    self.edge(null, dest, Edge::Normal);
-                } else {
-                    self.branch(id, dest, branch);
-                }
-            }
+    pub fn temporary(&mut self, name: String) -> CfgPlace {
+        let id = self.next_temporary;
+        self.next_temporary += 1;
+        CfgPlace {
+            name,
+            temporary: Some(id),
+            declaration: None,
+        }
+    }
+
+    pub fn value(&mut self, n: &Node, op: Op, inputs: impl Into<Vec<Operand>>) -> Operand {
+        self.emit(n, Inst::new(op, inputs))
+            .map_or(Operand::Unknown, Operand::Result)
+    }
+
+    pub fn assign(&mut self, n: &Node, target: CfgPlace, value: Operand) -> Operand {
+        self.emit(n, Inst::new(Op::Copy, [value]).bind(target))
+            .map_or(Operand::Unknown, Operand::Result)
+    }
+
+    pub fn branch_on(&mut self, n: &Node, condition: Operand, yes: Id, no: Id) {
+        if let Some(id) = self.emit(n, Inst::new(Op::Branch, [condition])) {
+            self.branch(id, yes, Branch::True);
+            self.branch(id, no, Branch::False);
             self.current = None;
         }
     }
 
-    pub fn return_value(
-        &mut self,
-        n: &Node,
-        value: Option<LocalNodeIndex>,
-        source: Option<CfgPlace>,
-    ) {
-        let has_result = value.is_some() || source.is_some();
-        let Some(pending) = self.emit(n, Op::Return { value, source }) else {
+    pub fn return_value(&mut self, n: &Node, value: Option<Operand>) {
+        let has_result = value.is_some();
+        let Some(pending) = self.emit(n, Inst::new(Op::Return, Vec::from_iter(value))) else {
             return;
         };
         let dest = if has_result {
@@ -308,15 +313,16 @@ impl<'a> CfgBuilder<'a> {
         );
         self.current = None;
         if has_result && self.graph.has_input(dest) {
-            self.graph
-                .instructions
-                .insert(dest, Op::ReturnCompleted { pending });
+            self.graph.instructions.insert(
+                dest,
+                Inst::new(Op::ReturnCompleted, [Operand::Result(pending)]),
+            );
             self.edge(dest, self.normal, Edge::Normal);
         }
     }
 
-    pub fn throw_value(&mut self, n: &Node, value: Option<LocalNodeIndex>) {
-        if let Some(id) = self.emit(n, Op::Throw { value }) {
+    pub fn throw_value(&mut self, n: &Node, value: Option<Operand>) {
+        if let Some(id) = self.emit(n, Inst::new(Op::Throw, Vec::from_iter(value))) {
             self.transfer(id, self.routes.thrown, Edge::Exceptional);
             self.current = None;
         }
@@ -325,55 +331,60 @@ impl<'a> CfgBuilder<'a> {
     pub fn invoke(
         &mut self,
         n: &Node,
-        receiver: Option<CfgPlace>,
+        receiver: Option<Operand>,
         name: String,
-        arguments: Vec<super::CfgArgument>,
-    ) {
-        self.call(n, arguments, |arguments| Op::Invoke {
-            receiver,
+        arguments: Vec<CallArgument>,
+    ) -> Operand {
+        let has_receiver = receiver.is_some();
+        self.call(n, receiver, arguments, |arguments| Op::Call {
+            receiver: has_receiver,
             name,
             arguments,
-        });
+        })
     }
 
-    pub fn construct(&mut self, n: &Node, ty: String, arguments: Vec<super::CfgArgument>) {
-        self.call(n, arguments, |arguments| Op::ConstructInstance {
-            ty,
-            arguments,
-        });
+    pub fn construct(&mut self, n: &Node, ty: String, arguments: Vec<CallArgument>) -> Operand {
+        self.call(n, None, arguments, |arguments| Op::Alloc { ty, arguments })
     }
 
-    /// Return and writeback instructions are reachable only along the normal successor.
     fn call(
         &mut self,
         n: &Node,
-        arguments: Vec<super::CfgArgument>,
+        receiver: Option<Operand>,
+        arguments: Vec<CallArgument>,
         op: impl FnOnce(Vec<super::CfgArgument>) -> Op,
-    ) {
-        let writes: Vec<_> = arguments
-            .iter()
+    ) -> Operand {
+        let mut writes = Vec::new();
+        let mut inputs = Vec::from_iter(receiver);
+        let info = arguments
+            .into_iter()
             .enumerate()
-            .filter_map(|(i, a)| {
-                if matches!(a.mode, ArgumentMode::Ref | ArgumentMode::Out) {
-                    a.place.clone().map(|p| (i, p))
-                } else {
-                    None
+            .map(|(i, a)| {
+                inputs.push(a.value);
+                if let Some(dest) = a.write {
+                    writes.push((i, dest));
                 }
+                a.info
             })
             .collect();
-        if let Some(call) = self.fallible(n, op(arguments)) {
-            self.emit(n, Op::CallReturned { call });
-            for (argument, target) in writes {
-                self.emit(
-                    n,
-                    Op::WriteBack {
-                        call,
-                        argument,
-                        target,
-                    },
-                );
+        let Some(id) = self.fallible(n, Inst::new(op(info), inputs)) else {
+            return Operand::Unknown;
+        };
+        let result = self.value(n, Op::CallResult, [Operand::Result(id)]);
+        for (i, dest) in writes {
+            let write = Inst::new(Op::WriteBack(i), [Operand::Result(id)]);
+            match dest {
+                Destination::Local(place) => {
+                    self.emit(n, write.bind(place));
+                }
+                Destination::Address(addr) => {
+                    if let Some(v) = self.emit(n, write) {
+                        self.emit(n, Inst::new(Op::Store, [addr, Operand::Result(v)]));
+                    }
+                }
             }
         }
+        result
     }
 
     pub fn depth(&self) -> usize {
@@ -570,42 +581,42 @@ impl<'a> CfgBuilder<'a> {
         }
     }
 
-    /// Register disposal only after a successful acquisition. Resources are
-    /// released in LIFO order on normal and exceptional scope exits.
-    pub fn scoped_resource(&mut self, site: &Node, target: CfgPlace, asynchronous: bool) {
+    /// Snapshot the value on successful entry. A skipped registration has an
+    /// uninitialized slot, even when another arm declares the same name.
+    pub fn scoped_cleanup(
+        &mut self,
+        site: &Node,
+        name: String,
+        value: Operand,
+        asynchronous: bool,
+    ) {
+        let target = self.temporary(name);
         if self
             .emit(
                 site,
-                Op::AcquireResource {
-                    target: target.clone(),
-                },
+                Inst::new(Op::ScopeEnter, [value]).bind(target.clone()),
             )
-            .is_none()
+            .is_some()
         {
-            return;
+            self.register(
+                None,
+                Cleanup::Resource {
+                    site: site.clone(),
+                    target,
+                    asynchronous,
+                },
+            );
         }
-        self.register(
-            None,
-            Cleanup::Resource {
-                site: site.clone(),
-                target,
-                asynchronous,
-            },
-        );
     }
 
     fn dispose_resource(&mut self, site: &Node, target: &CfgPlace, asynchronous: bool) {
         let dispose = self.node(None);
         let done = self.node(None);
-        self.branch_on(site, CfgCondition::HasValue(target.clone()), dispose, done);
+        let saved = Operand::Local(target.clone());
+        let present = self.value(site, Op::Unary(Unary::Present), [saved.clone()]);
+        self.branch_on(site, present, dispose, done);
         self.resume(dispose);
-        self.fallible(
-            site,
-            Op::DisposeResource {
-                target: target.clone(),
-                asynchronous,
-            },
-        );
+        self.fallible(site, Inst::new(Op::Cleanup { asynchronous }, [saved]));
         self.join(done);
     }
 

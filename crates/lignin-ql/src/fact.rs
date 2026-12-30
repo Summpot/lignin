@@ -186,7 +186,9 @@ impl CanonicalPredicateSet {
 
 /// Maps predicates to the same `CanonicalPredicateKey` in the planner and every projection.
 pub fn pred_key(name: &str, arity: u16) -> CanonicalPredicateKey {
-    let ns = if name.starts_with("cfg_") {
+    let ns = if crate::flow::is_flow_name(name) {
+        "flow"
+    } else if name.starts_with("cfg_") {
         "cfg"
     } else if matches!(
         name,
@@ -408,7 +410,7 @@ pub struct ProjectionConfig {
     pub list_wrappers: &'static [&'static str],
     pub argument_first: &'static [&'static str],
     pub argument_last: &'static [&'static str],
-    pub resources: Option<crate::resource::ResourceRule>,
+    pub resources: Option<crate::resource::TokenRule>,
     pub protected_import_tokens: &'static [&'static str],
 }
 

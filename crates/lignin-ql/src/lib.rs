@@ -1,5 +1,7 @@
 pub mod engine;
 pub mod fact;
+pub mod flow;
+pub use flow::{is_flow_predicate, project_flow_facts};
 pub mod lang;
 pub mod resource;
 pub mod rewrite;
