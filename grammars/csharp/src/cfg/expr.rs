@@ -1,6 +1,7 @@
+use super::capture::{capture, local_function};
 use super::*;
 
-fn operand(n: &Node) -> Option<Node> {
+pub(super) fn operand(n: &Node) -> Option<Node> {
     children(n).into_iter().next()
 }
 
@@ -12,7 +13,7 @@ fn unparen(n: &Node) -> Option<Node> {
     }
 }
 
-fn member_name(tail: &Node) -> String {
+pub(super) fn member_name(tail: &Node) -> String {
     if kind(tail) == K::ConditionalAccessTail {
         return operand(tail).as_ref().map(member_name).unwrap_or_default();
     }
@@ -281,7 +282,14 @@ pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
         return V::Unknown;
     }
     match kind(n) {
-        K::NameExpr => cfg.value(n, Op::Copy, [V::Local(cfg.place(spelling(n)))]),
+        K::NameExpr => {
+            let place = cfg.place(spelling(n));
+            if cfg.is_reference(&place) {
+                return cfg.value(n, Op::RefRead(Vec::new()), [V::Local(place)]);
+            }
+            local_function(cfg, n, &place)
+                .unwrap_or_else(|| cfg.value(n, Op::Copy, [V::Local(place)]))
+        }
         K::Expr if matches!(token(n, 0).as_deref(), Some("this" | "base")) => {
             cfg.value(n, Op::Receiver, [])
         }
@@ -375,6 +383,16 @@ pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
             };
             let post = kind(n) == K::UpdateExpr;
             let op = token(n, usize::from(post)).unwrap_or_default();
+            if op == "ref" {
+                return match location(cfg, &inner) {
+                    Some(Destination::Local(place)) => cfg.value(n, Op::Reference(Some(place)), []),
+                    Some(Destination::Address(addr)) => {
+                        fallible(cfg, n, Op::Reference(None), [addr])
+                    }
+                    Some(Destination::Reference(addr)) => addr,
+                    None => expression(cfg, &inner),
+                };
+            }
             if matches!(op.as_str(), "++" | "--") {
                 let Some(dest) = location(cfg, &inner) else {
                     return V::Unknown;
@@ -448,11 +466,19 @@ pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
             };
             if matches!(op, Binary::Div | Binary::Rem) {
                 fallible(cfg, n, Op::Binary(op), [l, r])
+            } else if matches!(
+                op,
+                Binary::Eq | Binary::Ne | Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge
+            ) {
+                let mut test = Inst::new(Op::Binary(op), [l, r]);
+                test.ty = Some("bool".into());
+                cfg.emit(n, test).map_or(V::Unknown, V::Result)
             } else {
                 cfg.value(n, Op::Binary(op), [l, r])
             }
         }
         K::ParenExpr if let Some(inner) = unparen(n) => expression(cfg, &inner),
+        K::ParenExpr => tuple::literal(cfg, n),
         _ => {
             let inputs: Vec<_> = children(n).iter().map(|p| expression(cfg, p)).collect();
             if inputs.len() == 1 || kind(n) == K::ExprList {
@@ -480,9 +506,16 @@ fn interpolation_inputs(cfg: &mut CfgBuilder<'_>, n: &Node, inputs: &mut Vec<V>)
     }
 }
 
-fn location(cfg: &mut CfgBuilder<'_>, n: &Node) -> Option<Destination> {
+pub(super) fn location(cfg: &mut CfgBuilder<'_>, n: &Node) -> Option<Destination> {
     match kind(n) {
-        K::NameExpr => Some(Destination::Local(cfg.place(spelling(n)))),
+        K::NameExpr => {
+            let place = cfg.place(spelling(n));
+            Some(if cfg.is_reference(&place) {
+                Destination::Reference(cfg.value(n, Op::Copy, [V::Local(place)]))
+            } else {
+                Destination::Local(place)
+            })
+        }
         K::DeclaredValue => Some(Destination::Local(cfg.declare(n, token(n, 1)?))),
         K::ParenExpr => location(cfg, &unparen(n)?),
         K::MemberExpr | K::IndexExpr => {
@@ -501,16 +534,20 @@ fn read(cfg: &mut CfgBuilder<'_>, n: &Node, dest: &Destination) -> V {
     match dest {
         Destination::Local(p) => cfg.value(n, Op::Copy, [V::Local(p.clone())]),
         Destination::Address(a) => fallible(cfg, n, Op::Load, [a.clone()]),
+        Destination::Reference(a) => cfg.value(n, Op::RefRead(Vec::new()), [a.clone()]),
     }
 }
 
-fn write(cfg: &mut CfgBuilder<'_>, n: &Node, dest: Destination, v: V) {
+pub(super) fn write(cfg: &mut CfgBuilder<'_>, n: &Node, dest: Destination, v: V) {
     match dest {
         Destination::Local(p) => {
             cfg.assign(n, p, v);
         }
         Destination::Address(a) => {
             fallible(cfg, n, Op::Store, [a, v]);
+        }
+        Destination::Reference(a) => {
+            cfg.value(n, Op::RefStore, [a, v]);
         }
     }
 }
@@ -521,6 +558,17 @@ fn assignment(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
         return V::Unknown;
     };
     let op = token(n, 1).unwrap_or_default();
+    if op == "="
+        && kind(lhs) == K::NameExpr
+        && kind(rhs) == K::UnaryExpr
+        && token(rhs, 0).as_deref() == Some("ref")
+    {
+        let value = expression(cfg, rhs);
+        return cfg.assign(n, cfg.place(spelling(lhs)), value);
+    }
+    if op == "=" && kind(lhs) == K::ParenExpr && unparen(lhs).is_none() {
+        return tuple::assignment(cfg, lhs, rhs);
+    }
     let dest = if kind(n) == K::AssignmentExpr {
         location(cfg, lhs)
     } else {
@@ -616,6 +664,7 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
             {
                 callee = base;
             }
+            let mut callback = None;
             let (receiver, name) =
                 if matches!(kind(&callee), K::MemberExpr | K::ConditionalAccessExpr)
                     && let [base, tail] = children(&callee).as_slice()
@@ -632,7 +681,34 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
                             skip,
                         ))
                     };
-                    (receiver, member_name(tail))
+                    let name = member_name(tail);
+                    if let Some(id) = site
+                        && matches!(name.as_str(), "IsNullOrEmpty" | "IsNullOrWhiteSpace")
+                        && base.token_at_slot(0, text).is_some_and(|t| {
+                            K::from_raw(t.kind()) == K::BUILTIN && t.text(text) == "string"
+                        })
+                        && args.items().flatten().count() == 1
+                    {
+                        use lignin_sem::flow::{Conditional, FunctionSummary, Nullness, Target};
+                        cfg.intrinsic_calls.insert(
+                            id,
+                            FunctionSummary {
+                                is_static: true,
+                                no_throw: true,
+                                return_null: Nullness::NonNull,
+                                conditions: [Conditional {
+                                    condition: Target::Result,
+                                    truth: false,
+                                    subject: Target::Argument(0),
+                                    nullness: Nullness::NonNull,
+                                }]
+                                .into(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let receiver = receiver.map(|base| cfg.callback_target(&callee, base, &name));
+                    (receiver, name)
                 } else if kind(&callee) == K::NameExpr {
                     let name = spelling(&callee);
                     if name == "nameof" {
@@ -642,7 +718,12 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
                             [],
                         );
                     }
-                    if cfg.place(name.clone()).declaration.is_some() {
+                    let place = cfg.place(name.clone());
+                    callback = local_function(cfg, &callee, &place);
+                    if callback.is_none()
+                        && (place.declaration.is_some()
+                            || site.is_some_and(|id| cfg.context.value_calls.contains(&id)))
+                    {
                         (Some(expression(cfg, &callee)), "Invoke".into())
                     } else {
                         (None, name)
@@ -651,7 +732,7 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
                     (Some(chain(cfg, &callee, skip)), String::new())
                 };
             let args = arguments(cfg, &args);
-            cfg.invoke(n, receiver, name, args)
+            cfg.invoke_with_callback(n, receiver, name, args, callback)
         }
         K::MemberExpr | K::IndexExpr | K::ConditionalAccessExpr => {
             let parts = children(n);
@@ -795,35 +876,6 @@ fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     instance
 }
 
-fn capture(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
-    let context = cfg.context.clone();
-    if let Some(closure) = cfg.local(n).and_then(|id| context.closures.get(&id)) {
-        cfg.capture(n, Some(closure.body), &closure.captures)
-    } else {
-        cfg.capture(n, None, &captures(n))
-    }
-}
-
-pub(super) fn captures(n: &Node) -> Vec<lignin_sem::Capture> {
-    // When the declaration is available, a callee may itself be a delegate
-    // parameter. A type qualifier is not a captured variable.
-    let enclosing = enclosing_names(n);
-    free_names(n)
-        .into_iter()
-        .map(|(name, usage)| {
-            let local_only = name != "this"
-                && enclosing
-                    .as_ref()
-                    .map_or(usage.direct_call, |names| !names.contains(&name));
-            lignin_sem::Capture {
-                name,
-                written: usage.written,
-                local_only,
-            }
-        })
-        .collect()
-}
-
 pub(super) fn declared_name(n: &Node) -> Option<String> {
     match kind(n) {
         K::LambdaExprParams => token(n, 0),
@@ -835,135 +887,4 @@ pub(super) fn declared_name(n: &Node) -> Option<String> {
         K::PositionalPattern => token(n, 4),
         _ => None,
     }
-}
-
-fn enclosing_names(n: &Node) -> Option<std::collections::BTreeSet<String>> {
-    let mut names = None;
-    let mut ancestor = n.parent();
-    while let Some(owner) = ancestor {
-        ancestor = owner.parent();
-        match kind(&owner) {
-            K::MethodDecl
-            | K::ConstructorDecl
-            | K::OperatorDecl
-            | K::ConversionDecl
-            | K::LambdaExpr
-            | K::AnonymousMethod
-            | K::PropertyDecl
-            | K::Accessor => {
-                let names = names.get_or_insert_with(std::collections::BTreeSet::new);
-                let mut stack = children(&owner);
-                while let Some(part) = stack.pop() {
-                    match kind(&part) {
-                        K::ParamList
-                        | K::ConditionalParams
-                        | K::LambdaParams
-                        | K::LambdaExprParams => {
-                            names.extend(declared_name(&part));
-                            stack.extend(children(&part));
-                        }
-                        K::Parameter | K::LambdaParam => names.extend(declared_name(&part)),
-                        _ => {}
-                    }
-                }
-                if let Some(accessor) = ast::Accessor::cast(owner)
-                    && accessor
-                        .name()
-                        .is_ok_and(|t| matches!(t.text(text), "set" | "init" | "add" | "remove"))
-                {
-                    names.insert("value".into());
-                }
-            }
-            // Outer lexical variables are not in the inner body's local ID space.
-            K::Block if names.is_some() => {
-                let mut stack = children(&owner);
-                while let Some(part) = stack.pop() {
-                    match kind(&part) {
-                        K::VarDecl | K::LocalDecl | K::Declarators | K::Variable | K::UsingStmt => {
-                            stack.extend(children(&part))
-                        }
-                        K::VariableName => names.as_mut().unwrap().extend(declared_name(&part)),
-                        _ => {}
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    names
-}
-
-#[derive(Clone, Copy, Default)]
-struct Usage {
-    direct_call: bool,
-    written: bool,
-}
-
-impl Usage {
-    fn merge(&mut self, other: Self) {
-        self.direct_call &= other.direct_call;
-        self.written |= other.written;
-    }
-}
-
-fn free_names(n: &Node) -> BTreeMap<String, Usage> {
-    let mut used = BTreeMap::new();
-    let modifiers = if kind(n) == K::AnonymousMethod { 0 } else { 1 };
-    if let Some(group) = n.child_at_slot(modifiers, text)
-        && group
-            .children_with_tokens(text)
-            .iter()
-            .any(|e| matches!(e, SyntaxElement::Token(t) if K::from_raw(t.kind()) == K::KwStatic))
-    {
-        return used;
-    }
-    let mut bound = std::collections::BTreeSet::new();
-    let mut stack = children(n);
-    while let Some(node) = stack.pop() {
-        bound.extend(declared_name(&node));
-        match kind(&node) {
-            K::LambdaExpr | K::AnonymousMethod | K::LocalFunction => {
-                for (name, usage) in free_names(&node) {
-                    used.entry(name)
-                        .and_modify(|all| all.merge(usage))
-                        .or_insert(usage);
-                }
-                continue;
-            }
-            K::Expr if matches!(token(&node, 0).as_deref(), Some("this" | "base")) => {
-                used.insert("this".into(), Usage::default());
-            }
-            K::CallExpr
-                if operand(&node).is_some_and(|callee| {
-                    kind(&callee) == K::NameExpr && spelling(&callee) == "nameof"
-                }) =>
-            {
-                continue;
-            }
-            K::NameExpr => {
-                let first = node.parent_slot_index() == Some(0);
-                let parent = node.parent();
-                let usage = Usage {
-                    direct_call: first && parent.as_ref().is_some_and(|p| kind(p) == K::CallExpr),
-                    written: parent.as_ref().is_some_and(|p| match kind(p) {
-                        K::AssignmentExpr => first,
-                        K::OutValue => true,
-                        K::RefValue => token(p, 0).as_deref() == Some("ref"),
-                        K::UnaryExpr | K::UpdateExpr => matches!(
-                            token(p, usize::from(kind(p) == K::UpdateExpr)).as_deref(),
-                            Some("++" | "--")
-                        ),
-                        _ => false,
-                    }),
-                };
-                used.entry(spelling(&node))
-                    .and_modify(|all| all.merge(usage))
-                    .or_insert(usage);
-            }
-            _ => {}
-        }
-        stack.extend(children(&node));
-    }
-    used.retain(|name, _| !bound.contains(name));
-    used
 }

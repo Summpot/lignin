@@ -6,7 +6,7 @@ use super::{
 };
 use lignin_base::{BoundaryId, LocalNodeIndex};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, SyntaxNode as Node};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const ENTRY: Id = Id(0);
@@ -66,6 +66,63 @@ impl Graph {
         );
         cfg.instructions = self.instructions;
         cfg
+    }
+
+    /// A backedge can carry a reference to a local whose address is taken
+    /// later in source order. Make all candidate uses and definitions explicit
+    /// before computing dominance and phis. Selection stays path-sensitive.
+    fn expand_references(&mut self) {
+        let locals: BTreeSet<_> = self
+            .instructions
+            .values()
+            .filter_map(|inst| {
+                if let Op::Reference(Some(place)) = &inst.op {
+                    Some(place.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if locals.is_empty() {
+            return;
+        }
+        let mut stores = Vec::new();
+        for (&node, inst) in &mut self.instructions {
+            match &mut inst.op {
+                Op::RefRead(candidates) => {
+                    candidates.extend(locals.iter().cloned());
+                    inst.inputs
+                        .extend(locals.iter().cloned().map(Operand::Local));
+                }
+                Op::RefStore => stores.push(node),
+                _ => {}
+            }
+        }
+        let count = self.edges.len();
+        let mut tails = BTreeMap::new();
+        for store in stores {
+            let mut last = store;
+            for place in &locals {
+                let id = self.node(self.origins.get(&store).copied());
+                let mut inputs = self.instructions[&store].inputs.clone();
+                inputs.push(Operand::Local(place.clone()));
+                self.instructions
+                    .insert(id, Inst::new(Op::RefWriteBack, inputs).bind(place.clone()));
+                self.edge(last, id, Edge::Normal);
+                last = id;
+            }
+            tails.insert(store, last);
+        }
+        for edge in &mut self.edges[..count] {
+            if let Some(&tail) = tails.get(&edge.from) {
+                edge.from = tail;
+            }
+        }
+        for edge in &mut self.branches {
+            if let Some(&tail) = tails.get(&edge.from) {
+                edge.from = tail;
+            }
+        }
     }
 
     /// A backward goto can make a previously skipped label reachable. Only after
@@ -133,7 +190,11 @@ struct Frame<'a> {
 pub struct CfgBuilder<'a> {
     pub context: Arc<super::CfgContext>,
     closures: BTreeMap<Id, BoundaryId>,
-    writers: BTreeMap<CfgPlace, Vec<Id>>,
+    local_calls: BTreeMap<Id, BoundaryId>,
+    pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
+    references: BTreeSet<CfgPlace>,
+    writers: BTreeMap<(Operand, Vec<crate::flow::Member>), Vec<Id>>,
+    stored_members: BTreeSet<String>,
     tree: &'a GreenSubtree,
     ids: &'a LocalAstIdMap,
     graph: Graph,
@@ -157,7 +218,11 @@ impl<'a> CfgBuilder<'a> {
         Self {
             context: Arc::default(),
             closures: BTreeMap::new(),
+            local_calls: BTreeMap::new(),
+            intrinsic_calls: BTreeMap::new(),
+            references: BTreeSet::new(),
             writers: BTreeMap::new(),
+            stored_members: BTreeSet::new(),
             tree,
             ids,
             graph,
@@ -189,10 +254,17 @@ impl<'a> CfgBuilder<'a> {
         if self.pending_labels {
             self.graph.prune_unreachable();
         }
+        if !self.references.is_empty() {
+            self.graph.expand_references();
+        }
         let mut cfg = self.graph.finish(boundary);
         self.closures
             .retain(|site, _| cfg.instructions.contains_key(site));
         cfg.closures = self.closures;
+        self.local_calls
+            .retain(|site, _| cfg.instructions.contains_key(site));
+        cfg.local_calls = self.local_calls;
+        cfg.intrinsic_calls = self.intrinsic_calls;
         cfg.normal_exit = self.normal;
         cfg.exception_exit = Some(self.exception);
         cfg
@@ -223,6 +295,16 @@ impl<'a> CfgBuilder<'a> {
         };
         self.locals.push(place.clone());
         place
+    }
+
+    pub fn declare_reference(&mut self, n: &Node, name: String) -> CfgPlace {
+        let place = self.declare(n, name);
+        self.references.insert(place.clone());
+        place
+    }
+
+    pub fn is_reference(&self, place: &CfgPlace) -> bool {
+        self.references.contains(place)
     }
 
     pub fn node(&mut self, origin: Option<&Node>) -> Id {
@@ -261,6 +343,29 @@ impl<'a> CfgBuilder<'a> {
 
     pub fn emit(&mut self, n: &Node, op: Inst) -> Option<Id> {
         let from = self.current?;
+        if !self.writers.is_empty() {
+            match &op.op {
+                Op::Store
+                    if let Some(Operand::Result(addr)) = op.inputs.first()
+                        && let Op::FieldAddr(name) = &self.graph.instructions[addr].op =>
+                {
+                    self.stored_members.insert(name.clone());
+                }
+                Op::Copy
+                    if let Some(place) = &op.target
+                        && place.declaration.is_none()
+                        && place.temporary.is_none() =>
+                {
+                    self.stored_members.insert(place.name.clone());
+                }
+                Op::Tuple(names) => {
+                    self.stored_members.extend(names.iter().flatten().cloned());
+                    self.stored_members
+                        .extend((1..=names.len()).map(|i| format!("Item{i}")));
+                }
+                _ => {}
+            }
+        }
         let id = self.node(Some(n));
         self.edge(from, id, Edge::Normal);
         self.graph.instructions.insert(id, op);
@@ -344,8 +449,31 @@ impl<'a> CfgBuilder<'a> {
         name: String,
         arguments: Vec<CallArgument>,
     ) -> Operand {
+        self.invoke_with_callback(n, receiver, name, arguments, None)
+    }
+
+    /// Snapshot a possible delegate field before arguments can overwrite it.
+    /// Ordinary method calls keep their original receiver and source identity.
+    pub fn callback_target(&mut self, n: &Node, receiver: Operand, name: &str) -> Operand {
+        if self.stored_members.contains(name) {
+            self.value(n, Op::CallbackTarget(name.into()), [receiver])
+        } else {
+            receiver
+        }
+    }
+
+    /// A local function or a stored delegate may supply the callable value
+    /// separately from the receiver and the formal argument list.
+    pub fn invoke_with_callback(
+        &mut self,
+        n: &Node,
+        receiver: Option<Operand>,
+        name: String,
+        arguments: Vec<CallArgument>,
+        callback: Option<Operand>,
+    ) -> Operand {
         let has_receiver = receiver.is_some();
-        self.call(n, receiver, arguments, |arguments| Op::Call {
+        self.call(n, receiver, arguments, callback, |arguments| Op::Call {
             receiver: has_receiver,
             name,
             arguments,
@@ -362,14 +490,24 @@ impl<'a> CfgBuilder<'a> {
         let mut inputs = Vec::new();
         let mut written = Vec::new();
         for capture in captures {
-            let place = self.place(capture.name.clone());
-            if capture.local_only && place.declaration.is_none() {
-                continue;
-            }
-            if capture.written {
-                written.push(place.clone());
-            }
-            inputs.push(Operand::Local(place));
+            let root = match &capture.root {
+                super::CaptureRoot::Variable { name, local_only } => {
+                    let place = self.place(name.clone());
+                    if *local_only && place.declaration.is_none() {
+                        continue;
+                    }
+                    Operand::Local(place)
+                }
+                super::CaptureRoot::Receiver => Operand::Receiver,
+                super::CaptureRoot::Global => Operand::Global,
+            };
+            written.extend(
+                capture
+                    .writes
+                    .iter()
+                    .map(|path| (root.clone(), path.clone())),
+            );
+            inputs.push(root);
         }
         let value = self.value(n, Op::Capture, inputs);
         if let Operand::Result(site) = value {
@@ -384,7 +522,10 @@ impl<'a> CfgBuilder<'a> {
     }
 
     pub fn construct(&mut self, n: &Node, ty: String, arguments: Vec<CallArgument>) -> Operand {
-        self.call(n, None, arguments, |arguments| Op::Alloc { ty, arguments })
+        self.call(n, None, arguments, None, |arguments| Op::Alloc {
+            ty,
+            arguments,
+        })
     }
 
     fn call(
@@ -392,6 +533,7 @@ impl<'a> CfgBuilder<'a> {
         n: &Node,
         receiver: Option<Operand>,
         arguments: Vec<CallArgument>,
+        callback: Option<Operand>,
         op: impl FnOnce(Vec<super::CfgArgument>) -> Op,
     ) -> Operand {
         let mut writes = Vec::new();
@@ -409,24 +551,41 @@ impl<'a> CfgBuilder<'a> {
             .collect();
         // A callback may run before the callee returns or throws. All actual
         // arguments have already been evaluated at this point.
-        if !self.writers.is_empty() && !inputs.is_empty() {
+        if !self.writers.is_empty() && (!inputs.is_empty() || callback.is_some()) {
             let writers = std::mem::take(&mut self.writers);
-            for (place, sites) in &writers {
-                if self.place(place.name.clone()) != *place {
+            for ((root, members), sites) in &writers {
+                if let Operand::Local(place) = root
+                    && self.place(place.name.clone()) != *place
+                {
                     continue;
                 }
-                let mut operands = vec![Operand::Local(place.clone())];
+                let mut operands = vec![root.clone()];
+                operands.extend(callback.iter().cloned());
                 operands.extend_from_slice(&inputs);
-                self.emit(
-                    n,
-                    Inst::new(Op::CallbackWrite(sites.clone()), operands).bind(place.clone()),
+                let mut inst = Inst::new(
+                    Op::CallbackWrite {
+                        sites: sites.clone(),
+                        members: members.clone(),
+                    },
+                    operands,
                 );
+                if members.is_empty()
+                    && let Operand::Local(place) = root
+                {
+                    inst.target = Some(place.clone());
+                }
+                self.emit(n, inst);
             }
             self.writers = writers;
         }
         let Some(id) = self.fallible(n, Inst::new(op(info), inputs)) else {
             return Operand::Unknown;
         };
+        if let Some(Operand::Result(site)) = callback
+            && let Some(&body) = self.closures.get(&site)
+        {
+            self.local_calls.insert(id, body);
+        }
         let result = self.value(n, Op::CallResult, [Operand::Result(id)]);
         for (i, dest) in writes {
             let write = Inst::new(Op::WriteBack(i), [Operand::Result(id)]);
@@ -437,6 +596,11 @@ impl<'a> CfgBuilder<'a> {
                 Destination::Address(addr) => {
                     if let Some(v) = self.emit(n, write) {
                         self.emit(n, Inst::new(Op::Store, [addr, Operand::Result(v)]));
+                    }
+                }
+                Destination::Reference(addr) => {
+                    if let Some(v) = self.emit(n, write) {
+                        self.emit(n, Inst::new(Op::RefStore, [addr, Operand::Result(v)]));
                     }
                 }
             }

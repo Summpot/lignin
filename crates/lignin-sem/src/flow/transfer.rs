@@ -1,8 +1,11 @@
-use super::state::{HeapValue, Predicate, State, overlap};
+mod memory;
+
+use super::state::{HeapValue, Predicate, State};
 use super::*;
 use crate::{
     ArgumentMode, Binary, CfgBranchKind, Instruction, Opcode as Op, Unary, ssa::Definition,
 };
+use std::rc::Rc;
 
 pub(super) fn global() -> Value {
     Value {
@@ -51,7 +54,7 @@ fn target_value(s: &State, inst: &Instruction<ValueId>, t: Target, result: &Valu
     })
 }
 
-fn derive(inputs: &[Value]) -> Value {
+fn derive(inputs: &[Rc<Value>]) -> Value {
     let mut value = Value {
         nullness: Nullness::NonNull,
         ..Value::default()
@@ -63,7 +66,17 @@ fn derive(inputs: &[Value]) -> Value {
     value
 }
 
-impl Engine<'_> {
+impl<'a> Engine<'a> {
+    pub fn contract(&self, node: Node) -> Option<&'a FunctionSummary> {
+        self.calls.get(&node).or_else(|| {
+            let cfg = &self.body.cfg;
+            if cfg.intrinsic_calls.is_empty() || self.body.symbol(node).is_some() {
+                return None;
+            }
+            cfg.intrinsic_calls.get(cfg.node_to_local.get(&node)?)
+        })
+    }
+
     fn event(&mut self, s: &mut State, node: Node, v: &Value, e: &Event, may_skip: bool) {
         let Some(machine) = self.config.machines.get(&e.machine) else {
             return;
@@ -102,10 +115,14 @@ impl Engine<'_> {
                 .entry((object, e.machine.clone()))
                 .or_insert_with(|| BTreeSet::from([machine.initial.clone()]));
             let old = std::mem::take(states);
-            if may_skip || v.points_to.len() > 1 {
-                states.extend(old.iter().cloned());
-            }
             for from in old {
+                let discharges = e.machine == OWNERSHIP
+                    && from == "owned"
+                    && matches!(e.name.as_str(), "release" | "escape")
+                    && v.covers(object);
+                if may_skip || (v.points_to.len() > 1 && !discharges) {
+                    states.insert(from.clone());
+                }
                 let key = (from.clone(), e.name.clone());
                 let transition = |state| Transition {
                     site: node,
@@ -136,6 +153,16 @@ impl Engine<'_> {
 
     fn ownership(&mut self, s: &mut State, node: Node, v: &Value, event: &str) {
         self.event(s, node, v, &Event::new(OWNERSHIP, event), false);
+    }
+
+    fn acquire(&mut self, s: &mut State, node: Node, value: &mut Value) {
+        if value.points_to.len() == 1
+            && let Some(&object) = value.points_to.first()
+        {
+            s.forget_handle(object);
+            value.owned_targets = Some(value.points_to.clone().into());
+        }
+        self.ownership(s, node, value, "acquire");
     }
 
     pub fn obligations(&mut self, s: &State, node: Node) {
@@ -198,138 +225,6 @@ impl Engine<'_> {
         s.nullness(id, required).then_some(required)
     }
 
-    fn address(&self, s: &State, addr: ValueId) -> Option<(ValueId, Member, Option<&Symbol>)> {
-        if let Definition::FieldAddr {
-            base,
-            field,
-            global,
-        } = self.body.definitions.get(&addr)?
-        {
-            let member = if *global {
-                Member::Static {
-                    owner: self.body.signature.owner.clone(),
-                    name: field.clone(),
-                }
-            } else {
-                Member::Field(field.clone())
-            };
-            return Some((*base, member, None));
-        }
-        let Definition::Instruction(site) = self.body.definitions.get(&addr)? else {
-            return None;
-        };
-        let inst = self.body.instructions.get(site)?;
-        let symbol = self.body.symbol(*site);
-        let member = match &inst.op {
-            Op::FieldAddr(name) => match (symbol, self.type_qualifier(inst.inputs[0])) {
-                (Some(s), _) => Member::Bound(s.clone()),
-                (_, Some(owner)) => Member::Static {
-                    owner: owner.to_owned(),
-                    name: name.clone(),
-                },
-                _ => Member::Field(name.clone()),
-            },
-            Op::IndexAddr => {
-                let indices: Option<Vec<_>> = inst.inputs[1..]
-                    .iter()
-                    .map(|&id| {
-                        let v = s.get(id);
-                        v.constant
-                            .or_else(|| v.range.singleton().map(crate::Constant::Int))
-                    })
-                    .collect();
-                indices.map_or(Member::AnyIndex, Member::Index)
-            }
-            _ => return None,
-        };
-        Some((inst.inputs[0], member, symbol))
-    }
-
-    fn access(
-        &mut self,
-        s: &mut State,
-        node: Node,
-        inst: &Instruction<ValueId>,
-        exception: bool,
-    ) -> Option<Value> {
-        let id = self.body.results[&node];
-        let Some((base_id, member, symbol)) = self.address(s, inst.inputs[0]) else {
-            return Some(Value::unknown(id));
-        };
-        let symbol = symbol.cloned();
-        self.dereference(
-            s,
-            node,
-            base_id,
-            exception,
-            matches!(member, Member::Index(_) | Member::AnyIndex),
-        )?;
-        if exception {
-            return Some(Value::default());
-        }
-        let base = s.get(base_id);
-        let paths = s.paths_for(&base, &member);
-        if inst.op == Op::Store {
-            let stored = s.get(inst.inputs[1]);
-            self.result.summary.writes.extend(paths);
-            let strong = base.points_to.len() == 1 && member != Member::AnyIndex;
-            for &object in &base.points_to {
-                let cell = Cell {
-                    object,
-                    member: member.clone(),
-                };
-                if strong {
-                    s.heap.insert(cell, HeapValue::new(stored.clone()));
-                } else {
-                    for (key, v) in &mut s.heap {
-                        if key.object == object && overlap(&key.member, &member) {
-                            v.write_possible(&stored, false);
-                        }
-                    }
-                }
-            }
-            if let Some(events) = symbol
-                .as_ref()
-                .and_then(|sym| self.config.store_events.get(sym))
-            {
-                for effect in events {
-                    if effect.value.is_none() || stored.constant == effect.value {
-                        self.event(s, node, &base, &effect.event, false);
-                    }
-                }
-            }
-            self.ownership(s, node, &stored, "escape");
-            return Some(stored);
-        }
-        self.result.summary.reads.extend(paths.iter().cloned());
-        let mut loaded: Option<Value> = None;
-        for &object in &base.points_to {
-            let cell = Cell {
-                object,
-                member: member.clone(),
-            };
-            let v = if member == Member::AnyIndex {
-                Value::unknown(id)
-            } else {
-                s.heap
-                    .entry(cell)
-                    .or_insert_with(|| HeapValue::new(Value::unknown(id)))
-                    .read(id)
-            };
-            loaded = Some(loaded.map_or_else(|| v.clone(), |other| other.join(&v, false)));
-        }
-        let loaded = loaded.unwrap_or_else(|| Value::unknown(id));
-        if !paths.is_empty() {
-            for &loc in &loaded.points_to {
-                s.paths
-                    .entry(loc)
-                    .or_default()
-                    .extend(paths.iter().cloned());
-            }
-        }
-        Some(loaded)
-    }
-
     fn apply_accesses(
         &mut self,
         s: &mut State,
@@ -342,7 +237,7 @@ impl Engine<'_> {
                 for path in paths {
                     let base = target_value(s, inst, path.root, ret);
                     for object in &base.points_to {
-                        for prefix in s.paths.get(object).into_iter().flatten() {
+                        for prefix in s.paths.get(object).map(Rc::as_ref).into_iter().flatten() {
                             let path = path
                                 .members
                                 .iter()
@@ -355,14 +250,24 @@ impl Engine<'_> {
                         }
                     }
                     if write {
-                        s.invalidate(&base, &path.members);
+                        s.invalidate(self.body, &base, &path.members);
                     }
                 }
             }
         } else {
             // Unknown code can touch its receiver and the reachable arguments,
             // but has no handle to an unrelated fresh local allocation.
-            let mut exposed: Vec<_> = inst.inputs.iter().map(|&id| s.get(id)).collect();
+            let mut expose = |s: &mut State, value: &Value| {
+                let paths = s.paths_for(value, &Member::Any);
+                self.result.summary.reads.extend(paths.iter().cloned());
+                self.result.summary.writes.extend(paths);
+                s.invalidate(self.body, value, &[Member::Any]);
+            };
+            for id in &inst.inputs {
+                if let Some(value) = s.values.get(id).cloned() {
+                    expose(s, &value);
+                }
+            }
             if matches!(
                 inst.op,
                 Op::Call {
@@ -370,15 +275,9 @@ impl Engine<'_> {
                     ..
                 }
             ) {
-                exposed.push(receiver());
+                expose(s, &receiver());
             }
-            exposed.push(global());
-            for value in exposed {
-                let paths = s.paths_for(&value, &Member::Any);
-                self.result.summary.reads.extend(paths.iter().cloned());
-                self.result.summary.writes.extend(paths);
-                s.invalidate(&value, &[Member::Any]);
-            }
+            expose(s, &global());
         }
     }
 
@@ -390,7 +289,7 @@ impl Engine<'_> {
         exception: bool,
     ) -> Option<Value> {
         let id = self.body.results[&node];
-        let summary = self.calls.get(&node);
+        let summary = self.contract(node);
         let alloc = matches!(inst.op, Op::Alloc { .. });
         let mut ret = Value::unknown(id);
         if alloc || summary.is_some_and(|c| c.returns_owned) {
@@ -420,10 +319,9 @@ impl Engine<'_> {
         self.apply_accesses(s, inst, summary.filter(|c| !c.unknown_effects), &ret);
         let Some(c) = summary else {
             if !alloc {
-                for &arg in &inst.inputs {
-                    let v = s.get(arg);
+                for v in inst.inputs.iter().filter_map(|arg| s.values.get(arg)) {
                     ret.taint |= v.taint;
-                    ret.dependencies.extend(v.dependencies);
+                    ret.dependencies.extend(&v.dependencies);
                 }
             }
             return Some(ret);
@@ -487,7 +385,7 @@ impl Engine<'_> {
         }
         ret.taint &= !c.sanitizes;
         if c.returns_owned {
-            self.ownership(s, node, &ret, "acquire");
+            self.acquire(s, node, &mut ret);
         }
         for &t in &c.captures {
             let v = target_value(s, inst, t, &ret);
@@ -503,7 +401,7 @@ impl Engine<'_> {
     /// Out/ref constraints attach to the writeback SSA value, never to the
     /// value that happened to be in the destination before the call.
     fn postconditions(&self, s: &mut State, call: Node, output: Option<(usize, ValueId)>) -> bool {
-        let Some(c) = self.calls.get(&call) else {
+        let Some(c) = self.contract(call) else {
             return true;
         };
         let inst = &self.body.instructions[&call];
@@ -543,6 +441,50 @@ impl Engine<'_> {
         true
     }
 
+    fn indexed_iteration(&self, node: Node) -> bool {
+        let start = &self.body.instructions[&node];
+        matches!(
+            start.op,
+            Op::IterationStart {
+                asynchronous: false
+            }
+        ) && self
+            .body
+            .type_name(start.inputs[0])
+            .is_some_and(|ty| ty.ends_with(']') || matches!(ty, "string" | "System.String"))
+    }
+
+    /// The normal edge observes the same inputs and dereference. A field
+    /// access on a known non-null object cannot take its null-fault edge.
+    pub fn infallible(&self, s: &State, node: Node) -> bool {
+        let Some(inst) = self.body.instructions.get(&node) else {
+            return false;
+        };
+        let non_null = |v| {
+            s.values
+                .get(&v)
+                .is_some_and(|x| x.nullness == Nullness::NonNull)
+        };
+        match inst.op {
+            Op::Load | Op::Store | Op::Reference(None) => {
+                match self.body.definitions[&inst.inputs[0]] {
+                    Definition::FieldAddr { base, .. } => non_null(base),
+                    Definition::Instruction(site) => {
+                        let address = &self.body.instructions[&site];
+                        matches!(address.op, Op::FieldAddr(_)) && non_null(address.inputs[0])
+                    }
+                    _ => false,
+                }
+            }
+            Op::MonitorEnter => non_null(inst.inputs[0]),
+            Op::IterationStart { .. } => self.indexed_iteration(node) && non_null(inst.inputs[0]),
+            Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
+                matches!(self.body.definitions[&inst.inputs[0]], Definition::Instruction(start) if self.indexed_iteration(start))
+            }
+            _ => false,
+        }
+    }
+
     pub fn step(
         &mut self,
         s: &mut State,
@@ -559,7 +501,7 @@ impl Engine<'_> {
             .iter()
             .enumerate()
             .map(|(index, &arg)| {
-                let value = s.get(arg);
+                let value = s.values.get(&arg).cloned().unwrap_or_default();
                 observe(&mut self.result.operands, (node, index), &value);
                 value
             })
@@ -581,7 +523,7 @@ impl Engine<'_> {
                 let mut v = derive(&inputs);
                 v.nullness = Nullness::Maybe;
                 let mut object = AbstractLoc::External(id);
-                if let Some(result) = self.calls.get(&node) {
+                if let Some(result) = self.contract(node) {
                     if !exception && result.never_returns {
                         return false;
                     }
@@ -594,19 +536,22 @@ impl Engine<'_> {
                 }
                 v.points_to.insert(object);
                 if matches!(object, AbstractLoc::Allocation(_)) {
-                    self.ownership(s, node, &v, "acquire");
+                    self.acquire(s, node, &mut v);
                 }
                 v
             }
             Op::Copy | Op::ScopeEnter | Op::CallResult | Op::Return => {
-                let v = inputs.first().cloned().unwrap_or_default();
+                let mut v = inputs.first().cloned().unwrap_or_default();
+                if inst.op == Op::Copy && inst.target.is_some() {
+                    self.copy_tuple(s, node, &mut v);
+                }
                 if inst.op == Op::ScopeEnter
                     && !v
                         .points_to
                         .iter()
                         .any(|o| s.machines.contains_key(&(*o, OWNERSHIP.to_owned())))
                 {
-                    self.ownership(s, node, &v, "acquire");
+                    self.acquire(s, node, Rc::make_mut(&mut v));
                 }
                 if inst.op == Op::Copy
                     && inst.target.is_none()
@@ -614,7 +559,14 @@ impl Engine<'_> {
                 {
                     self.result.uninitialized_reads.insert(node);
                 }
-                v
+                if !exception {
+                    if v.symbol.is_none() {
+                        Rc::make_mut(&mut v).symbol = Some(id);
+                    }
+                    self.result.observe_value(id, &v);
+                    s.values.insert(id, v);
+                }
+                return true;
             }
             Op::Unary(op) => {
                 let x = &inputs[0];
@@ -670,7 +622,7 @@ impl Engine<'_> {
                 v
             }
             Op::Cast { safe, .. } => {
-                let mut v = inputs[0].clone();
+                let mut v = (*inputs[0]).clone();
                 if *safe && v.nullness != Nullness::Null {
                     v.nullness = Nullness::Maybe;
                     v.symbol = None;
@@ -678,6 +630,49 @@ impl Engine<'_> {
                 v
             }
             Op::FieldAddr(_) | Op::IndexAddr => derive(&inputs),
+            Op::Reference(local) => {
+                let Some(v) = self.reference(s, node, local, args, exception) else {
+                    return false;
+                };
+                v
+            }
+            Op::RefRead(_) | Op::RefStore | Op::RefWriteBack => {
+                self.indirect(s, node, inst, &inputs)
+            }
+            Op::Tuple(_) => {
+                let mut value = derive(&inputs);
+                let object = AbstractLoc::Tuple {
+                    site: node,
+                    shape: node,
+                };
+                value.points_to.insert(object);
+                for (i, element) in inputs.iter().enumerate() {
+                    s.heap.insert(
+                        Cell {
+                            object,
+                            member: Member::tuple(i),
+                        },
+                        HeapValue::new(element.clone()),
+                    );
+                }
+                value
+            }
+            Op::TupleElement(index) => self.project(s, id, &inputs[0], &Member::tuple(*index)),
+            Op::CallbackTarget(name) => {
+                let member = self.body.symbol(node).map_or_else(
+                    || Member::Field(name.clone()),
+                    |symbol| Member::Bound(symbol.clone()),
+                );
+                let stored = self.project(s, id, &inputs[0], &member);
+                if stored.points_to.iter().any(|o| {
+                    matches!(o, AbstractLoc::Allocation(site)
+                    if self.body.instructions[site].op == Op::Capture)
+                }) {
+                    stored
+                } else {
+                    (*inputs[0]).clone()
+                }
+            }
             Op::Load | Op::Store => {
                 let Some(v) = self.access(s, node, inst, exception) else {
                     return false;
@@ -691,12 +686,27 @@ impl Engine<'_> {
                 v
             }
             Op::WriteBack(_) => Value::unknown(id),
-            Op::CallbackWrite(sites) => {
-                let mut value = inputs[0].clone();
+            Op::CallbackWrite { sites, members } => {
+                let mut value = (*inputs[0]).clone();
                 for callback in &inputs[1..] {
                     if callback.points_to.iter().any(
                         |loc| matches!(loc, AbstractLoc::Allocation(site) if sites.contains(site)),
                     ) {
+                        if !members.is_empty() {
+                            for object in &value.points_to {
+                                for prefix in
+                                    s.paths.get(object).map(Rc::as_ref).into_iter().flatten()
+                                {
+                                    self.result.summary.writes.insert(
+                                        members.iter().fold(prefix.clone(), |path, member| {
+                                            path.extend(member.clone())
+                                        }),
+                                    );
+                                }
+                            }
+                            s.invalidate(self.body, &value, members);
+                            break;
+                        }
                         value.join_assign(&Value::unknown(id), false);
                         value.taint |= callback.taint;
                         value.dependencies.extend(&callback.dependencies);
@@ -704,9 +714,44 @@ impl Engine<'_> {
                 }
                 value
             }
+            Op::MonitorEnter => {
+                if self
+                    .dereference(s, node, args[0], exception, false)
+                    .is_none()
+                {
+                    return false;
+                }
+                Value::default()
+            }
+            Op::MonitorExit => Value::default(),
+            Op::IterationStart { .. } => {
+                if self
+                    .dereference(s, node, args[0], exception, !self.indexed_iteration(node))
+                    .is_none()
+                {
+                    return false;
+                }
+                derive(&inputs)
+            }
+            Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
+                // Array and string iteration uses a bounds-checked index.
+                // User enumerators can throw while advancing, reading or disposing.
+                if exception
+                    && let Definition::Instruction(start) = self.body.definitions[&args[0]]
+                    && self.indexed_iteration(start)
+                {
+                    return false;
+                }
+                let mut value = derive(&inputs);
+                if inst.op == Op::IterationValue {
+                    value.nullness = Nullness::Maybe;
+                    value.points_to.insert(AbstractLoc::External(id));
+                }
+                value
+            }
             Op::Cleanup { .. } => {
                 self.ownership(s, node, &inputs[0], "release");
-                s.invalidate(&inputs[0], &[Member::Any]);
+                s.invalidate(self.body, &inputs[0], &[Member::Any]);
                 Value::default()
             }
             Op::Capture => {
@@ -715,7 +760,7 @@ impl Engine<'_> {
                 v
             }
             Op::ReturnCompleted => {
-                let value = &inputs[0];
+                let value = inputs[0].as_ref();
                 s.returned_owned = !value.points_to.is_empty()
                     && value.points_to.iter().all(|loc| {
                         s.machines
@@ -745,7 +790,7 @@ impl Engine<'_> {
             s.predicates.insert(id, p);
         }
         v.symbol.get_or_insert(id);
-        s.values.insert(id, v);
+        s.values.insert(id, Rc::new(v));
         match inst.op {
             Op::Call { .. } | Op::Alloc { .. } if !self.postconditions(s, node, None) => {
                 return false;

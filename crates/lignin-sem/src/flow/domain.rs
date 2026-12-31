@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Binary, Constant};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Nullness {
@@ -20,6 +21,11 @@ pub enum Initialization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AbstractLoc {
     Allocation(Node),
+    /// Tuple copies own distinct fields and share their element names.
+    Tuple {
+        site: Node,
+        shape: Node,
+    },
     Parameter(usize),
     Receiver,
     Global,
@@ -40,10 +46,40 @@ pub enum Member {
     Any,
 }
 
+impl Member {
+    pub(super) fn tuple(index: usize) -> Self {
+        Self::Field(format!("Item{}", index + 1))
+    }
+
+    /// Named tuple elements and ItemN denote the same storage, including
+    /// when a write reaches the element through a ref or a captured path.
+    pub(super) fn storage(
+        &self,
+        body: &SsaBody,
+        object: AbstractLoc,
+    ) -> std::borrow::Cow<'_, Self> {
+        if let AbstractLoc::Tuple { shape, .. } = object
+            && let Self::Field(name) = self
+            && let crate::Opcode::Tuple(names) = &body.instructions[&shape].op
+            && let Some(index) = names.iter().position(|label| label.as_ref() == Some(name))
+        {
+            return std::borrow::Cow::Owned(Self::tuple(index));
+        }
+        std::borrow::Cow::Borrowed(self)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Cell {
     pub object: AbstractLoc,
     pub member: Member,
+}
+
+/// A managed reference denotes storage even if its contents are replaced.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reference {
+    Local(crate::CfgPlace),
+    Member(Cell),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -127,12 +163,22 @@ pub struct Value {
     pub range: Interval,
     pub initialized: Initialization,
     pub points_to: BTreeSet<AbstractLoc>,
+    pub references: Option<Arc<BTreeSet<Reference>>>,
+    /// For each allocation, this value denotes it on every path where the
+    /// allocation still has an outstanding ownership obligation.
+    pub owned_targets: Option<Arc<BTreeSet<AbstractLoc>>>,
     pub taint: u64,
     pub dependencies: BTreeSet<Target>,
     pub constant: Option<Constant>,
 }
 
 impl Value {
+    pub(super) fn covers(&self, object: AbstractLoc) -> bool {
+        self.owned_targets
+            .as_ref()
+            .is_some_and(|targets| targets.contains(&object))
+    }
+
     pub(super) fn unknown(id: ValueId) -> Self {
         Self {
             symbol: Some(id),
@@ -183,6 +229,9 @@ impl Value {
 
     pub(super) fn join_assign(&mut self, b: &Self, widen: bool) -> bool {
         let mut changed = self.join_sources(b);
+        if self.owned_targets != b.owned_targets {
+            changed |= self.owned_targets.take().is_some();
+        }
         if self.nullness != b.nullness && self.nullness != Nullness::Maybe {
             self.nullness = Nullness::Maybe;
             changed = true;
@@ -202,6 +251,21 @@ impl Value {
         self.range = range;
         for &loc in &b.points_to {
             changed |= self.points_to.insert(loc);
+        }
+        if let Some(references) = &b.references
+            && self.references.as_ref() != Some(references)
+        {
+            if let Some(known) = &mut self.references {
+                for target in references.iter() {
+                    if !known.contains(target) {
+                        Arc::make_mut(known).insert(target.clone());
+                        changed = true;
+                    }
+                }
+            } else {
+                self.references = Some(references.clone());
+                changed = true;
+            }
         }
         changed
     }
@@ -235,6 +299,11 @@ impl Value {
             return Some(eq == (op == Eq));
         }
         match op {
+            Lt | Le | Gt | Ge
+                if self.nullness == Nullness::Null || b.nullness == Nullness::Null =>
+            {
+                Some(false)
+            }
             Lt if x.max < y.min => Some(true),
             Lt if x.min >= y.max => Some(false),
             Le if x.max <= y.min => Some(true),

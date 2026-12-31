@@ -73,17 +73,8 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
             );
             cfg.leave_scope(scope);
         }
-        ForeachStmt(stmt) => {
-            if let Ok(source) = stmt.source() {
-                expression(cfg, source.syntax());
-            }
-            let scope = cfg.scope();
-            if let Ok(variable) = stmt.variable() {
-                cfg.declare(variable.syntax(), spelling(variable.syntax()));
-            }
-            loop_stmt(cfg, n, stmt.body().ok().map(syntax), None, None);
-            cfg.leave_scope(scope);
-        }
+        ForeachStmt(stmt) => foreach_stmt(cfg, &stmt),
+        LockStmt(stmt) => lock_stmt(cfg, &stmt),
         WhileStmt(stmt) => loop_stmt(
             cfg,
             n,
@@ -100,7 +91,7 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
         ),
         ConditionalStatements(_) => alternatives(cfg, n),
         YieldStmt(_) if token(n, 1).as_deref() == Some("break") => return_value(cfg, n, None),
-        CheckedStmt(_) | FixedStmt(_) | LockStmt(_) | YieldStmt(_) => {
+        CheckedStmt(_) | FixedStmt(_) | YieldStmt(_) => {
             for part in children(n) {
                 statement(cfg, &part);
             }
@@ -111,6 +102,14 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
 }
 
 pub(super) fn statements(cfg: &mut CfgBuilder<'_>, statements: &[Node]) {
+    let scope = cfg.scope();
+    // Local functions are in scope throughout their block, including before
+    // their declaration. Only a use materializes the captured environment.
+    for stmt in statements {
+        if let Some(name) = local_function_name(stmt) {
+            cfg.declare(stmt, name);
+        }
+    }
     cfg.labeled_block(
         statements,
         |stmt| {
@@ -119,6 +118,7 @@ pub(super) fn statements(cfg: &mut CfgBuilder<'_>, statements: &[Node]) {
         },
         statement,
     );
+    cfg.leave_scope(scope);
 }
 
 fn jump_stmt(cfg: &mut CfgBuilder<'_>, n: &Node) {
@@ -179,8 +179,6 @@ fn loop_stmt(
         |cfg, yes, no| {
             if let Some(test) = test {
                 condition(cfg, &test, yes, no);
-            } else if kind(n) == K::ForeachStmt {
-                cfg.branch_on(n, V::Unknown, yes, no);
             } else {
                 cfg.jump(yes);
             }
@@ -198,6 +196,73 @@ fn loop_stmt(
     );
 }
 
+fn lock_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::LockStmt) {
+    let scope = cfg.scope();
+    let gate = stmt
+        .value()
+        .map_or(V::Unknown, |v| expression(cfg, v.syntax()));
+    let n = stmt.syntax().clone();
+    cfg.fallible(&n, Inst::new(Op::MonitorEnter, [gate.clone()]));
+    // The failed Enter edge bypasses Exit. Reassignment inside the body
+    // cannot change the evaluated object whose monitor is held.
+    cfg.protect(Some(stmt.syntax()), move |cfg| {
+        cfg.emit(&n, Inst::new(Op::MonitorExit, [gate.clone()]));
+    });
+    if let Ok(body) = stmt.body() {
+        statement(cfg, body.syntax());
+    }
+    cfg.leave_scope(scope);
+}
+
+fn foreach_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::ForeachStmt) {
+    let scope = cfg.scope();
+    let n = stmt.syntax();
+    let asynchronous = token(n, 0).as_deref() == Some("await");
+    let source = stmt
+        .source()
+        .map_or(V::Unknown, |v| expression(cfg, v.syntax()));
+    let Some(start) = cfg.fallible(n, Inst::new(Op::IterationStart { asynchronous }, [source]))
+    else {
+        cfg.leave_scope(scope);
+        return;
+    };
+    let cleanup = n.clone();
+    cfg.protect(Some(n), move |cfg| {
+        cfg.fallible(
+            &cleanup,
+            Inst::new(Op::IterationEnd { asynchronous }, [V::Result(start)]),
+        );
+    });
+    cfg.loop_body(
+        n,
+        false,
+        |cfg, yes, no| {
+            let more = cfg.fallible(
+                n,
+                Inst::new(Op::IterationNext { asynchronous }, [V::Result(start)]),
+            );
+            cfg.branch_on(n, more.map_or(V::Unknown, V::Result), yes, no);
+        },
+        |cfg| {
+            if let Ok(variable) = stmt.variable() {
+                let site = variable.syntax();
+                let target = cfg.declare(site, spelling(site));
+                let mut item = Inst::new(Op::IterationValue, [V::Result(start)]).bind(target);
+                item.ty = stmt
+                    .field_type()
+                    .map(|t| spelling(t.syntax()))
+                    .filter(|t| t != "var");
+                cfg.fallible(site, item);
+            }
+            if let Ok(body) = stmt.body() {
+                statement(cfg, body.syntax());
+            }
+        },
+        |_| {},
+    );
+    cfg.leave_scope(scope);
+}
+
 fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
     let (Ok(cond), Ok(block)) = (stmt.cond(), stmt.body()) else {
         return;
@@ -210,9 +275,14 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
     let mut default = after;
     let mut cases = BTreeMap::new();
     let mut sections = Vec::new();
+    // A local function declared directly in one section is visible in the
+    // entire switch block, even after an unconditional break.
+    let switch_scope = cfg.scope();
     for item in block.stmts().flatten() {
         let n = item.syntax();
-        if kind(n) == K::CaseClause {
+        if let Some(name) = local_function_name(n) {
+            cfg.declare(n, name);
+        } else if kind(n) == K::CaseClause {
             let entry = cfg.node(Some(n));
             let key = spelling(n).trim_end_matches(':').to_owned();
             if key == "default" {
@@ -259,6 +329,7 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
         cfg.routes.on_break = old_break;
     });
     cfg.join(after);
+    cfg.leave_scope(switch_scope);
 }
 
 /// The source view may contain several alternatives. They never execute sequentially.

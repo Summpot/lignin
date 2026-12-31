@@ -95,6 +95,13 @@ pub(super) fn declaration(cfg: &mut CfgBuilder<'_>, decl: &Node, using: Option<b
         .and_then(|d| d.field_type().ok())
         .map(|t| spelling(t.syntax()))
         .filter(|s| s != "var");
+    let return_type = local.as_ref().and_then(|n| child(n, K::ReturnType));
+    let by_ref = return_type
+        .as_ref()
+        .is_some_and(|ty| ty.child_at_slot(0, text).is_some());
+    let tuple_type = return_type
+        .and_then(|n| child(&n, K::Type))
+        .and_then(|n| child(&n, K::TupleType));
     let Some(list) = local.and_then(|n| child(&n, K::Declarators)) else {
         return;
     };
@@ -103,8 +110,23 @@ pub(super) fn declaration(cfg: &mut CfgBuilder<'_>, decl: &Node, using: Option<b
         let value = var
             .value()
             .map_or(V::Uninitialized, |init| expression(cfg, init.syntax()));
+        if let Some(pattern) = child(name.syntax(), K::Designation) {
+            tuple::declare(cfg, &pattern, value);
+            continue;
+        }
+        let value = if let Some(ty) = &tuple_type
+            && value != V::Uninitialized
+        {
+            tuple::convert(cfg, ty, value)
+        } else {
+            value
+        };
         let name = spelling(name.syntax());
-        let target = cfg.declare(var.syntax(), name.clone());
+        let target = if by_ref {
+            cfg.declare_reference(var.syntax(), name.clone())
+        } else {
+            cfg.declare(var.syntax(), name.clone())
+        };
         let mut copy = Inst::new(Op::Copy, [value]).bind(target);
         copy.ty = ty.clone();
         if let Some(id) = cfg.emit(var.syntax(), copy)

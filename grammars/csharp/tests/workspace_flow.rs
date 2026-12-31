@@ -159,6 +159,92 @@ fn conditional_calls_skip_receiver_and_arguments_using_the_callers_symbols() {
 }
 
 #[test]
+fn conditional_bindings_follow_attributes_imports_and_overload_types() {
+    let check = |imports: &str, callee: &str, members: &str, flag: &str, expected: Nullness| {
+        let code = format!(
+            r#"using System.Diagnostics; {imports}
+            class C {{ static void M(string x) {{ {callee}((x = "ok") != null); x.Use(); }} {members} }}"#
+        );
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        ws.register_preprocess_hook(Arc::new(lignin_lang_csharp::CsharpPreprocessor::new([
+            flag,
+        ])));
+        let file = ws.add_file(
+            VfsPath::new("conditional.cs"),
+            RootKind::Workspace,
+            lang,
+            &code,
+        );
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        assert_eq!(receiver(&a, "Use"), expected, "{code} with {flag}");
+    };
+    for (imports, callee, members, flag) in [
+        (
+            "",
+            "F",
+            r#"const string Key = "LOG"; [Conditional(Key)] static void F(bool b) {}"#,
+            "LOG",
+        ),
+        (
+            "",
+            "F",
+            "[Conditional(nameof(F))] static void F(bool b) {}",
+            "F",
+        ),
+        (
+            "using Only = System.Diagnostics.ConditionalAttribute;",
+            "F",
+            r#"[Only("LOG")] static void F(bool b) {}"#,
+            "LOG",
+        ),
+        (
+            "using static System.Diagnostics.Debug;",
+            "Assert",
+            "",
+            "DEBUG",
+        ),
+        (
+            "",
+            "F",
+            r#"[Conditional("LOG")] static void F(bool b) {} static void F(object x) {}"#,
+            "LOG",
+        ),
+        (
+            "",
+            "new A().F",
+            r#"class A { [Conditional("LOG")] public void F(bool b) {} }"#,
+            "LOG",
+        ),
+    ] {
+        check(imports, callee, members, "OTHER", Nullness::Maybe);
+        check(imports, callee, members, flag, Nullness::NonNull);
+    }
+    check(
+        "using static System.Diagnostics.Debug;",
+        "Assert",
+        "static void Assert(bool b) {}",
+        "OTHER",
+        Nullness::NonNull,
+    );
+    check(
+        "using Only = Custom.ConditionalAttribute;",
+        "F",
+        r#"[Only("LOG")] static void F(bool b) {}"#,
+        "OTHER",
+        Nullness::NonNull,
+    );
+    check(
+        "",
+        "F",
+        r#"[Conditional("LOG"), Conditional(Unknown)] static void F(bool b) {}"#,
+        "OTHER",
+        Nullness::NonNull,
+    );
+}
+
+#[test]
 fn workspace_captures_match_the_live_body_and_invalidate_on_nested_edits() {
     let src = r#"class C { void M(Action done, object x) {
         bool ok = false;
@@ -198,6 +284,47 @@ fn workspace_captures_match_the_live_body_and_invalidate_on_nested_edits() {
     let changed = next.analyze_body(file, id).unwrap();
     assert!(!reached(&changed, "After"));
     assert!(reached(&snap.analyze_body(file, id).unwrap(), "After"));
+}
+
+#[test]
+fn local_calls_select_the_lexical_declaration_and_refresh_captures_after_edits() {
+    let src = "class C { void M(object x) { bool ok = false;
+        Set(); if (ok) x.Use(); void Set() { ok = true; }
+    } void Set() {} }";
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(VfsPath::new("local.cs"), RootKind::Workspace, lang, src);
+    let old = ws.snapshot();
+    let id = method(&old, file, 0);
+    let a = old.analyze_body(file, id).unwrap();
+    assert_eq!(
+        a.callees.len(),
+        1,
+        "{:?} {:?}",
+        a.ssa.cfg.local_calls,
+        a.ssa.bindings.symbols
+    );
+    assert_eq!(
+        a.callees.values().next().unwrap().boundary,
+        method(&old, file, 1)
+    );
+    assert_eq!(receiver(&a, "Use"), Nullness::Maybe);
+    let write = "ok = true;";
+    let start = src.find(write).unwrap() as u32;
+    ws.edit_file(
+        file,
+        TextRange::new(TextSize(start), TextSize(start + write.len() as u32)),
+        "",
+    );
+    let changed = ws.snapshot().analyze_body(file, id).unwrap();
+    assert!(!changed.ssa.instructions.iter().any(|(site, inst)| {
+        matches!(&inst.op, Opcode::Call {name, ..} if name == "Use")
+            && changed.flow.reachable.contains(site)
+    }));
+    assert_eq!(
+        receiver(&old.analyze_body(file, id).unwrap(), "Use"),
+        Nullness::Maybe
+    );
 }
 
 #[test]
@@ -685,4 +812,139 @@ fn query_joins_a_bound_callee_to_its_structured_write_path() {
             .relation_len(&program.queries[0].rule.head.predicate),
         1
     );
+}
+
+#[test]
+fn nested_bodies_resolve_visible_local_functions_and_recursion() {
+    let src = r#"class C {
+        void M() {
+            {
+                string Read() { return Make(); }
+                Func<string> run = () => Make();
+                string Make() => null;
+                string Repeat(bool stop) { if (stop) return Make(); return Repeat(true); }
+            }
+            { Func<string> run = () => Make(); }
+        }
+        string Make() => "other";
+    }"#;
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(VfsPath::new("nested.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let analyze = |i| snap.analyze_body(file, method(&snap, file, i)).unwrap();
+    let local = method(&snap, file, 3);
+    for i in [1, 2] {
+        let body = analyze(i);
+        assert_eq!(body.callees.len(), 1);
+        assert_eq!(body.callees.values().next().unwrap().boundary, local);
+        assert_eq!(body.flow.summary.return_null, Nullness::Null);
+    }
+    let recursive = analyze(4);
+    assert_eq!(recursive.callees.len(), 2);
+    for expected in [local, method(&snap, file, 4)] {
+        assert!(
+            recursive
+                .callees
+                .values()
+                .any(|callee| callee.boundary == expected)
+        );
+    }
+    let sibling = analyze(5);
+    assert_eq!(
+        sibling.callees.values().next().unwrap().boundary,
+        method(&snap, file, 6)
+    );
+    assert_eq!(sibling.flow.summary.return_null, Nullness::NonNull);
+}
+
+#[test]
+fn switch_local_functions_span_sections_and_end_at_the_switch() {
+    let src = "class C {
+        void M(object x, int i) {
+            bool ok = false;
+            switch (i) {
+                case 0: Enable(); break;
+                default: break;
+                void Enable() { ok = true; }
+            }
+            if (ok) x.Use();
+            Enable();
+        }
+        void Enable() {}
+    }";
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(VfsPath::new("switch.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let body = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+    assert_eq!(body.ssa.cfg.local_calls.len(), 1);
+    let targets: Vec<_> = body.callees.values().map(|t| t.boundary).collect();
+    assert_eq!(targets, [method(&snap, file, 1), method(&snap, file, 2)]);
+    assert_eq!(receiver(&body, "Use"), Nullness::Maybe);
+}
+
+#[test]
+fn workspace_invokes_the_delegate_in_an_implicit_field() {
+    let src = "class C { Action Set; void M(object x) {
+       bool ok = false; Set = () => ok = true; Set(); if (ok) x.Use();
+    } }";
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(VfsPath::new("field.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let body = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+    assert_eq!(receiver(&body, "Use"), Nullness::Maybe);
+}
+
+#[test]
+fn partial_types_distinguish_block_namespaces_from_file_scoped_namespaces() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let helper = ws.add_file(
+        VfsPath::new("Make.cs"),
+        RootKind::Workspace,
+        lang,
+        "namespace Demo; partial class C { static string Make() => null; }",
+    );
+    let caller = ws.add_file(
+        VfsPath::new("Use.cs"),
+        RootKind::Workspace,
+        lang,
+        "namespace Demo { partial class C { static int Count() { string s = Make(); return s.Length; } } }",
+    );
+    ws.add_file(
+        VfsPath::new("Other.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"namespace Demo.Demo; class C { public static string Make() => "safe"; }"#,
+    );
+    let snap = ws.snapshot();
+    let body = snap.analyze_body(caller, method(&snap, caller, 0)).unwrap();
+    assert_eq!(body.ssa.signature.owner, "Demo.C");
+    assert_eq!(body.callees.len(), 1);
+    assert_eq!(body.callees.values().next().unwrap().file, helper);
+    assert_eq!(
+        body.flow.dereferences.values().copied().collect::<Vec<_>>(),
+        [Nullness::Null]
+    );
+}
+
+#[test]
+fn block_namespaces_do_not_prefix_sibling_or_global_types() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("Types.cs"),
+        RootKind::Workspace,
+        lang,
+        "namespace A { class C { void M() {} } }
+         namespace B { namespace D { class C { void M() {} } } }
+         class C { void M() {} }",
+    );
+    let snap = ws.snapshot();
+    for (index, expected) in ["A.C", "B.D.C", "C"].into_iter().enumerate() {
+        let body = snap.analyze_body(file, method(&snap, file, index)).unwrap();
+        assert_eq!(body.ssa.signature.owner, expected);
+    }
 }

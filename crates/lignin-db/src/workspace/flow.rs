@@ -320,7 +320,12 @@ impl WorkspaceSnapshot {
                 for (target, _) in index.plan(self, id).targets.values() {
                     callers.entry(*target).or_default().push(id);
                 }
-                for closure in index.methods[&id].context.closures.values() {
+                let context = &index.methods[&id].context;
+                for closure in context
+                    .closures
+                    .values()
+                    .chain(context.enclosing_functions.values())
+                {
                     callers
                         .entry(identity(id.file, closure.body))
                         .or_default()
@@ -392,11 +397,15 @@ impl Index {
         let method = &self.methods[&id];
         method.plan.get_or_init(|| {
             let provider = snap.flow_settings.provider.as_deref();
-            let mut bindings = Bindings::default();
-            bindings
-                .context
-                .closures
-                .clone_from(&method.context.closures);
+            let mut bindings = Bindings {
+                context: lignin_sem::CfgContext {
+                    closures: method.context.closures.clone(),
+                    enclosing_functions: method.context.enclosing_functions.clone(),
+                    value_calls: method.context.value_calls.clone(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             if let Some(p) = provider {
                 p.bindings(id, &mut bindings);
             }
@@ -472,10 +481,25 @@ impl Index {
                 continue;
             };
             let (target, summary) = resolved.entry(origin).or_insert_with(|| {
-                let symbol = ssa
-                    .symbol(site)
-                    .cloned()
-                    .or_else(|| provider.and_then(|p| p.bind(ssa, site)));
+                // The lexical resolver points at a declaration in the caller.
+                // Summaries are indexed by the root of the nested body.
+                let symbol = if let Some(&boundary) = ssa.cfg.local_calls.get(&site) {
+                    bindings
+                        .symbols
+                        .get(&origin)
+                        .cloned()
+                        .or_else(|| provider.and_then(|p| p.bind(ssa, site)))
+                        .or_else(|| {
+                            Some(Symbol::Source(identity(
+                                *method.block.file_id(&snap.db),
+                                boundary,
+                            )))
+                        })
+                } else {
+                    ssa.symbol(site)
+                        .cloned()
+                        .or_else(|| provider.and_then(|p| p.bind(ssa, site)))
+                };
                 let source = match &symbol {
                     Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
                         let sig = &self.methods[t].signature;
@@ -569,6 +593,9 @@ impl Index {
         }
         let namespace = ssa.signature.owner.rsplit_once('.').map(|(ns, _)| ns);
         let mut owners = vec![owner.to_owned()];
+        if !owner.contains('.') && owner != ssa.signature.owner && !ssa.signature.owner.is_empty() {
+            owners.push(format!("{}.{owner}", ssa.signature.owner));
+        }
         if let Some(ns) = namespace
             && !owner.contains('.')
         {

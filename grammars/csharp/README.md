@@ -59,10 +59,19 @@ the effective symbols to `body.context` for framework assertions. A host
 can set `context.conditional_calls` by local invocation ID before lowering.
 A disabled call skips the receiver and every argument.
 
-`cfg.closures` maps creation sites to nested body IDs. Creating a delegate
-records its captures without executing the body. Invoking a delegate or
-passing it to another call conservatively invalidates previous proofs
-about captured variables the callback may write.
+`cfg.closures` maps delegate creation sites to nested body IDs.
+`cfg.local_calls` maps direct calls to the local function selected in
+the enclosing block, including calls before its declaration. Creating
+a delegate records captures without executing the body. A call through
+a local, field or tuple element can invalidate proofs about the captured
+variables and member paths that the selected callback may write. Passing
+a delegate as an argument also permits the callee to invoke it.
+
+`lock`, `foreach` and `await foreach` evaluate their input once. Acquisition
+can throw before cleanup becomes active. After acquisition, jumps and
+exceptional exits unwind the protected region. The iteration instructions
+distinguish acquisition, advancement, element access and cleanup. Synchronous
+iteration over a known array or string uses indexed access.
 
 ## Analyze values and effects
 
@@ -73,8 +82,17 @@ Exception variables are assigned before filters run. A successful type
 pattern binds the matched value before its guard. An `await` result has
 independent identity. Bind the await expression to the awaiter's
 `GetResult` to supply a return contract. Without one, nullness is unknown.
-Ordinary string interpolation
-evaluates the holes in order and produces a separate non-null string.
+Ordinary string interpolation evaluates the holes in order and produces
+a separate non-null string. A false result from `string.IsNullOrEmpty` or
+`string.IsNullOrWhiteSpace` proves the argument non-null. Explicit call
+bindings take precedence over these built-in summaries.
+
+Tuple names and `ItemN` refer to the same element. Deconstruction evaluates
+the destination addresses and saves all source elements before writing.
+A `ref` local identifies storage. Reassigning it with `= ref` selects new
+storage while other references keep their original targets. The SSA graph
+exposes reads and writebacks for candidate local targets so a branch or
+loop can change the selected target.
 
 ```rust
 use lignin_base::FileId;
@@ -140,7 +158,10 @@ syntax ID. Refresh the bindings after editing call sites.
 
 The reader recognizes `Conditional`, framework nullable annotations, `NotNull`,
 `NotNullWhen`, `DoesNotReturn`, `DoesNotReturnIf` and disposable interface
-implementations in the assembly. It reads metadata without executing
+implementations in the assembly. It also recognizes the bound public
+instance `void Close()` on supported framework streams, text readers and
+writers, and binary readers and writers in `System.IO`. A method name alone
+does not establish release. The reader processes metadata without executing
 assembly code. The host resolves references across assemblies and supplies
 contracts for custom factories, ownership transfer and other APIs.
 
@@ -151,3 +172,7 @@ after successful cleanup. A throwing `finally` can cancel the transfer.
 guarantees in `releases_on_return` and `releases_on_throw` apply only
 to normal and exceptional completion respectively. If the receiver can be
 null, an exception can precede dispatch and leave arguments unreleased.
+At a path merge, one cleanup can discharge several alternative allocation
+sites. For each site the saved value must select its handle on every
+incoming path where that allocation still needs cleanup. Choosing between
+two simultaneously owned handles leaves a possible leak for each one.

@@ -66,6 +66,10 @@ impl EulerInterval {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CfgContext {
     pub closures: BTreeMap<LocalNodeIndex, Closure>,
+    /// Local functions visible across a body boundary, including recursion.
+    pub enclosing_functions: BTreeMap<String, Closure>,
+    /// Unqualified calls that read a callable field or parameter.
+    pub value_calls: BTreeSet<LocalNodeIndex>,
     /// False suppresses the complete invocation, including receiver and arguments.
     pub conditional_calls: BTreeMap<LocalNodeIndex, bool>,
     pub static_calls: BTreeSet<LocalNodeIndex>,
@@ -78,11 +82,21 @@ pub struct Closure {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CaptureRoot {
+    /// An unconfirmed binding must resolve to a local in the enclosing body.
+    Variable {
+        name: String,
+        local_only: bool,
+    },
+    Receiver,
+    Global,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Capture {
-    pub name: String,
-    pub written: bool,
-    /// A name without an enclosing binding must resolve to a local in this body.
-    pub local_only: bool,
+    pub root: CaptureRoot,
+    /// An empty path denotes a write to the captured variable itself.
+    pub writes: BTreeSet<Vec<crate::flow::Member>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -202,8 +216,12 @@ pub struct BodyCfg {
     /// The first execution site for each syntax node. Unwinding may create additional sites.
     pub local_to_node: BTreeMap<LocalNodeIndex, CfgNodeId>,
     pub instructions: BTreeMap<CfgNodeId, CfgInstruction>,
-    /// Nested body identity for each closure creation site.
+    /// Body identity for each closure creation site.
     pub closures: BTreeMap<CfgNodeId, BoundaryId>,
+    /// Direct calls to lexically scoped declarations in this file.
+    pub local_calls: BTreeMap<CfgNodeId, BoundaryId>,
+    /// Language-defined contracts for invocations with an intrinsic target.
+    pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
     /// Forward reverse-postorder rank, indexed by node. Unreachable nodes rank last.
     pub(crate) rpo: Vec<usize>,
     pub dom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
@@ -773,6 +791,8 @@ impl BodyCfg {
             local_to_node,
             instructions: BTreeMap::new(),
             closures: BTreeMap::new(),
+            local_calls: BTreeMap::new(),
+            intrinsic_calls: BTreeMap::new(),
             rpo,
             dom_intervals,
             pdom_intervals,

@@ -154,12 +154,10 @@ pub(super) fn build(
     let mut addresses = BTreeMap::new();
     let mut implicit = BTreeMap::new();
     for (&node, i) in &cfg.instructions {
-        if i.op != Opcode::Copy {
-            continue;
-        }
-        let (place, store) = match (&i.target, i.inputs.as_slice()) {
-            (Some(p), _) => (p, true),
-            (None, [Operand::Local(p)]) => (p, false),
+        let (place, store) = match (&i.op, &i.target, i.inputs.as_slice()) {
+            (Opcode::Copy, Some(p), _) => (p, true),
+            (Opcode::Copy, None, [Operand::Local(p)]) => (p, false),
+            (Opcode::Reference(Some(p)), _, _) => (p, false),
             _ => continue,
         };
         if place.declaration.is_some()
@@ -236,6 +234,8 @@ pub(super) fn build(
                     }
                     b.read(node, Slot::Local(place))
                 }
+                Operand::Receiver => b.entry(Slot::Receiver),
+                Operand::Global => b.entry(Slot::Global),
                 Operand::Result(site) => results[site],
                 Operand::Unknown => b.define(Definition::Unknown),
                 Operand::Uninitialized => b.define(Definition::Uninitialized),
@@ -244,7 +244,13 @@ pub(super) fn build(
         let instruction = if let Some(&(address, store, ty)) = field {
             inputs.insert(0, address);
             Instruction {
-                op: if store { Opcode::Store } else { Opcode::Load },
+                op: if matches!(i.op, Opcode::Reference(_)) {
+                    Opcode::Reference(None)
+                } else if store {
+                    Opcode::Store
+                } else {
+                    Opcode::Load
+                },
                 inputs,
                 target: None,
                 ty: Some(ty.clone()),

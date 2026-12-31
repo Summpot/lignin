@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 struct Imports {
     diagnostics: bool,
+    statics: BTreeSet<String>,
     aliases: BTreeMap<String, String>,
     shadowed: BTreeSet<String>,
 }
@@ -31,9 +32,17 @@ impl Imports {
                             .aliases
                             .entry(name)
                             .or_insert_with(|| path.to_owned());
+                    } else if token(&item, 2).as_deref() == Some("static") {
+                        imports.statics.insert(path.into());
                     } else if path == "System.Diagnostics" {
                         imports.diagnostics = true;
                     }
+                } else if kind(&item) == K::MemberDecl
+                    && let Some(method) =
+                        child(&item, K::MethodDecl).and_then(ast::MethodDecl::cast)
+                    && let Ok(name) = method.name()
+                {
+                    imports.shadowed.insert(name.text(text).to_owned());
                 } else if let Some(decl) = ast::TypeDecl::cast(item)
                     && let Ok(ty) = decl.value()
                 {
@@ -67,8 +76,56 @@ impl Imports {
     }
 }
 
+fn symbol_value(member: &Node, value: &Node, seen: &mut BTreeSet<String>) -> Option<String> {
+    match kind(value) {
+        K::LiteralExpr => {
+            let raw = spelling(value);
+            let symbol = raw.strip_prefix('"')?.strip_suffix('"')?;
+            (!symbol.contains('\\')).then(|| symbol.to_owned())
+        }
+        K::CallExpr => {
+            let call = ast::CallExpr::cast(value.clone())?;
+            if spelling(call.lhs().ok()?.syntax()) != "nameof" {
+                return None;
+            }
+            let arg = call.op().ok()?.items().flatten().next()?.value().ok()?;
+            let name = match kind(arg.syntax()) {
+                K::NameExpr => spelling(arg.syntax()),
+                K::MemberExpr => expr::member_name(&child(arg.syntax(), K::MemberTail)?),
+                _ => return None,
+            };
+            Some(name.trim_start_matches('@').into())
+        }
+        K::NameExpr => {
+            let key = spelling(value);
+            if !seen.insert(key.clone()) || seen.len() > 32 {
+                return None;
+            }
+            let mut scope = member.parent()?;
+            while kind(&scope) != K::TypeBody {
+                scope = scope.parent()?;
+            }
+            for item in children(&scope) {
+                if !has_modifier(&item, K::KwConst) {
+                    continue;
+                }
+                let vars = child(&item, K::FieldDecl).and_then(|f| child(&f, K::Declarators));
+                let Some(vars) = vars else { continue };
+                for var in children(&vars).into_iter().filter_map(ast::Variable::cast) {
+                    if spelling(var.name().ok()?.syntax()) == key {
+                        return symbol_value(member, var.value()?.syntax(), seen);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
     let mut symbols = BTreeSet::new();
+    let mut imports = None;
     for group in children(member)
         .into_iter()
         .filter(|n| kind(n) == K::Attributes)
@@ -79,10 +136,12 @@ pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
         {
             let Ok(name) = attr.name() else { continue };
             let name = spelling(name.syntax());
-            if !name.contains("Conditional") {
+            if !name.contains("Conditional")
+                && !member.green().arena.token_text.contains("Conditional")
+            {
                 continue;
             }
-            let imports = Imports::at(member);
+            let imports = imports.get_or_insert_with(|| Imports::at(member));
             if name == "Conditional" && imports.shadowed.contains("ConditionalAttribute") {
                 continue;
             }
@@ -92,16 +151,16 @@ pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
                 ) => {}
                 _ => continue,
             }
-            if let Some(args) = attr.args()
-                && let Some(arg) = args.items().flatten().next()
-                && let Ok(value) = arg.value()
-                && kind(value.syntax()) == K::LiteralExpr
-                && let Some(symbol) = spelling(value.syntax())
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-            {
-                symbols.insert(symbol.to_owned());
-            }
+            let symbol = attr
+                .args()
+                .and_then(|args| args.items().flatten().next())
+                .and_then(|arg| arg.value().ok())
+                .and_then(|value| symbol_value(member, value.syntax(), &mut BTreeSet::new()));
+            // An unresolved attribute could enable the call independently.
+            let Some(symbol) = symbol else {
+                return BTreeSet::new();
+            };
+            symbols.insert(symbol);
         }
     }
     symbols
@@ -124,17 +183,20 @@ pub(super) fn framework_calls(
             continue;
         };
         let Ok(callee) = call.lhs() else { continue };
-        if kind(callee.syntax()) != K::MemberExpr {
-            continue;
-        }
-        let parts = children(callee.syntax());
-        let [base, tail] = parts.as_slice() else {
-            continue;
+        let qualifier = match kind(callee.syntax()) {
+            K::MemberExpr => {
+                let parts = children(callee.syntax());
+                let [base, tail] = parts.as_slice() else {
+                    continue;
+                };
+                if token(tail, 1).as_deref() != Some("Assert") {
+                    continue;
+                }
+                Some(spelling(base))
+            }
+            K::NameExpr if spelling(callee.syntax()) == "Assert" => None,
+            _ => continue,
         };
-        if token(tail, 1).as_deref() != Some("Assert") {
-            continue;
-        }
-        let qualifier = spelling(base);
         let imports = imports.get_or_insert_with(|| {
             let mut imports = Imports::at(&body.syntax);
             imports
@@ -146,7 +208,14 @@ pub(super) fn framework_calls(
                 .extend(body.nodes().filter_map(|(_, n)| expr::declared_name(&n)));
             imports
         });
-        let required = match imports.framework_name(&qualifier).as_deref() {
+        let owner = match qualifier {
+            Some(name) => imports.framework_name(&name),
+            None if imports.statics.len() == 1 && !imports.shadowed.contains("Assert") => {
+                imports.statics.first().cloned()
+            }
+            _ => None,
+        };
+        let required = match owner.as_deref() {
             Some("System.Diagnostics.Debug") => "DEBUG",
             Some("System.Diagnostics.Trace") => "TRACE",
             _ => continue,

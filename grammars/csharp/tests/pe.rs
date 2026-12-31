@@ -64,6 +64,20 @@ fn reference_assembly_annotations_and_interface_slots() {
             .unwrap()
             .as_nanos()
     ));
+    let framework = PeContracts::from_bytes(&fs::read(&runtime).unwrap()).unwrap();
+    for owner in [
+        "System.IO.Stream",
+        "System.IO.TextWriter",
+        "System.IO.BinaryWriter",
+    ] {
+        assert!(
+            method(&framework, owner, "Close", 0)
+                .summary
+                .releases
+                .contains(&Target::Receiver),
+            "{owner}"
+        );
+    }
     fs::create_dir(&dir).unwrap();
     let source = r#"
 #nullable enable
@@ -72,6 +86,7 @@ using System.Diagnostics.CodeAnalysis;
 public sealed class Handle : IDisposable {
     public void Dispose() {}
     public void Dispose(int i) {}
+    public void Close() {}
 }
 public class Split : IDisposable, IAsyncDisposable {
     void IDisposable.Dispose() {}
@@ -133,6 +148,12 @@ public sealed class Similar {
     let dispose = method(&pe, "Handle", "Dispose", 0);
     assert!(ctor.summary.returns_owned);
     assert!(dispose.summary.releases.contains(&Target::Receiver));
+    assert!(
+        method(&pe, "Handle", "Close", 0)
+            .summary
+            .releases
+            .is_empty()
+    );
     assert!(
         method(&pe, "Handle", "Dispose", 1)
             .summary

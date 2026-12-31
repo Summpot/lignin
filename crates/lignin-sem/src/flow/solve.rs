@@ -1,4 +1,4 @@
-use super::state::State;
+use super::state::{LiveSet, State};
 use super::*;
 use crate::{
     ArgumentMode, CfgEdgeKind,
@@ -43,8 +43,8 @@ impl Partition {
 
 /// Trace each SSA use back to its definition. Only splits, joins and exits
 /// retain sets. Phi inputs are live on their own incoming edge.
-fn live_values(body: &SsaBody, cut: &[bool]) -> Vec<BTreeSet<ValueId>> {
-    let mut live = vec![BTreeSet::new(); cut.len()];
+fn live_values(body: &SsaBody, cut: &[bool]) -> Vec<Vec<ValueId>> {
+    let mut live = vec![Vec::new(); cut.len()];
     let mut pred = vec![Vec::new(); cut.len()];
     for edge in &body.cfg.edges {
         pred[edge.to.0 as usize].push(edge.from);
@@ -76,7 +76,7 @@ fn live_values(body: &SsaBody, cut: &[bool]) -> Vec<BTreeSet<ValueId>> {
             }
             seen[i] = Some(id);
             if cut[i] {
-                live[i].insert(id);
+                live[i].push(id);
             }
             if !matches!(def,Definition::Phi(n) if *n==node) {
                 work.extend_from_slice(&pred[i]);
@@ -124,8 +124,13 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
         })
         .collect();
     let live = live_values(body, &cuts);
+    let mut marks = LiveSet::new(body);
     let initial = State::entry(body, config);
-    engine.result.values = initial.values.clone();
+    engine.result.values = initial
+        .values
+        .iter()
+        .map(|(&id, v)| (id, (**v).clone()))
+        .collect();
     let mut work = VecDeque::from([(cfg.entry, initial)]);
     let mut joins: BTreeMap<Node, Partition> = BTreeMap::new();
     let mut normal = Vec::new();
@@ -159,14 +164,31 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
         let successors = &succ[node.0 as usize];
         for (index, &(next, exception, branch)) in successors.iter().enumerate() {
             let escaping = Some(next) == cfg.exception_exit;
-            let mut out = if index + 1 == successors.len() {
+            let has_normal =
+                exception && successors.iter().any(|&(_, exceptional, _)| !exceptional);
+            if has_normal && engine.infallible(&state, node) {
+                continue;
+            }
+            // An unbound call has no exported machine events. Its normal
+            // transfer already records possible accesses and input facts.
+            let unwind_only = has_normal
+                && escaping
+                && !body.phis.contains_key(&next)
+                && engine.contract(node).is_none()
+                && matches!(
+                    body.instructions.get(&node).map(|i| &i.op),
+                    Some(crate::Opcode::Call { .. } | crate::Opcode::Alloc { .. })
+                );
+            let mut out = if unwind_only {
+                state.unwind_effects()
+            } else if index + 1 == successors.len() {
                 std::mem::take(&mut state)
             } else if escaping && exception {
                 state.unwind_input(body, node)
             } else {
                 state.clone()
             };
-            if !engine.step(&mut out, node, exception, branch) {
+            if !unwind_only && !engine.step(&mut out, node, exception, branch) {
                 continue;
             }
             engine.result.feasible_edges.insert((node, next));
@@ -181,7 +203,7 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
             if escaping {
                 out = out.into_unwind_effects();
             } else if cuts[next.0 as usize] {
-                out.retain_live(body, &live[next.0 as usize]);
+                out.retain_live(body, &live[next.0 as usize], &mut marks);
             }
             if degree[next.0 as usize] > 1 || next == cfg.entry {
                 let back = cfg.dominates(next, node);

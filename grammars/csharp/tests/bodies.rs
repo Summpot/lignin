@@ -180,7 +180,8 @@ fn capture_uses_enclosing_parameters_and_ignores_static_qualifiers() {
                     op.inputs
                         .into_iter()
                         .map(|p| match p {
-                            Operand::Local(p) => p.name,
+                            Operand::Local(p) if p.name != "this" => p.name,
+                            Operand::Receiver => "this".into(),
                             _ => unreachable!(),
                         })
                         .collect::<Vec<_>>(),

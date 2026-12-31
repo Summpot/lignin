@@ -3,6 +3,37 @@ use crate::{
     ArgumentMode, Binary,
     ssa::{Definition, Slot},
 };
+use std::{rc::Rc, sync::Arc};
+
+type Machines = BTreeMap<(AbstractLoc, String), BTreeSet<String>>;
+
+/// A value can discharge an allocation after a merge if every incoming path
+/// that still owns it supplies that handle. Paths without the obligation do
+/// not constrain the choice. Two simultaneously live handles stay distinct.
+fn join_handles(a: &mut Value, b: &Value, left: &Machines, right: &Machines, widen: bool) -> bool {
+    if a.owned_targets == b.owned_targets {
+        return a.join_assign(b, widen);
+    }
+    let mut guaranteed = BTreeSet::new();
+    for (value, other, machines) in [(&*a, b, right), (b, &*a, left)] {
+        if let Some(targets) = &value.owned_targets {
+            for &object in targets.iter() {
+                if other.covers(object)
+                    || !machines
+                        .get(&(object, OWNERSHIP.into()))
+                        .is_some_and(|states| states.contains("owned"))
+                {
+                    guaranteed.insert(object);
+                }
+            }
+        }
+    }
+    let next = (!guaranteed.is_empty()).then(|| Arc::new(guaranteed));
+    let changed = a.owned_targets.take() != next;
+    let joined = a.join_assign(b, widen);
+    a.owned_targets = next;
+    changed || joined
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Predicate {
@@ -54,29 +85,93 @@ impl AbstractLoc {
     }
 }
 
+/// SSA and CFG numbers are dense within one body. Reuse the marks and
+/// dependency lists across the many liveness cuts in a loop.
+pub(super) struct LiveSet<'a> {
+    epoch: u32,
+    values: Vec<u32>,
+    objects: Vec<u32>,
+    inputs: Vec<&'a [ValueId]>,
+    work: Vec<ValueId>,
+}
+
+impl<'a> LiveSet<'a> {
+    pub fn new(body: &'a SsaBody) -> Self {
+        let count = body
+            .definitions
+            .keys()
+            .next_back()
+            .map_or(0, |v| v.0 as usize + 1);
+        let mut inputs = vec![&[][..]; count];
+        for (&v, def) in &body.definitions {
+            inputs[v.0 as usize] = match def {
+                Definition::FieldAddr { base, .. } => std::slice::from_ref(base),
+                Definition::Instruction(site) => {
+                    let inst = &body.instructions[site];
+                    match inst.op {
+                        crate::Opcode::IndexAddr
+                        | crate::Opcode::FieldAddr(_)
+                        | crate::Opcode::Alloc { .. }
+                        | crate::Opcode::Call { .. } => &inst.inputs,
+                        _ => &[],
+                    }
+                }
+                _ => &[],
+            };
+        }
+        Self {
+            epoch: 0,
+            values: vec![0; count],
+            objects: vec![0; count + body.cfg.node_count],
+            inputs,
+            work: Vec::new(),
+        }
+    }
+
+    fn object(&self, loc: AbstractLoc) -> Option<usize> {
+        match loc {
+            AbstractLoc::External(id) => Some(id.0 as usize),
+            AbstractLoc::Allocation(node) | AbstractLoc::Tuple { site: node, .. } => {
+                Some(self.values.len() + node.0 as usize)
+            }
+            _ => None,
+        }
+    }
+
+    fn next(&mut self) {
+        if self.epoch == u32::MAX {
+            self.values.fill(0);
+            self.objects.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+    }
+}
+
 /// A field known on only some paths retains its sources and taint. The next
 /// read gives it a fresh identity without importing a proof from one branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HeapValue {
-    value: Value,
+    value: Rc<Value>,
     partial: bool,
 }
 
 impl HeapValue {
-    pub fn new(value: Value) -> Self {
+    pub fn new(value: impl Into<Rc<Value>>) -> Self {
         Self {
-            value,
+            value: value.into(),
             partial: false,
         }
     }
 
     pub fn read(&mut self, id: ValueId) -> Value {
         if self.partial {
-            self.value.symbol = Some(id);
-            self.value.points_to.insert(AbstractLoc::External(id));
+            let value = Rc::make_mut(&mut self.value);
+            value.symbol = Some(id);
+            value.points_to.insert(AbstractLoc::External(id));
             self.partial = false;
         }
-        self.value.clone()
+        (*self.value).clone()
     }
 
     fn weaken(&mut self) -> bool {
@@ -91,20 +186,23 @@ impl HeapValue {
         let mut value = Value::default();
         value.join_sources(v);
         Self {
-            value,
+            value: Rc::new(value),
             partial: true,
         }
     }
 
-    pub fn write_possible(&mut self, value: &Value, widen: bool) -> bool {
+    fn write_possible(&mut self, value: &Value, widen: bool) -> bool {
         if self.partial {
-            self.value.join_sources(value)
+            Rc::make_mut(&mut self.value).join_sources(value)
         } else {
-            self.value.join_assign(value, widen)
+            Rc::make_mut(&mut self.value).join_assign(value, widen)
         }
     }
 
     fn join(&mut self, other: &Self, widen: bool) -> bool {
+        if self.partial == other.partial && self.value == other.value {
+            return false;
+        }
         let changed = other.partial && self.weaken();
         self.write_possible(&other.value, widen) || changed
     }
@@ -112,13 +210,15 @@ impl HeapValue {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct State {
-    pub values: BTreeMap<ValueId, Value>,
+    // Partitions are local to one solve. Branches share unchanged facts,
+    // including the sets of sources, targets and access paths inside them.
+    pub values: BTreeMap<ValueId, Rc<Value>>,
     relations: BTreeMap<Relation, bool>,
     pub predicates: BTreeMap<ValueId, Predicate>,
     pub implications: BTreeSet<(ValueId, bool, ValueId, Nullness)>,
     pub heap: BTreeMap<Cell, HeapValue>,
-    pub paths: BTreeMap<AbstractLoc, BTreeSet<AccessPath>>,
-    pub machines: BTreeMap<(AbstractLoc, String), BTreeSet<String>>,
+    pub paths: BTreeMap<AbstractLoc, Rc<BTreeSet<AccessPath>>>,
+    pub machines: Machines,
     pub events: Option<Vec<CallEvent>>,
     pub returned: Option<Value>,
     pub returned_owned: bool,
@@ -139,7 +239,7 @@ impl State {
                         let loc = AbstractLoc::Parameter(i);
                         let target = Target::Argument(i);
                         s.paths
-                            .insert(loc, BTreeSet::from([AccessPath::new(target)]));
+                            .insert(loc, Rc::new(BTreeSet::from([AccessPath::new(target)])));
                         Value {
                             symbol: Some(id),
                             points_to: BTreeSet::from([loc]),
@@ -169,31 +269,38 @@ impl State {
                 },
                 _ => continue,
             };
-            s.values.insert(id, value);
+            s.values.insert(id, Rc::new(value));
         }
         s.paths.insert(
             AbstractLoc::Global,
-            BTreeSet::from([AccessPath::new(Target::Global)]),
+            Rc::new(BTreeSet::from([AccessPath::new(Target::Global)])),
         );
         s.paths.insert(
             AbstractLoc::Receiver,
-            BTreeSet::from([AccessPath::new(Target::Receiver)]),
+            Rc::new(BTreeSet::from([AccessPath::new(Target::Receiver)])),
         );
         s
     }
 
     pub fn get(&self, id: ValueId) -> Value {
-        self.values.get(&id).cloned().unwrap_or_default()
+        self.values
+            .get(&id)
+            .map(|v| (**v).clone())
+            .unwrap_or_default()
+    }
+
+    pub fn unwind_effects(&self) -> Self {
+        Self {
+            machines: self.machines.clone(),
+            events: self.events.clone(),
+            ..Self::default()
+        }
     }
 
     /// An unhandled exception has no subsequent reads. Preserve the operands
     /// of the failing instruction and the effects observable by its caller.
     pub fn unwind_input(&self, body: &SsaBody, node: Node) -> Self {
-        let mut out = Self {
-            machines: self.machines.clone(),
-            events: self.events.clone(),
-            ..Self::default()
-        };
+        let mut out = self.unwind_effects();
         let Some(inst) = body.instructions.get(&node) else {
             return out;
         };
@@ -205,7 +312,10 @@ impl State {
         for &id in &inst.inputs {
             copy(id);
         }
-        if matches!(inst.op, crate::Opcode::Load | crate::Opcode::Store) {
+        if matches!(
+            inst.op,
+            crate::Opcode::Load | crate::Opcode::Store | crate::Opcode::Reference(None)
+        ) {
             match body.definitions[&inst.inputs[0]] {
                 Definition::FieldAddr { base, .. } => copy(base),
                 Definition::Instruction(site) => {
@@ -244,17 +354,15 @@ impl State {
     /// Keep dynamic dependencies in addition to the static live set. A
     /// boolean copy can constrain an older symbol, and a field value can
     /// remain reachable after its originating temporary is dead.
-    pub fn retain_live(&mut self, body: &SsaBody, live: &BTreeSet<ValueId>) {
-        let mut keep = BTreeSet::new();
-        let mut work: Vec<_> = live
-            .iter()
-            .copied()
-            .chain(body.parameters.iter().copied())
-            .chain(self.heap.values().filter_map(|v| v.value.symbol))
-            .chain(self.returned.as_ref().and_then(|v| v.symbol))
-            .collect();
+    pub fn retain_live(&mut self, body: &SsaBody, live: &[ValueId], marks: &mut LiveSet<'_>) {
+        marks.next();
+        let work = &mut marks.work;
+        work.extend_from_slice(live);
+        work.extend_from_slice(&body.parameters);
+        work.extend(self.heap.values().filter_map(|v| v.value.symbol));
+        work.extend(self.returned.as_ref().and_then(|v| v.symbol));
         while let Some(v) = work.pop() {
-            if !keep.insert(v) {
+            if std::mem::replace(&mut marks.values[v.0 as usize], marks.epoch) == marks.epoch {
                 continue;
             }
             if let Some(value) = self.values.get(&v) {
@@ -272,46 +380,50 @@ impl State {
                     work.push(subject);
                 }
             }
-            match &body.definitions[&v] {
-                Definition::FieldAddr { base, .. } => work.push(*base),
-                Definition::Instruction(site) => {
-                    let i = &body.instructions[site];
-                    if matches!(
-                        i.op,
-                        crate::Opcode::IndexAddr
-                            | crate::Opcode::FieldAddr(_)
-                            | crate::Opcode::Alloc { .. }
-                            | crate::Opcode::Call { .. }
-                    ) {
-                        work.extend(&i.inputs);
-                    }
-                }
-                _ => {}
-            }
+            work.extend_from_slice(marks.inputs[v.0 as usize]);
         }
-        self.values.retain(|v, _| keep.contains(v));
-        self.predicates.retain(|v, _| keep.contains(v));
+        let keep = |v: &ValueId| marks.values[v.0 as usize] == marks.epoch;
+        self.values.retain(|v, _| keep(v));
+        self.predicates.retain(|v, _| keep(v));
         self.relations.retain(|r, _| {
             [&r.0, &r.2].iter().all(|atom| match atom {
                 Atom::Literal(_) => true,
-                Atom::Symbol(v) => keep.contains(v),
+                Atom::Symbol(v) => keep(v),
             })
         });
-        self.implications
-            .retain(|(source, _, _, _)| keep.contains(source));
+        self.implications.retain(|(source, _, _, _)| keep(source));
 
         // A dead load can no longer be the base of an exported access. Keeping
         // its provenance would make unrelated paths distinct at every later join.
         if self.paths.len() > body.parameters.len() + 2 {
-            let objects: BTreeSet<_> = self
+            for loc in self
                 .values
                 .values()
                 .chain(self.heap.values().map(|v| &v.value))
+                .map(Rc::as_ref)
                 .chain(&self.returned)
-                .flat_map(|v| v.points_to.iter().copied())
-                .collect();
-            self.paths
-                .retain(|loc, _| loc.is_root() || objects.contains(loc));
+                .flat_map(|v| {
+                    let referenced =
+                        v.references
+                            .as_deref()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|r| match r {
+                                Reference::Member(cell) => Some(cell.object),
+                                Reference::Local(_) => None,
+                            });
+                    v.points_to.iter().copied().chain(referenced)
+                })
+            {
+                if let Some(i) = marks.object(loc) {
+                    marks.objects[i] = marks.epoch;
+                }
+            }
+            self.paths.retain(|loc, _| {
+                marks
+                    .object(*loc)
+                    .is_none_or(|i| marks.objects[i] == marks.epoch)
+            });
         }
     }
 
@@ -327,7 +439,10 @@ impl State {
         let before = size(self);
         self.values.retain(|v, a| {
             if let Some(b) = other.values.get(v) {
-                changed |= a.join_assign(b, widen);
+                if a != b {
+                    changed |=
+                        join_handles(Rc::make_mut(a), b, &self.machines, &other.machines, widen);
+                }
                 true
             } else {
                 false
@@ -360,10 +475,17 @@ impl State {
             .retain(|r, v| other.relations.get(r) == Some(v));
         changed |= size(self) != before;
         for (loc, paths) in &other.paths {
-            let known = self.paths.entry(*loc).or_default();
-            for path in paths {
+            let Some(known) = self.paths.get_mut(loc) else {
+                self.paths.insert(*loc, paths.clone());
+                changed |= !paths.is_empty();
+                continue;
+            };
+            if Rc::ptr_eq(known, paths) {
+                continue;
+            }
+            for path in paths.iter() {
                 if !known.contains(path) {
-                    known.insert(path.clone());
+                    Rc::make_mut(known).insert(path.clone());
                     changed = true;
                 }
             }
@@ -376,6 +498,9 @@ impl State {
             }
         }
         for (key, states) in &other.machines {
+            if self.machines.get(key) == Some(states) {
+                continue;
+            }
             let known = self.machines.entry(key.clone()).or_insert_with(|| {
                 changed = true;
                 BTreeSet::from([config.machines[&key.1].initial.clone()])
@@ -400,6 +525,26 @@ impl State {
         changed
     }
 
+    pub fn forget_handle(&mut self, object: AbstractLoc) {
+        if !self.machines.contains_key(&(object, OWNERSHIP.into())) {
+            return;
+        }
+        for value in self
+            .values
+            .values_mut()
+            .chain(self.heap.values_mut().map(|v| &mut v.value))
+        {
+            if value.covers(object) {
+                let value = Rc::make_mut(value);
+                let targets = Arc::make_mut(value.owned_targets.as_mut().unwrap());
+                targets.remove(&object);
+                if targets.is_empty() {
+                    value.owned_targets = None;
+                }
+            }
+        }
+    }
+
     // Re-executing a definition in a loop gives a new dynamic value. Copies
     // of the previous iteration keep their facts but lose the shared symbol.
     pub fn forget(&mut self, id: ValueId) {
@@ -412,7 +557,7 @@ impl State {
             .chain(self.heap.values_mut().map(|v| &mut v.value))
         {
             if v.symbol == Some(id) {
-                v.symbol = None;
+                Rc::make_mut(v).symbol = None;
             }
         }
         self.predicates.retain(|&v, p| {
@@ -436,7 +581,13 @@ impl State {
                 if phi.slot == Slot::Memory {
                     return None;
                 }
-                Some((phi.result, self.get(*phi.incoming.get(&pred)?)))
+                Some((
+                    phi.result,
+                    self.values
+                        .get(phi.incoming.get(&pred)?)
+                        .cloned()
+                        .unwrap_or_default(),
+                ))
             })
             .collect();
         for (id, _) in &incoming {
@@ -444,7 +595,7 @@ impl State {
         }
         for (id, mut value) in incoming {
             if value.symbol.is_none() {
-                value.symbol = Some(id);
+                Rc::make_mut(&mut value).symbol = Some(id);
             }
             self.values.insert(id, value);
         }
@@ -459,10 +610,10 @@ impl State {
                 .chain(self.heap.values_mut().map(|v| &mut v.value))
                 .filter(|v| v.symbol == symbol)
             {
-                f(value);
+                f(Rc::make_mut(value));
             }
         } else if let Some(value) = self.values.get_mut(&id) {
-            f(value);
+            f(Rc::make_mut(value));
         }
     }
 
@@ -485,7 +636,9 @@ impl State {
             }
             if n == Nullness::Null {
                 for loc in &old.points_to {
-                    if let Some(states) = self.machines.get_mut(&(*loc, OWNERSHIP.into())) {
+                    if old.covers(*loc)
+                        && let Some(states) = self.machines.get_mut(&(*loc, OWNERSHIP.into()))
+                    {
                         states.remove("owned");
                     }
                 }
@@ -578,12 +731,14 @@ impl State {
             .values_mut()
             .chain(self.heap.values_mut().map(|v| &mut v.value))
         {
-            if v.points_to.remove(&old) {
+            if v.points_to.contains(&old) {
+                let v = Rc::make_mut(v);
+                v.points_to.remove(&old);
                 v.points_to.insert(loc);
             }
         }
         if let Some(paths) = self.paths.remove(&old) {
-            self.paths.entry(loc).or_default().extend(paths);
+            Rc::make_mut(self.paths.entry(loc).or_default()).extend(paths.iter().cloned());
         }
         let cells: Vec<_> = self
             .heap
@@ -721,27 +876,45 @@ impl State {
     pub fn paths_for(&self, base: &Value, member: &Member) -> BTreeSet<AccessPath> {
         base.points_to
             .iter()
-            .filter_map(|o| self.paths.get(o))
+            .filter_map(|o| self.paths.get(o).map(Rc::as_ref))
             .flatten()
             .map(|p| p.extend(member.clone()))
             .collect()
     }
 
-    pub fn invalidate(&mut self, base: &Value, members: &[Member]) {
+    pub fn store(&mut self, cell: Cell, value: &Rc<Value>, strong: bool) {
+        if strong && cell.member != Member::AnyIndex {
+            self.heap.insert(cell, HeapValue::new(value.clone()));
+        } else {
+            for (key, stored) in &mut self.heap {
+                if key.object == cell.object && overlap(&key.member, &cell.member) {
+                    stored.write_possible(value, false);
+                }
+            }
+        }
+    }
+
+    pub fn invalidate(&mut self, body: &SsaBody, base: &Value, members: &[Member]) {
+        if self.heap.is_empty() || base.points_to.is_empty() {
+            return;
+        }
         let mut roots = base.points_to.clone();
         for (i, member) in members.iter().enumerate() {
             if *member == Member::Any {
                 break;
             }
+            let selected = |key: &Cell| {
+                roots.contains(&key.object)
+                    && overlap(&key.member, &member.storage(body, key.object))
+            };
             if i + 1 == members.len() {
-                self.heap
-                    .retain(|key, _| !roots.contains(&key.object) || !overlap(&key.member, member));
+                self.heap.retain(|key, _| !selected(key));
                 return;
             }
             roots = self
                 .heap
                 .iter()
-                .filter(|(cell, _)| roots.contains(&cell.object) && overlap(&cell.member, member))
+                .filter(|(cell, _)| selected(cell))
                 .flat_map(|(_, v)| v.value.points_to.iter().copied())
                 .collect();
         }
@@ -760,7 +933,7 @@ impl State {
     }
 }
 
-pub(super) fn overlap(a: &Member, b: &Member) -> bool {
+fn overlap(a: &Member, b: &Member) -> bool {
     a == b
         || matches!(
             (a, b),

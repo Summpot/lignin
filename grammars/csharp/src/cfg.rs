@@ -1,9 +1,11 @@
 //! C# syntax and operand evaluation for the structured control-flow builder.
 
+mod capture;
 mod cleanup;
 mod conditional;
 mod control;
 mod expr;
+mod tuple;
 
 use crate::ast::{self, SyntaxKind as K, static_token_text as text};
 use lignin_sem::{
@@ -160,7 +162,7 @@ pub(super) fn signatures(
             let signature = describe(&body.syntax, &mut owners);
             let context = match symbols {
                 Some(symbols) => configured_context(&body, &signature, symbols),
-                None => context(&body),
+                None => context(&body, &signature),
             };
             (
                 body.id.boundary,
@@ -175,23 +177,79 @@ pub(super) fn configured_context(
     sig: &lignin_sem::ssa::FunctionSignature,
     symbols: &std::collections::BTreeSet<String>,
 ) -> lignin_sem::CfgContext {
-    let mut context = context(body);
+    let mut context = context(body, sig);
     conditional::framework_calls(body, sig, symbols, &mut context);
     context
 }
 
-pub(super) fn context(body: &crate::CsharpBody<'_>) -> lignin_sem::CfgContext {
+pub(super) fn context(
+    body: &crate::CsharpBody<'_>,
+    sig: &lignin_sem::ssa::FunctionSignature,
+) -> lignin_sem::CfgContext {
     let mut context = lignin_sem::CfgContext::default();
+    if body.closures.is_empty() && body.enclosing_functions.is_empty() {
+        return context;
+    }
+    let functions: Vec<_> = body
+        .closures
+        .iter()
+        .map(|(_, _, decl)| decl)
+        .chain(body.enclosing_functions.values().map(|(_, decl)| decl))
+        .filter_map(|decl| {
+            let (name, scope) = local_function_scope(decl)?;
+            Some((name, scope, decl.clone()))
+        })
+        .collect();
+    let closure = |id, decl: &Node| lignin_sem::Closure {
+        body: id,
+        captures: capture::captures(decl, Some(sig), &functions),
+    };
     for (site, id, declaration) in &body.closures {
-        context.closures.insert(
-            *site,
-            lignin_sem::Closure {
-                body: *id,
-                captures: expr::captures(declaration),
-            },
-        );
+        context.closures.insert(*site, closure(*id, declaration));
+    }
+    for (site, node) in body.nodes() {
+        match kind(&node) {
+            K::CallExpr
+                if let Some(callee) = node.child_at_slot(0, text)
+                    && kind(&callee) == K::NameExpr =>
+            {
+                let name = spelling(&callee);
+                if sig.fields.contains_key(&name) || sig.parameters.iter().any(|p| p.name == name) {
+                    context.value_calls.insert(site);
+                }
+            }
+            K::NameExpr if !body.enclosing_functions.is_empty() => {
+                let name = spelling(&node);
+                if let Some((id, decl)) = body.enclosing_functions.get(&name)
+                    && !sig.parameters.iter().any(|p| p.name == name)
+                {
+                    context
+                        .enclosing_functions
+                        .entry(name)
+                        .or_insert_with(|| closure(*id, decl));
+                }
+            }
+            _ => {}
+        }
     }
     context
+}
+
+pub(super) fn local_function_scope(decl: &Node) -> Option<(String, Node)> {
+    let name = local_function_name(decl)?;
+    let mut scope = decl.parent()?;
+    while !matches!(kind(&scope), K::Block | K::CompilationUnit) {
+        scope = scope.parent()?;
+    }
+    Some((name, scope))
+}
+
+fn local_function_name(decl: &Node) -> Option<String> {
+    if kind(decl) != K::LocalFunction {
+        return None;
+    }
+    let method = ast::MethodDecl::cast(child(decl, K::MethodDecl)?)?;
+    Some(method.name().ok()?.text(text).to_owned())
 }
 
 pub(super) fn signature(body: &Node) -> lignin_sem::ssa::FunctionSignature {
@@ -256,10 +314,14 @@ fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignat
                 .get_or_init(|| {
                     children(&p)
                         .into_iter()
-                        .find(|c| {
-                            kind(c) == K::NamespaceDecl && child(c, K::NamespaceBody).is_none()
+                        .filter_map(ast::NamespaceDecl::cast)
+                        .find(|decl| {
+                            decl.body().is_ok_and(|body| {
+                                body.syntax()
+                                    .token_at_slot(0, text)
+                                    .is_some_and(|t| t.text(text) == ";")
+                            })
                         })
-                        .and_then(ast::NamespaceDecl::cast)
                         .and_then(|d| d.name().ok())
                         .map(|n| spelling(n.syntax()))
                 })

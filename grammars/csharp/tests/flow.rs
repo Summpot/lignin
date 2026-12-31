@@ -304,6 +304,483 @@ fn only_invoked_or_exposed_writers_can_change_a_captured_cell() {
 }
 
 #[test]
+fn local_functions_and_stored_callbacks_write_only_their_captured_cells() {
+    for (action, reached) in [
+        ("void Set() { ok = true; }", false),
+        ("Set(); void Set() { ok = true; }", true),
+        ("void Set() => ok = true; Action a = Set; a();", true),
+        ("void Set() { ok = true; } Task.Run(Set);", true),
+        (
+            "void Set() { Forward(); } void Forward() { ok = true; } Set();",
+            true,
+        ),
+        (
+            "void Set() { ok = true; } Action a = () => Set(); a();",
+            true,
+        ),
+        ("void Set() { if(flag) Set(); } Set();", false),
+        ("void Set() { void Inner() { ok = true; } } Set();", false),
+        (
+            "void Set() { Inner(); void Inner() { ok = true; } } Set();",
+            true,
+        ),
+        ("void Set(bool ok) { ok = true; } Set(false);", false),
+        (
+            "void Set() { var b = new Box { ok = true }; } Set();",
+            false,
+        ),
+        (
+            "{ void Set() { ok = true; } } { void Set() { Read(ok); } Set(); }",
+            false,
+        ),
+        ("var b = new Box(); b.Run = () => ok = true; b.Run();", true),
+        (
+            "var b = new Box(); b.Run = () => ok = true; b.Run(); ok = false; b.Run();",
+            true,
+        ),
+        (
+            "var b = new Box(); b.Run = () => ok = true; b.Read();",
+            false,
+        ),
+        (
+            "var b = new Box(); b.Run = () => ok = true; b.Run = () => {}; b.Run();",
+            false,
+        ),
+        ("Action a = () => ok = true; var t = (a, 1); t.a();", true),
+        (
+            "Action a = () => ok = true; var t = (a, 1); var other = t; other.a = () => {}; t.a();",
+            true,
+        ),
+        (
+            "Action a = () => ok = true; var t = (a, 1); var other = t; other.a = () => {}; other.a();",
+            false,
+        ),
+        (
+            "Action a = () => ok = true; var t = (fire: a, id: 1); t.Item1();",
+            true,
+        ),
+        (
+            "Action a = () => ok = true; (Action fire,int id) t = (a,1); t.fire();",
+            true,
+        ),
+        (
+            "Action a = () => ok = true; Action b = () => {}; var t = (a, b); t.b();",
+            false,
+        ),
+        ("Action a = () => (ok, i) = (true, 2); a();", true),
+        ("void Set() { ok = true; } Set(); ok = false;", false),
+    ] {
+        let b = body(&format!("bool ok = false; {action} if (ok) x.Use();"));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(r.reachable.contains(&call(&b, "Use")), reached, "{action}");
+    }
+}
+
+#[test]
+fn callback_member_effects_follow_the_current_capture_and_preserve_sibling_fields() {
+    for (action, expected) in [
+        ("", Nullness::NonNull),
+        ("clear();", Nullness::Maybe),
+        ("clear(); alias.Text = new A();", Nullness::NonNull),
+        ("box = new Box(); clear();", Nullness::NonNull),
+    ] {
+        let b = body(&format!(
+            "var box = new Box(); var alias = box;
+            box.Text = new A(); box.Other = new A(); Action clear = () => box.Text = null;
+            {action} alias.Other.Safe(); alias.Text.Use();"
+        ));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences[&call(&b, "Safe")],
+            Nullness::NonNull,
+            "{action}"
+        );
+        assert_eq!(r.dereferences[&call(&b, "Use")], expected, "{action}");
+    }
+    let b = body(
+        "var box = new Box(); box.Child = new B(); box.Child.Flag = false;
+        Action set = () => box.Child.Flag = true; set(); if (box.Child.Flag) x.Use();",
+    );
+    assert!(
+        b.analyze(&Calls::new())
+            .reachable
+            .contains(&call(&b, "Use"))
+    );
+    for (field, target) in [
+        ("bool ok;", "ok"),
+        ("bool ok;", "this.ok"),
+        ("static bool ok;", "ok"),
+    ] {
+        let b = bodies(&format!(
+            "class C {{ {field} void M(object x) {{
+            ok = false; Action set = () => {target} = true; set(); if (ok) x.Use();
+        }} }}"
+        ))
+        .remove(0);
+        assert!(
+            b.analyze(&Calls::new())
+                .reachable
+                .contains(&call(&b, "Use")),
+            "{field} {target}"
+        );
+    }
+}
+
+#[test]
+fn callback_targets_distinguish_fields_from_method_receivers() {
+    for action in [
+        "Run = () => ok = true; Run();",
+        "this.Run = () => ok = true; Run();",
+        "Run = () => ok = true; this.Run();",
+    ] {
+        let b = bodies(&format!(
+            "class C {{ Action Run; void M(object x) {{
+            bool ok = false; {action} if(ok) x.Use();
+        }} }}"
+        ))
+        .remove(0);
+        assert!(
+            b.analyze(&Calls::new())
+                .reachable
+                .contains(&call(&b, "Use")),
+            "{action}"
+        );
+    }
+    let b = body(
+        "bool ok = false; Action run = () => ok = true;
+        try { Work(run); } catch (Exception ex) { ex.ToString(); }",
+    );
+    let receiver = b.instructions[&call(&b, "ToString")].inputs[0];
+    let caught = b
+        .instructions
+        .iter()
+        .find(|(_, i)| i.op == Opcode::CaughtException)
+        .unwrap()
+        .0;
+    assert_eq!(b.canonical(receiver), b.results[caught]);
+}
+
+#[test]
+fn captured_tuple_writes_invalidate_the_named_element_only() {
+    let b = body(
+        "var pair = (ok: false, other: false); Action a = () => pair.ok = true;
+        a(); if (pair.other) y.Unrelated(); if (pair.Item1) x.Use();",
+    );
+    let r = b.analyze(&Calls::new());
+    assert!(!r.reachable.contains(&call(&b, "Unrelated")));
+    assert!(r.reachable.contains(&call(&b, "Use")));
+}
+
+#[test]
+fn nested_callback_calls_can_mutate_their_receiver() {
+    let b = body(
+        "var root = new Box(); root.Child = new B(); root.Other = new A();
+        root.Child.Enabled = false; Action run = () => root.Child.Enable();
+        run(); root.Other.Safe(); if (root.Child.Enabled) x.Use();",
+    );
+    let r = b.analyze(&Calls::new());
+    assert_eq!(r.dereferences[&call(&b, "Safe")], Nullness::NonNull);
+    assert!(r.reachable.contains(&call(&b, "Use")));
+}
+
+#[test]
+fn deconstruction_saves_addresses_and_all_values_before_writes() {
+    for (code, expected) in [
+        (
+            "x = null; y = new A(); (x, y) = (y, x); return y;",
+            Nullness::Null,
+        ),
+        (
+            "x = new A(); (x,i) = ((object)null,1); return x;",
+            Nullness::Null,
+        ),
+        (
+            "var (a, (_, z)) = (null, (1, new A())); return z;",
+            Nullness::NonNull,
+        ),
+        (
+            "(object a, var z) = (new A(), null); return z;",
+            Nullness::Null,
+        ),
+        (
+            "var t = (first: new A(), second: (1, null)); (x, (_,y)) = t; return y;",
+            Nullness::Null,
+        ),
+        (
+            "var b = new B(); var old = b; (b,b.F) = (new B(), null); return old.F;",
+            Nullness::Null,
+        ),
+        (
+            "x = new A(); try { (x, y) = (null, Fail()); } catch { return x; } throw y;",
+            Nullness::NonNull,
+        ),
+    ] {
+        let b = body(code);
+        assert_eq!(
+            b.analyze(&Calls::new()).summary.return_null,
+            expected,
+            "{code}"
+        );
+    }
+    let b = body("(A().F, B()[I()]) = (C1(), C2());");
+    for [first, second] in [["A", "B"], ["B", "I"], ["I", "C1"], ["C1", "C2"]] {
+        assert!(b.cfg.dominates(call(&b, first), call(&b, second)));
+    }
+}
+
+#[test]
+fn managed_references_share_storage_and_rebinding_preserves_other_aliases() {
+    for (code, expected) in [
+        (
+            "x = new A(); ref object r = ref x; r = null; return x;",
+            Nullness::Null,
+        ),
+        (
+            "x = null; ref object r = ref x; x = new A(); return r;",
+            Nullness::NonNull,
+        ),
+        (
+            "x = new A(); ref object r = ref x; var v = r; r = null; return v;",
+            Nullness::NonNull,
+        ),
+        (
+            "x = new A(); ref object r = ref x; ref object s = ref r; r = ref y; s = null; return x;",
+            Nullness::Null,
+        ),
+        (
+            "x = new A(); ref object r = ref x; r = ref y; r = null; return x;",
+            Nullness::NonNull,
+        ),
+        (
+            "x = new A(); ref object r = ref x; if(flag) r = ref y; r = null; return x;",
+            Nullness::Maybe,
+        ),
+        (
+            "x = new A(); ref object r = ref x; if(flag) r = ref y; r = null; if(flag) return x; throw y;",
+            Nullness::NonNull,
+        ),
+        (
+            "x = new A(); ref object r = ref (flag ? ref x : ref y); r = null; return x;",
+            Nullness::Maybe,
+        ),
+        (
+            "x = null; { ref object r = ref x; r = new A(); } { object r = null; } return x;",
+            Nullness::NonNull,
+        ),
+        (
+            "var obj = new A(); ref object r = ref obj.X; var old = obj; obj = new A(); r = null; return old.X;",
+            Nullness::Null,
+        ),
+        (
+            "var a = new object[2]; int n = 0; ref object r = ref a[n++]; r = null; return a[0];",
+            Nullness::Null,
+        ),
+        (
+            "x = new A(); ref object r = ref x; (r, y) = (null, x); return y;",
+            Nullness::NonNull,
+        ),
+        (
+            "x = new A(); ref object r = ref x; Clear(out r); return x;",
+            Nullness::Maybe,
+        ),
+    ] {
+        let b = body(code);
+        assert_eq!(
+            b.analyze(&Calls::new()).summary.return_null,
+            expected,
+            "{code}"
+        );
+    }
+    let b = body("bool ok = false; ref bool v = ref ok; v = true; if (ok) x.Use();");
+    assert!(
+        b.analyze(&Calls::new())
+            .reachable
+            .contains(&call(&b, "Use"))
+    );
+    let b =
+        bodies("class C { object f; object M() { ref object r = ref f; r = null; return f; } }")
+            .remove(0);
+    assert_eq!(b.analyze(&Calls::new()).summary.return_null, Nullness::Null);
+}
+
+#[test]
+fn string_keyword_guards_refine_only_the_false_path() {
+    for name in ["IsNullOrEmpty", "IsNullOrWhiteSpace"] {
+        let b = body(&format!("if(string.{name}(x)) return x; x.Use();"));
+        assert_eq!(
+            b.analyze(&Calls::new()).dereferences[&call(&b, "Use")],
+            Nullness::NonNull
+        );
+        let alternate = Calls::from([(call(&b, name), FunctionSummary::default())]);
+        assert_eq!(
+            b.analyze(&alternate).dereferences[&call(&b, "Use")],
+            Nullness::Maybe
+        );
+        let b = body(&format!("if(Other.{name}(x)) return x; x.Use();"));
+        assert_eq!(
+            b.analyze(&Calls::new()).dereferences[&call(&b, "Use")],
+            Nullness::Maybe
+        );
+    }
+}
+
+#[test]
+fn lifted_ordering_is_false_on_the_null_conditional_path() {
+    for comparison in ["x?.Length > 0", "0 < x?.Length", "x?.Length <= 10"] {
+        let b = body(&format!("if ({comparison}) x.Use();"));
+        assert_eq!(
+            b.analyze(&Calls::new()).dereferences[&call(&b, "Use")],
+            Nullness::NonNull
+        );
+    }
+    let b = body("if (x?.Length != 0) x.Use();");
+    assert_eq!(
+        b.analyze(&Calls::new()).dereferences[&call(&b, "Use")],
+        Nullness::Maybe
+    );
+}
+
+#[test]
+fn implicit_entry_failures_reach_handlers_without_running_cleanup() {
+    for (code, enter, leave) in [
+        (
+            "try { lock (x) { x = null; } } catch (ArgumentNullException) { x.Fail(); }",
+            "lock",
+            "exit",
+        ),
+        (
+            "object[] a = x == null ? null : new object[] { x };
+          try { foreach (var item in a) {} } catch (NullReferenceException) { x.Fail(); }",
+            "iteration",
+            "end",
+        ),
+    ] {
+        let b = body(code);
+        let r = b.analyze(&Calls::new());
+        assert_eq!(r.dereferences[&call(&b, "Fail")], Nullness::Null, "{code}");
+        let start = b
+            .instructions
+            .iter()
+            .find(|(_, i)| matches!(i.op, Opcode::MonitorEnter | Opcode::IterationStart { .. }))
+            .expect(enter)
+            .0;
+        let end = b
+            .instructions
+            .iter()
+            .find(|(_, i)| matches!(i.op, Opcode::MonitorExit | Opcode::IterationEnd { .. }))
+            .expect(leave)
+            .0;
+        assert!(b.cfg.dominates(*start, *end));
+        assert!(!b.cfg.dominates(*end, call(&b, "Fail")));
+    }
+    for code in [
+        "lock (null) { x.Fail(); }",
+        "foreach(var item in null) { x.Fail(); }",
+    ] {
+        let b = body(code);
+        let r = b.analyze(&Calls::new());
+        assert!(r.summary.never_returns);
+        assert!(!r.reachable.contains(&call(&b, "Fail")));
+        assert!(!b.instructions.iter().any(|(n, i)| matches!(
+            i.op,
+            Opcode::MonitorExit | Opcode::IterationEnd { .. }
+        ) && r.reachable.contains(n)));
+    }
+}
+
+#[test]
+fn implicit_cleanups_survive_jumps_and_do_not_own_user_resources() {
+    let b = body("lock (Gate()) { if(flag) return x; Work(); }");
+    let gate = call(&b, "Gate");
+    let r = b.analyze(&Calls::new());
+    let exits: Vec<_> = b
+        .instructions
+        .iter()
+        .filter(|(n, i)| i.op == Opcode::MonitorExit && r.reachable.contains(n))
+        .collect();
+    assert_eq!(exits.len(), 3);
+    for (_, exit) in exits {
+        assert_eq!(b.canonical(exit.inputs[0]), b.results[&gate]);
+    }
+    let b = body("await foreach(var v in Items()) { if(flag) continue; if(i>0) break; return v; }");
+    let r = b.analyze(&Calls::new());
+    assert_eq!(
+        b.instructions
+            .values()
+            .filter(|i| matches!(&i.op, Opcode::Call { name, .. } if name=="Items"))
+            .count(),
+        1
+    );
+    assert!(r.obligations.is_empty());
+    assert!(r.transitions.iter().all(|t| t.event.name == "escape"));
+    assert!(r.uninitialized_reads.is_empty());
+    assert!(b.instructions.iter().any(|(n, i)| matches!(
+        i.op,
+        Opcode::IterationEnd { asynchronous: true }
+    ) && r.reachable.contains(n)));
+    let b = bodies("class C{void M(int[] a){if(a==null)return; foreach(var x in a){}}}").remove(0);
+    assert!(b.analyze(&Calls::new()).summary.no_throw);
+}
+
+#[test]
+fn shared_cleanup_releases_only_the_allocations_selected_when_owned() {
+    let check = |code: &str, expected: &[usize]| {
+        let b = body(code);
+        let sites: Vec<_> = b
+            .instructions
+            .iter()
+            .filter_map(|(&id, inst)| {
+                matches!(&inst.op, Opcode::Alloc { ty, .. } if ty == "R").then_some(id)
+            })
+            .collect();
+        let calls: Calls = sites.iter().map(|&id| (id, own())).collect();
+        for path_budget in [1, 2, 8] {
+            let result = analyze(
+                &b,
+                &calls,
+                &FlowConfig {
+                    path_budget,
+                    ..Default::default()
+                },
+            );
+            let wanted: BTreeSet<_> = expected.iter().map(|&index| sites[index]).collect();
+            assert_eq!(result.leaks(), wanted, "budget {path_budget} in {code}");
+        }
+    };
+    for count in [2, 9, 20] {
+        let branches = (1..count)
+            .map(|i| format!("if (i=={i}) r = new R(); else "))
+            .collect::<String>();
+        check(
+            &format!("R r; {branches} r = new R(); using(r) {{ Work(); }}"),
+            &[],
+        );
+        check(
+            &format!(
+                "R r; if(flag) {{r = new R(); return x;}} {branches} r = new R(); using(r) {{}}"
+            ),
+            &[0],
+        );
+    }
+    check(
+        "var a = new R(); var b = new R(); var c = flag ? a : b; using(c) {}",
+        &[0, 1],
+    );
+    check(
+        "var a = new R(); var b = flag ? a : null; using(b) {}",
+        &[0],
+    );
+    check(
+        "R r; try { r = new R(); } catch { r = new R(); } using (r) { Work(); }",
+        &[],
+    );
+    check(
+        "R r; if(flag) r = new R(); else r = new R(); if(i>0) return x; using(r) {}",
+        &[0, 1],
+    );
+}
+
+#[test]
 fn release_guarantees_follow_the_call_continuation() {
     let summarize = |code: &str| {
         let b = body(code);

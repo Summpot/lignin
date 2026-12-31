@@ -265,9 +265,11 @@ impl SsaBody {
             match &inst.op {
                 Opcode::Alloc { ty, .. } | Opcode::Cast { ty, .. } => return Some(ty),
                 Opcode::Receiver => return Some(&self.signature.owner),
-                Opcode::Copy | Opcode::CallResult | Opcode::ScopeEnter | Opcode::Return => {
-                    value = *inst.inputs.first()?
-                }
+                Opcode::Copy
+                | Opcode::CallResult
+                | Opcode::ScopeEnter
+                | Opcode::Return
+                | Opcode::CallbackTarget(_) => value = *inst.inputs.first()?,
                 _ => return None,
             }
         }

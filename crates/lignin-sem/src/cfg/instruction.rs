@@ -12,9 +12,11 @@ pub struct CfgPlace {
     pub temporary: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Operand {
     Local(CfgPlace),
+    Receiver,
+    Global,
     Result(CfgNodeId),
     Unknown,
     Uninitialized,
@@ -47,6 +49,7 @@ pub struct CallArgument {
 pub enum Destination {
     Local(CfgPlace),
     Address(Operand),
+    Reference(Operand),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -111,8 +114,18 @@ pub enum Opcode {
         safe: bool,
     },
     TypeTest(String),
+    /// Ordered elements with optional source-level names.
+    Tuple(Vec<Option<String>>),
+    TupleElement(usize),
     FieldAddr(String),
     IndexAddr,
+    /// Take a lexical address, or freeze the field/index address in input zero.
+    Reference(Option<CfgPlace>),
+    /// Read the selected cell. Local candidates follow the reference operand.
+    RefRead(Vec<CfgPlace>),
+    RefStore,
+    /// Update one SSA slot when the reference selects its storage.
+    RefWriteBack,
     Load,
     Store,
     Call {
@@ -129,7 +142,24 @@ pub enum Opcode {
     Capture,
     /// The first input is the old binding. Remaining inputs are possible
     /// callbacks whose execution can write to this captured cell.
-    CallbackWrite(Vec<CfgNodeId>),
+    CallbackWrite {
+        sites: Vec<CfgNodeId>,
+        members: Vec<crate::flow::Member>,
+    },
+    /// Snapshot a possible delegate field before evaluating the arguments.
+    CallbackTarget(String),
+    MonitorEnter,
+    MonitorExit,
+    IterationStart {
+        asynchronous: bool,
+    },
+    IterationNext {
+        asynchronous: bool,
+    },
+    IterationValue,
+    IterationEnd {
+        asynchronous: bool,
+    },
     ScopeEnter,
     Cleanup {
         asynchronous: bool,
@@ -148,14 +178,25 @@ impl Opcode {
         matches!(
             self,
             Self::Store
+                | Self::RefStore
+                | Self::MonitorEnter
+                | Self::MonitorExit
+                | Self::IterationStart { .. }
+                | Self::IterationNext { .. }
+                | Self::IterationValue
+                | Self::IterationEnd { .. }
                 | Self::Call { .. }
                 | Self::Alloc { .. }
                 | Self::Cleanup { .. }
                 | Self::Await
-        )
+        ) || matches!(self, Self::CallbackWrite { members, .. } if !members.is_empty())
+            || matches!(self, Self::Tuple(_))
     }
     pub fn reads_memory(&self) -> bool {
-        matches!(self, Self::Load) || self.writes_memory()
+        matches!(
+            self,
+            Self::Load | Self::RefRead(_) | Self::TupleElement(_) | Self::CallbackTarget(_)
+        ) || self.writes_memory()
     }
     pub fn arguments(&self) -> Option<&[CfgArgument]> {
         match self {

@@ -52,6 +52,8 @@ pub struct CsharpBody<'a> {
     pub ast_ids: &'a LocalAstIdMap,
     #[cfg(feature = "sem")]
     pub(crate) closures: Vec<(LocalNodeIndex, BoundaryId, SyntaxNode)>,
+    #[cfg(feature = "sem")]
+    pub(crate) enclosing_functions: std::collections::BTreeMap<String, (BoundaryId, SyntaxNode)>,
 }
 
 impl CsharpBody<'_> {
@@ -62,9 +64,11 @@ impl CsharpBody<'_> {
 
     #[cfg(feature = "sem")]
     pub fn ssa(&self) -> lignin_sem::ssa::SsaBody {
+        let signature = crate::cfg::signature(&self.syntax);
+        let context = crate::cfg::context(self, &signature);
         lignin_sem::ssa::SsaBody::build(
-            std::sync::Arc::new(self.cfg()),
-            crate::cfg::signature(&self.syntax),
+            std::sync::Arc::new(self.cfg_with_context(context)),
+            signature,
             Default::default(),
         )
     }
@@ -72,7 +76,12 @@ impl CsharpBody<'_> {
     /// Build a graph with access to the declaration's parameter names.
     #[cfg(feature = "sem")]
     pub fn cfg(&self) -> lignin_sem::BodyCfg {
-        self.cfg_with_context(crate::cfg::context(self))
+        let context = if self.closures.is_empty() && self.enclosing_functions.is_empty() {
+            Default::default()
+        } else {
+            crate::cfg::context(self, &crate::cfg::signature(&self.syntax))
+        };
+        self.cfg_with_context(context)
     }
 
     /// Get lexical captures and framework assertion sites for the caller's
@@ -132,6 +141,8 @@ pub fn executable_bodies(file: FileId, tree: &LigninFileTree) -> Vec<CsharpBody<
         ast_ids: &tree.skeleton_ast_ids,
         #[cfg(feature = "sem")]
         closures: Vec::new(),
+        #[cfg(feature = "sem")]
+        enclosing_functions: Default::default(),
     });
     let has_entry = entry.is_some();
     let bodies = entry
@@ -155,6 +166,8 @@ pub fn executable_bodies(file: FileId, tree: &LigninFileTree) -> Vec<CsharpBody<
                         ast_ids: &boundary.ast_ids,
                         #[cfg(feature = "sem")]
                         closures: Vec::new(),
+                        #[cfg(feature = "sem")]
+                        enclosing_functions: Default::default(),
                     })
                 }),
         )
@@ -163,21 +176,53 @@ pub fn executable_bodies(file: FileId, tree: &LigninFileTree) -> Vec<CsharpBody<
     let bodies = {
         let mut bodies = bodies;
         let mut parents = std::collections::BTreeMap::<CanonicalAstId, usize>::new();
+        let mut functions = std::collections::BTreeMap::<usize, Vec<_>>::new();
         for i in 0..bodies.len() {
             let (before, current) = bodies.split_at_mut(i);
             let body = &current[0];
-            if matches!(
-                body.declaration,
-                CsharpDeclaration::Lambda(_) | CsharpDeclaration::AnonymousMethod(_)
-            ) && let Some(&parent) = body.parent.as_ref().and_then(|id| parents.get(id))
-                && let Some(decl) = body.syntax.parent()
+            let declaration = match &body.declaration {
+                CsharpDeclaration::Lambda(d) => Some(d.syntax()),
+                CsharpDeclaration::AnonymousMethod(d) => Some(d.syntax()),
+                CsharpDeclaration::LocalFunction(d) => Some(d.syntax()),
+                _ => None,
+            };
+            if let Some(decl) = declaration
+                && let Some(&parent) = body.parent.as_ref().and_then(|id| parents.get(id))
                 && let Some(local) = before[parent].ast_ids.local_of(decl.green().node)
             {
                 before[parent]
                     .closures
-                    .push((local, body.id.boundary, decl));
+                    .push((local, body.id.boundary, decl.clone()));
+                if let Some((name, scope)) = crate::cfg::local_function_scope(decl) {
+                    functions.entry(parent).or_default().push((
+                        name,
+                        scope.text_range(),
+                        body.id.boundary,
+                        decl.clone(),
+                    ));
+                }
             }
             parents.insert(body.id, i);
+        }
+        // All siblings must be known before resolving a forward reference
+        // inside a nested function, lambda or anonymous method.
+        if !functions.is_empty() {
+            for i in 0..bodies.len() {
+                let (before, current) = bodies.split_at_mut(i);
+                let body = &mut current[0];
+                let Some(parent) = body.parent.as_ref().and_then(|id| parents.get(id)) else {
+                    continue;
+                };
+                body.enclosing_functions
+                    .clone_from(&before[*parent].enclosing_functions);
+                let at = body.syntax.text_range().start();
+                for (name, range, id, decl) in functions.get(parent).into_iter().flatten() {
+                    if range.start() <= at && at < range.end() {
+                        body.enclosing_functions
+                            .insert(name.clone(), (*id, decl.clone()));
+                    }
+                }
+            }
         }
         bodies
     };

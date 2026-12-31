@@ -465,7 +465,25 @@ fn read(meta: &Metadata<'_>) -> cildec::Result<Vec<PeMethod>> {
             {
                 // A new virtual slot that only hides an
                 // inherited implementation has no interface contract.
-                if slots.explicit.contains(&token) {
+                let closes_stream = name == "Close"
+                    && method.flags & ACCESS_MASK == PUBLIC
+                    && sig.return_type.is_void()
+                    && disposable
+                    && matches!(
+                        framework_type(meta, ty.token())?.as_deref(),
+                        Some(
+                            "System.IO.Stream"
+                                | "System.IO.FileStream"
+                                | "System.IO.MemoryStream"
+                                | "System.IO.TextReader"
+                                | "System.IO.TextWriter"
+                                | "System.IO.StreamReader"
+                                | "System.IO.StreamWriter"
+                                | "System.IO.BinaryReader"
+                                | "System.IO.BinaryWriter"
+                        )
+                    );
+                if slots.explicit.contains(&token) || closes_stream {
                     summary.releases.insert(Target::Receiver);
                 } else if disposable
                     && method.flags & ACCESS_MASK == PUBLIC
