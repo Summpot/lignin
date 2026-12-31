@@ -9,33 +9,35 @@ use std::collections::VecDeque;
 #[derive(Default)]
 struct Partition {
     paths: Vec<State>,
+    sent: usize,
     merged: bool,
     changes: usize,
 }
 
 impl Partition {
-    fn admit(&mut self, state: State, budget: usize, config: &FlowConfig) -> Option<State> {
-        if self.paths.contains(&state) {
-            return None;
+    fn admit(&mut self, state: State, budget: usize, config: &FlowConfig) -> bool {
+        if !self.merged && self.paths.contains(&state) {
+            return false;
         }
         if !self.merged && self.paths.len() < budget.max(1) {
-            self.paths.push(state.clone());
-            return Some(state);
+            self.paths.push(state);
+            return true;
         }
         let mut changed = false;
         if !self.merged {
             self.merged = true;
+            self.sent = self.sent.min(1);
             while self.paths.len() > 1 {
                 let b = self.paths.pop().unwrap();
                 changed |= self.paths[0].join(&b, false, config);
             }
         }
         changed |= self.paths[0].join(&state, self.changes >= config.widen_after, config);
-        if !changed {
-            return None;
+        if changed {
+            self.sent = 0;
+            self.changes += 1;
         }
-        self.changes += 1;
-        Some(self.paths[0].clone())
+        changed
     }
 }
 
@@ -113,9 +115,12 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
     let cuts: Vec<_> = (0..cfg.node_count)
         .map(|i| {
             degree[i] > 1
-                || succ[i].len() > 1
+                || succ[i]
+                    .iter()
+                    .filter(|(to, _, _)| Some(*to) != cfg.exception_exit)
+                    .count()
+                    > 1
                 || Node(i as u32) == cfg.normal_exit
-                || Some(Node(i as u32)) == cfg.exception_exit
         })
         .collect();
     let live = live_values(body, &cuts);
@@ -125,7 +130,22 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
     let mut joins: BTreeMap<Node, Partition> = BTreeMap::new();
     let mut normal = Vec::new();
     let mut thrown = Vec::new();
-    while let Some((node, mut state)) = work.pop_front() {
+    // Drain straight-line paths first. Schedule each join once, after its
+    // forward predecessors, so a cascade of updates propagates only the
+    // current partition. Loop backedges reschedule their header as needed.
+    let mut pending = BTreeSet::new();
+    loop {
+        if work.is_empty() {
+            let Some((_, node)) = pending.pop_first() else {
+                break;
+            };
+            let join = joins.get_mut(&node).unwrap();
+            work.extend(join.paths[join.sent..].iter().cloned().map(|s| (node, s)));
+            join.sent = join.paths.len();
+        }
+        let Some((node, mut state)) = work.pop_front() else {
+            continue;
+        };
         engine.result.reachable.insert(node);
         if node == cfg.normal_exit || Some(node) == cfg.exception_exit {
             engine.obligations(&state, node);
@@ -138,8 +158,11 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
         }
         let successors = &succ[node.0 as usize];
         for (index, &(next, exception, branch)) in successors.iter().enumerate() {
+            let escaping = Some(next) == cfg.exception_exit;
             let mut out = if index + 1 == successors.len() {
                 std::mem::take(&mut state)
+            } else if escaping && exception {
+                state.unwind_input(body, node)
             } else {
                 state.clone()
             };
@@ -155,7 +178,9 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
                         .observe_value(phi.result, &out.get(phi.result));
                 }
             }
-            if cuts[next.0 as usize] {
+            if escaping {
+                out = out.into_unwind_effects();
+            } else if cuts[next.0 as usize] {
                 out.retain_live(body, &live[next.0 as usize]);
             }
             if degree[next.0 as usize] > 1 || next == cfg.entry {
@@ -169,16 +194,15 @@ pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult
                 } else {
                     config.path_budget
                 };
-                let admitted = join.admit(out, budget, config);
+                if join.admit(out, budget, config) {
+                    pending.insert((cfg.rpo[next.0 as usize], next));
+                }
                 if join.merged {
                     engine.result.merged_at.insert(next);
                 }
-                let Some(merged) = admitted else {
-                    continue;
-                };
-                out = merged;
+            } else {
+                work.push_back((next, out));
             }
-            work.push_back((next, out));
         }
     }
     infer(&mut engine.result.summary, body, &normal, &thrown);
@@ -194,6 +218,37 @@ fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown
     summary.is_static = body.signature.is_static;
     summary.never_returns = normal.is_empty();
     summary.no_throw = thrown.is_empty();
+    for (target, loc) in std::iter::once((Target::Receiver, AbstractLoc::Receiver))
+        .chain((0..body.parameters.len()).map(|i| (Target::Argument(i), AbstractLoc::Parameter(i))))
+    {
+        let key = (loc, OWNERSHIP.to_owned());
+        let guaranteed = |exits: &[State], status: &str| {
+            !exits.is_empty()
+                && exits.iter().all(|s| {
+                    s.machines
+                        .get(&key)
+                        .is_some_and(|states| states.len() == 1 && states.contains(status))
+                })
+        };
+        match (
+            guaranteed(normal, "released"),
+            guaranteed(thrown, "released"),
+        ) {
+            (true, true) => {
+                summary.releases.insert(target);
+            }
+            (true, false) => {
+                summary.releases_on_return.insert(target);
+            }
+            (false, true) => {
+                summary.releases_on_throw.insert(target);
+            }
+            _ => {}
+        }
+        if guaranteed(normal, "escaped") {
+            summary.captures.insert(target);
+        }
+    }
     if normal.is_empty() {
         return;
     }
@@ -255,20 +310,8 @@ fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown
             }
         }
     }
-    for (target, loc) in std::iter::once((Target::Receiver, AbstractLoc::Receiver))
-        .chain((0..body.parameters.len()).map(|i| (Target::Argument(i), AbstractLoc::Parameter(i))))
-    {
-        let has = |s: &State, status: &str| {
-            s.machines
-                .get(&(loc, OWNERSHIP.into()))
-                .is_some_and(|states| states.len() == 1 && states.contains(status))
-        };
-        if normal.iter().chain(thrown).all(|s| has(s, "released")) {
-            summary.releases.insert(target);
-        }
-        if summary.return_alias != Some(target) && normal.iter().all(|s| has(s, "escaped")) {
-            summary.captures.insert(target);
-        }
+    if let Some(alias) = summary.return_alias {
+        summary.captures.remove(&alias);
     }
     for condition in conditions {
         for truth in [false, true] {

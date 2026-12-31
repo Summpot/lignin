@@ -28,7 +28,12 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
                     }
                 }
             }
-            K::ConditionalBody => alternatives(cfg, n),
+            K::ConditionalBody | K::ConditionalItems => alternatives(cfg, n),
+            K::NamespaceDecl
+            | K::TypeDecl
+            | K::UsingDirective
+            | K::ExternAlias
+            | K::DisabledText => {}
             K::LocalDecl => declaration(cfg, n, None),
             _ => {
                 expression(cfg, n);
@@ -37,7 +42,10 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
         return;
     };
     match stmt {
-        Block(block) => lower_block(cfg, &block),
+        Block(block) => statements(
+            cfg,
+            &block.stmts().flatten().map(syntax).collect::<Vec<_>>(),
+        ),
         IfStmt(stmt) => if_stmt(cfg, &stmt),
         SwitchStmt(stmt) => switch_stmt(cfg, &stmt),
         TryStmt(stmt) => try_stmt(cfg, &stmt),
@@ -102,17 +110,14 @@ pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
     }
 }
 
-fn lower_block(cfg: &mut CfgBuilder<'_>, block: &ast::Block) {
-    let statements: Vec<_> = block.stmts().flatten().collect();
+pub(super) fn statements(cfg: &mut CfgBuilder<'_>, statements: &[Node]) {
     cfg.labeled_block(
-        &statements,
-        |stmt| match stmt {
-            ast::Stmt::LabelStmt(label) => {
-                Some((label.syntax(), label.name().ok()?.text(text).to_owned()))
-            }
-            _ => None,
+        statements,
+        |stmt| {
+            let label = ast::LabelStmt::cast(stmt.clone())?;
+            Some((stmt, label.name().ok()?.text(text).to_owned()))
         },
-        |cfg, stmt| statement(cfg, stmt.syntax()),
+        statement,
     );
 }
 
@@ -198,7 +203,7 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
         return;
     };
     let selector = expression(cfg, cond.syntax());
-    let Some(dispatch) = cfg.emit(stmt.syntax(), Inst::new(Op::Switch, [selector])) else {
+    let Some(dispatch) = cfg.emit(stmt.syntax(), Inst::new(Op::Switch, [selector.clone()])) else {
         return;
     };
     let after = cfg.node(None);
@@ -222,40 +227,35 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
 
     // Test labels in source order. The default label is the last dispatch choice
     // regardless of its physical position in the block.
-    let mut test = dispatch;
-    for (entry, label, _) in &sections {
-        if *entry == default {
-            continue;
-        }
-        let next = cfg.node(None);
-        cfg.branch(test, next, Branch::False);
-        if let Some(guard) = child(label, K::WhenClause).and_then(ast::WhenClause::cast)
-            && let Ok(cond) = guard.condition()
-        {
-            let check = cfg.node(None);
-            cfg.branch(test, check, Branch::True);
-            cfg.resume(check);
-            condition(cfg, cond.syntax(), *entry, next);
-        } else {
-            cfg.branch(test, *entry, Branch::True);
-        }
-        test = next;
-    }
-    cfg.branch(test, default, Branch::Default);
-    cfg.current = None;
+    let fallback = cfg.node(None);
+    cfg.branch(fallback, default, Branch::Default);
+    let mut test = Some(dispatch);
     cfg.with_jump_table(cases, |cfg| {
         let old_break = cfg.routes.on_break.replace(cfg.target(after));
-        for (entry, _, body) in sections {
-            cfg.join(entry);
+        for (index, (entry, label, body)) in sections.iter().enumerate() {
             let scope = cfg.scope();
-            for part in &body {
+            if *entry != default {
+                cfg.current = test;
+                let next = cfg.node(None);
+                expr::case_test(cfg, label, &selector, *entry, next);
+                cfg.resume(next);
+                test = cfg.current.take();
+            }
+            cfg.resume(*entry);
+            for part in body {
                 statement(cfg, part);
             }
             cfg.leave_scope(scope);
-            if !body.is_empty() {
+            if body.is_empty()
+                && let Some((next, _, _)) = sections.get(index + 1)
+            {
+                cfg.jump(*next);
+            } else {
                 cfg.jump(after);
             }
         }
+        cfg.current = test;
+        cfg.jump(fallback);
         cfg.routes.on_break = old_break;
     });
     cfg.join(after);

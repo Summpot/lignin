@@ -88,6 +88,8 @@ public class HiddenOverride : Hidden { public override void Dispose() {} }
 public class Reimplemented : Hidden, IDisposable { public new void Dispose() {} }
 public sealed class Similar {
     public void Dispose() {}
+    [System.Diagnostics.Conditional("LOGGING"), System.Diagnostics.Conditional("TESTING")]
+    public static void Log(object value) {}
     [DoesNotReturn] public static void Stop() => throw new Exception();
     public static bool Try([NotNullWhen(true)] out object? value) { value=new object(); return true; }
     public static void Assert([DoesNotReturnIf(false)] bool flag) { if(!flag) Stop(); }
@@ -119,6 +121,14 @@ public sealed class Similar {
     let pe = PeContracts::from_bytes(&bytes).unwrap();
     check_disposal_slots(&pe);
     check_omitted_argument(&pe);
+    assert_eq!(
+        method(&pe, "Similar", "Log", 1)
+            .signature
+            .conditional_symbols,
+        ["LOGGING".into(), "TESTING".into()].into()
+    );
+    #[cfg(feature = "workspace")]
+    check_conditional_call(&pe);
     let ctor = method(&pe, "Handle", ".ctor", 0);
     let dispose = method(&pe, "Handle", "Dispose", 0);
     assert!(ctor.summary.returns_owned);
@@ -193,6 +203,59 @@ public sealed class Similar {
         subject: Target::Argument(0),
         nullness: Nullness::NonNull
     }));
+}
+
+#[cfg(feature = "workspace")]
+fn check_conditional_call(pe: &PeContracts) {
+    use lignin_base::CanonicalAstId;
+    use lignin_db::{RootKind, VfsPath, Workspace};
+    use lignin_lang_csharp::{CsharpLanguage, CsharpPreprocessor};
+    use std::sync::Arc;
+    let target = method(pe, "Similar", "Log", 1).symbol.clone();
+    for (symbol, expected) in [("TRACE", Nullness::Maybe), ("TESTING", Nullness::NonNull)] {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        ws.register_preprocess_hook(Arc::new(CsharpPreprocessor::new([symbol])));
+        let file = ws.add_file(
+            VfsPath::new("program.cs"),
+            RootKind::Workspace,
+            lang,
+            "class C { void M(object x) { Similar.Log(x = new object()); x.Use(); } }",
+        );
+        let initial = ws.snapshot();
+        let body = &executable_bodies(file, initial.tree(file).unwrap())[0];
+        let cfg = body.cfg();
+        let site = cfg
+            .instructions
+            .iter()
+            .find(|(_, i)| matches!(&i.op, Opcode::Call { name, .. } if name == "Log"))
+            .unwrap()
+            .0;
+        let mut provider = pe.clone();
+        assert!(provider.bind_site(
+            CanonicalAstId::new(file, body.id.boundary, cfg.node_to_local[site]),
+            target.clone()
+        ));
+        ws.set_external_summary_provider(Some(Arc::new(provider)));
+        let analysis = ws.snapshot().analyze_body(file, body.id.boundary).unwrap();
+        assert_eq!(
+            analysis
+                .flow
+                .dereferences
+                .values()
+                .copied()
+                .collect::<Vec<_>>(),
+            [expected]
+        );
+        assert_eq!(
+            analysis
+                .ssa
+                .instructions
+                .values()
+                .any(|i| matches!(i.op, Opcode::Alloc { .. })),
+            symbol == "TESTING"
+        );
+    }
 }
 
 fn check_disposal_slots(pe: &PeContracts) {

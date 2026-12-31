@@ -619,7 +619,22 @@ impl WorkspaceSnapshot {
             .iter()
             .copied()
             .partition(|&p| lignin_ql::is_flow_predicate(p));
-        let flow = CanonicalPredicateSet(flow);
+        let mut flow = CanonicalPredicateSet(flow);
+        // A bound body may omit whole invocations or supply captured writes.
+        // Its CFG and SSA predicates must use the same execution-site IDs.
+        if self
+            .languages
+            .values()
+            .any(|lang| lang.cfg_kinds.signatures.is_some())
+        {
+            flow.0.extend(
+                active_preds
+                    .0
+                    .iter()
+                    .copied()
+                    .filter(|&p| lignin_ql::is_cfg_predicate(p)),
+            );
+        }
         if !flow.is_empty() {
             self.project_flows(&delta, full, &flow, &mut slices);
         }
@@ -696,7 +711,16 @@ impl WorkspaceSnapshot {
                 .collect();
             let mut projected_blocks = BTreeMap::new();
             let mut typed = BTreeMap::new();
+            let bound_cfg = snap.file_skeleton_inputs.get(&fid).is_some_and(|s| {
+                snap.languages[s.language(&snap.db)]
+                    .cfg_kinds
+                    .signatures
+                    .is_some()
+            });
             for &pk in &active_preds.0 {
+                if bound_cfg && lignin_ql::is_cfg_predicate(pk) {
+                    continue;
+                }
                 let semantic = has_macros
                     || lignin_ql::is_sem_predicate(pk)
                     || snap
@@ -1945,6 +1969,21 @@ impl Workspace {
     ) {
         self.file_langs.insert(fid, lang);
         self.shared.file_languages.write().insert(fid, lang);
+        let previous = self.shared.vfs.load();
+        let old_symbols = previous
+            .entry(fid)
+            .and_then(|e| e.preprocessed.as_ref())
+            .and_then(|v| v.symbols.as_ref());
+        let new_symbols = self
+            .vfs
+            .entry(fid)
+            .and_then(|e| e.preprocessed.as_ref())
+            .and_then(|v| v.symbols.as_ref());
+        if old_symbols != new_symbols {
+            // A file-local define can change conditional calls while leaving
+            // the active syntax and every body digest identical.
+            self.pending.interfaces.insert(fid);
+        }
         Arc::make_mut(&mut self.core_keys).remove(&fid);
         let dur = Self::durability_for(self.vfs.entry(fid).unwrap().root_kind);
         let mut keep = BTreeSet::from([BoundaryId::ROOT]);

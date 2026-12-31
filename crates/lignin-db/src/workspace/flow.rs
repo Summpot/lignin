@@ -9,7 +9,7 @@ use crate::{
 };
 use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, LanguageId, LocalNodeIndex};
 use lignin_sem::{
-    CfgNodeId as Node, Opcode,
+    ArgumentMode, CfgNodeId as Node, Opcode,
     flow::{Calls, ExternalSummaryProvider, FlowConfig, FlowResult, FunctionSummary, analyze},
     ssa::{ArgumentOrder, Bindings, Definition, FunctionSignature, Slot, SsaBody, Symbol},
 };
@@ -43,6 +43,7 @@ struct Method {
     block: BoundaryBlockInput,
     language: LanguageId,
     signature: Arc<FunctionSignature>,
+    context: lignin_sem::CfgContext,
     plan: OnceLock<Plan>,
     analysis: OnceLock<Arc<BodyAnalysis>>,
 }
@@ -67,7 +68,7 @@ pub fn boundary_ssa_query(
     signature: Arc<FunctionSignature>,
     host: Arc<Bindings>,
 ) -> Arc<SsaBody> {
-    let cfg = boundary_cfg_query(db, block);
+    let cfg = boundary_cfg_query(db, block, Arc::new(host.context.clone()));
     let lang = *block.language(db);
     let mut bindings = if db
         .shared()
@@ -82,7 +83,11 @@ pub fn boundary_ssa_query(
     } else {
         Bindings::default()
     };
+    bindings.context = host.context.clone();
     bindings.symbols.extend(host.symbols.clone());
+    bindings
+        .argument_orders
+        .extend(host.argument_orders.clone());
     bindings.types.extend(host.types.clone());
     bindings.type_names.extend(host.type_names.clone());
     Arc::new(SsaBody::build(cfg.clone(), (*signature).clone(), bindings))
@@ -201,23 +206,34 @@ impl WorkspaceSnapshot {
                     continue;
                 }
                 let mut signatures = if let Some(signatures) = bundle.cfg_kinds.signatures {
+                    let symbols = self
+                        .vfs
+                        .entry(file)
+                        .and_then(|e| e.preprocessed.as_ref())
+                        .and_then(|view| view.symbols.as_ref());
                     if let Some(tree) = self.tree(file) {
-                        signatures(tree)
+                        signatures(file, tree, symbols)
                     } else {
                         let text = self.vfs.load_analysis_text(file).unwrap_or_else(|_| {
                             std::panic::resume_unwind(Box::new(salsa::Cancelled::Local))
                         });
-                        signatures(&bundle.syntax.parse_file(&text, None))
+                        signatures(file, &bundle.syntax.parse_file(&text, None), symbols)
                     }
                 } else {
                     BTreeMap::new()
                 };
                 for boundary in self.boundary_ids_for_file(file) {
-                    if boundary == BoundaryId::ROOT {
-                        continue;
-                    }
+                    let lignin_sem::BodyInfo { signature, context } =
+                        match signatures.remove(&boundary) {
+                            Some(info) => info,
+                            None if bundle.cfg_kinds.signatures.is_some()
+                                || boundary == BoundaryId::ROOT =>
+                            {
+                                continue;
+                            }
+                            None => Default::default(),
+                        };
                     let id = identity(file, boundary);
-                    let signature = signatures.remove(&boundary).unwrap_or_default();
                     if !signature.name.is_empty() {
                         index
                             .names
@@ -231,6 +247,7 @@ impl WorkspaceSnapshot {
                             block: self.boundary_block_inputs[&(file, boundary)],
                             language,
                             signature: Arc::new(signature),
+                            context,
                             plan: OnceLock::new(),
                             analysis: OnceLock::new(),
                         },
@@ -271,6 +288,30 @@ impl WorkspaceSnapshot {
         slices: &mut Vec<(FileId, BoundaryId, Arc<lignin_ql::SessionAgnosticFactSlice>)>,
     ) {
         let index = self.methods();
+        if !full {
+            // The skeleton remains installed when a program loses its last
+            // top-level statement, but it no longer has executable facts.
+            for &(file, boundary) in &delta.blocks {
+                if self.boundary_block_inputs.contains_key(&(file, boundary))
+                    && !index.methods.contains_key(&identity(file, boundary))
+                    && self.languages[self.file_skeleton_inputs[&file].language(&self.db)]
+                        .cfg_kinds
+                        .signatures
+                        .is_some()
+                {
+                    for &predicate in &active.0 {
+                        slices.push((
+                            file,
+                            boundary,
+                            Arc::new(lignin_ql::SessionAgnosticFactSlice {
+                                predicate,
+                                rows: Default::default(),
+                            }),
+                        ));
+                    }
+                }
+            }
+        }
         let affected = if full || delta.layout || !delta.interfaces.is_empty() {
             index.methods.keys().copied().collect()
         } else {
@@ -278,6 +319,12 @@ impl WorkspaceSnapshot {
             for &id in index.methods.keys() {
                 for (target, _) in index.plan(self, id).targets.values() {
                     callers.entry(*target).or_default().push(id);
+                }
+                for closure in index.methods[&id].context.closures.values() {
+                    callers
+                        .entry(identity(id.file, closure.body))
+                        .or_default()
+                        .push(id);
                 }
             }
             let mut work: Vec<_> = delta
@@ -293,15 +340,36 @@ impl WorkspaceSnapshot {
             }
             affected
         };
-        index.solve(self, affected.iter().copied());
+        let needs_flow = active.0.iter().any(|&p| lignin_ql::is_flow_predicate(p));
+        let needs_cfg = active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p));
+        if needs_flow {
+            index.solve(self, affected.iter().copied());
+        }
         for id in affected {
-            let Some(result) = index.methods[&id].analysis.get() else {
+            let method = &index.methods[&id];
+            let bound_cfg = needs_cfg
+                && self.languages[&method.language]
+                    .cfg_kinds
+                    .signatures
+                    .is_some();
+            let mut sink = lignin_ql::SessionAgnosticFactSink::default();
+            let ssa = if needs_flow {
+                let result = method.analysis.get().expect("solved body");
+                lignin_ql::project_flow_facts(&result.ssa, &result.flow, active, &mut sink);
+                result.ssa.clone()
+            } else if bound_cfg {
+                index.plan(self, id).ssa(&self.db)
+            } else {
                 continue;
             };
-            let mut sink = lignin_ql::SessionAgnosticFactSink::default();
-            lignin_ql::project_flow_facts(&result.ssa, &result.flow, active, &mut sink);
+            if bound_cfg {
+                lignin_ql::project_cfg_facts(&ssa.cfg, active, &mut sink);
+            }
             let mut projected = sink.finalize();
             for &predicate in &active.0 {
+                if !bound_cfg && lignin_ql::is_cfg_predicate(predicate) {
+                    continue;
+                }
                 if let Some(slice) = projected.remove(&predicate) {
                     slices.push((id.file, id.boundary, slice));
                 } else if !full {
@@ -325,71 +393,131 @@ impl Index {
         method.plan.get_or_init(|| {
             let provider = snap.flow_settings.provider.as_deref();
             let mut bindings = Bindings::default();
+            bindings
+                .context
+                .closures
+                .clone_from(&method.context.closures);
             if let Some(p) = provider {
                 p.bindings(id, &mut bindings);
             }
-            let ssa = boundary_ssa_query(
-                &snap.db,
-                method.block,
-                method.signature.clone(),
-                Arc::new(bindings.clone()),
-            );
-            let mut contracts = Calls::new();
-            let mut targets = BTreeMap::new();
-            let mut resolved = BTreeMap::new();
-            for (&site, inst) in &ssa.instructions {
-                if inst.op.arguments().is_none() {
+            let symbols = snap
+                .vfs
+                .entry(id.file)
+                .and_then(|e| e.preprocessed.as_ref())
+                .and_then(|view| view.symbols.as_ref());
+            let Some(symbols) = symbols else {
+                return self.bind_calls(snap, method, bindings);
+            };
+            let plan = self.bind_calls(snap, method, bindings.clone());
+            // Binding uses the full syntax so overload selection can see the
+            // arguments. Lower the selected invocations before evaluating them.
+            let mut changed = false;
+            for (&site, symbol) in &plan.bindings.symbols {
+                if bindings.context.conditional_calls.contains_key(&site) {
                     continue;
                 }
-                let Some(&origin) = ssa.cfg.node_to_local.get(&site) else {
-                    continue;
+                let conditions = match symbol {
+                    Symbol::Source(id) => self
+                        .methods
+                        .get(id)
+                        .map(|m| &m.signature.conditional_symbols),
+                    Symbol::External(_) => provider.and_then(|p| p.conditional_symbols(symbol)),
                 };
-                let (target, summary) = resolved.entry(origin).or_insert_with(|| {
-                    let symbol = ssa
-                        .symbol(site)
-                        .cloned()
-                        .or_else(|| provider.and_then(|p| p.bind(ssa, site)));
-                    let source = match &symbol {
-                        Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
-                            let sig = &self.methods[t].signature;
-                            order(ssa, site, sig, false).map(|indices| (*t, indices))
-                        }
-                        None => self.resolve(method.language, ssa, site, &bindings),
-                        _ => None,
-                    };
-                    if let Some((t, _)) = source {
-                        bindings.symbols.insert(origin, Symbol::Source(t));
-                        let ty = &self.methods[&t].signature.return_type;
-                        if !ty.is_empty() {
-                            bindings
-                                .type_names
-                                .entry(origin)
-                                .or_insert_with(|| ty.clone());
-                        }
-                        (source, None)
-                    } else if let Some(symbol) = symbol {
-                        let summary = provider.and_then(|p| p.call_summary(&symbol, ssa, site));
-                        bindings.symbols.insert(origin, symbol);
-                        (None, summary)
-                    } else {
-                        (None, None)
-                    }
-                });
-                if let Some(t) = target {
-                    targets.insert(site, t.clone());
-                }
-                if let Some(s) = summary {
-                    contracts.insert(site, s.clone());
+                if let Some(conditions) = conditions
+                    && !conditions.is_empty()
+                    && conditions.is_disjoint(symbols)
+                {
+                    bindings.context.conditional_calls.insert(site, false);
+                    changed = true;
                 }
             }
-            Plan {
-                block: method.block,
-                signature: method.signature.clone(),
-                bindings: Arc::new(bindings),
-                contracts,
-                targets,
+            for (&site, &enabled) in &method.context.conditional_calls {
+                if !plan.bindings.symbols.contains_key(&site)
+                    && !bindings.context.conditional_calls.contains_key(&site)
+                {
+                    bindings.context.conditional_calls.insert(site, enabled);
+                    bindings.context.static_calls.insert(site);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.bind_calls(snap, method, bindings)
+            } else {
+                plan
             }
         })
+    }
+
+    fn bind_calls(
+        &self,
+        snap: &WorkspaceSnapshot,
+        method: &Method,
+        mut bindings: Bindings,
+    ) -> Plan {
+        let provider = snap.flow_settings.provider.as_deref();
+        let ssa = boundary_ssa_query(
+            &snap.db,
+            method.block,
+            method.signature.clone(),
+            Arc::new(bindings.clone()),
+        );
+        let mut contracts = Calls::new();
+        let mut targets = BTreeMap::new();
+        let mut resolved = BTreeMap::new();
+        for (&site, inst) in &ssa.instructions {
+            if inst.op.arguments().is_none() {
+                continue;
+            }
+            let Some(&origin) = ssa.cfg.node_to_local.get(&site) else {
+                continue;
+            };
+            let (target, summary) = resolved.entry(origin).or_insert_with(|| {
+                let symbol = ssa
+                    .symbol(site)
+                    .cloned()
+                    .or_else(|| provider.and_then(|p| p.bind(ssa, site)));
+                let source = match &symbol {
+                    Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
+                        let sig = &self.methods[t].signature;
+                        order(ssa, site, sig, false).map(|indices| (*t, indices))
+                    }
+                    None if !bindings.context.static_calls.contains(&origin) => {
+                        self.resolve(method.language, ssa, site, &bindings)
+                    }
+                    _ => None,
+                };
+                if let Some((t, _)) = source {
+                    bindings.symbols.insert(origin, Symbol::Source(t));
+                    let ty = &self.methods[&t].signature.return_type;
+                    if !ty.is_empty() {
+                        bindings
+                            .type_names
+                            .entry(origin)
+                            .or_insert_with(|| ty.clone());
+                    }
+                    (source, None)
+                } else if let Some(symbol) = symbol {
+                    let summary = provider.and_then(|p| p.call_summary(&symbol, ssa, site));
+                    bindings.symbols.insert(origin, symbol);
+                    (None, summary)
+                } else {
+                    (None, None)
+                }
+            });
+            if let Some(t) = target {
+                targets.insert(site, t.clone());
+            }
+            if let Some(s) = summary {
+                contracts.insert(site, s.clone());
+            }
+        }
+        Plan {
+            block: method.block,
+            signature: method.signature.clone(),
+            bindings: Arc::new(bindings),
+            contracts,
+            targets,
+        }
     }
 
     fn resolve(
@@ -521,14 +649,31 @@ fn order(
 ) -> Option<ArgumentOrder> {
     let inst = &ssa.instructions[&site];
     let args = inst.op.arguments()?;
-    if args.len() != sig.parameters.len() {
+    let offset = usize::from(matches!(inst.op, Opcode::Call { receiver: true, .. }));
+    let order = match ssa
+        .bindings
+        .argument_orders
+        .get(&ssa.cfg.node_to_local[&site])
+    {
+        Some(mapping) => mapping.clone(),
+        None => sig.argument_order(args)?,
+    };
+    if order.supplied.len() != args.len()
+        || order.supplied.len() + order.defaults.len() != sig.parameters.len()
+        || order.defaults.keys().any(|i| {
+            order.supplied.contains_key(i)
+                || sig
+                    .parameters
+                    .get(*i)
+                    .is_none_or(|p| matches!(p.mode, ArgumentMode::Ref | ArgumentMode::Out))
+        })
+    {
         return None;
     }
-    let offset = usize::from(matches!(inst.op, Opcode::Call { receiver: true, .. }));
-    let order = sig.argument_order(args)?;
-    for (&formal, &i) in &order {
-        let p = &sig.parameters[formal];
-        if p.mode != args[i].mode {
+    let mut used = vec![false; args.len()];
+    for (&formal, &i) in &order.supplied {
+        let p = sig.parameters.get(formal)?;
+        if p.mode != args.get(i)?.mode || std::mem::replace(&mut used[i], true) {
             return None;
         }
         if check_types

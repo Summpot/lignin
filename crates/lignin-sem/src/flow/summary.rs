@@ -67,7 +67,11 @@ pub struct FunctionSummary {
     pub throws_if_null: BTreeSet<Target>,
     pub requires_truth: BTreeMap<Target, bool>,
     pub returns_owned: bool,
+    /// Releases guaranteed on every exit, including a failed call.
     pub releases: BTreeSet<Target>,
+    /// Additional guarantees specific to the indicated continuation.
+    pub releases_on_return: BTreeSet<Target>,
+    pub releases_on_throw: BTreeSet<Target>,
     pub captures: BTreeSet<Target>,
     pub never_returns: bool,
     pub no_throw: bool,
@@ -81,7 +85,7 @@ impl FunctionSummary {
     /// Map formal parameter indices to evaluation-order indices.
     pub fn for_arguments(&self, order: &crate::ssa::ArgumentOrder) -> Self {
         let pos = |target| match target {
-            Target::Argument(i) => order.get(&i).copied().map(Target::Argument),
+            Target::Argument(i) => order.supplied.get(&i).copied().map(Target::Argument),
             t => Some(t),
         };
         let path = |p: &AccessPath| {
@@ -90,7 +94,7 @@ impl FunctionSummary {
                 members: p.members.clone(),
             })
         };
-        Self {
+        let mut mapped = Self {
             reads: self.reads.iter().filter_map(path).collect(),
             writes: self.writes.iter().filter_map(path).collect(),
             return_alias: self.return_alias.and_then(pos),
@@ -122,6 +126,18 @@ impl FunctionSummary {
                 .filter_map(|(&t, &v)| Some((pos(t)?, v)))
                 .collect(),
             releases: self.releases.iter().copied().filter_map(pos).collect(),
+            releases_on_return: self
+                .releases_on_return
+                .iter()
+                .copied()
+                .filter_map(pos)
+                .collect(),
+            releases_on_throw: self
+                .releases_on_throw
+                .iter()
+                .copied()
+                .filter_map(pos)
+                .collect(),
             captures: self.captures.iter().copied().filter_map(pos).collect(),
             taint_from: self.taint_from.iter().copied().filter_map(pos).collect(),
             events: self
@@ -135,7 +151,44 @@ impl FunctionSummary {
                 })
                 .collect(),
             ..self.clone()
+        };
+        // Resolve contracts on omitted operands before dropping their formal
+        // indices. A default is a constant, never an alias of a supplied value.
+        for (&formal, value) in &order.defaults {
+            use crate::Constant;
+            let target = Target::Argument(formal);
+            if self.return_alias == Some(target) {
+                mapped.return_null = match value {
+                    Constant::Null => Nullness::Null,
+                    Constant::Other(_) => Nullness::Maybe,
+                    _ => Nullness::NonNull,
+                };
+                if let Constant::Bool(truth) = value {
+                    mapped.return_truth = Some(*truth);
+                }
+            }
+            if value == &Constant::Null && self.throws_if_null.contains(&target) {
+                mapped.never_returns = true;
+            }
+            if let Constant::Bool(truth) = value {
+                if self.requires_truth.get(&target).is_some_and(|t| t != truth) {
+                    mapped.never_returns = true;
+                }
+                for c in &self.conditions {
+                    if c.condition == target
+                        && c.truth == *truth
+                        && let Some(subject) = pos(c.subject)
+                    {
+                        if subject == Target::Result {
+                            mapped.return_null = c.nullness;
+                        } else {
+                            mapped.ensures.insert(subject, c.nullness);
+                        }
+                    }
+                }
+            }
         }
+        mapped
     }
 }
 
@@ -144,6 +197,9 @@ impl FunctionSummary {
 pub trait ExternalSummaryProvider: Send + Sync {
     fn bindings(&self, _body: lignin_base::CanonicalAstId, _bindings: &mut crate::ssa::Bindings) {}
     fn bind(&self, _body: &SsaBody, _site: Node) -> Option<Symbol> {
+        None
+    }
+    fn conditional_symbols(&self, _symbol: &Symbol) -> Option<&BTreeSet<String>> {
         None
     }
     fn summary(&self, symbol: &Symbol) -> Option<FunctionSummary>;

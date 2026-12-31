@@ -84,6 +84,10 @@ impl ExternalSummaryProvider for PeContracts {
         Some(self.methods.get(symbol)?.summary.clone())
     }
 
+    fn conditional_symbols(&self, symbol: &Symbol) -> Option<&BTreeSet<String>> {
+        Some(&self.methods.get(symbol)?.signature.conditional_symbols)
+    }
+
     fn call_summary(
         &self,
         symbol: &Symbol,
@@ -182,6 +186,7 @@ fn interface(meta: &Metadata<'_>, token: Token) -> cildec::Result<Option<Interfa
 
 #[derive(Default)]
 struct Attributes {
+    conditional: BTreeSet<String>,
     non_null: bool,
     maybe: bool,
     when: Option<bool>,
@@ -219,6 +224,11 @@ fn attributes(meta: &Metadata<'_>) -> cildec::Result<BTreeMap<Token, Attributes>
         };
         let attrs = result.entry(a.parent).or_default();
         match name.as_str() {
+            "System.Diagnostics.ConditionalAttribute" => {
+                if let Some(name) = attribute_string(bytes) {
+                    attrs.conditional.insert(name.into());
+                }
+            }
             "System.Diagnostics.CodeAnalysis.NotNullAttribute" => attrs.non_null = true,
             "System.Diagnostics.CodeAnalysis.MaybeNullAttribute" => attrs.maybe = true,
             "System.Diagnostics.CodeAnalysis.NotNullWhenAttribute" => attrs.when = flag,
@@ -238,6 +248,19 @@ fn attributes(meta: &Metadata<'_>) -> cildec::Result<BTreeMap<Token, Attributes>
         }
     }
     Ok(result)
+}
+
+// ECMA-335 II.23.3 SerString after the custom attribute prolog.
+fn attribute_string(bytes: &[u8]) -> Option<&str> {
+    let (length, rest) = match *bytes {
+        [n @ 0..=0x7f, ref rest @ ..] => (n as usize, rest),
+        [a @ 0x80..=0xbf, b, ref rest @ ..] => (u16::from_be_bytes([a & 0x3f, b]) as usize, rest),
+        [a @ 0xc0..=0xdf, b, c, d, ref rest @ ..] => {
+            (u32::from_be_bytes([a & 0x1f, b, c, d]) as usize, rest)
+        }
+        _ => return None,
+    };
+    std::str::from_utf8(rest.get(..length)?).ok()
 }
 
 #[derive(Default)]
@@ -356,7 +379,9 @@ fn read(meta: &Metadata<'_>) -> cildec::Result<Vec<PeMethod>> {
             let name = meta.strings().str(method.name)?;
             let sig = MethodSig::parse(meta.blobs().get(method.signature)?)?;
             let ctor = name == ".ctor" && sig.has_this;
+            let method_attrs = attrs.get(&token).unwrap_or(&none);
             let mut signature = FunctionSignature {
+                conditional_symbols: method_attrs.conditional.clone(),
                 owner: owner.clone(),
                 name: name.into(),
                 constructor: ctor,
@@ -375,10 +400,10 @@ fn read(meta: &Metadata<'_>) -> cildec::Result<Vec<PeMethod>> {
                             ArgumentMode::Value
                         },
                         name: String::new(),
+                        default: None,
                     })
                     .collect(),
             };
-            let method_attrs = attrs.get(&token).unwrap_or(&none);
             let context = method_attrs
                 .context
                 .or_else(|| attrs.get(&ty.token()).and_then(|a| a.context));

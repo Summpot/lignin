@@ -118,7 +118,10 @@ impl Interval {
 /// Taint bits are client-defined labels. Dependencies track summary inputs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Value {
+    /// Shared identity for refining aliases on the current path.
     pub symbol: Option<ValueId>,
+    /// Possible sources at a merge. These contribute flow edges only.
+    pub sources: BTreeSet<ValueId>,
     pub nullness: Nullness,
     pub truth: Option<bool>,
     pub range: Interval,
@@ -153,26 +156,54 @@ impl Value {
     }
     pub(super) fn join(&self, b: &Self, widen: bool) -> Self {
         let mut v = self.clone();
-        if self.symbol != b.symbol {
-            v.symbol = None;
+        v.join_assign(b, widen);
+        v
+    }
+
+    pub(super) fn join_sources(&mut self, b: &Self) -> bool {
+        let mut changed = b.taint & !self.taint != 0;
+        self.taint |= b.taint;
+        for &dep in &b.dependencies {
+            changed |= self.dependencies.insert(dep);
         }
-        if self.nullness != b.nullness {
-            v.nullness = Nullness::Maybe;
+        if self.symbol != b.symbol {
+            if let Some(source) = self.symbol.take() {
+                self.sources.insert(source);
+                changed = true;
+            }
+            if let Some(source) = b.symbol {
+                changed |= self.sources.insert(source);
+            }
+        }
+        for &source in &b.sources {
+            changed |= self.sources.insert(source);
+        }
+        changed
+    }
+
+    pub(super) fn join_assign(&mut self, b: &Self, widen: bool) -> bool {
+        let mut changed = self.join_sources(b);
+        if self.nullness != b.nullness && self.nullness != Nullness::Maybe {
+            self.nullness = Nullness::Maybe;
+            changed = true;
         }
         if self.truth != b.truth {
-            v.truth = None;
+            changed |= self.truth.take().is_some();
         }
-        if self.initialized != b.initialized {
-            v.initialized = Initialization::Maybe;
+        if self.initialized != b.initialized && self.initialized != Initialization::Maybe {
+            self.initialized = Initialization::Maybe;
+            changed = true;
         }
         if self.constant != b.constant {
-            v.constant = None;
+            changed |= self.constant.take().is_some();
         }
-        v.range = self.range.join(b.range, widen);
-        v.points_to.extend(&b.points_to);
-        v.dependencies.extend(&b.dependencies);
-        v.taint |= b.taint;
-        v
+        let range = self.range.join(b.range, widen);
+        changed |= range != self.range;
+        self.range = range;
+        for &loc in &b.points_to {
+            changed |= self.points_to.insert(loc);
+        }
+        changed
     }
 
     pub(super) fn compare(&self, op: Binary, b: &Self) -> Option<bool> {

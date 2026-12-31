@@ -27,12 +27,12 @@ use lignin_sem::Opcode;
 use std::collections::BTreeMap;
 
 let source = "class C { int Count() { using var f = Open(); return Read(f); } }";
-let tree = CsharpPreprocessor::new(["DEBUG", "TRACE"]).parse(source);
+let (tree, symbols) = CsharpPreprocessor::new(["DEBUG", "TRACE"]).parse_with_symbols(source);
 assert!(tree.diagnostics.is_empty());
 
 for body in executable_bodies(FileId(1), &tree) {
     let nodes: BTreeMap<_, _> = body.nodes().collect();
-    let cfg = body.cfg();
+    let cfg = body.cfg_with_context(body.context(&symbols));
     for (site, op) in &cfg.instructions {
         if let Opcode::Call { name, .. } = &op.op {
             let syntax = &nodes[&cfg.node_to_local[site]];
@@ -47,20 +47,34 @@ for body in executable_bodies(FileId(1), &tree) {
 to their enclosing bodies. The typed `body.declaration` distinguishes methods,
 constructors, destructors, accessors, expression getters and operators.
 Signature-only methods and automatic accessors have no executable body.
+Top-level statements share one `CsharpDeclaration::TopLevel` entry at
+`BoundaryId::ROOT`. Its locals and `using` declarations span the program.
 `body.nodes()` excludes nested bodies. Node ranges include trivia and use
 file-relative byte offsets. Use `SyntaxToken::token_text_range` for the
 spelling of individual tokens.
 
-The `sem` feature enables `body.cfg()`. Access to the enclosing declaration
-lets the lowering recognize captured parameters. Detached green subtrees
-have only body-local information. A place with no local declaration can be
-resolved against enclosing scopes and project symbols by the host.
+The `sem` feature enables `body.cfg()` and `body.ssa()`. These entry points
+use the lexical context and keep all calls in the supplied tree. Pass
+the effective symbols to `body.context` for framework assertions. A host
+can set `context.conditional_calls` by local invocation ID before lowering.
+A disabled call skips the receiver and every argument.
+
+`cfg.closures` maps creation sites to nested body IDs. Creating a delegate
+records its captures without executing the body. Invoking a delegate or
+passing it to another call conservatively invalidates previous proofs
+about captured variables the callback may write.
 
 ## Analyze values and effects
 
 The `sem` feature also provides `body.ssa()`. Copies of a local share a
 symbol until the next definition. The analysis records the receiver's
 nullness at each access, including refinements along the incoming edge.
+Exception variables are assigned before filters run. A successful type
+pattern binds the matched value before its guard. An `await` result has
+independent identity. Bind the await expression to the awaiter's
+`GetResult` to supply a return contract. Without one, nullness is unknown.
+Ordinary string interpolation
+evaluates the holes in order and produces a separate non-null string.
 
 ```rust
 use lignin_base::FileId;
@@ -78,6 +92,13 @@ assert_eq!(facts.dereferences[site], Nullness::NonNull);
 With the `workspace` feature, register `CsharpLanguage` and call
 `snapshot.analyze_body(file, boundary)`. The workspace indexes method
 signatures and solves the reachable call graph, including recursive groups.
+Register `CsharpPreprocessor` with `Workspace::register_preprocess_hook`
+before adding files for a configured view. The workspace uses the calling
+file's symbols to evaluate bound `ConditionalAttribute` declarations.
+Source calls use named and positional arguments in evaluation order.
+Omitted parameters take their declared defaults. A compiler can supply
+`Bindings::argument_orders` to map parameter indices to actual operands
+and specify the constants for omitted parameters.
 The built-in lookup covers unique matches by declaring type, name, actual
 parameters and available type information. Supply compiler bindings for
 virtual dispatch, extension methods, generic substitutions and project
@@ -117,7 +138,7 @@ or select a `PeMethod::symbol` from `methods()`. Pass the invocation's
 use. For a detached SSA body, populate `body.bindings.symbols` by local
 syntax ID. Refresh the bindings after editing call sites.
 
-The reader recognizes framework nullable annotations, `NotNull`,
+The reader recognizes `Conditional`, framework nullable annotations, `NotNull`,
 `NotNullWhen`, `DoesNotReturn`, `DoesNotReturnIf` and disposable interface
 implementations in the assembly. It reads metadata without executing
 assembly code. The host resolves references across assemblies and supplies
@@ -126,3 +147,7 @@ contracts for custom factories, ownership transfer and other APIs.
 A scoped cleanup saves the value at registration. `Return` saves the
 result before unwinding and `ReturnCompleted` transfers it to the caller
 after successful cleanup. A throwing `finally` can cancel the transfer.
+`FunctionSummary::releases` applies on both continuations. Additional
+guarantees in `releases_on_return` and `releases_on_throw` apply only
+to normal and exceptional completion respectively. If the receiver can be
+null, an exception can precede dispatch and leave arguments unreleased.

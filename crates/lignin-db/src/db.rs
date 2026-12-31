@@ -1017,14 +1017,19 @@ pub fn body_semantic_resolution_query(
 /// Layer 4 builds a block's control-flow graph on demand, including dominator trees and Euler
 /// tour intervals.
 #[salsa::tracked]
-pub fn boundary_cfg_query(db: &dyn LigninDb, block: BoundaryBlockInput) -> Arc<BodyCfg> {
+pub fn boundary_cfg_query(
+    db: &dyn LigninDb,
+    block: BoundaryBlockInput,
+    context: Arc<lignin_sem::CfgContext>,
+) -> Arc<BodyCfg> {
     let lang = *block.language(db);
-    let kinds = db
+    let mut kinds = db
         .shared()
         .languages()
         .get(&lang)
         .map(|b| b.cfg_kinds.clone())
         .unwrap_or_default();
+    kinds.context = context;
     let (sub, ids) = crate::expansion::analysis_block(db, block);
     Arc::new(BodyCfg::build_from_green(
         *block.boundary_id(db),
@@ -1089,8 +1094,8 @@ pub(crate) fn project_active_facts(
         }
     }
     if active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p)) {
-        let cfg = boundary_cfg_query(db, block);
-        lignin_ql::project_cfg_facts(&cfg, active, &mut sink);
+        let cfg = boundary_cfg_query(db, block, Arc::default());
+        lignin_ql::project_cfg_facts(cfg, active, &mut sink);
         if let Some(lang) = db.shared().languages().get(&lang)
             && let Some(rule) = lang
                 .facts

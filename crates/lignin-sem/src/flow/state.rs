@@ -48,13 +48,75 @@ impl Relation {
     }
 }
 
+impl AbstractLoc {
+    fn is_root(self) -> bool {
+        matches!(self, Self::Global | Self::Receiver | Self::Parameter(_))
+    }
+}
+
+/// A field known on only some paths retains its sources and taint. The next
+/// read gives it a fresh identity without importing a proof from one branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct HeapValue {
+    value: Value,
+    partial: bool,
+}
+
+impl HeapValue {
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            partial: false,
+        }
+    }
+
+    pub fn read(&mut self, id: ValueId) -> Value {
+        if self.partial {
+            self.value.symbol = Some(id);
+            self.value.points_to.insert(AbstractLoc::External(id));
+            self.partial = false;
+        }
+        self.value.clone()
+    }
+
+    fn weaken(&mut self) -> bool {
+        if self.partial {
+            return false;
+        }
+        *self = Self::possible(&self.value);
+        true
+    }
+
+    fn possible(v: &Value) -> Self {
+        let mut value = Value::default();
+        value.join_sources(v);
+        Self {
+            value,
+            partial: true,
+        }
+    }
+
+    pub fn write_possible(&mut self, value: &Value, widen: bool) -> bool {
+        if self.partial {
+            self.value.join_sources(value)
+        } else {
+            self.value.join_assign(value, widen)
+        }
+    }
+
+    fn join(&mut self, other: &Self, widen: bool) -> bool {
+        let changed = other.partial && self.weaken();
+        self.write_possible(&other.value, widen) || changed
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct State {
     pub values: BTreeMap<ValueId, Value>,
     relations: BTreeMap<Relation, bool>,
     pub predicates: BTreeMap<ValueId, Predicate>,
     pub implications: BTreeSet<(ValueId, bool, ValueId, Nullness)>,
-    pub heap: BTreeMap<Cell, Value>,
+    pub heap: BTreeMap<Cell, HeapValue>,
     pub paths: BTreeMap<AbstractLoc, BTreeSet<AccessPath>>,
     pub machines: BTreeMap<(AbstractLoc, String), BTreeSet<String>>,
     pub events: Option<Vec<CallEvent>>,
@@ -124,6 +186,61 @@ impl State {
         self.values.get(&id).cloned().unwrap_or_default()
     }
 
+    /// An unhandled exception has no subsequent reads. Preserve the operands
+    /// of the failing instruction and the effects observable by its caller.
+    pub fn unwind_input(&self, body: &SsaBody, node: Node) -> Self {
+        let mut out = Self {
+            machines: self.machines.clone(),
+            events: self.events.clone(),
+            ..Self::default()
+        };
+        let Some(inst) = body.instructions.get(&node) else {
+            return out;
+        };
+        let mut copy = |id| {
+            if let Some(value) = self.values.get(&id) {
+                out.values.insert(id, value.clone());
+            }
+        };
+        for &id in &inst.inputs {
+            copy(id);
+        }
+        if matches!(inst.op, crate::Opcode::Load | crate::Opcode::Store) {
+            match body.definitions[&inst.inputs[0]] {
+                Definition::FieldAddr { base, .. } => copy(base),
+                Definition::Instruction(site) => {
+                    for &arg in &body.instructions[&site].inputs {
+                        copy(arg);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if inst.op.arguments().is_some() {
+            for loc in out
+                .values
+                .values()
+                .flat_map(|v| v.points_to.iter().copied())
+                .chain([AbstractLoc::Global, AbstractLoc::Receiver])
+            {
+                if let Some(paths) = self.paths.get(&loc) {
+                    out.paths.insert(loc, paths.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// A caller observes the accumulated effects even if a pending return
+    /// was cancelled by a throwing cleanup.
+    pub fn into_unwind_effects(self) -> Self {
+        Self {
+            machines: self.machines,
+            events: self.events,
+            ..Self::default()
+        }
+    }
+
     /// Keep dynamic dependencies in addition to the static live set. A
     /// boolean copy can constrain an older symbol, and a field value can
     /// remain reachable after its originating temporary is dead.
@@ -133,7 +250,7 @@ impl State {
             .iter()
             .copied()
             .chain(body.parameters.iter().copied())
-            .chain(self.heap.values().filter_map(|v| v.symbol))
+            .chain(self.heap.values().filter_map(|v| v.value.symbol))
             .chain(self.returned.as_ref().and_then(|v| v.symbol))
             .collect();
         while let Some(v) = work.pop() {
@@ -182,59 +299,105 @@ impl State {
         });
         self.implications
             .retain(|(source, _, _, _)| keep.contains(source));
+
+        // A dead load can no longer be the base of an exported access. Keeping
+        // its provenance would make unrelated paths distinct at every later join.
+        if self.paths.len() > body.parameters.len() + 2 {
+            let objects: BTreeSet<_> = self
+                .values
+                .values()
+                .chain(self.heap.values().map(|v| &v.value))
+                .chain(&self.returned)
+                .flat_map(|v| v.points_to.iter().copied())
+                .collect();
+            self.paths
+                .retain(|loc, _| loc.is_root() || objects.contains(loc));
+        }
     }
 
     pub fn join(&mut self, other: &Self, widen: bool, config: &FlowConfig) -> bool {
-        let old = self.clone();
+        let mut changed = false;
+        let size = |s: &Self| {
+            s.values.len()
+                + s.heap.len()
+                + s.predicates.len()
+                + s.implications.len()
+                + s.relations.len()
+        };
+        let before = size(self);
         self.values.retain(|v, a| {
             if let Some(b) = other.values.get(v) {
-                *a = a.join(b, widen);
+                changed |= a.join_assign(b, widen);
                 true
             } else {
                 false
             }
         });
+        // Roots identify the same storage across paths. A temporary allocation
+        // or external result may belong to a different loop iteration.
         self.heap.retain(|cell, a| {
             if let Some(b) = other.heap.get(cell) {
-                *a = a.join(b, widen);
+                changed |= a.join(b, widen);
+                true
+            } else if cell.object.is_root() {
+                changed |= a.weaken();
                 true
             } else {
                 false
             }
         });
+        for (cell, b) in &other.heap {
+            if cell.object.is_root() && !self.heap.contains_key(cell) {
+                self.heap
+                    .insert(cell.clone(), HeapValue::possible(&b.value));
+                changed = true;
+            }
+        }
         self.predicates
             .retain(|v, p| other.predicates.get(v) == Some(p));
         self.implications.retain(|p| other.implications.contains(p));
         self.relations
             .retain(|r, v| other.relations.get(r) == Some(v));
+        changed |= size(self) != before;
         for (loc, paths) in &other.paths {
-            self.paths
-                .entry(*loc)
-                .or_default()
-                .extend(paths.iter().cloned());
+            let known = self.paths.entry(*loc).or_default();
+            for path in paths {
+                if !known.contains(path) {
+                    known.insert(path.clone());
+                    changed = true;
+                }
+            }
         }
         // Missing events on one path leave the object in its initial state.
         // A release from the other path alone cannot establish a must-release.
         for (key, states) in &mut self.machines {
             if !other.machines.contains_key(key) {
-                states.insert(config.machines[&key.1].initial.clone());
+                changed |= states.insert(config.machines[&key.1].initial.clone());
             }
         }
         for (key, states) in &other.machines {
-            self.machines
-                .entry(key.clone())
-                .or_insert_with(|| BTreeSet::from([config.machines[&key.1].initial.clone()]))
-                .extend(states.iter().cloned());
+            let known = self.machines.entry(key.clone()).or_insert_with(|| {
+                changed = true;
+                BTreeSet::from([config.machines[&key.1].initial.clone()])
+            });
+            let count = known.len();
+            known.extend(states.iter().cloned());
+            changed |= known.len() != count;
         }
         if self.events != other.events {
-            self.events = None;
+            changed |= self.events.take().is_some();
         }
+        changed |= self.returned_owned && !other.returned_owned;
         self.returned_owned &= other.returned_owned;
-        self.returned = match (&self.returned, &other.returned) {
-            (Some(a), Some(b)) => Some(a.join(b, widen)),
-            _ => None,
-        };
-        *self != old
+        match (&mut self.returned, &other.returned) {
+            (Some(a), Some(b)) => changed |= a.join_assign(b, widen),
+            (Some(_), None) => {
+                self.returned = None;
+                changed = true;
+            }
+            _ => {}
+        }
+        changed
     }
 
     // Re-executing a definition in a loop gives a new dynamic value. Copies
@@ -243,7 +406,11 @@ impl State {
         if !self.values.contains_key(&id) {
             return;
         }
-        for v in self.values.values_mut().chain(self.heap.values_mut()) {
+        for v in self
+            .values
+            .values_mut()
+            .chain(self.heap.values_mut().map(|v| &mut v.value))
+        {
             if v.symbol == Some(id) {
                 v.symbol = None;
             }
@@ -289,7 +456,7 @@ impl State {
             for value in self
                 .values
                 .values_mut()
-                .chain(self.heap.values_mut())
+                .chain(self.heap.values_mut().map(|v| &mut v.value))
                 .filter(|v| v.symbol == symbol)
             {
                 f(value);
@@ -300,17 +467,27 @@ impl State {
     }
 
     pub fn nullness(&mut self, id: ValueId, n: Nullness) -> bool {
-        let old = self.get(id);
         if n == Nullness::Maybe {
             return true;
         }
-        if old.nullness != Nullness::Maybe && old.nullness != n {
-            return false;
-        }
-        if n == Nullness::Null {
-            for loc in &old.points_to {
-                if let Some(states) = self.machines.get_mut(&(*loc, OWNERSHIP.into())) {
-                    states.remove("owned");
+        if let Some(old) = self.values.get(&id) {
+            if old.nullness != Nullness::Maybe && old.nullness != n {
+                return false;
+            }
+            if old.nullness == Nullness::NonNull
+                && old.points_to.len() == 1
+                && matches!(
+                    old.points_to.first(),
+                    Some(AbstractLoc::Receiver | AbstractLoc::Global)
+                )
+            {
+                return true;
+            }
+            if n == Nullness::Null {
+                for loc in &old.points_to {
+                    if let Some(states) = self.machines.get_mut(&(*loc, OWNERSHIP.into())) {
+                        states.remove("owned");
+                    }
                 }
             }
         }
@@ -396,7 +573,11 @@ impl State {
         }
         let old = points.pop_last().unwrap();
         let loc = *points.first().unwrap();
-        for v in self.values.values_mut().chain(self.heap.values_mut()) {
+        for v in self
+            .values
+            .values_mut()
+            .chain(self.heap.values_mut().map(|v| &mut v.value))
+        {
             if v.points_to.remove(&old) {
                 v.points_to.insert(loc);
             }
@@ -415,7 +596,9 @@ impl State {
             cell.object = loc;
             self.heap
                 .entry(cell)
-                .and_modify(|stored| *stored = stored.join(&v, false))
+                .and_modify(|stored| {
+                    stored.join(&v, false);
+                })
                 .or_insert(v);
         }
         let machines: Vec<_> = self
@@ -559,14 +742,14 @@ impl State {
                 .heap
                 .iter()
                 .filter(|(cell, _)| roots.contains(&cell.object) && overlap(&cell.member, member))
-                .flat_map(|(_, v)| v.points_to.iter().copied())
+                .flat_map(|(_, v)| v.value.points_to.iter().copied())
                 .collect();
         }
         loop {
             let prev = roots.len();
             for (cell, v) in &self.heap {
                 if roots.contains(&cell.object) {
-                    roots.extend(&v.points_to);
+                    roots.extend(&v.value.points_to);
                 }
             }
             if roots.len() == prev {

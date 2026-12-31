@@ -229,12 +229,7 @@ fn incomplete_directives_and_nested_bodies_keep_original_byte_offsets() {
                 let graph = body.cfg();
                 for id in graph.instructions.keys() {
                     assert!(graph.dom_intervals.contains_key(id));
-                    assert!(
-                        body.boundary
-                            .ast_ids
-                            .node_of(graph.node_to_local[id])
-                            .is_some()
-                    );
+                    assert!(body.ast_ids.node_of(graph.node_to_local[id]).is_some());
                 }
             }
         }

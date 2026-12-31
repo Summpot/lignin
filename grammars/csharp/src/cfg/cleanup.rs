@@ -32,7 +32,10 @@ fn select_handler(cfg: &mut CfgBuilder<'_>, handler: &ast::CatchClause, next: Id
         cfg.branch_on(clause, V::Unknown, matched, next);
         cfg.resume(matched);
         if let Some(name) = binding.name() {
-            cfg.declare(binding.syntax(), name.text(text).to_owned());
+            let place = cfg.declare(binding.syntax(), name.text(text).to_owned());
+            let mut exception = Inst::new(Op::CaughtException, []).bind(place);
+            exception.ty = binding.field_type().ok().map(|t| spelling(t.syntax()));
+            cfg.emit(binding.syntax(), exception);
         }
     }
     if let Some(filter) = child(clause, K::WhenClause).and_then(ast::WhenClause::cast)

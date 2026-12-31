@@ -375,6 +375,7 @@ impl PreprocessSourceHook for WasmtimePreprocessHook {
             ));
         }
         Ok(PreprocessedSource {
+            symbols: None,
             text: Arc::from(text),
             line_map: map.into_boxed_slice(),
             allows_rewrite: false,

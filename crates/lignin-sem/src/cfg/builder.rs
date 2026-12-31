@@ -131,6 +131,9 @@ struct Frame<'a> {
 /// Structured control flow with ordered instructions, exceptional continuations and
 /// lexical cleanup. A frontend supplies operand order and the code for each cleanup.
 pub struct CfgBuilder<'a> {
+    pub context: Arc<super::CfgContext>,
+    closures: BTreeMap<Id, BoundaryId>,
+    writers: BTreeMap<CfgPlace, Vec<Id>>,
     tree: &'a GreenSubtree,
     ids: &'a LocalAstIdMap,
     graph: Graph,
@@ -152,6 +155,9 @@ impl<'a> CfgBuilder<'a> {
         let normal = graph.node(None);
         let exception = graph.node(None);
         Self {
+            context: Arc::default(),
+            closures: BTreeMap::new(),
+            writers: BTreeMap::new(),
             tree,
             ids,
             graph,
@@ -184,6 +190,9 @@ impl<'a> CfgBuilder<'a> {
             self.graph.prune_unreachable();
         }
         let mut cfg = self.graph.finish(boundary);
+        self.closures
+            .retain(|site, _| cfg.instructions.contains_key(site));
+        cfg.closures = self.closures;
         cfg.normal_exit = self.normal;
         cfg.exception_exit = Some(self.exception);
         cfg
@@ -343,6 +352,37 @@ impl<'a> CfgBuilder<'a> {
         })
     }
 
+    /// Capture storage by reference. Creation only reads the current values.
+    pub fn capture(
+        &mut self,
+        n: &Node,
+        body: Option<BoundaryId>,
+        captures: &[super::Capture],
+    ) -> Operand {
+        let mut inputs = Vec::new();
+        let mut written = Vec::new();
+        for capture in captures {
+            let place = self.place(capture.name.clone());
+            if capture.local_only && place.declaration.is_none() {
+                continue;
+            }
+            if capture.written {
+                written.push(place.clone());
+            }
+            inputs.push(Operand::Local(place));
+        }
+        let value = self.value(n, Op::Capture, inputs);
+        if let Operand::Result(site) = value {
+            if let Some(id) = body {
+                self.closures.insert(site, id);
+            }
+            for place in written {
+                self.writers.entry(place).or_default().push(site);
+            }
+        }
+        value
+    }
+
     pub fn construct(&mut self, n: &Node, ty: String, arguments: Vec<CallArgument>) -> Operand {
         self.call(n, None, arguments, |arguments| Op::Alloc { ty, arguments })
     }
@@ -367,6 +407,23 @@ impl<'a> CfgBuilder<'a> {
                 a.info
             })
             .collect();
+        // A callback may run before the callee returns or throws. All actual
+        // arguments have already been evaluated at this point.
+        if !self.writers.is_empty() && !inputs.is_empty() {
+            let writers = std::mem::take(&mut self.writers);
+            for (place, sites) in &writers {
+                if self.place(place.name.clone()) != *place {
+                    continue;
+                }
+                let mut operands = vec![Operand::Local(place.clone())];
+                operands.extend_from_slice(&inputs);
+                self.emit(
+                    n,
+                    Inst::new(Op::CallbackWrite(sites.clone()), operands).bind(place.clone()),
+                );
+            }
+            self.writers = writers;
+        }
         let Some(id) = self.fallible(n, Inst::new(op(info), inputs)) else {
             return Operand::Unknown;
         };

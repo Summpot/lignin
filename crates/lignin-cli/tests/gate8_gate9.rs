@@ -611,6 +611,7 @@ fn preprocessor_projects_original_lines_survives_eviction_and_blocks_rewrites() 
             source: &str,
         ) -> Result<lignin_sem::PreprocessedSource, lignin_base::Diagnostic> {
             Ok(lignin_sem::PreprocessedSource {
+                symbols: None,
                 text: Arc::from(source.split_once('\n').unwrap().1),
                 line_map: Box::new([(0, 1)]),
                 allows_rewrite: false,

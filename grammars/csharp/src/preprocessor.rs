@@ -27,6 +27,7 @@ struct Branch {
 
 struct Selection {
     view: String,
+    symbols: BTreeSet<String>,
     errors: Vec<Diagnostic>,
     groups: Vec<(Range<usize>, bool)>,
 }
@@ -43,8 +44,19 @@ impl CsharpPreprocessor {
         if !source.contains('#') {
             return parse_file(source);
         }
+        self.parse_with_symbols(source).0
+    }
+
+    /// Return the caller's effective symbols for conditional method calls.
+    pub fn parse_with_symbols(&self, source: &str) -> (LigninFileTree, BTreeSet<String>) {
+        if !source.contains('#') {
+            return (parse_file(source), self.symbols.clone());
+        }
         let Selection {
-            view, mut errors, ..
+            view,
+            symbols,
+            mut errors,
+            ..
         } = self.select(source);
         let mut tree = parse_view(&view, source);
         if !errors.is_empty() {
@@ -52,7 +64,7 @@ impl CsharpPreprocessor {
             errors.sort_by_key(|e| e.range.start.0);
             tree.diagnostics = errors.into();
         }
-        tree
+        (tree, symbols)
     }
 
     fn select(&self, source: &str) -> Selection {
@@ -145,6 +157,7 @@ impl CsharpPreprocessor {
         }
         Selection {
             view: String::from_utf8(view).expect("masking covers complete lines"),
+            symbols,
             errors,
             groups,
         }
@@ -154,11 +167,17 @@ impl CsharpPreprocessor {
 #[cfg(feature = "sem")]
 impl lignin_sem::PreprocessSourceHook for CsharpPreprocessor {
     fn preprocess(&self, source: &str) -> Result<lignin_sem::PreprocessedSource, Diagnostic> {
-        let Selection { view, errors, .. } = self.select(source);
+        let Selection {
+            view,
+            errors,
+            symbols,
+            ..
+        } = self.select(source);
         if let Some(error) = errors.into_iter().next() {
             return Err(error);
         }
         Ok(lignin_sem::PreprocessedSource {
+            symbols: Some(symbols),
             allows_rewrite: view == source,
             text: view.into(),
             line_map: Box::new([]),

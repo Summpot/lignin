@@ -1,6 +1,7 @@
 //! C# syntax and operand evaluation for the structured control-flow builder.
 
 mod cleanup;
+mod conditional;
 mod control;
 mod expr;
 
@@ -19,7 +20,10 @@ use control::statement;
 use expr::{arguments, condition, expression};
 
 pub(super) fn lower(cfg: &mut CfgBuilder<'_>, root: &Node) {
-    if ast::Expr::can_cast(kind(root)) {
+    if let Some(unit) = ast::CompilationUnit::cast(root.clone()) {
+        let statements: Vec<_> = unit.items().flatten().map(syntax).collect();
+        control::statements(cfg, &statements);
+    } else if ast::Expr::can_cast(kind(root)) {
         return_value(cfg, root, Some(root));
     } else {
         statement(cfg, root);
@@ -145,12 +149,49 @@ struct Owners {
 }
 
 pub(super) fn signatures(
+    file: lignin_base::FileId,
     tree: &lignin_syntax::LigninFileTree,
-) -> BTreeMap<lignin_base::BoundaryId, lignin_sem::ssa::FunctionSignature> {
+    symbols: Option<&std::collections::BTreeSet<String>>,
+) -> BTreeMap<lignin_base::BoundaryId, lignin_sem::BodyInfo> {
     let mut owners = Owners::default();
-    tree.boundary_roots(text)
-        .map(|(entry, _, root)| (entry.id, describe(&root, &mut owners)))
+    crate::executable_bodies(file, tree)
+        .into_iter()
+        .map(|body| {
+            let signature = describe(&body.syntax, &mut owners);
+            let context = match symbols {
+                Some(symbols) => configured_context(&body, &signature, symbols),
+                None => context(&body),
+            };
+            (
+                body.id.boundary,
+                lignin_sem::BodyInfo { signature, context },
+            )
+        })
         .collect()
+}
+
+pub(super) fn configured_context(
+    body: &crate::CsharpBody<'_>,
+    sig: &lignin_sem::ssa::FunctionSignature,
+    symbols: &std::collections::BTreeSet<String>,
+) -> lignin_sem::CfgContext {
+    let mut context = context(body);
+    conditional::framework_calls(body, sig, symbols, &mut context);
+    context
+}
+
+pub(super) fn context(body: &crate::CsharpBody<'_>) -> lignin_sem::CfgContext {
+    let mut context = lignin_sem::CfgContext::default();
+    for (site, id, declaration) in &body.closures {
+        context.closures.insert(
+            *site,
+            lignin_sem::Closure {
+                body: *id,
+                captures: expr::captures(declaration),
+            },
+        );
+    }
+    context
 }
 
 pub(super) fn signature(body: &Node) -> lignin_sem::ssa::FunctionSignature {
@@ -160,6 +201,17 @@ pub(super) fn signature(body: &Node) -> lignin_sem::ssa::FunctionSignature {
 fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignature {
     use lignin_sem::ssa::{FunctionSignature, Parameter};
     let mut sig = FunctionSignature::default();
+    if kind(body) == K::CompilationUnit {
+        sig.name = "<Main>$".into();
+        sig.owner = "Program".into();
+        sig.is_static = true;
+        sig.parameters.push(Parameter {
+            name: "args".into(),
+            ty: "string[]".into(),
+            ..Default::default()
+        });
+        return sig;
+    }
     let Some(decl) = body.parent() else {
         return sig;
     };
@@ -219,6 +271,9 @@ fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignat
     owner.reverse();
     sig.owner = owner.join(".");
     if let Some(method) = ast::MethodDecl::cast(decl.clone()) {
+        if let Some(member) = &member {
+            sig.conditional_symbols = conditional::attributes(member);
+        }
         if decl.parent().is_none_or(|p| kind(&p) != K::LocalFunction) {
             sig.name = method
                 .name()
@@ -259,6 +314,7 @@ fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignat
             sig.parameters.push(Parameter {
                 name: name.text(text).to_owned(),
                 mode,
+                default: p.default().map(|value| expr::literal(value.syntax())),
                 ty: p
                     .field_type()
                     .map(|t| spelling(t.syntax()))

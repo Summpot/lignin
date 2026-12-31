@@ -51,6 +51,334 @@ fn release() -> FunctionSummary {
 }
 
 #[test]
+fn joined_field_loads_keep_alternative_sources_until_a_strong_write() {
+    let b = body(
+        "var root = new Box(); if (flag) root.F = new A(); else root.F = new B(); var v = root.F; root.F = null; return root.F;",
+    );
+    let stores: Vec<_> = b
+        .instructions
+        .iter()
+        .filter_map(|(site, i)| {
+            matches!(&i.op, Opcode::Alloc { ty, .. } if ty == "A" || ty == "B")
+                .then_some(b.results[site])
+        })
+        .collect();
+    let loads: Vec<_> = b
+        .instructions
+        .iter()
+        .filter_map(|(site, i)| (i.op == Opcode::Load).then_some(b.results[site]))
+        .collect();
+    assert_eq!(stores.len(), 2);
+    assert_eq!(loads.len(), 2);
+    for path_budget in [1, 8] {
+        let r = analyze(
+            &b,
+            &Calls::new(),
+            &FlowConfig {
+                path_budget,
+                ..Default::default()
+            },
+        );
+        for &source in &stores {
+            assert!(
+                r.value_flow.contains(&(source, loads[0])),
+                "missing {source:?} at budget {path_budget}"
+            );
+            assert!(!r.value_flow.contains(&(source, loads[1])));
+        }
+        assert_eq!(r.summary.return_null, Nullness::Null);
+    }
+}
+
+#[test]
+fn a_field_written_on_one_path_keeps_its_source_without_proving_an_alias() {
+    for branch in ["if (flag) x.F = y;", "if (flag) {} else x.F = y;"] {
+        let b = body(&format!(
+            "if (x == null || y == null) return null; {branch} var z = x.F; x.F = null; return x.F;"
+        ));
+        let loads: Vec<_> = b
+            .instructions
+            .iter()
+            .filter_map(|(site, i)| (i.op == Opcode::Load).then_some(b.results[site]))
+            .collect();
+        assert_eq!(loads.len(), 2);
+        for path_budget in [1, 8] {
+            let r = analyze(
+                &b,
+                &Calls::new(),
+                &FlowConfig {
+                    path_budget,
+                    parameter_taint: [(1, 4)].into(),
+                    ..Default::default()
+                },
+            );
+            let source = b.parameters[1];
+            assert!(r.value_flow.contains(&(source, loads[0])), "{branch}");
+            assert_eq!(r.values[&loads[0]].nullness, Nullness::Maybe);
+            assert_eq!(r.values[&loads[0]].taint, 4);
+            assert!(!r.value_flow.contains(&(source, loads[1])));
+            assert_eq!(r.values[&loads[1]].taint, 0);
+            assert_eq!(r.summary.return_null, Nullness::Null);
+        }
+    }
+}
+
+#[test]
+fn builtin_type_names_are_static_qualifiers() {
+    let b = body("string.IsNullOrEmpty(x); Use(string.Empty, int.MaxValue); y.M();");
+    let result = b.analyze(&Calls::new());
+    assert_eq!(
+        result.dereferences,
+        [(call(&b, "M"), Nullness::Maybe)].into()
+    );
+    for (owner, name) in [("string", "Empty"), ("int", "MaxValue")] {
+        assert!(result.summary.reads.contains(&AccessPath {
+            root: Target::Global,
+            members: vec![Member::Static {
+                owner: owner.into(),
+                name: name.into()
+            }],
+        }));
+    }
+}
+
+#[test]
+fn top_level_alternatives_and_lambdas_have_separate_execution_paths() {
+    let code = "#if A\nFirst();\n#else\nSecond();\n#endif\nDone();\nclass C {}";
+    let b = bodies(code).remove(0);
+    assert!(
+        b.analyze(&Calls::new())
+            .reachable
+            .contains(&call(&b, "Done"))
+    );
+    assert!(!b.cfg.dominates(call(&b, "First"), call(&b, "Second")));
+    assert!(!b.cfg.dominates(call(&b, "Second"), call(&b, "First")));
+    assert!(bodies("#if A\nclass C {}\n#else\nclass D {}\n#endif").is_empty());
+    let tree = parse_csharp("bool ok = false; Action a = () => ok = true; a(); if (ok) Work();");
+    let items = executable_bodies(FileId(1), &tree);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].parent, Some(items[0].id));
+    let b = items[0].ssa();
+    assert_eq!(b.cfg.closures.values().next(), Some(&items[1].id.boundary));
+    assert!(
+        b.analyze(&Calls::new())
+            .reachable
+            .contains(&call(&b, "Work"))
+    );
+}
+
+#[test]
+fn await_uses_the_bound_get_result_contract() {
+    let mut b = body("var r = await x; r.Use();");
+    let site = b
+        .instructions
+        .iter()
+        .find(|(_, i)| i.op == Opcode::Await)
+        .unwrap()
+        .0;
+    let target = Symbol::External("Awaiter.GetResult".into());
+    b.bindings
+        .symbols
+        .insert(b.cfg.node_to_local[site], target.clone());
+    let provider = std::collections::BTreeMap::from([(target, own())]);
+    let r = b.analyze(&b.external_calls(&provider));
+    assert_eq!(r.dereferences[&call(&b, "Use")], Nullness::NonNull);
+    assert_eq!(r.leaks(), [*site].into());
+    assert!(
+        r.feasible_edges
+            .contains(&(*site, b.cfg.exception_exit.unwrap()))
+    );
+}
+
+#[test]
+fn await_and_interpolation_preserve_dependencies_without_copying_identity() {
+    let b = body("if (x == null) return null; var v = await x; v.M();");
+    let r = b.analyze(&Calls::new());
+    assert_eq!(r.dereferences[&call(&b, "M")], Nullness::Maybe);
+    for expr in ["await x", r#"$"k={x}""#, r#"$@"{x}""#, r#"$$"""{{x}}""""#] {
+        let b = body(&format!("return {expr};"));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(r.summary.return_alias, None, "{expr}");
+        assert_eq!(r.summary.taint_from, [Target::Argument(0)].into(), "{expr}");
+        assert_eq!(
+            r.summary.return_null,
+            if expr.starts_with('$') {
+                Nullness::NonNull
+            } else {
+                Nullness::Maybe
+            },
+            "{expr}"
+        );
+    }
+    let b = body(r#"var s = $"key={x}"; if(s != null) x.M();"#);
+    assert_eq!(
+        b.analyze(&Calls::new()).dereferences[&call(&b, "M")],
+        Nullness::Maybe
+    );
+    let b = body(r#"var s = $"{A(x),3}:{B(y)}"; s.M();"#);
+    assert!(b.cfg.dominates(call(&b, "A"), call(&b, "B")));
+    assert_eq!(
+        b.analyze(&Calls::new()).dereferences[&call(&b, "M")],
+        Nullness::NonNull
+    );
+}
+
+#[test]
+fn handlers_and_patterns_define_only_matching_bindings() {
+    for code in [
+        "try { Work(); } catch(E e) when (e.Accept()) { e.M(); }",
+        "if (x is string s) s.M();",
+        "if (!(x is string s)) return null; s.M();",
+        "if (x is not string s) return null; s.M();",
+        "if (x is string s && s.Accept()) s.M();",
+        "if (x is {} s) s.M();",
+        "if (x is { Name: string s }) s.M();",
+        "if (x is Record { Child.Name: string s }) s.M();",
+        "if (x is (string s, _)) s.M();",
+        "if (x is [string s]) s.M();",
+        "switch (x) { case string s when s.Accept(): s.M(); break; default: break; }",
+        "return x switch { string s when s.Accept() => s.M(), _ => null };",
+    ] {
+        let b = body(code);
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences.get(&call(&b, "M")),
+            Some(&Nullness::NonNull),
+            "{code}"
+        );
+        assert!(
+            r.dereferences.values().all(|n| *n == Nullness::NonNull),
+            "{code}"
+        );
+        assert!(r.uninitialized_reads.is_empty(), "{code}");
+    }
+    let b = body("if (x is string s) return s; throw new E();");
+    assert_eq!(
+        b.analyze(&Calls::new()).summary.return_alias,
+        Some(Target::Argument(0))
+    );
+    let b = body("try { Work(); } catch(E e) { e=null; e.M(); }");
+    assert_eq!(
+        b.analyze(&Calls::new()).dereferences[&call(&b, "M")],
+        Nullness::Null
+    );
+    let b = body("if (x is var s) s.M();");
+    assert_eq!(
+        b.analyze(&Calls::new()).dereferences[&call(&b, "M")],
+        Nullness::Maybe
+    );
+    let b = body("if (x is { Name: string s }) return s; throw new E();");
+    let summary = b.analyze(&Calls::new()).summary;
+    assert_eq!(summary.return_alias, None);
+    assert_eq!(summary.return_null, Nullness::NonNull);
+    assert!(summary.reads.contains(&AccessPath {
+        root: Target::Argument(0),
+        members: vec![Member::Field("Name".into())],
+    }));
+}
+
+#[test]
+fn only_invoked_or_exposed_writers_can_change_a_captured_cell() {
+    for (action, reached) in [
+        ("", false),
+        ("Read(1);", false),
+        ("a();", true),
+        ("var copy = a; copy();", true),
+        ("a.Invoke();", true),
+        ("await Task.Run(a);", true),
+        ("await Task.Run(() => { ok = true; });", true),
+        ("Action b = () => Read(ok); b();", false),
+        ("a = () => Read(ok); a();", false),
+        ("a(); ok = false;", false),
+    ] {
+        let b = body(&format!(
+            "bool ok = false; Action a = () => {{ ok = true; }}; {action} if (ok) x.M();"
+        ));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences.get(&call(&b, "M")),
+            reached.then_some(&Nullness::Maybe),
+            "{action}"
+        );
+    }
+}
+
+#[test]
+fn release_guarantees_follow_the_call_continuation() {
+    let summarize = |code: &str| {
+        let b = body(code);
+        b.analyze(&Calls::from([(call(&b, "Free"), release())]))
+            .summary
+    };
+    let normal = summarize("if (flag) throw new E(); x.Free();");
+    let thrown = summarize("if (flag) { x.Free(); throw y; }");
+    let always_throws = summarize("x.Free(); throw y;");
+    let parameter = Target::Argument(0);
+    assert_eq!(normal.releases_on_return, [parameter].into());
+    assert!(normal.releases_on_throw.is_empty());
+    assert!(thrown.releases_on_return.is_empty());
+    assert_eq!(thrown.releases_on_throw, [parameter].into());
+    assert!(always_throws.never_returns);
+    assert_eq!(always_throws.releases_on_throw, [parameter].into());
+    for (code, summary, leak) in [
+        ("Close(r);", &normal, true),
+        ("try { Close(r); } catch { r.Free(); }", &normal, false),
+        ("Close(r); r.Free();", &thrown, false),
+        ("try { Close(r); } catch { r.Free(); }", &thrown, true),
+        ("Close(r);", &always_throws, false),
+    ] {
+        let b = body(&format!("var r = Make(); {code}"));
+        let mut calls = Calls::from([
+            (call(&b, "Make"), own()),
+            (call(&b, "Close"), summary.clone()),
+        ]);
+        if code.contains("Free") {
+            calls.insert(call(&b, "Free"), release());
+        }
+        assert_eq!(!b.analyze(&calls).leaks().is_empty(), leak, "{code}");
+    }
+}
+
+#[test]
+fn a_null_receiver_can_prevent_the_callee_from_releasing_an_argument() {
+    let resource = Target::Argument(0);
+    for (guard, leak, can_dispatch) in [
+        ("", true, true),
+        ("x = null;", true, false),
+        ("if (x == null) return null;", false, true),
+    ] {
+        let b = body(&format!("{guard} var r = Make(); x.Close(r); r.Free();"));
+        let make = call(&b, "Make");
+        for close in [
+            FunctionSummary {
+                releases_on_throw: [resource].into(),
+                ..Default::default()
+            },
+            FunctionSummary {
+                releases: [resource].into(),
+                ..Default::default()
+            },
+        ] {
+            let calls = Calls::from([
+                (make, own()),
+                (call(&b, "Close"), close),
+                (call(&b, "Free"), release()),
+            ]);
+            let result = b.analyze(&calls);
+            assert_eq!(result.leaks().contains(&make), leak, "{guard}");
+            assert_eq!(
+                result
+                    .transitions
+                    .iter()
+                    .any(|t| t.site == call(&b, "Close")),
+                can_dispatch,
+                "{guard}"
+            );
+        }
+    }
+}
+
+#[test]
 fn scalar_and_memory_ssa_keep_only_live_merges() {
     let b = body("var v=x; if(flag){v=y; x.F=1;} else {x.F=2;} Use(v,x.F);");
     assert_eq!(b.signature.owner, "C");

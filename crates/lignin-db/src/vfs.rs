@@ -432,9 +432,13 @@ impl Vfs {
         let mut allows_rewrite = true;
         let mut faults = Vec::new();
         let mut line_map = Vec::<(u32, u32)>::new();
+        let mut symbols = None;
         for hook in hooks {
             match hook.preprocess(&text) {
                 Ok(view) => {
+                    if view.symbols.is_some() {
+                        symbols = view.symbols;
+                    }
                     allows_rewrite &= view.allows_rewrite && view.text == text;
                     if !view.line_map.is_empty() {
                         let mut mapping = view.line_map.into_vec();
@@ -470,6 +474,7 @@ impl Vfs {
         }
         entry.preprocessed = Some(Arc::new(PreprocessedSource {
             text,
+            symbols,
             line_map: line_map.into(),
             allows_rewrite,
         }));

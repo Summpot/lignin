@@ -40,7 +40,8 @@ fn calls(body: &SsaBody) -> Vec<CfgNodeId> {
 fn named_and_default_arguments_project_only_supplied_operands() {
     use Target::{Argument, Receiver, Result};
     use lignin_sem::flow::{AccessPath, CallEvent, Conditional, Event};
-    let signature = build(|_, _| {}).signature;
+    let mut signature = build(|_, _| {}).signature;
+    signature.parameters[0].default = Some(Constant::Bool(true));
     let named = |name: &str| CfgArgument {
         syntax: LocalNodeIndex(0),
         mode: Default::default(),
@@ -53,6 +54,7 @@ fn named_and_default_arguments_project_only_supplied_operands() {
     );
     assert!(signature.argument_order(&[named("missing")]).is_none());
     let order = signature.argument_order(&[named("x")]).unwrap();
+    assert_eq!(order.defaults, [(0, Constant::Bool(true))].into());
     let summary = FunctionSummary {
         reads: [AccessPath::new(Argument(0)), AccessPath::new(Argument(1))].into(),
         return_alias: Some(Argument(1)),
@@ -65,6 +67,8 @@ fn named_and_default_arguments_project_only_supplied_operands() {
         }]
         .into(),
         releases: [Receiver, Argument(0)].into(),
+        releases_on_return: [Argument(1)].into(),
+        releases_on_throw: [Argument(0)].into(),
         events: vec![CallEvent {
             target: Argument(0),
             event: Event::new("machine", "advance"),
@@ -78,6 +82,8 @@ fn named_and_default_arguments_project_only_supplied_operands() {
     assert!(summary.requires_truth.is_empty());
     assert_eq!(summary.conditions.first().unwrap().subject, Argument(0));
     assert_eq!(summary.releases, [Receiver].into());
+    assert_eq!(summary.releases_on_return, [Argument(0)].into());
+    assert!(summary.releases_on_throw.is_empty());
     assert!(summary.events.is_empty());
 }
 
@@ -155,6 +161,44 @@ fn summary_preserves_a_return_value_saved_before_cleanup() {
     assert_eq!(result.summary.return_alias, Some(Target::Argument(1)));
     assert_eq!(result.summary.return_null, Nullness::Maybe);
     assert!(result.summary.taint_from.contains(&Target::Argument(1)));
+}
+
+#[test]
+fn repeated_joins_keep_both_continuations_and_their_effects() {
+    let body = build(|b, n| {
+        let x = Operand::Local(b.place("x".into()));
+        for _ in 0..48 {
+            let flag = b.invoke(n, None, "test".into(), vec![]);
+            b.if_else(
+                |b, t, f| b.branch_on(n, flag, t, f),
+                |b| {
+                    b.invoke(n, Some(x.clone()), "left".into(), vec![]);
+                },
+                |b| {
+                    b.invoke(n, Some(x.clone()), "right".into(), vec![]);
+                },
+            );
+        }
+        b.return_value(n, Some(x));
+    });
+    for path_budget in [1, 8] {
+        let result = analyze(
+            &body,
+            &Calls::new(),
+            &FlowConfig {
+                path_budget,
+                ..Default::default()
+            },
+        );
+        assert_eq!(result.summary.return_alias, Some(Target::Argument(1)));
+        assert_eq!(result.summary.return_null, Nullness::NonNull);
+        assert!(result.summary.throws_if_null.contains(&Target::Argument(1)));
+        assert_eq!(result.dereferences.len(), 96);
+        let exit = body.cfg.exception_exit.unwrap();
+        for node in calls(&body) {
+            assert!(result.feasible_edges.contains(&(node, exit)));
+        }
+    }
 }
 
 #[test]

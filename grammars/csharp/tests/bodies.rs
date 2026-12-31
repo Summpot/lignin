@@ -54,7 +54,7 @@ fn executable_declarations_have_unique_snapshot_ids_and_file_offsets() {
         assert_eq!(b.id.file, FileId(7));
         assert_eq!(b.nodes().next().unwrap().0, LocalNodeIndex(0));
         for (local, node) in b.nodes() {
-            assert_eq!(b.boundary.ast_ids.node_of(local), Some(node.green().node));
+            assert_eq!(b.ast_ids.node_of(local), Some(node.green().node));
             let range = node.text_range();
             assert_eq!(
                 node.text(text),
@@ -89,7 +89,7 @@ fn edited_bodies_and_nested_lambdas_match_fresh_parse() {
         assert_eq!(old.id, updated.id);
         assert_eq!(updated.id, new.id);
         assert_eq!(updated.parent, new.parent);
-        assert_eq!(updated.boundary.tight_range, new.boundary.tight_range);
+        assert_eq!(updated.syntax.text_range(), new.syntax.text_range());
         assert_eq!(updated.syntax.text(text), new.syntax.text(text));
         #[cfg(feature = "sem")]
         assert_eq!(updated.cfg(), new.cfg());
@@ -130,6 +130,29 @@ fn project_symbol_edits_invalidate_unchanged_bodies() {
             .collect();
         assert_eq!(calls, [expected]);
     }
+}
+
+#[cfg(feature = "sem")]
+#[test]
+fn configured_body_uses_file_symbols_and_allows_bound_site_overrides() {
+    use lignin_sem::Opcode;
+    let pre = lignin_lang_csharp::CsharpPreprocessor::new(["DEBUG"]);
+    let (tree, symbols) = pre.parse_with_symbols(
+        "#undef DEBUG\nusing System.Diagnostics; class C { void Run() { Debug.Assert(Check()); } }",
+    );
+    assert!(!symbols.contains("DEBUG"));
+    let b = &executable_bodies(FileId(1), &tree)[0];
+    let mut context = b.context(&symbols);
+    let has_check = |cfg: lignin_sem::BodyCfg| {
+        cfg.instructions
+            .values()
+            .any(|i| matches!(&i.op, Opcode::Call { name, .. } if name == "Check"))
+    };
+    assert!(has_check(b.cfg()));
+    assert!(!has_check(b.cfg_with_context(context.clone())));
+    let site = *context.conditional_calls.first_key_value().unwrap().0;
+    context.conditional_calls.insert(site, true);
+    assert!(has_check(b.cfg_with_context(context)));
 }
 
 #[cfg(feature = "sem")]

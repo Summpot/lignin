@@ -179,6 +179,8 @@ pub trait MacroExpansionHook: Send + Sync + 'static {
 #[derive(Clone, Debug)]
 pub struct PreprocessedSource {
     pub text: Arc<str>,
+    /// Effective compilation symbols after file-local directives, if known.
+    pub symbols: Option<std::collections::BTreeSet<String>>,
     pub line_map: Box<[(u32, u32)]>,
     pub allows_rewrite: bool,
 }

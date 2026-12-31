@@ -4,7 +4,8 @@
 mod builder;
 use builder::Graph;
 pub use builder::{CfgBuilder, CfgRoutes, CfgScope, CfgTarget};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use lignin_base::{BoundaryId, LocalNodeIndex, NodeId};
 use lignin_std::StaticSemFactTables;
@@ -61,13 +62,46 @@ impl EulerInterval {
     }
 }
 
-pub type BodySignatures =
-    fn(&lignin_syntax::LigninFileTree) -> BTreeMap<BoundaryId, crate::ssa::FunctionSignature>;
+/// Lexical facts outside a detached body that can affect its instructions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CfgContext {
+    pub closures: BTreeMap<LocalNodeIndex, Closure>,
+    /// False suppresses the complete invocation, including receiver and arguments.
+    pub conditional_calls: BTreeMap<LocalNodeIndex, bool>,
+    pub static_calls: BTreeSet<LocalNodeIndex>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Closure {
+    pub body: BoundaryId,
+    pub captures: Vec<Capture>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Capture {
+    pub name: String,
+    pub written: bool,
+    /// A name without an enclosing binding must resolve to a local in this body.
+    pub local_only: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BodyInfo {
+    pub signature: crate::ssa::FunctionSignature,
+    pub context: CfgContext,
+}
+
+pub type BodySignatures = fn(
+    lignin_base::FileId,
+    &lignin_syntax::LigninFileTree,
+    Option<&BTreeSet<String>>,
+) -> BTreeMap<BoundaryId, BodyInfo>;
 pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
 
 /// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
 #[derive(Clone, Debug, Default)]
 pub struct CfgSyntaxKinds {
+    pub context: Arc<CfgContext>,
     /// Lower typed expressions and statements into the shared instruction builder.
     pub lower_body: Option<BodyLowering>,
     /// Called with the body in its enclosing file, before detaching the subtree.
@@ -168,6 +202,10 @@ pub struct BodyCfg {
     /// The first execution site for each syntax node. Unwinding may create additional sites.
     pub local_to_node: BTreeMap<LocalNodeIndex, CfgNodeId>,
     pub instructions: BTreeMap<CfgNodeId, CfgInstruction>,
+    /// Nested body identity for each closure creation site.
+    pub closures: BTreeMap<CfgNodeId, BoundaryId>,
+    /// Forward reverse-postorder rank, indexed by node. Unreachable nodes rank last.
+    pub(crate) rpo: Vec<usize>,
     pub dom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
     /// Postdominators over normal, exceptional and unconditional cleanup edges. Conditional
     /// cleanup edges and nodes with no path to the exit are excluded.
@@ -713,9 +751,9 @@ impl BodyCfg {
             }
         }
 
-        let dom_intervals = compute_dom_euler_chk(entry.0 as usize, &fwd_all);
-        let pdom_intervals = compute_dom_euler_chk(virtual_exit.0 as usize, &rev_pdom);
-        let normal_pdom_intervals =
+        let (dom_intervals, rpo) = compute_dom_euler_chk(entry.0 as usize, &fwd_all);
+        let (pdom_intervals, _) = compute_dom_euler_chk(virtual_exit.0 as usize, &rev_pdom);
+        let (normal_pdom_intervals, _) =
             compute_dom_euler_chk(virtual_exit.0 as usize, &rev_normal_pdom);
 
         let mut local_to_node = BTreeMap::new();
@@ -734,6 +772,8 @@ impl BodyCfg {
             node_to_local,
             local_to_node,
             instructions: BTreeMap::new(),
+            closures: BTreeMap::new(),
+            rpo,
             dom_intervals,
             pdom_intervals,
             normal_pdom_intervals,
@@ -750,6 +790,7 @@ impl BodyCfg {
         if let Some(lower) = kinds.lower_body {
             let root = lignin_syntax::SyntaxNode::new_root(subtree.clone());
             let mut builder = CfgBuilder::new(subtree, ast_ids);
+            builder.context = kinds.context.clone();
             lower(&mut builder, &root);
             return builder.finish(boundary_id);
         }
@@ -804,10 +845,13 @@ impl BodyCfg {
 
 /// Computes immediate dominators in linear space with Cooper-Harvey-Kennedy, then assigns Euler
 /// tour intervals in one depth-first traversal.
-fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId, EulerInterval> {
+fn compute_dom_euler_chk(
+    root: usize,
+    adj: &[Vec<usize>],
+) -> (BTreeMap<CfgNodeId, EulerInterval>, Vec<usize>) {
     let n = adj.len();
     if root >= n {
-        return BTreeMap::new();
+        return (BTreeMap::new(), vec![usize::MAX; n]);
     }
 
     // 1. Reverse the postorder from an iterative DFS. Unreachable nodes stay out of the result.
@@ -908,7 +952,7 @@ fn compute_dom_euler_chk(root: usize, adj: &[Vec<usize>]) -> BTreeMap<CfgNodeId,
             }
         }
     }
-    intervals
+    (intervals, rpo_idx)
 }
 
 #[cfg(test)]

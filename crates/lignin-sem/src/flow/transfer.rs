@@ -1,4 +1,4 @@
-use super::state::{Predicate, State, overlap};
+use super::state::{HeapValue, Predicate, State, overlap};
 use super::*;
 use crate::{
     ArgumentMode, Binary, CfgBranchKind, Instruction, Opcode as Op, Unary, ssa::Definition,
@@ -64,7 +64,7 @@ fn derive(inputs: &[Value]) -> Value {
 }
 
 impl Engine<'_> {
-    fn event(&mut self, s: &mut State, node: Node, v: &Value, e: &Event) {
+    fn event(&mut self, s: &mut State, node: Node, v: &Value, e: &Event, may_skip: bool) {
         let Some(machine) = self.config.machines.get(&e.machine) else {
             return;
         };
@@ -73,7 +73,9 @@ impl Engine<'_> {
         }
         // Preserve the order of exported machine events. Unbounded traces
         // in loops and path-dependent events are not unconditional contracts.
-        if e.machine != OWNERSHIP
+        if e.machine != OWNERSHIP && may_skip {
+            s.events = None;
+        } else if e.machine != OWNERSHIP
             && v.points_to.len() == 1
             && let Some(trace) = s.events.as_mut()
         {
@@ -100,7 +102,7 @@ impl Engine<'_> {
                 .entry((object, e.machine.clone()))
                 .or_insert_with(|| BTreeSet::from([machine.initial.clone()]));
             let old = std::mem::take(states);
-            if v.points_to.len() > 1 {
+            if may_skip || v.points_to.len() > 1 {
                 states.extend(old.iter().cloned());
             }
             for from in old {
@@ -133,7 +135,7 @@ impl Engine<'_> {
     }
 
     fn ownership(&mut self, s: &mut State, node: Node, v: &Value, event: &str) {
-        self.event(s, node, v, &Event::new(OWNERSHIP, event));
+        self.event(s, node, v, &Event::new(OWNERSHIP, event), false);
     }
 
     pub fn obligations(&mut self, s: &State, node: Node) {
@@ -152,6 +154,18 @@ impl Engine<'_> {
         }
     }
 
+    fn type_qualifier(&self, id: ValueId) -> Option<&str> {
+        let Definition::Instruction(site) = self.body.definitions.get(&id)? else {
+            return None;
+        };
+        match &self.body.instructions.get(site)?.op {
+            Op::TypeReference(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    /// Return the receiver state on this edge. A null receiver throws before
+    /// dispatch, so none of the callee's effects can have happened.
     fn dereference(
         &mut self,
         s: &mut State,
@@ -159,8 +173,11 @@ impl Engine<'_> {
         id: ValueId,
         exception: bool,
         other_fault: bool,
-    ) -> bool {
-        let n = s.get(id).nullness;
+    ) -> Option<Nullness> {
+        if self.type_qualifier(id).is_some() {
+            return (!exception || other_fault).then_some(Nullness::NonNull);
+        }
+        let n = s.values.get(&id).map(|v| v.nullness).unwrap_or_default();
         self.result
             .dereferences
             .entry(node)
@@ -170,11 +187,15 @@ impl Engine<'_> {
                 }
             })
             .or_insert(n);
-        if exception {
-            other_fault || s.nullness(id, Nullness::Null)
-        } else {
-            s.nullness(id, Nullness::NonNull)
+        if exception && other_fault {
+            return Some(n);
         }
+        let required = if exception {
+            Nullness::Null
+        } else {
+            Nullness::NonNull
+        };
+        s.nullness(id, required).then_some(required)
     }
 
     fn address(&self, s: &State, addr: ValueId) -> Option<(ValueId, Member, Option<&Symbol>)> {
@@ -200,9 +221,14 @@ impl Engine<'_> {
         let inst = self.body.instructions.get(site)?;
         let symbol = self.body.symbol(*site);
         let member = match &inst.op {
-            Op::FieldAddr(name) => symbol
-                .cloned()
-                .map_or_else(|| Member::Field(name.clone()), Member::Bound),
+            Op::FieldAddr(name) => match (symbol, self.type_qualifier(inst.inputs[0])) {
+                (Some(s), _) => Member::Bound(s.clone()),
+                (_, Some(owner)) => Member::Static {
+                    owner: owner.to_owned(),
+                    name: name.clone(),
+                },
+                _ => Member::Field(name.clone()),
+            },
             Op::IndexAddr => {
                 let indices: Option<Vec<_>> = inst.inputs[1..]
                     .iter()
@@ -231,15 +257,13 @@ impl Engine<'_> {
             return Some(Value::unknown(id));
         };
         let symbol = symbol.cloned();
-        if !self.dereference(
+        self.dereference(
             s,
             node,
             base_id,
             exception,
             matches!(member, Member::Index(_) | Member::AnyIndex),
-        ) {
-            return None;
-        }
+        )?;
         if exception {
             return Some(Value::default());
         }
@@ -255,11 +279,11 @@ impl Engine<'_> {
                     member: member.clone(),
                 };
                 if strong {
-                    s.heap.insert(cell, stored.clone());
+                    s.heap.insert(cell, HeapValue::new(stored.clone()));
                 } else {
                     for (key, v) in &mut s.heap {
                         if key.object == object && overlap(&key.member, &member) {
-                            *v = v.join(&stored, false);
+                            v.write_possible(&stored, false);
                         }
                     }
                 }
@@ -270,7 +294,7 @@ impl Engine<'_> {
             {
                 for effect in events {
                     if effect.value.is_none() || stored.constant == effect.value {
-                        self.event(s, node, &base, &effect.event);
+                        self.event(s, node, &base, &effect.event, false);
                     }
                 }
             }
@@ -289,17 +313,19 @@ impl Engine<'_> {
             } else {
                 s.heap
                     .entry(cell)
-                    .or_insert_with(|| Value::unknown(id))
-                    .clone()
+                    .or_insert_with(|| HeapValue::new(Value::unknown(id)))
+                    .read(id)
             };
             loaded = Some(loaded.map_or_else(|| v.clone(), |other| other.join(&v, false)));
         }
         let loaded = loaded.unwrap_or_else(|| Value::unknown(id));
-        for &loc in &loaded.points_to {
-            s.paths
-                .entry(loc)
-                .or_default()
-                .extend(paths.iter().cloned());
+        if !paths.is_empty() {
+            for &loc in &loaded.points_to {
+                s.paths
+                    .entry(loc)
+                    .or_default()
+                    .extend(paths.iter().cloned());
+            }
         }
         Some(loaded)
     }
@@ -373,17 +399,20 @@ impl Engine<'_> {
         if alloc {
             ret.nullness = Nullness::NonNull;
         }
+        let mut may_skip_dispatch = false;
         if matches!(inst.op, Op::Call { receiver: true, .. })
             && !summary.is_some_and(|s| s.is_static)
         {
-            if !self.dereference(
+            match self.dereference(
                 s,
                 node,
                 inst.inputs[0],
                 exception,
                 summary.is_none_or(|c| !c.no_throw),
-            ) {
-                return None;
+            )? {
+                Nullness::Null => return Some(Value::default()),
+                Nullness::Maybe => may_skip_dispatch = true,
+                Nullness::NonNull => {}
             }
         } else if exception && summary.is_some_and(|c| c.no_throw) {
             return None;
@@ -399,13 +428,27 @@ impl Engine<'_> {
             }
             return Some(ret);
         };
-        for &t in &c.releases {
+        let releases = if exception {
+            &c.releases_on_throw
+        } else {
+            &c.releases_on_return
+        };
+        // A tracked receiver object exists only on the dispatch path. Other
+        // objects can remain live when the receiver itself was null.
+        let may_skip = |target| may_skip_dispatch && target != Target::Receiver;
+        for &t in c.releases.iter().chain(releases) {
             let value = target_value(s, inst, t, &ret);
-            self.ownership(s, node, &value, "release");
+            self.event(
+                s,
+                node,
+                &value,
+                &Event::new(OWNERSHIP, "release"),
+                may_skip(t),
+            );
         }
         for e in c.events.iter().filter(|e| e.on_attempt) {
             let v = target_value(s, inst, e.target, &ret);
-            self.event(s, node, &v, &e.event);
+            self.event(s, node, &v, &e.event, may_skip(e.target));
         }
         if exception {
             return Some(Value::default());
@@ -452,7 +495,7 @@ impl Engine<'_> {
         }
         for e in c.events.iter().filter(|e| !e.on_attempt) {
             let v = target_value(s, inst, e.target, &ret);
-            self.event(s, node, &v, &e.event);
+            self.event(s, node, &v, &e.event, false);
         }
         Some(ret)
     }
@@ -526,7 +569,36 @@ impl Engine<'_> {
         let mut v = match &inst.op {
             Op::Const(c) => Value::constant(c.clone()),
             Op::Receiver => receiver(),
-            Op::Copy | Op::ScopeEnter | Op::CallResult | Op::Return | Op::Await => {
+            Op::TypeReference(_) => global(),
+            Op::CaughtException | Op::Interpolate => {
+                let mut v = derive(&inputs);
+                v.points_to.insert(AbstractLoc::External(id));
+                v
+            }
+            Op::Await => {
+                // Only result facts from GetResult apply here. Obtaining the
+                // awaiter and suspending can still throw independently.
+                let mut v = derive(&inputs);
+                v.nullness = Nullness::Maybe;
+                let mut object = AbstractLoc::External(id);
+                if let Some(result) = self.calls.get(&node) {
+                    if !exception && result.never_returns {
+                        return false;
+                    }
+                    v.nullness = result.return_null;
+                    v.truth = result.return_truth;
+                    v.taint = (v.taint | result.taint_source) & !result.sanitizes;
+                    if !exception && result.returns_owned {
+                        object = AbstractLoc::Allocation(node);
+                    }
+                }
+                v.points_to.insert(object);
+                if matches!(object, AbstractLoc::Allocation(_)) {
+                    self.ownership(s, node, &v, "acquire");
+                }
+                v
+            }
+            Op::Copy | Op::ScopeEnter | Op::CallResult | Op::Return => {
                 let v = inputs.first().cloned().unwrap_or_default();
                 if inst.op == Op::ScopeEnter
                     && !v
@@ -619,6 +691,19 @@ impl Engine<'_> {
                 v
             }
             Op::WriteBack(_) => Value::unknown(id),
+            Op::CallbackWrite(sites) => {
+                let mut value = inputs[0].clone();
+                for callback in &inputs[1..] {
+                    if callback.points_to.iter().any(
+                        |loc| matches!(loc, AbstractLoc::Allocation(site) if sites.contains(site)),
+                    ) {
+                        value.join_assign(&Value::unknown(id), false);
+                        value.taint |= callback.taint;
+                        value.dependencies.extend(&callback.dependencies);
+                    }
+                }
+                value
+            }
             Op::Cleanup { .. } => {
                 self.ownership(s, node, &inputs[0], "release");
                 s.invalidate(&inputs[0], &[Member::Any]);

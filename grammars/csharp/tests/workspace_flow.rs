@@ -32,6 +32,226 @@ fn receiver(body: &BodyAnalysis, method: &str) -> Nullness {
 }
 
 #[test]
+fn projected_sites_follow_conditional_symbols_and_retract_a_removed_entry() {
+    use lignin_ql::{
+        CanonicalPredicateSet, IncrementalFactSource, RevisionToken, SessionAgnosticFactSink,
+        pred_key,
+    };
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    ws.register_preprocess_hook(Arc::new(lignin_lang_csharp::CsharpPreprocessor::default()));
+    let source = "#define OTHER\nusing System.Diagnostics;\nDebug.Assert(Check());\nWork();";
+    let file = ws.add_file(
+        VfsPath::new("program.cs"),
+        RootKind::Workspace,
+        lang,
+        source,
+    );
+    let active =
+        CanonicalPredicateSet([pred_key("cfg_node_syntax", 2), pred_key("ssa_call", 2)].into());
+    let check = |snap: &WorkspaceSnapshot, since, calls| {
+        let a = snap.analyze_body(file, BoundaryId::ROOT).unwrap();
+        let mut sink = SessionAgnosticFactSink::default();
+        lignin_ql::project_cfg_facts(&a.ssa.cfg, &active, &mut sink);
+        lignin_ql::project_flow_facts(&a.ssa, &a.flow, &active, &mut sink);
+        let expected = sink.finalize();
+        let batch = snap.pull_dirty_slices(since, &active);
+        assert_eq!(batch.slices.len(), 2);
+        for (_, boundary, slice) in batch.slices {
+            assert_eq!(boundary, BoundaryId::ROOT);
+            assert_eq!(slice.rows, expected[&slice.predicate].rows);
+        }
+        assert_eq!(expected[&pred_key("ssa_call", 2)].rows.len(), calls);
+        batch.revision
+    };
+    let old = ws.snapshot();
+    let before = check(&old, RevisionToken(0), 1);
+    let update = |ws: &mut Workspace, text: &str| {
+        assert_eq!(
+            ws.add_file(VfsPath::new("program.cs"), RootKind::Workspace, lang, text),
+            file
+        );
+    };
+    update(&mut ws, &source.replace("OTHER", "DEBUG"));
+    let after = check(&ws.snapshot(), before, 3);
+    check(&old, RevisionToken(0), 1);
+    update(&mut ws, "class C {}");
+    let snap = ws.snapshot();
+    assert!(snap.ssa(file, BoundaryId::ROOT).is_none());
+    let batch = snap.pull_dirty_slices(after, &active);
+    assert_eq!(batch.slices.len(), 2);
+    assert!(batch.slices.iter().all(|(_, _, s)| s.rows.is_empty()));
+}
+
+#[test]
+fn conditional_calls_skip_receiver_and_arguments_using_the_callers_symbols() {
+    let check = |source: &str, symbols: &[&str], expected: Nullness| {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        ws.register_preprocess_hook(Arc::new(lignin_lang_csharp::CsharpPreprocessor::new(
+            symbols.iter().copied(),
+        )));
+        let file = ws.add_file(VfsPath::new("log.cs"), RootKind::Workspace, lang, source);
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        assert_eq!(receiver(&a, "Use"), expected, "{source} {symbols:?}");
+        if expected == Nullness::Maybe {
+            assert!(!a.ssa.instructions.values().any(|i| matches!(
+                &i.op, Opcode::Call { name, .. } if name != "Use"
+            )));
+        }
+    };
+    let src = r#"using System.Diagnostics; class C {
+        void Check(string x) { Debug.Assert((x = "ok") != null); x.Use(); }
+    }"#;
+    check(src, &[], Nullness::Maybe);
+    check(src, &["DEBUG"], Nullness::NonNull);
+    check(
+        &src.replace("Debug.Assert", "Trace.Assert"),
+        &["DEBUG"],
+        Nullness::Maybe,
+    );
+    check(
+        &src.replace("Debug.Assert", "Trace.Assert"),
+        &["TRACE"],
+        Nullness::NonNull,
+    );
+    check(
+        &format!("using Debug = Custom.Debug; {src}"),
+        &[],
+        Nullness::NonNull,
+    );
+    check(
+        &src.replace(
+            "using System.Diagnostics;",
+            "using Debug = System.Diagnostics.Debug;",
+        ),
+        &[],
+        Nullness::Maybe,
+    );
+    check(
+        &src.replace("using System.Diagnostics;", ""),
+        &[],
+        Nullness::NonNull,
+    );
+    check(
+        &src.replace("Debug.Assert", "global::System.Diagnostics.Debug.Assert"),
+        &[],
+        Nullness::Maybe,
+    );
+    check(&format!("#undef DEBUG\n{src}"), &["DEBUG"], Nullness::Maybe);
+    check(&format!("#define DEBUG\n{src}"), &[], Nullness::NonNull);
+    check(
+        &format!("{src} class Debug {{ public static void Assert(bool b) {{}} }}"),
+        &[],
+        Nullness::NonNull,
+    );
+    let local = src.replace("string x", "string x, Logger Debug");
+    check(&local, &[], Nullness::NonNull);
+    let src = r#"using System.Diagnostics; class C {
+        void Check(string x) { Logger().Log(x = "ok"); x.Use(); }
+        C Logger() => this;
+        [Conditional("VERBOSE"), Conditional("TRACE")] void Log(string value) {}
+    }"#;
+    check(src, &["DEBUG"], Nullness::Maybe);
+    check(src, &["TRACE"], Nullness::NonNull);
+    check(src, &["VERBOSE"], Nullness::NonNull);
+}
+
+#[test]
+fn workspace_captures_match_the_live_body_and_invalidate_on_nested_edits() {
+    let src = r#"class C { void M(Action done, object x) {
+        bool ok = false;
+        Action a = () => { done(); ok = true; };
+        if (ok) x.Before();
+        a();
+        if (ok) x.After();
+    } }"#;
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(VfsPath::new("capture.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let bodies = executable_bodies(file, snap.tree(file).unwrap());
+    let id = bodies[0].id.boundary;
+    let analysis = snap.analyze_body(file, id).unwrap();
+    let cfg = &analysis.ssa.cfg;
+    assert_eq!(cfg.as_ref(), &bodies[0].cfg());
+    let (&site, &nested) = cfg.closures.first_key_value().unwrap();
+    assert_eq!(nested, bodies[1].id.boundary);
+    assert_eq!(cfg.instructions[&site].inputs.len(), 2);
+    let reached = |a: &BodyAnalysis, method: &str| {
+        a.ssa.instructions.iter().any(|(n, i)| {
+            matches!(&i.op, Opcode::Call { name, .. } if name == method)
+                && a.flow.reachable.contains(n)
+        })
+    };
+    assert!(!reached(&analysis, "Before"));
+    assert_eq!(receiver(&analysis, "After"), Nullness::Maybe);
+    let write = "ok = true;";
+    let pos = src.find(write).unwrap() as u32;
+    ws.edit_file(
+        file,
+        TextRange::new(TextSize(pos), TextSize(pos + write.len() as u32)),
+        "",
+    );
+    let next = ws.snapshot();
+    let changed = next.analyze_body(file, id).unwrap();
+    assert!(!reached(&changed, "After"));
+    assert!(reached(&snap.analyze_body(file, id).unwrap(), "After"));
+}
+
+#[test]
+fn top_level_statements_share_one_entry_and_unwind_using_declarations() {
+    use lignin_lang_csharp::{CsharpDeclaration, ast::static_token_text as text};
+    use lignin_sem::flow::{Calls, FunctionSummary};
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let src = "using R = System.IO.MemoryStream;\nusing var outer = new R();\nvar leak = new R();\nnew R().Dispose();\nreturn;\nvar dead = new R();\nclass C { void F() {} }";
+    let file = ws.add_file(VfsPath::new("program.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let bodies = executable_bodies(file, snap.tree(file).unwrap());
+    assert_eq!(bodies.len(), 2);
+    assert!(matches!(
+        bodies[0].declaration,
+        CsharpDeclaration::TopLevel(_)
+    ));
+    assert_eq!(bodies[1].parent, None);
+    let b = snap.ssa(file, BoundaryId::ROOT).unwrap();
+    assert_eq!(b.cfg.as_ref(), &bodies[0].cfg());
+    let calls: Calls = b
+        .instructions
+        .iter()
+        .filter_map(|(&n, i)| match &i.op {
+            Opcode::Alloc { .. } => Some((
+                n,
+                FunctionSummary {
+                    returns_owned: true,
+                    ..Default::default()
+                },
+            )),
+            Opcode::Call { name, .. } if name == "Dispose" => Some((
+                n,
+                FunctionSummary {
+                    releases: [Target::Receiver].into(),
+                    ..Default::default()
+                },
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 4);
+    let leaks = b.analyze(&calls).leaks();
+    assert_eq!(leaks.len(), 1);
+    let local = b.cfg.node_to_local[leaks.first().unwrap()];
+    let syntax = bodies[0].nodes().find(|(id, _)| *id == local).unwrap().1;
+    assert_eq!(syntax.text(text).trim(), "new R()");
+    assert_eq!(
+        src[..syntax.text_range().start.0 as usize].lines().count(),
+        3
+    );
+}
+
+#[test]
 fn a_callee_edit_retracts_caller_facts_without_changing_pinned_snapshots() {
     let mut ws = Workspace::new();
     let lang = ws.register::<CsharpLanguage>().unwrap();
@@ -176,6 +396,51 @@ fn named_arguments_and_ambiguous_overloads_require_a_unique_target() {
 }
 
 #[test]
+fn omitted_defaults_do_not_shift_named_writebacks_or_fill_required_slots() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("optional.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"
+        class C {
+            static void Fill(out object first, out object second, bool enabled=true, int tag=1) {
+                first = enabled ? new object() : null;
+                second = null;
+            }
+            static object Echo(object x=null) => x;
+            void Run() {
+                object a, b;
+                Fill(second: out b, first: out a);
+                a.First();
+                Fill(first: out a, enabled: true, second: out b);
+                a.Second();
+                b.Empty();
+            }
+            void Invalid() {
+                object x;
+                Fill(first: out x);
+                Fill(second: out x, second: out x);
+                Fill(first: out x, second: ref x);
+            }
+            void Missing() { Echo().Use(); }
+        }
+        "#,
+    );
+    let snap = ws.snapshot();
+    let run = snap.analyze_body(file, method(&snap, file, 2)).unwrap();
+    assert_eq!(run.callees.len(), 2);
+    assert_eq!(receiver(&run, "First"), Nullness::NonNull);
+    assert_eq!(receiver(&run, "Second"), Nullness::NonNull);
+    assert_eq!(receiver(&run, "Empty"), Nullness::Null);
+    let invalid = snap.analyze_body(file, method(&snap, file, 3)).unwrap();
+    assert!(invalid.callees.is_empty());
+    let missing = snap.analyze_body(file, method(&snap, file, 4)).unwrap();
+    assert_eq!(receiver(&missing, "Use"), Nullness::Null);
+}
+
+#[test]
 fn virtual_calls_do_not_inherit_a_specific_implementations_guarantees() {
     let mut ws = Workspace::new();
     let lang = ws.register::<CsharpLanguage>().unwrap();
@@ -303,6 +568,13 @@ fn bound_contracts_propagate_ownership_through_source_methods() {
             void Close(R r) { r.Free(); }
             void Good() { var r = Make(); Close(r); }
             void Bad() { var r = Make(); }
+            void CloseNormally(bool fail, R r) { if (fail) throw null; Close(r); }
+            void Recover(bool fail) {
+                var r = Make();
+                try { CloseNormally(r: r, fail: fail); } catch { Close(r); }
+            }
+            void CloseOnError(bool fail, R r) { if (fail) { Close(r); throw null; } }
+            void Complete(bool fail) { var r = Make(); CloseOnError(r: r, fail: fail); Close(r); }
         }
         "#,
     );
@@ -329,6 +601,20 @@ fn bound_contracts_propagate_ownership_through_source_methods() {
     assert!(at(1).flow.summary.releases.contains(&Target::Argument(0)));
     assert!(at(2).flow.leaks().is_empty());
     assert_eq!(at(3).flow.leaks().len(), 1);
+    assert_eq!(
+        at(4).flow.summary.releases_on_return,
+        [Target::Argument(1)].into()
+    );
+    assert!(at(4).flow.summary.releases_on_throw.is_empty());
+    assert_eq!(at(5).callees.len(), 3);
+    assert!(at(5).flow.leaks().is_empty());
+    assert_eq!(
+        at(6).flow.summary.releases_on_throw,
+        [Target::Argument(1)].into()
+    );
+    assert!(at(6).flow.summary.releases_on_return.is_empty());
+    assert_eq!(at(7).callees.len(), 3);
+    assert!(at(7).flow.leaks().is_empty());
     let program = parse_ligq(lignin_ql::STDLIB_MAY_LEAK_LIGQ).unwrap();
     let head = &program.queries[0].rule.head.predicate;
     let mut session = DatalogSession::run_program(&before, &program).unwrap();

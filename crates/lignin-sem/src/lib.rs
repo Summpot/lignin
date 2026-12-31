@@ -7,10 +7,10 @@ pub mod ssa;
 pub mod types;
 
 pub use cfg::{
-    ArgumentMode, Binary, BodyCfg, BodyLowering, CallArgument, CfgArgument, CfgBranchEdge,
-    CfgBranchKind, CfgBuilder, CfgEdge, CfgEdgeKind, CfgInstruction, CfgNodeId, CfgPlace,
-    CfgRoutes, CfgScope, CfgSyntaxKinds, CfgTarget, Constant, Destination, EulerInterval,
-    Instruction, Opcode, Operand, Unary,
+    ArgumentMode, Binary, BodyCfg, BodyInfo, BodyLowering, CallArgument, Capture, CfgArgument,
+    CfgBranchEdge, CfgBranchKind, CfgBuilder, CfgContext, CfgEdge, CfgEdgeKind, CfgInstruction,
+    CfgNodeId, CfgPlace, CfgRoutes, CfgScope, CfgSyntaxKinds, CfgTarget, Closure, Constant,
+    Destination, EulerInterval, Instruction, Opcode, Operand, Unary,
 };
 pub use driver::{
     Assignment, AssignmentBinding, AssignmentSite, ImportSite, NarrowingGuard, ParsedImport,

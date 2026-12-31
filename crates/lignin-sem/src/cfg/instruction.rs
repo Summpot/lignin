@@ -97,6 +97,12 @@ pub enum Binary {
 pub enum Opcode {
     Const(Constant),
     Receiver,
+    /// A static member qualifier with no run-time receiver.
+    TypeReference(String),
+    /// The non-null exception object of a selected handler.
+    CaughtException,
+    /// Format the evaluated holes into a new string value.
+    Interpolate,
     Copy,
     Unary(Unary),
     Binary(Binary),
@@ -121,6 +127,9 @@ pub enum Opcode {
     CallResult,
     WriteBack(usize),
     Capture,
+    /// The first input is the old binding. Remaining inputs are possible
+    /// callbacks whose execution can write to this captured cell.
+    CallbackWrite(Vec<CfgNodeId>),
     ScopeEnter,
     Cleanup {
         asynchronous: bool,
@@ -151,6 +160,9 @@ impl Opcode {
     pub fn arguments(&self) -> Option<&[CfgArgument]> {
         match self {
             Self::Call { arguments, .. } | Self::Alloc { arguments, .. } => Some(arguments),
+            // A bound awaiter GetResult has no explicit arguments. The
+            // awaited operand is distinct from the awaiter returned by GetAwaiter.
+            Self::Await => Some(&[]),
             _ => None,
         }
     }

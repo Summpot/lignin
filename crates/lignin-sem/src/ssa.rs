@@ -16,6 +16,8 @@ pub struct Parameter {
     pub name: String,
     pub ty: String,
     pub mode: ArgumentMode,
+    /// An omitted argument takes this constant at the call site.
+    pub default: Option<crate::Constant>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -34,25 +36,38 @@ pub struct FunctionSignature {
     pub is_static: bool,
     /// Signature lookup alone cannot select a concrete body for this method.
     pub overridable: bool,
+    /// A call is emitted if any one of these symbols is defined by the caller.
+    pub conditional_symbols: std::collections::BTreeSet<String>,
     pub fields: Arc<BTreeMap<String, Field>>,
 }
 
-/// Formal parameter index to source evaluation position. Defaulted parameters
-/// have no operand in the caller and are absent from this map.
-pub type ArgumentOrder = BTreeMap<usize, usize>;
+/// The caller evaluates supplied arguments in source order. Defaulted
+/// parameters have no corresponding SSA operand in that sequence.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ArgumentOrder {
+    pub supplied: BTreeMap<usize, usize>,
+    pub defaults: BTreeMap<usize, crate::Constant>,
+}
 
 impl FunctionSignature {
     /// Map the arguments of a selected overload. The resolver determines
     /// whether omitted parameters are allowed by the language.
     pub fn argument_order(&self, args: &[crate::CfgArgument]) -> Option<ArgumentOrder> {
-        let mut order = ArgumentOrder::new();
+        let mut order = ArgumentOrder::default();
         for (index, arg) in args.iter().enumerate() {
             let formal = match &arg.name {
                 Some(name) => self.parameters.iter().position(|p| p.name == *name)?,
                 None => index,
             };
-            if formal >= self.parameters.len() || order.insert(formal, index).is_some() {
+            if formal >= self.parameters.len() || order.supplied.insert(formal, index).is_some() {
                 return None;
+            }
+        }
+        for (i, p) in self.parameters.iter().enumerate() {
+            if let Some(value) = &p.default
+                && !order.supplied.contains_key(&i)
+            {
+                order.defaults.insert(i, value.clone());
             }
         }
         Some(order)
@@ -69,7 +84,10 @@ pub enum Symbol {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Bindings {
+    pub context: crate::CfgContext,
     pub symbols: BTreeMap<LocalNodeIndex, Symbol>,
+    /// Host-selected mapping and call-site defaults for a bound source call.
+    pub argument_orders: BTreeMap<LocalNodeIndex, ArgumentOrder>,
     pub types: BTreeMap<LocalNodeIndex, TypeTerm>,
     pub type_names: BTreeMap<LocalNodeIndex, String>,
 }

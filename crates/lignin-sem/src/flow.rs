@@ -115,7 +115,7 @@ pub struct FlowResult {
     pub reachable: BTreeSet<Node>,
     pub feasible_edges: BTreeSet<(Node, Node)>,
     pub values: BTreeMap<ValueId, Value>,
-    /// Feasible transfers of the same symbol through copies, phis and memory.
+    /// Possible transfers through copies, phis and memory on feasible paths.
     pub value_flow: BTreeSet<(ValueId, ValueId)>,
     /// Joined facts at the point of use, after incoming branch refinements.
     pub operands: BTreeMap<(Node, usize), Value>,
@@ -129,10 +129,14 @@ pub struct FlowResult {
 
 impl FlowResult {
     fn observe_value(&mut self, id: ValueId, value: &Value) {
-        if let Some(source) = value.symbol
-            && source != id
+        for source in value
+            .symbol
+            .into_iter()
+            .chain(value.sources.iter().copied())
         {
-            self.value_flow.insert((source, id));
+            if source != id {
+                self.value_flow.insert((source, id));
+            }
         }
         observe(&mut self.values, id, value);
     }
@@ -163,6 +167,8 @@ struct Engine<'a> {
 
 fn observe<K: Ord>(map: &mut BTreeMap<K, Value>, key: K, value: &Value) {
     map.entry(key)
-        .and_modify(|v| *v = v.join(value, false))
+        .and_modify(|v| {
+            v.join_assign(value, false);
+        })
         .or_insert_with(|| value.clone());
 }

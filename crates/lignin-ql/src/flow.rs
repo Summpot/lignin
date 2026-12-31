@@ -111,6 +111,9 @@ fn opcode(op: &Op) -> &'static str {
         Op::Const(_) => "Const",
         Op::Copy => "Copy",
         Op::Receiver => "Receiver",
+        Op::TypeReference(_) => "TypeReference",
+        Op::CaughtException => "CaughtException",
+        Op::Interpolate => "Interpolate",
         Op::Unary(_) => "Unary",
         Op::Binary(_) => "Binary",
         Op::Cast { .. } => "Cast",
@@ -124,6 +127,7 @@ fn opcode(op: &Op) -> &'static str {
         Op::CallResult => "CallResult",
         Op::WriteBack(_) => "WriteBack",
         Op::Capture => "Capture",
+        Op::CallbackWrite(_) => "CallbackWrite",
         Op::ScopeEnter => "ScopeEnter",
         Op::Cleanup { .. } => "Cleanup",
         Op::Await => "Await",
@@ -316,6 +320,8 @@ pub fn project_flow_facts(
     }
     for (name, targets) in [
         ("releases", &s.releases),
+        ("releases_on_return", &s.releases_on_return),
+        ("releases_on_throw", &s.releases_on_throw),
         ("captures", &s.captures),
         ("throws_if_null", &s.throws_if_null),
         ("taint_from", &s.taint_from),
