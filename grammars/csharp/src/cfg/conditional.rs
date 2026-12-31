@@ -17,7 +17,10 @@ fn string_literal(raw: &str) -> Option<String> {
     if let Some(verbatim) = raw.strip_prefix("@\"") {
         return Some(verbatim.strip_suffix('"')?.replace("\"\"", "\""));
     }
-    let content = raw.strip_prefix('"')?.strip_suffix('"')?;
+    string_text(raw.strip_prefix('"')?.strip_suffix('"')?)
+}
+
+fn string_text(content: &str) -> Option<String> {
     let mut chars = content.chars().peekable();
     let mut out = String::new();
     while let Some(c) = chars.next() {
@@ -49,6 +52,48 @@ fn string_literal(raw: &str) -> Option<String> {
     Some(out)
 }
 
+/// Interpolation is constant only for string holes without a format or
+/// alignment. Keep text and holes in lexical order, including anonymous lists.
+fn interpolate(
+    node: &Node,
+    out: &mut String,
+    evaluate: &mut impl FnMut(&Node) -> Option<String>,
+) -> Option<()> {
+    for element in node.children_with_tokens(text) {
+        match element {
+            SyntaxElement::Node(part)
+                if part.header().is_list()
+                    || matches!(
+                        kind(&part),
+                        K::Unknown
+                            | K::RegularInterpolation
+                            | K::RawInterpolation
+                            | K::Hole
+                            | K::VerbatimHole
+                            | K::Interpolation
+                            | K::RawHole
+                    ) =>
+            {
+                interpolate(&part, out, evaluate)?
+            }
+            SyntaxElement::Node(expr) => out.push_str(&evaluate(&expr)?),
+            SyntaxElement::Token(tok) => match K::from_raw(tok.kind()) {
+                K::StringText => out.push_str(&string_text(tok.text(text))?),
+                K::VerbatimText | K::RawText => {
+                    let part = tok.text(text);
+                    if part.contains(['\r', '\n']) {
+                        return None;
+                    }
+                    out.push_str(part);
+                }
+                K::COLON | K::COMMA | K::FormatText | K::FormatEnd | K::VEscape => return None,
+                _ => {}
+            },
+        }
+    }
+    Some(())
+}
+
 fn symbol_value(
     project: &Project,
     scope: &Scope,
@@ -61,6 +106,13 @@ fn symbol_value(
     *remaining = remaining.checked_sub(1)?;
     match kind(value) {
         K::LiteralExpr => string_literal(&spelling(value)),
+        K::InterpolatedString | K::VerbatimInterpolation => {
+            let mut symbol = String::new();
+            interpolate(value, &mut symbol, &mut |expr| {
+                symbol_value(project, scope, expr, seen, remaining)
+            })?;
+            Some(symbol)
+        }
         K::RawString => {
             let raw = spelling(value);
             let quotes = raw.chars().take_while(|c| *c == '"').count();

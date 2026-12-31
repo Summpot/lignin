@@ -66,6 +66,11 @@ impl EulerInterval {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CfgContext {
     pub closures: BTreeMap<LocalNodeIndex, Closure>,
+    /// Lexical inputs of this body, indexed by name in the enclosing scope.
+    pub captures: BTreeMap<String, CapturedSlot>,
+    /// Binding nested bodies enables forwarding their invocations to callers
+    /// even when the current body has no captured writes of its own.
+    pub summarize_callbacks: bool,
     /// Local functions visible across a body boundary, including recursion.
     pub enclosing_functions: BTreeMap<String, Closure>,
     /// Unqualified calls that read a callable field or parameter.
@@ -75,12 +80,22 @@ pub struct CfgContext {
     pub static_calls: BTreeSet<LocalNodeIndex>,
     /// Qualified access to storage shared by a declaring type.
     pub static_members: BTreeMap<LocalNodeIndex, String>,
+    /// Bound method group conversions. Static methods have no runtime receiver.
+    pub method_groups: BTreeMap<LocalNodeIndex, bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CapturedSlot {
+    pub index: usize,
+    pub ty: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Closure {
     pub body: BoundaryId,
     pub captures: Vec<Capture>,
+    /// Calls in this body can forward callbacks even without free variables.
+    pub may_invoke: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

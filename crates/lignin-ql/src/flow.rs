@@ -87,6 +87,7 @@ fn target(t: Target) -> F {
         Target::Global => text("global"),
         Target::Result => text("result"),
         Target::Argument(i) => F::Int(i as i64),
+        Target::Capture(i) => text(&format!("capture:{i}")),
     }
 }
 
@@ -133,6 +134,7 @@ fn opcode(op: &Op) -> &'static str {
         Op::CallResult => "CallResult",
         Op::WriteBack(_) => "WriteBack",
         Op::Capture => "Capture",
+        Op::MethodGroup => "MethodGroup",
         Op::CallbackTargets { .. } => "CallbackTargets",
         Op::CallbackWrite { .. } => "CallbackWrite",
         Op::CallbackTarget(_) => "CallbackTarget",
@@ -183,6 +185,7 @@ pub fn project_flow_facts(
         | AbstractLoc::Tuple { site: n, .. } => node(n),
         AbstractLoc::External(v) => value(v),
         AbstractLoc::Parameter(i) => value(ssa.parameters[i]),
+        AbstractLoc::Capture(i) => target(Target::Capture(i)),
         AbstractLoc::Receiver => body(),
         AbstractLoc::Global => text("global"),
     };

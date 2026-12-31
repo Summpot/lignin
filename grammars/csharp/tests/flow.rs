@@ -398,6 +398,45 @@ fn delegate_parameters_have_the_same_receiver_in_cfg_and_ssa() {
 }
 
 #[test]
+fn callback_summaries_distinguish_delegate_combinations_from_scalar_operations() {
+    let b = body(r#"Log(i - 1); Log("count " + x); Log(x.Length + 1);"#);
+    assert!(b.analyze(&Calls::new()).summary.invokes.is_empty());
+
+    let b = bodies("class C { void M(Action f, Action g) { var both = f + g; both(); } }");
+    assert_eq!(
+        b[0].analyze(&Calls::new()).summary.invokes,
+        [
+            AccessPath::new(Target::Argument(0)),
+            AccessPath::new(Target::Argument(1))
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn detached_calls_keep_slot_numbers_without_extending_plain_reads() {
+    let b = body(
+        "bool ok=false; Action a=()=>{}; Action b=()=>ok=true;
+         Action run=()=>{var copy=a; b();}; run(); if(ok) x.Use();",
+    );
+    let indirect = b
+        .instructions
+        .values()
+        .find_map(|i| match &i.op {
+            Opcode::CallbackTargets { indirect, .. } => Some(indirect),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(indirect.len(), 1);
+    assert_eq!(indirect[0].slot, 1);
+    assert!(
+        b.analyze(&Calls::new())
+            .reachable
+            .contains(&call(&b, "Use"))
+    );
+}
+
+#[test]
 fn callback_targets_follow_live_captures_and_multicast_values() {
     for (code, reaches) in [
         ("Action b = () => a(); b();", true),
@@ -415,6 +454,30 @@ fn callback_targets_follow_live_captures_and_multicast_values() {
             false,
         ),
         ("Action b = () => { var copy = a; copy(); }; b();", true),
+        ("Action b = () => { var f = idle + a; f(); }; b();", true),
+        (
+            "Action b = () => { var f = flag ? idle : a; f(); }; b();",
+            true,
+        ),
+        ("Action b = () => { var f = a ?? idle; f(); }; b();", true),
+        ("Action b = () => { var p = (idle,a); p.a(); }; b();", true),
+        (
+            "Action b = () => { var p = (idle,a); p.Item1(); }; b();",
+            false,
+        ),
+        (
+            "Action b = () => { var list = new[]{idle,a}; list[1](); }; b();",
+            true,
+        ),
+        (
+            "Action b = () => { Action[] list = {idle,a}; list[0](); }; b();",
+            false,
+        ),
+        (
+            "Action b = () => { var p = (a,idle); var f=p.Item1; f(); }; b();",
+            true,
+        ),
+        ("Action b = () => { var f = idle + a; }; b();", false),
         ("var run = new Action(() => ok = true);", false),
         ("var run = new Action(() => ok = true); run();", true),
         ("Action b = () => Task.Run(a); b();", true),
@@ -454,7 +517,7 @@ fn callback_targets_follow_live_captures_and_multicast_values() {
         ("void Run() => a(); Run();", true),
     ] {
         let b = body(&format!(
-            "bool ok = false; Action a = () => ok = true; {code} if (ok) x.Use();"
+            "bool ok = false; Action a = () => ok = true; Action idle = () => {{}}; {code} if (ok) x.Use();"
         ));
         let r = b.analyze(&Calls::new());
         assert_eq!(r.reachable.contains(&call(&b, "Use")), reaches, "{code}");

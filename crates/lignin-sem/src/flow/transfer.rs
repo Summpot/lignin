@@ -225,6 +225,73 @@ impl<'a> Engine<'a> {
         s.nullness(id, required).then_some(required)
     }
 
+    /// Only a fully resolved invocation list can rule out calls to a supplied
+    /// delegate. Unknown alternatives may execute any of the arguments.
+    fn delegate_arguments(
+        &self,
+        inst: &Instruction<ValueId>,
+        receiver: &Value,
+    ) -> Option<BTreeSet<AccessPath>> {
+        if !matches!(&inst.op, Op::Call { receiver: true, name, arguments }
+            if (name == "Invoke" || name.is_empty()) && !arguments.is_empty())
+            || receiver.points_to.is_empty()
+        {
+            return None;
+        }
+        let mut paths = BTreeSet::new();
+        for loc in &receiver.points_to {
+            let AbstractLoc::Closure(site) = loc else {
+                return None;
+            };
+            let contract = self.calls.get(site).filter(|s| !s.unknown_effects)?;
+            paths.extend(
+                contract
+                    .invokes
+                    .iter()
+                    .filter(|p| matches!(p.root, Target::Argument(_)))
+                    .cloned(),
+            );
+        }
+        Some(paths)
+    }
+
+    /// Resolve formal invocation paths against the actual operands. The
+    /// enclosing summary and local callback writes use the same projection.
+    fn project_invocations(
+        &mut self,
+        s: &State,
+        inst: &Instruction<ValueId>,
+        summary: Option<&FunctionSummary>,
+        ret: &Value,
+        targets: &mut Value,
+    ) -> bool {
+        let delegated;
+        let paths = if let Some(summary) = summary {
+            &summary.invokes
+        } else if let Some(paths) = inst
+            .inputs
+            .first()
+            .and_then(|id| s.values.get(id))
+            .and_then(|receiver| self.delegate_arguments(inst, receiver))
+        {
+            delegated = paths;
+            &delegated
+        } else {
+            return false;
+        };
+        for path in paths {
+            let root = target_value(s, inst, path.root, ret);
+            s.callback_path(
+                self.body,
+                &root,
+                &path.members,
+                targets,
+                &mut self.result.summary.invokes,
+            );
+        }
+        true
+    }
+
     fn apply_accesses(
         &mut self,
         s: &mut State,
@@ -239,9 +306,18 @@ impl<'a> Engine<'a> {
         } = &inst.op
             && let Some(base) = s.values.get(&inst.inputs[0])
         {
+            let original = match self.body.definitions[&inst.inputs[0]] {
+                Definition::Instruction(site)
+                    if matches!(self.body.instructions[&site].op, Op::CallbackTarget(_)) =>
+                {
+                    s.values.get(&self.body.instructions[&site].inputs[0])
+                }
+                _ => None,
+            };
             for loc in &base.points_to {
                 if let Some(paths) = s.paths.get(loc) {
-                    if name == "Invoke" || name.is_empty() {
+                    let stored = original.is_some_and(|v| !v.points_to.contains(loc));
+                    if name == "Invoke" || name.is_empty() || stored {
                         self.result.summary.invokes.extend(paths.iter().cloned());
                     } else if summary.is_none() {
                         // A member call can be a delegate-valued field on the
@@ -254,22 +330,9 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        let known = (summary.is_some() || !self.calls.is_empty())
+            && self.project_invocations(s, inst, summary, ret, &mut Value::default());
         if let Some(summary) = summary {
-            for path in &summary.invokes {
-                let base = target_value(s, inst, path.root, ret);
-                for loc in &base.points_to {
-                    if let Some(paths) = s.paths.get(loc) {
-                        self.result
-                            .summary
-                            .invokes
-                            .extend(paths.iter().map(|prefix| {
-                                path.members
-                                    .iter()
-                                    .fold(prefix.clone(), |p, m| p.extend(m.clone()))
-                            }));
-                    }
-                }
-            }
             for (write, paths) in [(false, &summary.reads), (true, &summary.writes)] {
                 for path in paths {
                     let base = target_value(s, inst, path.root, ret);
@@ -303,7 +366,7 @@ impl<'a> Engine<'a> {
             let args_start = usize::from(matches!(inst.op, Op::Call { receiver: true, .. }));
             for (index, id) in inst.inputs.iter().enumerate() {
                 if let Some(value) = s.values.get(id).cloned() {
-                    if index >= args_start {
+                    if !known && index >= args_start {
                         for loc in &value.points_to {
                             if let Some(paths) = s.paths.get(loc) {
                                 self.result.summary.invokes.extend(paths.iter().cloned());
@@ -327,46 +390,83 @@ impl<'a> Engine<'a> {
     }
 
     fn callback_targets(
-        &self,
+        &mut self,
         s: &State,
         call: Node,
         inputs: &[Rc<Value>],
-        indirect: &[(Node, Vec<Member>)],
+        indirect: &[crate::cfg::CallbackInput],
     ) -> Value {
         let (direct, roots) = inputs.split_at(inputs.len() - indirect.len());
         let mut targets = Value::default();
         let inst = &self.body.instructions[&call];
         let contract = self.contract(call).filter(|c| !c.unknown_effects);
+        let known = self.project_invocations(s, inst, contract, &Value::default(), &mut targets);
         for (i, value) in direct.iter().enumerate() {
             // The callable operand of a local function is separate from
             // actual arguments. Known callees describe which arguments run.
-            if contract.is_none()
+            if !known
                 || i >= inst.inputs.len()
                 || (i == 0 && matches!(inst.op, Op::Call { receiver: true, .. }))
             {
                 targets.include_callbacks(value);
             }
         }
-        if let Some(summary) = contract {
-            for path in &summary.invokes {
-                let root = target_value(s, inst, path.root, &Value::default());
-                s.callback_path(self.body, &root, &path.members, &mut targets);
-            }
-        }
         // A closure can invoke another closure through a captured variable.
         // Expand each reachable site once, even in a cycle of delegates.
         let mut pending = Vec::from_iter(targets.points_to.iter().copied());
         while let Some(loc) = pending.pop() {
-            for ((site, path), root) in indirect.iter().zip(roots) {
-                if loc != AbstractLoc::Closure(*site) {
-                    continue;
-                }
-                let mut nested = Value::default();
-                s.callback_path(self.body, root, path, &mut nested);
-                for candidate in nested.points_to {
-                    if targets.points_to.insert(candidate) {
-                        pending.push(candidate);
+            let AbstractLoc::Closure(site) = loc else {
+                continue;
+            };
+            let mut nested = Value::default();
+            let mut follow = |root: &Value, members: &[Member]| {
+                s.callback_path(
+                    self.body,
+                    root,
+                    members,
+                    &mut nested,
+                    &mut self.result.summary.invokes,
+                );
+            };
+            let slots = || {
+                indirect
+                    .iter()
+                    .zip(roots)
+                    .filter(|(input, _)| input.site == site)
+            };
+            if let Some(summary) = self.calls.get(&site).filter(|c| !c.unknown_effects) {
+                let slot = |index| {
+                    slots()
+                        .find(|(input, _)| input.slot == index)
+                        .map(|(_, v)| v)
+                };
+                for path in &summary.invokes {
+                    match path.root {
+                        Target::Capture(i) => {
+                            if let Some(root) = slot(i) {
+                                follow(root, &path.members);
+                            }
+                        }
+                        Target::Receiver if self.body.instructions[&site].op == Op::MethodGroup => {
+                            if let Some(root) = slot(0) {
+                                follow(root, &path.members);
+                            }
+                        }
+                        Target::Receiver => follow(&receiver(), &path.members),
+                        Target::Global => follow(&global(), &path.members),
+                        Target::Argument(_) | Target::Result => {}
                     }
+                }
+            } else {
+                for (input, root) in slots() {
+                    for path in &input.paths {
+                        follow(root, path);
+                    }
+                }
+            }
+            for candidate in nested.points_to {
+                if targets.points_to.insert(candidate) {
+                    pending.push(candidate);
                 }
             }
         }
@@ -575,6 +675,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Op::MonitorEnter => non_null(inst.inputs[0]),
+            Op::MethodGroup => inst.inputs.first().is_none_or(|&v| non_null(v)),
             Op::IterationStart { .. } => self.indexed_iteration(node) && non_null(inst.inputs[0]),
             Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
                 matches!(self.body.definitions[&inst.inputs[0]], Definition::Instruction(start) if self.indexed_iteration(start))
@@ -708,8 +809,16 @@ impl<'a> Engine<'a> {
                         return false;
                     }
                     v.range = x.range.arithmetic(*op, y.range);
-                    if matches!(op, Binary::Add | Binary::Sub) {
+                    // Scalar literals and non-reference results cannot be
+                    // delegate operands. Null is valid on either side.
+                    if matches!(op, Binary::Add | Binary::Sub)
+                        && inputs
+                            .iter()
+                            .all(|v| v.nullness != Nullness::NonNull || !v.points_to.is_empty())
+                    {
                         v.multicast(x, *op, y);
+                        let count = if *op == Binary::Add { 2 } else { 1 };
+                        s.multicast_paths(id, &inputs[..count], &mut v);
                     }
                 }
                 v
@@ -765,7 +874,9 @@ impl<'a> Engine<'a> {
                     |symbol| Member::Bound(symbol.clone()),
                 );
                 let stored = self.project(s, id, &inputs[0], &member);
-                if stored.has_callbacks() {
+                if stored.has_callbacks()
+                    || stored.points_to.iter().any(|loc| s.paths.contains_key(loc))
+                {
                     stored
                 } else {
                     (*inputs[0]).clone()
@@ -862,10 +973,19 @@ impl<'a> Engine<'a> {
                 s.invalidate(self.body, &inputs[0], &[Member::Any]);
                 Value::default()
             }
-            Op::Capture => {
+            Op::Capture | Op::MethodGroup => {
+                if inst.op == Op::MethodGroup
+                    && !args.is_empty()
+                    && self
+                        .dereference(s, node, args[0], exception, false)
+                        .is_none()
+                {
+                    return false;
+                }
                 let mut v = derive(&inputs);
-                v.points_to.insert(AbstractLoc::Closure(node));
-                v.invocation_list = Some([node].into());
+                let loc = AbstractLoc::Closure(node);
+                v.points_to.insert(loc);
+                v.invocation_list = Some([loc].into());
                 v
             }
             Op::ReturnCompleted => {

@@ -163,6 +163,7 @@ pub(super) fn build(
         if place.declaration.is_some()
             || place.temporary.is_some()
             || signature.parameters.iter().any(|p| p.name == place.name)
+            || bindings.context.captures.contains_key(&place.name)
         {
             continue;
         }

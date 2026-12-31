@@ -255,8 +255,22 @@ impl SsaBody {
                 return Some(name);
             }
             let Some(Definition::Instruction(node)) = self.definitions.get(&value) else {
-                let p = self.parameters.iter().position(|v| *v == value)?;
-                return Some(&self.signature.parameters[p].ty);
+                if let Some(p) = self.parameters.iter().position(|v| *v == value) {
+                    return Some(&self.signature.parameters[p].ty);
+                }
+                if let Some(Definition::Entry(Slot::Local(place))) = self.definitions.get(&value)
+                    && place.declaration.is_none()
+                    && place.temporary.is_none()
+                {
+                    return self
+                        .bindings
+                        .context
+                        .captures
+                        .get(&place.name)?
+                        .ty
+                        .as_deref();
+                }
+                return None;
             };
             let inst = &self.instructions[node];
             if let Some(ty) = &inst.ty {

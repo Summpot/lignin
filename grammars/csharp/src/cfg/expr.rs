@@ -284,6 +284,9 @@ pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     match kind(n) {
         K::NameExpr => {
             let place = cfg.place(spelling(n));
+            if let Some(is_static) = method_group(cfg, n) {
+                return cfg.method_group(n, (!is_static).then_some(V::Receiver));
+            }
             if cfg.is_reference(&place) {
                 return cfg.value(n, Op::RefRead(Vec::new()), [V::Local(place)]);
             }
@@ -730,6 +733,7 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
                     callback = local_function(cfg, &callee, &place);
                     if callback.is_none()
                         && (place.declaration.is_some()
+                            || cfg.context.captures.contains_key(&name)
                             || site.is_some_and(|id| cfg.context.value_calls.contains(&id)))
                     {
                         (Some(expression(cfg, &callee)), "Invoke".into())
@@ -747,6 +751,10 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
             let [lhs, tail] = parts.as_slice() else {
                 return V::Unknown;
             };
+            if let Some(is_static) = method_group(cfg, n) {
+                let receiver = (!is_static).then(|| eval_receiver(cfg, lhs, false, skip));
+                return cfg.method_group(n, receiver);
+            }
             let value = match static_owner(cfg, n) {
                 Some(ty) => cfg.value(lhs, Op::TypeReference(ty), []),
                 None => eval_receiver(cfg, lhs, kind(n) == K::ConditionalAccessExpr, skip),
@@ -756,6 +764,13 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
         }
         _ => expression(cfg, n),
     }
+}
+
+fn method_group(cfg: &CfgBuilder<'_>, n: &Node) -> Option<bool> {
+    if cfg.context.method_groups.is_empty() {
+        return None;
+    }
+    cfg.context.method_groups.get(&cfg.local(n)?).copied()
 }
 
 fn static_owner(cfg: &CfgBuilder<'_>, n: &Node) -> Option<String> {

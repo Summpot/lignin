@@ -22,6 +22,8 @@ pub enum Initialization {
 pub enum AbstractLoc {
     Allocation(Node),
     Closure(Node),
+    /// A symbolic value from the enclosing body, resolved when invoked.
+    Capture(usize),
     /// Tuple copies own distinct fields and share their element names.
     Tuple {
         site: Node,
@@ -166,7 +168,7 @@ pub struct Value {
     pub points_to: BTreeSet<AbstractLoc>,
     /// Ordered occurrences of locally tracked callback sites. Unknown order
     /// or multiplicity still retains possible targets in `points_to`.
-    pub invocation_list: Option<Arc<[Node]>>,
+    pub invocation_list: Option<Arc<[AbstractLoc]>>,
     pub references: Option<Arc<BTreeSet<Reference>>>,
     /// For each allocation, this value denotes it on every path where the
     /// allocation still has an outstanding ownership obligation.
@@ -176,21 +178,21 @@ pub struct Value {
     pub constant: Option<Constant>,
 }
 
+impl AbstractLoc {
+    pub(super) fn callback(&self) -> bool {
+        matches!(self, Self::Closure(_) | Self::Capture(_))
+    }
+}
+
 impl Value {
     pub(super) fn has_callbacks(&self) -> bool {
-        self.points_to
-            .iter()
-            .any(|loc| matches!(loc, AbstractLoc::Closure(_)))
+        self.points_to.iter().any(AbstractLoc::callback)
     }
 
     pub(super) fn include_callbacks(&mut self, source: &Self) -> bool {
         let before = self.points_to.len();
-        self.points_to.extend(
-            source
-                .points_to
-                .iter()
-                .filter(|loc| matches!(loc, AbstractLoc::Closure(_))),
-        );
+        self.points_to
+            .extend(source.points_to.iter().filter(|loc| loc.callback()));
         self.points_to.len() != before
     }
 
@@ -204,7 +206,7 @@ impl Value {
         } else {
             self.nullness = Nullness::Maybe;
         }
-        fn occurrences(value: &Value) -> Option<&[Node]> {
+        fn occurrences(value: &Value) -> Option<&[AbstractLoc]> {
             if value.has_callbacks() {
                 value.invocation_list.as_deref()
             } else {
@@ -227,7 +229,7 @@ impl Value {
         {
             list.drain(start..start + b.len());
             self.points_to
-                .retain(|loc| !matches!(loc, AbstractLoc::Closure(site) if !list.contains(site)));
+                .retain(|loc| !loc.callback() || list.contains(loc));
         }
         if !list.is_empty() {
             self.invocation_list = Some(list.into());

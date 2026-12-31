@@ -14,16 +14,20 @@ fn items(n: &Node) -> impl Iterator<Item = (Option<String>, Node)> {
         })
 }
 
+pub(super) fn named_items(n: &Node) -> impl Iterator<Item = (Option<String>, Node)> {
+    items(n).map(|(label, value)| {
+        let name = label.or_else(|| match kind(&value) {
+            K::NameExpr => Some(spelling(&value)),
+            K::MemberExpr => child(&value, K::MemberTail).as_ref().map(expr::member_name),
+            _ => None,
+        });
+        (name, value)
+    })
+}
+
 pub(super) fn literal(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
-    let (names, values): (Vec<_>, Vec<_>) = items(n)
-        .map(|(label, value)| {
-            let name = label.or_else(|| match kind(&value) {
-                K::NameExpr => Some(spelling(&value)),
-                K::MemberExpr => child(&value, K::MemberTail).as_ref().map(expr::member_name),
-                _ => None,
-            });
-            (name, expression(cfg, &value))
-        })
+    let (names, values): (Vec<_>, Vec<_>) = named_items(n)
+        .map(|(name, value)| (name, expression(cfg, &value)))
         .unzip();
     cfg.value(n, Op::Tuple(names), values)
 }

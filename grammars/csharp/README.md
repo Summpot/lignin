@@ -71,11 +71,20 @@ Multicast subtraction removes the last matching subsequence. After a
 merge that loses ordering or a list exceeding 32 entries, the analysis
 keeps the set of possible targets.
 
-`FunctionSummary::invokes` records calls through arguments, receiver
-members and static storage. For example, a method that raises an event
-can run handlers registered on the caller's object. Passing a delegate
-to an unknown callee permits invocation. A known method that only reads
-the argument preserves proofs about its captures.
+`FunctionSummary::invokes` records calls through arguments, captured
+variables, receiver members and static storage. The workspace analyzes
+nested bodies and maps each `Target::Capture` to a live input at dispatch.
+For example, `() => box.Raise()` reads the current value of `box` when
+invoked. A bound method group such as `Action run = box.Raise` saves
+the instance when creating the delegate. Both read event subscriptions
+at invocation, so unsubscribing before `run()` affects either form.
+Creating a delegate establishes a dependency on the target's invocation
+summary. Only direct calls appear in `BodyAnalysis::callees`.
+
+Passing a delegate to an unknown callee permits invocation. A known
+method that only reads the argument preserves proofs about its captures.
+Use workspace analysis for interprocedural effects. A detached body uses
+lexical invocation paths for local copies and compound expressions.
 
 `lock`, `foreach` and `await foreach` evaluate their input once. Acquisition
 can throw before cleanup becomes active. After acquisition, jumps and
@@ -124,8 +133,9 @@ Register `CsharpPreprocessor` with `Workspace::register_preprocess_hook`
 before adding files for a configured view. The workspace uses the calling
 file's symbols to evaluate bound `ConditionalAttribute` declarations.
 The symbol expression is resolved in the declaring scope. Supported
-forms include string literals, concatenation, `nameof` and references
-to source constants across files. Cycles, unsupported expressions and
+forms include string literals, concatenation, `nameof`, references
+to source constants across files and interpolations made of constant
+strings without alignment or formatting. Cycles, unsupported expressions and
 excessive expansion leave the call in the graph.
 Source calls use named and positional arguments in evaluation order.
 Omitted parameters take their declared defaults. A compiler can supply

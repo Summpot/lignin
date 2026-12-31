@@ -184,9 +184,13 @@ fn body_context(
             Some((name, scope, decl.clone()))
         })
         .collect();
-    let closure = |id, decl: &Node| lignin_sem::Closure {
-        body: id,
-        captures: capture::captures(decl, Some(sig), &functions),
+    let closure = |id, decl: &Node| {
+        let (captures, may_invoke) = capture::captures(decl, Some(sig), &functions);
+        lignin_sem::Closure {
+            body: id,
+            captures,
+            may_invoke,
+        }
     };
     for (site, id, declaration) in &body.closures {
         context.closures.insert(*site, closure(*id, declaration));
@@ -370,16 +374,27 @@ fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::Function
         sig.name = token(&decl, 0).unwrap_or_default();
         sig.return_type = sig.owner.clone();
     }
-    if let Some(params) = child(&decl, K::ParamList) {
-        for p in children(&params)
-            .into_iter()
-            .filter_map(ast::Parameter::cast)
-        {
-            let Ok(name) = p.name() else {
+    let params = child(&decl, K::ParamList).or_else(|| {
+        let params = child(&decl, K::LambdaExprParams)?;
+        if let Some(name) = expr::declared_name(&params) {
+            sig.parameters.push(Parameter {
+                name,
+                ..Default::default()
+            });
+        }
+        child(&params, K::LambdaParams)
+    });
+    if let Some(params) = params {
+        for p in children(&params) {
+            let (name, ty, default) = if let Some(arg) = ast::Parameter::cast(p.clone()) {
+                (arg.name(), arg.field_type().ok(), arg.default())
+            } else if let Some(arg) = ast::LambdaParam::cast(p.clone()) {
+                (arg.name(), arg.field_type(), arg.default())
+            } else {
                 continue;
             };
+            let Ok(name) = name else { continue };
             let modifiers = p
-                .syntax()
                 .child_at_slot(1, text)
                 .map(|m| spelling(&m))
                 .unwrap_or_default();
@@ -395,11 +410,8 @@ fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::Function
             sig.parameters.push(Parameter {
                 name: name.text(text).to_owned(),
                 mode,
-                default: p.default().map(|value| expr::literal(value.syntax())),
-                ty: p
-                    .field_type()
-                    .map(|t| spelling(t.syntax()))
-                    .unwrap_or_default(),
+                default: default.map(|value| expr::literal(value.syntax())),
+                ty: ty.map(|t| spelling(t.syntax())).unwrap_or_default(),
             });
         }
     }

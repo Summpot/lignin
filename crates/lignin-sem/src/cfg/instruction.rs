@@ -38,6 +38,15 @@ pub struct CfgArgument {
     pub mode: ArgumentMode,
 }
 
+/// One live lexical input of a closure or the saved receiver of a method group.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallbackInput {
+    pub site: CfgNodeId,
+    pub slot: usize,
+    /// Direct invocation paths available without a bound body summary.
+    pub paths: std::collections::BTreeSet<Vec<crate::flow::Member>>,
+}
+
 /// Actual argument and optional ref/out destination, evaluated before invocation.
 pub struct CallArgument {
     pub info: CfgArgument,
@@ -140,11 +149,13 @@ pub enum Opcode {
     CallResult,
     WriteBack(usize),
     Capture,
+    /// Construct a delegate using the already evaluated instance, if any.
+    MethodGroup,
     /// Resolve indirect calls before any captured cell is modified. Each
-    /// trailing input supplies the live root for a (closure, path) pair.
+    /// trailing input supplies the corresponding callback's lexical slot.
     CallbackTargets {
         call: CfgNodeId,
-        indirect: Vec<(CfgNodeId, Vec<crate::flow::Member>)>,
+        indirect: std::sync::Arc<[CallbackInput]>,
     },
     /// The inputs are the old binding and the invocation's resolved target set.
     CallbackWrite {

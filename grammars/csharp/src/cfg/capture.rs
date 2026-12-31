@@ -13,15 +13,16 @@ pub(super) fn local_function(
         Some(id) => context.closures.get(&id)?,
         None => context.enclosing_functions.get(&place.name)?,
     };
-    Some(cfg.capture(n, Some(closure.body), &closure.captures))
+    Some(cfg.capture(n, Some(closure.body), &closure.captures, closure.may_invoke))
 }
 
 pub(super) fn capture(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     let context = cfg.context.clone();
     if let Some(closure) = cfg.local(n).and_then(|id| context.closures.get(&id)) {
-        cfg.capture(n, Some(closure.body), &closure.captures)
+        cfg.capture(n, Some(closure.body), &closure.captures, closure.may_invoke)
     } else {
-        cfg.capture(n, None, &captures(n, None, &[]))
+        let (captures, may_invoke) = captures(n, None, &[]);
+        cfg.capture(n, None, &captures, may_invoke)
     }
 }
 
@@ -29,12 +30,13 @@ pub(super) fn captures(
     n: &Node,
     sig: Option<&lignin_sem::ssa::FunctionSignature>,
     functions: &[(String, Node, Node)],
-) -> Vec<lignin_sem::Capture> {
+) -> (Vec<lignin_sem::Capture>, bool) {
     use lignin_sem::{Capture, CaptureRoot};
     // When the declaration is available, a callee may itself be a delegate
     // parameter. A type qualifier is not a captured variable.
     let enclosing = enclosing_names(n);
     let mut used = BTreeMap::new();
+    let mut may_invoke = false;
     let mut work = vec![n];
     let mut seen = BTreeSet::new();
     while let Some(decl) = work.pop() {
@@ -42,7 +44,7 @@ pub(super) fn captures(
         if !seen.insert(start) {
             continue;
         }
-        for (name, usage) in free_names(decl) {
+        for (name, usage) in free_names(decl, &mut may_invoke) {
             if let Some((_, _, function)) = functions.iter().find(|(candidate, scope, _)| {
                 let range = scope.text_range();
                 *candidate == name && range.start() <= start && start < range.end()
@@ -53,7 +55,8 @@ pub(super) fn captures(
             }
         }
     }
-    used.into_iter()
+    let captures = used
+        .into_iter()
         .map(|(name, usage)| {
             let local_only = enclosing
                 .as_ref()
@@ -96,7 +99,8 @@ pub(super) fn captures(
                 invokes,
             }
         })
-        .collect()
+        .collect();
+    (captures, may_invoke)
 }
 
 fn enclosing_names(n: &Node) -> Option<BTreeSet<String>> {
@@ -166,6 +170,22 @@ struct Usage {
     invokes: BTreeSet<Vec<Member>>,
 }
 
+fn selection(tail: &Node) -> Member {
+    let inner = child(tail, K::IndexTail);
+    let tail = inner.as_ref().unwrap_or(tail);
+    if kind(tail) != K::IndexTail {
+        return Member::Field(member_name(tail));
+    }
+    let indices = children(tail)
+        .into_iter()
+        .map(|arg| {
+            let value = ast::Argument::cast(arg)?.value().ok()?;
+            (kind(value.syntax()) == K::LiteralExpr).then(|| expr::literal(value.syntax()))
+        })
+        .collect::<Option<Vec<_>>>();
+    indices.map_or(Member::AnyIndex, Member::Index)
+}
+
 impl Usage {
     fn record(self, used: &mut BTreeMap<String, Self>, name: String) {
         use std::collections::btree_map::Entry;
@@ -191,28 +211,11 @@ impl Usage {
         while let Some(p) = current.parent() {
             let first = current.parent_slot_index() == Some(0);
             match kind(&p) {
-                K::MemberExpr | K::ConditionalAccessExpr if first => {
+                K::MemberExpr | K::ConditionalAccessExpr | K::IndexExpr if first => {
                     let Some(tail) = children(&p).pop() else {
                         break;
                     };
-                    path.push(if child(&tail, K::IndexTail).is_some() {
-                        Member::AnyIndex
-                    } else {
-                        Member::Field(member_name(&tail))
-                    });
-                }
-                K::IndexExpr if first => {
-                    let indices = child(&p, K::IndexTail).and_then(|tail| {
-                        children(&tail)
-                            .into_iter()
-                            .map(|arg| {
-                                let value = ast::Argument::cast(arg)?.value().ok()?;
-                                (kind(value.syntax()) == K::LiteralExpr)
-                                    .then(|| expr::literal(value.syntax()))
-                            })
-                            .collect::<Option<Vec<_>>>()
-                    });
-                    path.push(indices.map_or(Member::AnyIndex, Member::Index));
+                    path.push(selection(&tail));
                 }
                 K::CallExpr if first => {
                     if matches!(path.last(), Some(Member::Field(name)) if name == "Invoke") {
@@ -262,29 +265,80 @@ impl Usage {
     }
 }
 
-/// A local delegate copy inside a callback can forward an invocation to a
-/// captured cell. A read of the same cell alone does not run the delegate.
-fn source_path(n: &Node) -> Option<(String, Vec<Member>)> {
+/// Detached bodies have no callee summaries. Resolve only the component
+/// selected by the invocation, walking back through local initializers.
+fn sources(n: &Node, path: &[Member], out: &mut Vec<(String, Vec<Member>)>) {
     match kind(n) {
-        K::NameExpr => Some((spelling(n), Vec::new())),
-        K::MemberExpr | K::IndexExpr => {
-            let parts = children(n);
-            let [base, tail] = parts.as_slice() else {
-                return None;
-            };
-            let (name, mut path) = source_path(base)?;
-            path.push(if kind(tail) == K::IndexTail {
-                Member::AnyIndex
-            } else {
-                Member::Field(member_name(tail))
-            });
-            Some((name, path))
+        K::NameExpr => out.push((spelling(n), path.to_vec())),
+        K::MemberExpr | K::IndexExpr | K::ConditionalAccessExpr => {
+            if let [base, tail] = children(n).as_slice() {
+                let mut selected = vec![selection(tail)];
+                selected.extend_from_slice(path);
+                sources(base, &selected, out);
+            }
         }
-        _ => None,
+        K::ConditionalExpr => {
+            if let [_, tail] = children(n).as_slice() {
+                for arm in children(tail) {
+                    sources(&arm, path, out);
+                }
+            }
+        }
+        K::CoalesceExpr | K::AddExpr => {
+            for value in children(n) {
+                sources(&value, path, out);
+            }
+        }
+        K::ParenExpr => {
+            let items: Vec<_> = tuple::named_items(n).collect();
+            if let [(_, value)] = items.as_slice() {
+                sources(value, path, out);
+            } else if let Some((Member::Field(name), rest)) = path.split_first() {
+                for (i, (label, value)) in items.iter().enumerate() {
+                    if label.as_ref() == Some(name) || *name == format!("Item{}", i + 1) {
+                        sources(value, rest, out);
+                    }
+                }
+            }
+        }
+        K::NewExpr => {
+            if let Some(init) = operand(n).and_then(|creation| child(&creation, K::InitList)) {
+                sources(&init, path, out);
+            }
+        }
+        K::InitList | K::CollectionExpr => {
+            let Some((index, rest)) = path.split_first() else {
+                return;
+            };
+            for (i, item) in children(n)
+                .into_iter()
+                .filter(|item| matches!(kind(item), K::InitItem | K::CollectionElement))
+                .enumerate()
+            {
+                let Some(value) = operand(&item) else {
+                    continue;
+                };
+                match index {
+                    Member::Index(indices) if indices.first() == Some(&Constant::Int(i as i64)) => {
+                        if indices.len() > 1 {
+                            let mut inner = vec![Member::Index(indices[1..].to_vec())];
+                            inner.extend_from_slice(rest);
+                            sources(&value, &inner, out);
+                        } else {
+                            sources(&value, rest, out);
+                        }
+                    }
+                    Member::AnyIndex if kind(&value) == K::InitList => sources(&value, path, out),
+                    Member::AnyIndex => sources(&value, rest, out),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
 }
 
-fn free_names(n: &Node) -> BTreeMap<String, Usage> {
+fn free_names(n: &Node, may_invoke: &mut bool) -> BTreeMap<String, Usage> {
     let mut used = BTreeMap::new();
     let modifiers = if kind(n) == K::AnonymousMethod { 0 } else { 1 };
     if let Some(group) = n.child_at_slot(modifiers, text)
@@ -293,11 +347,13 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
             .iter()
             .any(|e| matches!(e, SyntaxElement::Token(t) if K::from_raw(t.kind()) == K::KwStatic))
     {
+        // Static functions cannot capture locals but can still raise events.
+        *may_invoke = true;
         return used;
     }
     let mut bound = BTreeSet::new();
     let mut locals = Vec::new();
-    let mut aliases = BTreeMap::<String, Vec<(String, Vec<Member>)>>::new();
+    let mut aliases = BTreeMap::<String, Vec<(Node, bool)>>::new();
     let mut stack = children(n);
     while let Some(node) = stack.pop() {
         bound.extend(declared_name(&node));
@@ -312,29 +368,30 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
                         locals.push((name, syntax(value)));
                         continue;
                     }
-                    if let Some(source) = source_path(value.syntax()) {
-                        aliases.entry(name).or_default().push(source);
-                    }
+                    aliases
+                        .entry(name)
+                        .or_default()
+                        .push((syntax(value), false));
                 }
             }
             K::AssignmentExpr => {
                 if let [dest, source] = children(&node).as_slice()
                     && kind(dest) == K::NameExpr
-                    && let Some(source) = source_path(source)
                 {
-                    aliases.entry(spelling(dest)).or_default().push(source);
+                    aliases
+                        .entry(spelling(dest))
+                        .or_default()
+                        .push((source.clone(), false));
                 }
             }
             K::ForeachStmt => {
                 if let Some(stmt) = ast::ForeachStmt::cast(node.clone())
                     && let (Ok(var), Ok(sequence)) = (stmt.variable(), stmt.source())
-                    && let Some((name, mut path)) = source_path(sequence.syntax())
                 {
-                    path.push(Member::AnyIndex);
                     aliases
                         .entry(spelling(var.syntax()))
                         .or_default()
-                        .push((name, path));
+                        .push((syntax(sequence), true));
                 }
             }
             K::LocalFunction => {
@@ -344,7 +401,7 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
                 continue;
             }
             K::LambdaExpr | K::AnonymousMethod => {
-                for (name, usage) in free_names(&node) {
+                for (name, usage) in free_names(&node, may_invoke) {
                     usage.record(&mut used, name);
                 }
                 continue;
@@ -359,6 +416,7 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
             {
                 continue;
             }
+            K::CallExpr | K::NewExpr => *may_invoke = true,
             K::NameExpr => {
                 if node.parent_slot_index() == Some(0)
                     && let Some(p) = node.parent()
@@ -378,7 +436,7 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
     while let Some(index) = locals.iter().position(|(name, _)| used.contains_key(name)) {
         let (name, function) = locals.swap_remove(index);
         bound.insert(name);
-        for (name, usage) in free_names(&function) {
+        for (name, usage) in free_names(&function, may_invoke) {
             usage.record(&mut used, name);
         }
     }
@@ -394,9 +452,17 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
         }
     }
     while let Some((name, path)) = pending.pop() {
-        for (root, prefix) in aliases.get(&name).into_iter().flatten() {
-            let mut target = prefix.clone();
-            target.extend_from_slice(&path);
+        let mut origins = Vec::new();
+        for (expr, iteration) in aliases.get(&name).into_iter().flatten() {
+            if *iteration {
+                let mut element = vec![Member::AnyIndex];
+                element.extend_from_slice(&path);
+                sources(expr, &element, &mut origins);
+            } else {
+                sources(expr, &path, &mut origins);
+            }
+        }
+        for (root, mut target) in origins {
             if target.len() > 4 {
                 target.truncate(4);
                 target.push(Member::Any);
@@ -407,7 +473,7 @@ fn free_names(n: &Node) -> BTreeMap<String, Usage> {
                 .invokes
                 .insert(target.clone())
             {
-                pending.push((root.clone(), target));
+                pending.push((root, target));
             }
         }
     }

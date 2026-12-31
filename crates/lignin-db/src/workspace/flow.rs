@@ -36,6 +36,7 @@ pub(super) struct Settings {
 #[derive(Default)]
 pub(super) struct Index {
     methods: BTreeMap<Id, Method>,
+    parents: BTreeMap<Id, Id>,
     names: BTreeMap<(LanguageId, String, String), Vec<Id>>,
     sources: BTreeMap<LanguageId, Box<dyn lignin_sem::cfg::SourceIndex>>,
 }
@@ -53,6 +54,7 @@ struct Method {
 struct StaticBindings {
     calls: BTreeMap<LocalNodeIndex, Id>,
     members: BTreeMap<LocalNodeIndex, String>,
+    groups: BTreeMap<LocalNodeIndex, Id>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -61,7 +63,27 @@ struct Plan {
     signature: Arc<FunctionSignature>,
     bindings: Arc<Bindings>,
     contracts: Calls,
-    targets: BTreeMap<Node, (Id, ArgumentOrder)>,
+    targets: BTreeMap<Node, Dependency>,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Dependency {
+    body: Id,
+    /// Direct calls supply arguments here. A delegate receives them later.
+    arguments: Option<ArgumentOrder>,
+}
+
+impl Dependency {
+    fn contract(&self, summary: &FunctionSummary) -> FunctionSummary {
+        match &self.arguments {
+            Some(order) => summary.for_arguments(order),
+            None => FunctionSummary {
+                invokes: summary.invokes.clone(),
+                unknown_effects: summary.unknown_effects,
+                ..Default::default()
+            },
+        }
+    }
 }
 
 fn identity(file: FileId, boundary: BoundaryId) -> Id {
@@ -126,7 +148,7 @@ fn component_query(
     let recursive = plans.len() > 1
         || plans
             .iter()
-            .any(|(id, p)| p.targets.values().any(|(t, _)| t == id));
+            .any(|(id, p)| p.targets.values().any(|t| t.body == *id));
     let mut summaries: BTreeMap<_, _> = plans
         .keys()
         .map(|&id| {
@@ -147,14 +169,21 @@ fn component_query(
         let fallback = iteration > limit;
         for (&id, p) in plans.iter() {
             let mut calls = p.contracts.clone();
-            for (&site, (t, order)) in &p.targets {
-                if !fallback && let Some(s) = summaries.get(t) {
-                    calls.insert(site, s.for_arguments(order));
+            for (&site, target) in &p.targets {
+                if !fallback && let Some(s) = summaries.get(&target.body) {
+                    calls.insert(site, target.contract(s));
                 }
             }
             let ssa = bodies[&id].clone();
             let flow = analyze(&ssa, &calls, &config);
-            let callees = p.targets.iter().map(|(&site, (t, _))| (site, *t)).collect();
+            // Constructing a delegate establishes a summary dependency only.
+            let callees = p
+                .targets
+                .iter()
+                .filter_map(|(&site, target)| {
+                    target.arguments.as_ref().map(|_| (site, target.body))
+                })
+                .collect();
             results.insert(
                 id,
                 BodyAnalysis {
@@ -258,6 +287,9 @@ impl WorkspaceSnapshot {
                     };
                     let id = identity(file, boundary);
                     let lignin_sem::BodyInfo { signature, context } = info;
+                    for closure in context.closures.values() {
+                        index.parents.insert(identity(file, closure.body), id);
+                    }
                     if !signature.name.is_empty() {
                         index
                             .names
@@ -341,8 +373,12 @@ impl WorkspaceSnapshot {
         } else {
             let mut callers: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
             for &id in index.methods.keys() {
-                for (target, _) in index.plan(self, id).targets.values() {
-                    callers.entry(*target).or_default().push(id);
+                for target in index.plan(self, id).targets.values() {
+                    callers.entry(target.body).or_default().push(id);
+                }
+                // The enclosing body supplies types and positions for lexical inputs.
+                if let Some(&parent) = index.parents.get(&id) {
+                    callers.entry(parent).or_default().push(id);
                 }
                 let context = &index.methods[&id].context;
                 for closure in context
@@ -417,6 +453,44 @@ impl WorkspaceSnapshot {
 }
 
 impl Index {
+    /// Resolve free locals against their creation site. Only lexical parents
+    /// participate in this lookup, so recursive calls cannot cycle through it.
+    fn captured_slots(
+        &self,
+        snap: &WorkspaceSnapshot,
+        id: Id,
+    ) -> BTreeMap<String, lignin_sem::cfg::CapturedSlot> {
+        let Some(&parent) = self.parents.get(&id) else {
+            return BTreeMap::new();
+        };
+        let outer = self.plan(snap, parent).ssa(&snap.db);
+        let Some((&site, _)) = outer
+            .cfg
+            .closures
+            .iter()
+            .find(|&(_, &body)| body == id.boundary)
+        else {
+            return BTreeMap::new();
+        };
+        outer.cfg.instructions[&site]
+            .inputs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, root)| {
+                let lignin_sem::Operand::Local(place) = root else {
+                    return None;
+                };
+                let ty = outer
+                    .type_name(outer.instructions[&site].inputs[index])
+                    .map(str::to_owned);
+                Some((
+                    place.name.clone(),
+                    lignin_sem::cfg::CapturedSlot { index, ty },
+                ))
+            })
+            .collect()
+    }
+
     fn plan(&self, snap: &WorkspaceSnapshot, id: Id) -> &Plan {
         let method = &self.methods[&id];
         method.plan.get_or_init(|| {
@@ -424,6 +498,8 @@ impl Index {
             let mut bindings = Bindings {
                 context: lignin_sem::CfgContext {
                     closures: method.context.closures.clone(),
+                    captures: self.captured_slots(snap, id),
+                    summarize_callbacks: true,
                     enclosing_functions: method.context.enclosing_functions.clone(),
                     value_calls: method.context.value_calls.clone(),
                     ..Default::default()
@@ -442,8 +518,17 @@ impl Index {
             let plan = self.bind_calls(snap, method, bindings.clone(), &mut statics);
             // Binding uses the full syntax so overload selection can see the
             // arguments. Lower the selected invocations before evaluating them.
-            let mut changed = !statics.calls.is_empty() || !statics.members.is_empty();
+            let mut changed = !statics.calls.is_empty()
+                || !statics.members.is_empty()
+                || !statics.groups.is_empty();
             bindings.context.static_members.extend(statics.members);
+            for (origin, target) in statics.groups {
+                bindings
+                    .context
+                    .method_groups
+                    .insert(origin, self.methods[&target].signature.is_static);
+                bindings.symbols.insert(origin, Symbol::Source(target));
+            }
             // Namespace and type qualifiers are not runtime field accesses.
             // Keep the selected source symbol when removing a static receiver.
             for (origin, target) in statics.calls {
@@ -506,6 +591,49 @@ impl Index {
         let mut resolved = BTreeMap::new();
         let caller = identity(*method.block.file_id(&snap.db), ssa.cfg.boundary_id);
         for (&site, inst) in &ssa.instructions {
+            if matches!(inst.op, Opcode::Capture | Opcode::MethodGroup) {
+                let target = match inst.op {
+                    Opcode::Capture => ssa
+                        .cfg
+                        .closures
+                        .get(&site)
+                        .map(|&body| identity(caller.file, body)),
+                    _ => match ssa.symbol(site) {
+                        Some(Symbol::Source(t)) => Some(*t),
+                        _ => None,
+                    },
+                };
+                if let Some(body) = target.filter(|id| self.methods.contains_key(id)) {
+                    targets.insert(
+                        site,
+                        Dependency {
+                            body,
+                            arguments: None,
+                        },
+                    );
+                }
+                continue;
+            }
+            if (matches!(inst.op, Opcode::FieldAddr(_))
+                || (inst.op == Opcode::Copy
+                    && inst.target.is_none()
+                    && inst
+                        .inputs
+                        .first()
+                        .is_some_and(|&v| unbound_name(ssa, v).is_some())))
+                && let Some(&origin) = ssa.cfg.node_to_local.get(&site)
+                && !bindings.context.static_members.contains_key(&origin)
+                && let Some(target) = match ssa.symbol(site) {
+                    Some(Symbol::Source(t)) if self.methods.contains_key(t) => Some(*t),
+                    None => self
+                        .resolve(method.language, caller.file, ssa, site, &bindings)
+                        .map(|p| p.0),
+                    _ => None,
+                }
+            {
+                statics.groups.insert(origin, target);
+                continue;
+            }
             if let Opcode::FieldAddr(name) = &inst.op
                 && let Some(index) = self.sources.get(&method.language)
                 && let Some(&origin) = ssa.cfg.node_to_local.get(&site)
@@ -577,8 +705,14 @@ impl Index {
                     (None, None)
                 }
             });
-            if let Some(t) = target {
-                targets.insert(site, t.clone());
+            if let Some((body, order)) = target {
+                targets.insert(
+                    site,
+                    Dependency {
+                        body: *body,
+                        arguments: Some(order.clone()),
+                    },
+                );
             }
             if let Some(s) = summary {
                 contracts.insert(site, s.clone());
@@ -604,6 +738,11 @@ impl Index {
         let inst = &ssa.instructions[&site];
         let qualifier;
         let (owner, name, require_static) = match &inst.op {
+            Opcode::Copy => (
+                ssa.signature.owner.as_str(),
+                unbound_name(ssa, *inst.inputs.first()?)?,
+                ssa.signature.is_static.then_some(true),
+            ),
             Opcode::Call {
                 name,
                 receiver: false,
@@ -617,7 +756,8 @@ impl Index {
                 name,
                 receiver: true,
                 ..
-            } => {
+            }
+            | Opcode::FieldAddr(name) => {
                 let base = inst.inputs[0];
                 if let Some(ty) = ssa.type_name(base).or_else(|| {
                     ssa.origin(ssa.canonical(base))
@@ -638,10 +778,11 @@ impl Index {
         }
         let simple = matches!(
             inst.op,
-            Opcode::Call {
-                receiver: false,
-                ..
-            }
+            Opcode::Copy
+                | Opcode::Call {
+                    receiver: false,
+                    ..
+                }
         );
         let caller = identity(file, ssa.cfg.boundary_id);
         let source = self.sources.get(&language);
@@ -681,7 +822,12 @@ impl Index {
                     actual_type.as_deref().unwrap_or(actual)
                         == formal_type.as_deref().unwrap_or(formal)
                 };
-                Some((t, order(ssa, site, signature, matches_type)?))
+                let order = if matches!(inst.op, Opcode::FieldAddr(_) | Opcode::Copy) {
+                    ArgumentOrder::default()
+                } else {
+                    order(ssa, site, signature, matches_type)?
+                };
+                Some((t, order))
             });
         let result = candidates.next()?;
         if candidates.next().is_some() || self.methods[&result.0].signature.overridable {
@@ -701,7 +847,7 @@ impl Index {
                 .plan(snap, id)
                 .targets
                 .values()
-                .map(|(t, _)| *t)
+                .map(|t| t.body)
                 .filter(|t| self.methods[t].analysis.get().is_none())
                 .collect();
             stack.extend(children.iter().copied());
@@ -712,14 +858,14 @@ impl Index {
             let mut plans = BTreeMap::new();
             for &id in &group {
                 let mut plan = self.plan(snap, id).clone();
-                for (&site, (t, order)) in &plan.targets {
-                    if group.binary_search(t).is_err() {
-                        let callee = self.methods[t]
+                for (&site, target) in &plan.targets {
+                    if group.binary_search(&target.body).is_err() {
+                        let callee = self.methods[&target.body]
                             .analysis
                             .get()
                             .expect("callee precedes caller");
                         plan.contracts
-                            .insert(site, callee.flow.summary.for_arguments(order));
+                            .insert(site, target.contract(&callee.flow.summary));
                     }
                 }
                 plans.insert(id, plan);
@@ -737,6 +883,17 @@ impl Index {
     }
 }
 
+fn unbound_name(ssa: &SsaBody, value: lignin_sem::ssa::ValueId) -> Option<&str> {
+    let Definition::Entry(Slot::Local(p)) = ssa.definitions.get(&value)? else {
+        return None;
+    };
+    (p.declaration.is_none()
+        && p.temporary.is_none()
+        && !ssa.parameters.contains(&value)
+        && !ssa.bindings.context.captures.contains_key(&p.name))
+    .then_some(&p.name)
+}
+
 /// Follow a dotted name only to an unbound name at entry. A parameter,
 /// field, local or expression result cannot act as a namespace prefix.
 fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option<String> {
@@ -744,12 +901,8 @@ fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option
     loop {
         base = ssa.canonical(base);
         match &ssa.definitions[&base] {
-            Definition::Entry(Slot::Local(p))
-                if p.declaration.is_none()
-                    && p.temporary.is_none()
-                    && !ssa.parameters.contains(&base) =>
-            {
-                parts.push(&p.name[..]);
+            Definition::Entry(_) => {
+                parts.push(unbound_name(ssa, base)?);
                 parts.reverse();
                 return Some(parts.join("."));
             }

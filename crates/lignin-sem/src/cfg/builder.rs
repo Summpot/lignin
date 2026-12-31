@@ -198,7 +198,8 @@ pub struct CfgBuilder<'a> {
     pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
     references: BTreeSet<CfgPlace>,
     writers: BTreeMap<(Operand, Vec<crate::flow::Member>), Vec<Id>>,
-    invokes: Vec<(Id, Operand, Vec<crate::flow::Member>)>,
+    dispatch_sites: Vec<Id>,
+    invokes: Vec<super::CallbackInput>,
     callbacks: BTreeMap<Id, Operand>,
     stored_members: BTreeSet<String>,
     tree: &'a GreenSubtree,
@@ -228,6 +229,7 @@ impl<'a> CfgBuilder<'a> {
             intrinsic_calls: BTreeMap::new(),
             references: BTreeSet::new(),
             writers: BTreeMap::new(),
+            dispatch_sites: Vec::new(),
             invokes: Vec::new(),
             callbacks: BTreeMap::new(),
             stored_members: BTreeSet::new(),
@@ -265,7 +267,7 @@ impl<'a> CfgBuilder<'a> {
         if !self.references.is_empty() {
             self.graph.expand_references();
         }
-        if !self.writers.is_empty() {
+        if !self.dispatch_sites.is_empty() {
             self.expand_callbacks();
         }
         let mut cfg = self.graph.finish(boundary);
@@ -354,7 +356,7 @@ impl<'a> CfgBuilder<'a> {
 
     pub fn emit(&mut self, n: &Node, op: Inst) -> Option<Id> {
         let from = self.current?;
-        if !self.writers.is_empty() {
+        if !self.writers.is_empty() || self.context.summarize_callbacks {
             match &op.op {
                 Op::Store
                     if let Some(Operand::Result(addr)) = op.inputs.first()
@@ -497,6 +499,7 @@ impl<'a> CfgBuilder<'a> {
         n: &Node,
         body: Option<BoundaryId>,
         captures: &[super::Capture],
+        may_invoke: bool,
     ) -> Operand {
         let mut inputs = Vec::new();
         let mut written = Vec::new();
@@ -519,12 +522,15 @@ impl<'a> CfgBuilder<'a> {
                     .iter()
                     .map(|path| (root.clone(), path.clone())),
             );
-            invoked.extend(
-                capture
-                    .invokes
-                    .iter()
-                    .map(|path| (root.clone(), path.clone())),
-            );
+            // Only a bound summary can introduce paths not visible in the
+            // syntax. Keep plain reads out of the detached call's live set.
+            if may_invoke
+                && (self.context.summarize_callbacks
+                    || !capture.invokes.is_empty()
+                    || !capture.writes.is_empty())
+            {
+                invoked.push((inputs.len(), capture.invokes.clone()));
+            }
             inputs.push(root);
         }
         let value = self.value(n, Op::Capture, inputs);
@@ -532,11 +538,39 @@ impl<'a> CfgBuilder<'a> {
             if let Some(id) = body {
                 self.closures.insert(site, id);
             }
+            if !written.is_empty() || (self.context.summarize_callbacks && may_invoke) {
+                self.dispatch_sites.push(site);
+            }
             for place in written {
                 self.writers.entry(place).or_default().push(site);
             }
-            self.invokes
-                .extend(invoked.into_iter().map(|(root, path)| (site, root, path)));
+            self.invokes.extend(
+                invoked
+                    .into_iter()
+                    .map(|(slot, paths)| super::CallbackInput { site, slot, paths }),
+            );
+        }
+        value
+    }
+
+    pub fn method_group(&mut self, n: &Node, receiver: Option<Operand>) -> Operand {
+        let value = if let Some(receiver) = receiver {
+            let Some(site) = self.fallible(n, Inst::new(Op::MethodGroup, [receiver])) else {
+                return Operand::Unknown;
+            };
+            self.invokes.push(super::CallbackInput {
+                site,
+                slot: 0,
+                paths: BTreeSet::new(),
+            });
+            Operand::Result(site)
+        } else {
+            self.value(n, Op::MethodGroup, [])
+        };
+        if self.context.summarize_callbacks
+            && let Operand::Result(site) = value
+        {
+            self.dispatch_sites.push(site);
         }
         value
     }
@@ -607,9 +641,12 @@ impl<'a> CfgBuilder<'a> {
     /// reference, including assignments reaching a call through a backedge.
     fn expand_callbacks(&mut self) {
         let graph = &mut self.graph;
-        // A syntactically earlier call can invoke a writer on a later
-        // iteration, but calls outside every writer's reach need no copies.
-        let reachable = graph.reachable_from(self.writers.values().flatten().copied().collect());
+        // A closure without local writes can still forward a captured callback
+        // to an enclosing body. Include calls on backedges to either kind.
+        self.invokes
+            .retain(|input| graph.instructions.contains_key(&input.site));
+        let indirect: Arc<[_]> = std::mem::take(&mut self.invokes).into();
+        let reachable = graph.reachable_from(std::mem::take(&mut self.dispatch_sites));
         let mut dispatches = BTreeMap::new();
         let count = graph.edges.len();
         let calls: Vec<_> = graph
@@ -627,17 +664,20 @@ impl<'a> CfgBuilder<'a> {
             let node = graph.node(origin);
             let mut args = graph.instructions[&call].inputs.clone();
             args.extend(self.callbacks.remove(&call));
-            let indirect = self
-                .invokes
-                .iter()
-                .map(|(site, root, path)| {
-                    args.push(root.clone());
-                    (*site, path.clone())
-                })
-                .collect();
+            args.extend(
+                indirect
+                    .iter()
+                    .map(|input| graph.instructions[&input.site].inputs[input.slot].clone()),
+            );
             graph.instructions.insert(
                 node,
-                Inst::new(Op::CallbackTargets { call, indirect }, args),
+                Inst::new(
+                    Op::CallbackTargets {
+                        call,
+                        indirect: indirect.clone(),
+                    },
+                    args,
+                ),
             );
             dispatches.insert(call, node);
             let mut last = node;

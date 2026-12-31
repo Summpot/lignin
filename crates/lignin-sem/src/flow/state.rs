@@ -111,6 +111,7 @@ impl<'a> LiveSet<'a> {
                     match inst.op {
                         crate::Opcode::IndexAddr
                         | crate::Opcode::FieldAddr(_)
+                        | crate::Opcode::CallbackTarget(_)
                         | crate::Opcode::Alloc { .. }
                         | crate::Opcode::Call { .. } => &inst.inputs,
                         _ => &[],
@@ -268,6 +269,16 @@ impl State {
                         Value {
                             initialized: Initialization::Uninitialized,
                             symbol: Some(id),
+                            ..Value::default()
+                        }
+                    } else if let Some(slot) = body.bindings.context.captures.get(&p.name) {
+                        let loc = AbstractLoc::Capture(slot.index);
+                        let path = AccessPath::new(Target::Capture(slot.index));
+                        s.paths.insert(loc, Rc::new(BTreeSet::from([path])));
+                        Value {
+                            symbol: Some(id),
+                            points_to: BTreeSet::from([loc]),
+                            invocation_list: Some([loc].into()),
                             ..Value::default()
                         }
                     } else {
@@ -894,6 +905,23 @@ impl State {
             .collect()
     }
 
+    /// A combined value may invoke delegates supplied by arguments or fields.
+    /// Keep their paths on the result without making it an alias of an operand.
+    pub fn multicast_paths(&mut self, id: ValueId, inputs: &[Rc<Value>], result: &mut Value) {
+        let paths: BTreeSet<_> = inputs
+            .iter()
+            .flat_map(|v| &v.points_to)
+            .filter(|loc| matches!(loc, AbstractLoc::Parameter(_) | AbstractLoc::External(_)))
+            .filter_map(|loc| self.paths.get(loc))
+            .flat_map(|paths| paths.iter().cloned())
+            .collect();
+        if !paths.is_empty() {
+            let loc = AbstractLoc::External(id);
+            self.paths.insert(loc, Rc::new(paths));
+            result.points_to.insert(loc);
+        }
+    }
+
     pub fn store(&mut self, cell: Cell, value: &Rc<Value>, strong: bool) {
         if strong && cell.member != Member::AnyIndex {
             self.heap.insert(cell, HeapValue::new(value.clone()));
@@ -921,30 +949,42 @@ impl State {
         }
     }
 
-    pub fn callback_path(&self, body: &SsaBody, base: &Value, path: &[Member], result: &mut Value) {
-        if path.is_empty() {
-            result.include_callbacks(base);
-            return;
-        }
+    /// Project each remaining suffix onto the caller's visible roots. A fresh
+    /// local container can hold a captured value several levels below its root.
+    pub fn callback_path(
+        &self,
+        body: &SsaBody,
+        base: &Value,
+        mut path: &[Member],
+        result: &mut Value,
+        invokes: &mut BTreeSet<AccessPath>,
+    ) {
         let mut roots = base.points_to.clone();
-        for (i, member) in path.iter().enumerate() {
+        while !roots.is_empty() {
+            for loc in &roots {
+                if let Some(paths) = self.paths.get(loc) {
+                    invokes.extend(paths.iter().map(|prefix| {
+                        path.iter().fold(prefix.clone(), |p, m| p.extend(m.clone()))
+                    }));
+                }
+            }
+            let Some((member, rest)) = path.split_first() else {
+                result
+                    .points_to
+                    .extend(roots.into_iter().filter(AbstractLoc::callback));
+                break;
+            };
             let mut next = BTreeSet::new();
             for (cell, stored) in &self.heap {
                 if roots.contains(&cell.object)
                     && (*member == Member::Any
                         || overlap(&cell.member, &member.storage(body, cell.object)))
                 {
-                    if i + 1 == path.len() {
-                        result.include_callbacks(&stored.value);
-                    } else {
-                        next.extend(&stored.value.points_to);
-                    }
+                    next.extend(&stored.value.points_to);
                 }
             }
-            if next.is_empty() {
-                break;
-            }
             roots = next;
+            path = rest;
         }
     }
 

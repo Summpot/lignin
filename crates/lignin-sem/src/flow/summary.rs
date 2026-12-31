@@ -7,6 +7,8 @@ pub enum Target {
     Receiver,
     Global,
     Argument(usize),
+    /// A lexical input of a nested body, independent of formal arguments.
+    Capture(usize),
     Result,
 }
 
