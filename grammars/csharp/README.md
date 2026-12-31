@@ -5,7 +5,7 @@ Choose the source view according to the analysis.
 | Rust entry point | Code represented by syntax nodes |
 |---|---|
 | `parse_csharp` | Complete source alternatives, with literal `#if false` bodies preserved as disabled text |
-| `parse_csharp_written` | Complete alternatives including `#if false`, useful for source-formatting checks |
+| `parse_csharp_written` | Complete alternatives including `#if false`, with configuration selection reported in the result |
 | `CsharpPreprocessor::new(symbols).parse` | One active configuration, including file-local `#define` and `#undef` |
 
 All three views preserve original UTF-8 bytes and line breaks. When
@@ -17,6 +17,23 @@ In a source view, alternatives share a continuation. A conditional
 `using` declaration is guarded at the end of the enclosing block. An
 explicit configuration also resolves correlations between separate
 directives that test the same symbol.
+
+`parse_csharp_written` returns a `CsharpSourceParse`. Its `used_configuration`
+flag is true when recovery selected an alternative using file-local symbols,
+even if the resulting tree has no errors. For a two-version comparison, if
+either side required selection, mark the comparison as partial and parse
+both versions with the same `CsharpPreprocessor` settings. Check diagnostics
+and completeness on both trees as well.
+
+```rust
+use lignin_lang_csharp::parse_csharp_written;
+
+let source = "#if false\nclass Hidden {}\n#else\nclass Visible {}\n#endif";
+let parsed = parse_csharp_written(source);
+assert!(!parsed.used_configuration);
+assert!(parsed.tree.diagnostics.is_empty());
+assert!(!parsed.tree.is_incomplete());
+```
 
 ## Inspect executable bodies
 

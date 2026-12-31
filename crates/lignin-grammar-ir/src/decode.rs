@@ -738,49 +738,10 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
                     recover = Some(decode_recover(&list[1..]));
                     continue;
                 }
-                Some("guard") => {
-                    if list.len() >= 3 {
-                        let pred = &list[1];
-                        let (peek, ctx_cond) = decode_guard_pred(pred)?;
-                        let item = if list.len() == 3 {
-                            decode_rule_item(&list[2])?
-                        } else {
-                            let mut seq = Vec::new();
-                            for b in &list[2..] {
-                                seq.push(decode_rule_item(b)?);
-                            }
-                            RuleItem::Seq(seq)
-                        };
-                        branches.push(ChoiceBranch {
-                            kind: ChoiceBranchKind::Guard { peek, ctx_cond },
-                            item,
-                        });
-                        continue;
-                    }
-                }
-                Some("try") => {
-                    let mut seq = Vec::new();
-                    for b in &list[1..] {
-                        seq.push(decode_rule_item(b)?);
-                    }
-                    let item = if seq.len() == 1 {
-                        seq.pop().unwrap()
-                    } else {
-                        RuleItem::Seq(seq)
-                    };
-                    branches.push(ChoiceBranch {
-                        kind: ChoiceBranchKind::Try,
-                        item,
-                    });
-                    continue;
-                }
                 _ => {}
             }
         }
-        branches.push(ChoiceBranch {
-            kind: ChoiceBranchKind::Default,
-            item: decode_rule_item(expr)?,
-        });
+        branches.push(decode_branch(expr)?);
     }
 
     Ok(ChoiceForm {
@@ -791,6 +752,29 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
         recover,
         branches,
     })
+}
+
+// Choice rules and Pratt atoms use the same ordered guards and trials.
+fn decode_branch<V: SExprView>(expr: &V) -> Result<ChoiceBranch, DecodeError> {
+    let (kind, body) = match expr.as_list() {
+        Some([head, pred, body @ ..]) if head.as_symbol() == Some("guard") => {
+            let (peek, ctx_cond) = decode_guard_pred(pred)?;
+            (ChoiceBranchKind::Guard { peek, ctx_cond }, body)
+        }
+        Some([head, body @ ..]) if head.as_symbol() == Some("try") => (ChoiceBranchKind::Try, body),
+        _ => (ChoiceBranchKind::Default, std::slice::from_ref(expr)),
+    };
+    let item = match body {
+        [] => return Err(DecodeError::new(expr.span(), "missing branch target")),
+        [item] => decode_rule_item(item)?,
+        items => RuleItem::Seq(
+            items
+                .iter()
+                .map(decode_rule_item)
+                .collect::<Result<_, _>>()?,
+        ),
+    };
+    Ok(ChoiceBranch { kind, item })
 }
 
 fn decode_guard_pred<V: SExprView>(
@@ -926,21 +910,7 @@ fn decode_pratt<V: SExprView>(form: &V, rest: &[V]) -> Result<PrattForm, DecodeE
             match list.first().and_then(|v| v.as_symbol()) {
                 Some("atom") => {
                     for a in &list[1..] {
-                        if let Some(al) = a.as_list()
-                            && al.first().and_then(|v| v.as_symbol()) == Some("guard")
-                            && al.len() >= 3
-                        {
-                            let (peek, ctx_cond) = decode_guard_pred(&al[1])?;
-                            atoms.push(ChoiceBranch {
-                                kind: ChoiceBranchKind::Guard { peek, ctx_cond },
-                                item: decode_rule_item(&al[2])?,
-                            });
-                        } else {
-                            atoms.push(ChoiceBranch {
-                                kind: ChoiceBranchKind::Default,
-                                item: decode_rule_item(a)?,
-                            });
-                        }
+                        atoms.push(decode_branch(a)?);
                     }
                 }
                 Some("prec") => {

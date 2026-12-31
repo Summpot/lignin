@@ -6,7 +6,7 @@ pub use generated::{ast, sem_tables};
 mod bodies;
 pub use bodies::{CsharpBody, CsharpDeclaration, executable_bodies};
 mod preprocessor;
-pub use preprocessor::{CsharpPreprocessor, parse_csharp_written};
+pub use preprocessor::{CsharpPreprocessor, CsharpSourceParse, parse_csharp_written};
 
 #[cfg(feature = "sem")]
 mod cfg;
@@ -31,7 +31,7 @@ impl StaticSyntaxLanguage for CsharpLanguage {
             Some(r) => (Self::PARSER.parse_file_with_reuse)(source, r),
             None => (Self::PARSER.parse_file)(source),
         };
-        preprocessor::parse_source_view(source, source, tree)
+        preprocessor::parse_source_view(source, source, tree).tree
     }
 }
 

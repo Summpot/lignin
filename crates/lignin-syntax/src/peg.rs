@@ -438,14 +438,42 @@ impl State {
                     pc = left;
                     continue;
                 }
-                Op::Choice(left, other) => {
-                    self.stack.push(Frame::Choice {
-                        start,
-                        other,
-                        cut: false,
-                    });
-                    pc = left;
-                    continue;
+                Op::Choice(left, mut other) => {
+                    let Some(Op::Token(mut kind)) = input.op(left) else {
+                        self.stack.push(Frame::Choice {
+                            start,
+                            other,
+                            cut: false,
+                        });
+                        pc = left;
+                        continue;
+                    };
+                    // Failed literal alternatives have no state to unwind. Scan
+                    // once for the whole run, charging fuel for each operation.
+                    let token = scan(input);
+                    let mut cost = 1; // first token, after the choice charged above
+                    loop {
+                        if *budget < cost || !input.runtime().consume_fuel(cost) {
+                            input.runtime().trap = Some(TrapCode::FuelExhausted);
+                            return false;
+                        }
+                        *budget -= cost;
+                        if token.token_kind == kind && (!token.is_eof() || token.is_virtual_asi()) {
+                            cursor.pos = token.token_end;
+                            cursor.prev = token.next_prev_kind;
+                            break true;
+                        }
+                        pc = other;
+                        let Some(Op::Choice(arm, next)) = input.op(pc) else {
+                            continue 'eval;
+                        };
+                        let Some(Op::Token(k)) = input.op(arm) else {
+                            continue 'eval;
+                        };
+                        kind = k;
+                        other = next;
+                        cost = 2; // next choice and its first token
+                    }
                 }
                 Op::Optional(body) | Op::Repeat(body) | Op::Look { body, .. } | Op::Scope(body) => {
                     self.stack.push(match op {
@@ -626,6 +654,42 @@ mod tests {
         fn runtime(&mut self) -> &mut HostRuntime {
             &mut self.rt
         }
+    }
+
+    #[test]
+    fn token_choices_share_a_scan_and_preserve_cost_and_fallback() {
+        use Op::*;
+        // (1 | 2 | 3 | (4 5)) followed by EOF
+        let code = vec![
+            Seq(1, 10),
+            Choice(2, 3),
+            Token(1),
+            Choice(4, 5),
+            Token(2),
+            Choice(6, 7),
+            Token(3),
+            Seq(8, 9),
+            Token(4),
+            Token(5),
+            Eof,
+        ];
+        let mut t = Tokens::new(code.clone(), &[3]);
+        t.rt.fuel_rem = 8;
+        assert!(matches(&mut t, 0, 0));
+        assert_eq!(t.scans, 2);
+        assert_eq!(t.rt.fuel_rem, 0);
+        let mut t = Tokens::new(code.clone(), &[4, 5]);
+        assert!(matches(&mut t, 0, 0));
+        assert!(!matches(&mut t, 0, 1));
+        assert!(!matches(&mut t, 0, 2));
+        let mut t = Tokens::new(code, &[3]);
+        t.rt.fuel_rem = 6;
+        assert!(!matches(&mut t, 0, 0));
+        assert_eq!(t.rt.trap, Some(TrapCode::FuelExhausted));
+        let mut cycle = Tokens::new(vec![Choice(1, 0), Token(2)], &[1]);
+        cycle.rt.fuel_rem = 17;
+        assert!(!matches(&mut cycle, 0, 0));
+        assert_eq!(cycle.rt.trap, Some(TrapCode::FuelExhausted));
     }
 
     #[test]

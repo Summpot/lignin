@@ -92,6 +92,8 @@ fn malformed_inputs_are_detected_without_losing_source() {
         "import {a b} from 't'",
         "class {}",
         "const a = (x y) => y;",
+        "const a = async (x + y) => y;",
+        "const a = async\n(x) => x;",
         "let x = a ?? ;",
         "import { a, } from ;",
         "export * as a \"x\";",
@@ -100,6 +102,96 @@ fn malformed_inputs_are_detected_without_losing_source() {
         assert!(!tree.diagnostics.is_empty(), "{source:?}");
         assert_eq!(tree.live_root.text(ast::static_token_text), source);
     }
+}
+
+#[test]
+fn missing_function_body_does_not_capture_later_declarations() {
+    use lignin_std::AstNode;
+
+    for header in ["function broken( { }", "function broken()"] {
+        let src = format!("function before(){{}}; {header}; function after(){{}};");
+        let tree = parse_javascript(&src);
+        assert_eq!(tree.live_root.text(ast::static_token_text), src);
+        assert!(!tree.diagnostics.is_empty());
+        let root = ast::Program::cast(lignin_syntax::SyntaxNode::new_root(tree.live_root)).unwrap();
+        let functions: Vec<_> = root
+            .statements()
+            .filter_map(|s| match s.unwrap() {
+                ast::Stmt::FuncDecl(f) => Some((
+                    f.name().unwrap().text(ast::static_token_text).to_owned(),
+                    f.is_incomplete(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            functions,
+            [
+                ("before".to_owned(), false),
+                ("broken".to_owned(), true),
+                ("after".to_owned(), false)
+            ]
+        );
+    }
+}
+
+#[test]
+fn async_arrows_have_parameters_and_async_calls_have_arguments() {
+    use ast::{Expr, Stmt};
+    let src = concat!(
+        "async (path, opts = get({}), ...args) => path; async(path);",
+        "async (re = /[)]/, text = `x)`) => re; async(re = /[)]/);",
+        "async (outer = async (re = /[)]/) => re) => outer; async(s = `x)=>abc`);",
+    );
+    let tree = parse_javascript(src);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let root = lignin_lang_javascript::parse_javascript_root(src).unwrap();
+    let mut exprs = root.statements().map(|stmt| {
+        let Stmt::ExprStmt(s) = stmt.unwrap() else {
+            panic!("expected an expression statement")
+        };
+        s.expr().unwrap().first().unwrap()
+    });
+    for arity in [3, 2, 1] {
+        let Expr::ArrowExpr(arrow) = exprs.next().unwrap() else {
+            panic!("expected an arrow")
+        };
+        let Expr::AsyncParameters(head) = arrow.lhs().unwrap() else {
+            panic!("expected async parameters")
+        };
+        assert_eq!(head.params().unwrap().items().len(), arity);
+        assert!(matches!(exprs.next(), Some(Expr::CallExpr(_))));
+    }
+    assert_eq!(
+        tree.live_root
+            .arena
+            .nodes
+            .iter()
+            .filter(|n| n.kind == ast::SyntaxKind::AsyncParameters as u16)
+            .count(),
+        4
+    );
+    let nested = format!("{}x{};", "async(x = ".repeat(24), ")".repeat(24));
+    let tree = parse_javascript(&nested);
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    assert_eq!(tree.live_root.text(ast::static_token_text), nested);
+}
+
+#[test]
+fn trimmed_ranges_skip_comments_and_automatic_semicolons() {
+    use lignin_std::AstNode;
+    let text = ast::static_token_text;
+    let src = "// 说明\r\nconst f = async (x) => /* keep */ x // trailing\r\n";
+    let root = lignin_lang_javascript::parse_javascript_root(src).unwrap();
+    let stmt = root.statements().next().unwrap().unwrap();
+    for node in [root.syntax(), stmt.syntax()] {
+        assert_eq!(
+            node.trimmed_range(text).unwrap().slice_str(src),
+            "const f = async (x) => /* keep */ x"
+        );
+    }
+    let empty = lignin_lang_javascript::parse_javascript_root(" // only trivia\n").unwrap();
+    assert_eq!(empty.syntax().trimmed_range(text), None);
 }
 
 #[test]

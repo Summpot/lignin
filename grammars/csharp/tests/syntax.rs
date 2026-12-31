@@ -39,6 +39,84 @@ fn calls(tree: &LigninFileTree) -> Vec<String> {
 }
 
 #[test]
+fn named_casts_accept_type_queries_and_their_postfix_operations() {
+    let src = r#"class C {
+        System.Type M() => (System.Type)typeof(C);
+        Size N() => (Size)sizeof(int);
+        void Run() { ((Task)typeof(C).GetMethod("Run")!.Invoke(this, null)!).Wait(); }
+    }"#;
+    let t = parse_csharp(src);
+    valid(src, &t);
+    let casts = nodes::<ast::CastExpr>(&t);
+    assert_eq!(casts.len(), 3);
+    for (cast, keyword) in casts.iter().zip(["typeof", "sizeof"]) {
+        let ast::Expr::TypeQuery(query) = cast.operand().unwrap() else {
+            panic!("expected {keyword} as the cast operand")
+        };
+        assert_eq!(query.keyword().unwrap().text(text), keyword);
+    }
+    assert_eq!(
+        casts[2].operand().unwrap().syntax().text(text).trim(),
+        r#"typeof(C).GetMethod("Run")!.Invoke(this, null)!"#
+    );
+}
+
+#[test]
+fn declarations_keep_event_names_and_overload_details() {
+    let src = r#"class C {
+        event Action Opened;
+        event Action Closed;
+        void Run() {}
+        void Run(params string[] args) {}
+        void IFoo.Run<T, U>() { int Local(int x) => x; }
+    }"#;
+    let parsed = parse_csharp_written(src);
+    assert!(!parsed.used_configuration);
+    let t = &parsed.tree;
+    valid(src, t);
+    let events = nodes::<ast::EventDecl>(t);
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| e.name().unwrap().text(text).to_owned())
+            .collect::<Vec<_>>(),
+        ["Opened", "Closed"]
+    );
+    let methods = nodes::<ast::MethodDecl>(t);
+    assert_eq!(methods.len(), 4);
+    assert!(methods[0].params().unwrap().items().is_empty());
+    let ast::Param::Parameter(p) = methods[1]
+        .params()
+        .unwrap()
+        .items()
+        .next()
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected params parameter")
+    };
+    assert_eq!(p.syntax().text(text).trim(), "params string[] args");
+    assert_eq!(
+        p.field_type().unwrap().syntax().text(text).trim(),
+        "string[]"
+    );
+    assert_eq!(
+        nodes::<ast::QualifierPart>(t)[0].name().unwrap().text(text),
+        "IFoo"
+    );
+    assert_eq!(nodes::<ast::TypeParam>(t).len(), 2);
+    assert_eq!(
+        nodes::<ast::LocalFunction>(t)[0]
+            .method()
+            .unwrap()
+            .name()
+            .unwrap()
+            .text(text),
+        "Local"
+    );
+}
+
+#[test]
 fn directives_between_clauses_remain_visible_and_else_binds_to_the_inner_if() {
     let source = "class 示例 {\r\nvoid M() {\r\n#region 条件\r\nif(a) if(b) Yes(); // 好\r\n#endregion\r\n#region 否\r\nelse No();\r\n#endregion\r\nAfter();\r\n}\r\n}";
     let t = parse_csharp(source);
@@ -173,8 +251,9 @@ fn source_and_configuration_views_preserve_split_headers_and_other_conditionals(
     valid(src, &source);
     assert_eq!(calls(&source), ["Yes", "No"]);
     let written = parse_csharp_written(src);
-    valid(src, &written);
-    assert_eq!(calls(&written), ["Yes", "No", "Disabled"]);
+    assert!(written.used_configuration);
+    valid(src, &written.tree);
+    assert_eq!(calls(&written.tree), ["Yes", "No", "Disabled"]);
     let active = CsharpPreprocessor::new(["A", "B"]).parse(src);
     valid(src, &active);
     assert_eq!(calls(&active), ["Yes"]);
@@ -187,6 +266,31 @@ fn source_and_configuration_views_preserve_split_headers_and_other_conditionals(
             .trim(),
         "int"
     );
+}
+
+#[test]
+fn written_parse_reports_selection_only_when_it_recovered_split_syntax() {
+    let src = concat!(
+        "#define Station\nclass Main { void Send(int[] values) {\n#if Station\n",
+        "foreach (var v in values)\n#endif\n{ Receive(); } } int Receive() => 1; }"
+    );
+    let parsed = parse_csharp_written(src);
+    assert!(parsed.used_configuration);
+    valid(src, &parsed.tree);
+    assert_eq!(nodes::<ast::MethodDecl>(&parsed.tree).len(), 2);
+    assert_eq!(calls(&parsed.tree), ["Receive"]);
+
+    let complete = "#if false\nHidden();\n#else\nVisible();\n#endif";
+    let parsed = parse_csharp_written(complete);
+    assert!(!parsed.used_configuration);
+    valid(complete, &parsed.tree);
+    assert_eq!(calls(&parsed.tree), ["Hidden", "Visible"]);
+    for invalid in ["class C {", "#if X\nBad(,);\n#endif", "#if UNKNOWN\nX();"] {
+        let parsed = parse_csharp_written(invalid);
+        assert!(!parsed.used_configuration);
+        assert!(!parsed.tree.diagnostics.is_empty());
+        assert_eq!(parsed.tree.live_root.text(text), invalid);
+    }
 }
 
 #[test]
@@ -212,7 +316,7 @@ fn incomplete_directives_and_nested_bodies_keep_original_byte_offsets() {
         let prefix = &src[..end];
         for tree in [
             parse_csharp(prefix),
-            parse_csharp_written(prefix),
+            parse_csharp_written(prefix).tree,
             spring.parse(prefix),
             CsharpPreprocessor::default().parse(prefix),
         ] {

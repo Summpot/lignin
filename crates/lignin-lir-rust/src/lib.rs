@@ -1224,6 +1224,30 @@ pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
     emit_finalize(&mut out, "st", "source");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
+    // A frontend can set the root rule's :ctx parameters in declaration order.
+    // Context bit positions are shared with other rules and can differ by dialect.
+    if let Some(root) = compiled
+        .rules
+        .iter()
+        .find(|r| compiled.root_rule.as_ref() == Some(&r.name) && !r.ctx_params.is_empty())
+    {
+        let _ = writeln!(
+            out,
+            "pub(crate) fn parse_with_context(source: &str, values: [bool; {}]) -> LigninFileTree {{",
+            root.ctx_params.len()
+        );
+        let _ = writeln!(out, "    let mut st = ParseState::new(source, None);");
+        for (i, param) in root.ctx_params.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "    st.rt.ctx_mask |= (values[{i}] as u8) << {};",
+                param.bit
+            );
+        }
+        let _ = writeln!(out, "    {}(&mut st);", lir.root_func);
+        // A list parsed in a different context cannot seed a default-mode restart.
+        let _ = writeln!(out, "    finalize_tree(st, source)\n}}\n");
+    }
     let _ = writeln!(
         out,
         "pub fn parse_file_with_reuse(source: &str, reuse: &lignin_syntax::BoundaryReuseCtx) -> LigninFileTree {{"

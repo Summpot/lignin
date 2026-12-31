@@ -156,9 +156,21 @@ C and C++ track local typedefs and shadowing. If a name comes from an
 unavailable header, the parser uses the surrounding syntax to distinguish
 declarations from expressions. A standalone uppercase C++ invocation
 can be a `MacroInvocation` instead of a `CallExpr`. The parsers preserve
-disabled text under `#if 0` in C and C++ and `#if false` in C#. The
-[C# Rust frontend](grammars/csharp/README.md) also offers written-source
-and active-code views, including file-local defines and project symbols.
+disabled text under `#if 0` in C and C++ and `#if false` in C#.
+
+For source comparisons, use the Rust functions `parse_c_written`,
+`parse_cpp_written` or [`parse_csharp_written`](grammars/csharp/README.md)
+to include declarations in those branches. The C and C++ functions return
+a `LigninFileTree` and parse both sides without expanding macros. Disabled
+prose or directives splitting a declaration can cause syntax errors.
+The C# result includes a `tree` and a `used_configuration` flag indicating
+whether any alternatives were excluded to recover split syntax.
+
+Check diagnostics and `tree.is_incomplete()` before treating a missing
+declaration as a deletion. A recovered tree can still contain complete
+declarations after an error. For a member's original UTF-8 byte range,
+`node.trimmed_range(ast::static_token_text)` on a `SyntaxNode` excludes
+outer comments and whitespace, preserving comments inside the body.
 
 The JSON grammar accepts comments and newline-separated top-level values.
 It rejects trailing commas, invalid escapes and leading zeroes. It does not
@@ -335,9 +347,22 @@ Operator predicates can also use a boolean declared by `:ctx`. For example,
 Rust distinguishes a call from a new statement after a block with
 `:when (not (and statement (after RBRACE)))`.
 
-A `(try Rule)` alternative normally commits after consuming input without
-recovery. Otherwise the parser restores the checkpoint and tries the next
-alternative. CSS uses this to distinguish `a:hover { … }` from a declaration.
+When the root rule has `:ctx` parameters, the generated Rust frontend can
+call `parse_with_context(source, [true])` for one flag, or pass multiple
+booleans in declaration order. C and C++ use this for the written view.
+
+For a root ending in `(field items (* Item))`, `(@recover :consume true)`
+allows parsing to resume after a stray token between items. A delimited
+list can use `(@recover :until (RBRACE) :consume true)` before its closing
+brace. The parser reports the unexpected token, keeps it in a
+`BogusNode`, and retries the next item. Delimiters in the recovery stack
+remain available to the enclosing rule.
+
+In a choice or a Pratt atom list, a `(try Rule)` alternative normally commits
+after consuming input without recovery. Otherwise the parser restores the
+checkpoint and tries the next alternative. JavaScript uses this to recognize
+async arrow parameters with regular expressions in their default values.
+CSS uses it to distinguish `a:hover { … }` from a declaration.
 A node can place `(cut)` after a distinguishing prefix. Once that prefix
 succeeds without recovery, later errors stay in the innermost active trial.
 For example, Rust commits to a pattern parameter at its colon.

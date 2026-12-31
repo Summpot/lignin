@@ -127,15 +127,18 @@
       (token IGNORED_IF #rx"[ \t]*#[ \t]*if(def|ndef)?[^\r\n]*")
       (token IGNORED_ELSE #rx"[ \t]*#[ \t]*el(se|if)[^\r\n]*")
       (token IGNORED_END #rx"[ \t]*#[ \t]*endif[^\r\n]*")
-      (token IGNORED_LINE #rx"[^\r\n]+")))
+      (token IGNORED_LINE #rx"[^\r\n]+"))
+    (mode macro_name :extends default
+      (token UPPER_NAME #rx"[A-Z_][A-Z_0-9]+")))
 
-  (node TranslationUnit (@reparse-list items) (field items (* Item)))
+  (node TranslationUnit (:ctx (written bool false)) (@recover :consume true)
+    (@reparse-list items) (field items (* Item)))
   (rewrite-entry Stmt)
   (rewrite-entry Type)
 
   ;; Keep directives as logical lines, including backslash continuations.
   ;; Attribute, assembler and macro payloads may use their own syntax.
-  (node Directive (field value (alt DIRECTIVE DisabledRegion)))
+  (node Directive (field value (alt DIRECTIVE (guard written PP_OFF) DisabledRegion)))
   ;; Literal #if 0 bodies need not contain C tokens. Resume ordinary
   ;; lexing at the first sibling branch or matching #endif.
   (node DisabledRegion PP_OFF (with-lex-mode disabled
@@ -186,8 +189,19 @@
          "_BitInt" (KnownType env) (seq (UnknownType env) (alt (seq (+ "*") (ahead (alt ")" "[" (seq Parens ")") "const" "volatile"))) "const" "volatile"))))
   (predicate CastStart (:param env symbols) "("
     (alt (TypeStart env)
-         (seq (UnknownType env) ")" (ahead (alt IDENT NUMBER STRING CHARACTER "{" "!" "~" "sizeof" "alignof" "_Alignof")))))
-  (predicate MacroPrefix IDENT (ahead (alt BuiltinHead (seq IDENT IDENT) (seq IDENT "*" IDENT))))
+         (seq (UnknownType env) ")" (ahead (alt IDENT NUMBER STRING CHARACTER "{" "!" "~" "sizeof" "alignof" "_Alignof"
+           (CastStart env))))))
+  ;; In 'D value OPTIONAL', keep D as the type and value as the name.
+  ;; OPTIONAL remains an ordinary identifier when used as the name in 'D OPTIONAL'.
+  (predicate NameAfterPrefix
+    (not (seq (tok IDENT "OPTIONAL") (alt ")" "," "=" DIRECTIVE PP_OFF))) IDENT)
+  (predicate MacroPrefix IDENT (ahead (alt BuiltinHead (seq IDENT NameAfterPrefix) (seq IDENT "*" IDENT))))
+  ;; A parameter annotation must leave a type and declarator. In particular,
+  ;; OUT D *p and IN OUT void *p have prefixes, while D OUT and OUT *p do not.
+  (predicate ParamPrefix IDENT
+    (ahead (alt BuiltinHead "struct" "union" "enum"
+       (seq IDENT (alt NameAfterPrefix "*" BuiltinHead))
+       (seq (alt "const" "volatile") (alt BuiltinHead "struct" "union" "enum" (seq IDENT (alt IDENT "*")))))))
   (predicate Convention IDENT (ahead (seq IDENT "(")))
   (predicate ResultHead (* PrefixHead (* DIRECTIVE)) (? MacroPrefix)
     (alt (+ BuiltinHead) (seq IDENT Parens (ahead IDENT)) (seq (alt "struct" "union" "enum") IDENT)
@@ -244,7 +258,8 @@
     (* (guard (or (not (peek "[")) (peek "[" "[")) (alt Attribute GnuAttribute))))
   (template modifiers ()
     (* (guard (and (not (peek "_Atomic" "(")) (or (not (peek "[")) (peek "[" "["))) (seq Modifier (* Directive)))))
-  (node Type (modifiers) (field specifier TypeSpecifier) (modifiers))
+  (node Type (modifiers) (? (guard (matches MacroPrefix) IDENT))
+    (field specifier TypeSpecifier) (modifiers))
   (choice TypeSpecifier
     (guard (matches TypeMacro) MacroType)
     PrimitiveType AtomicType TypeofType BitIntType RecordDecl EnumDecl NamedType)
@@ -260,7 +275,8 @@
   (choice TypeOrExpr (guard (matches TypeStart (symbols)) TypeRef) ExprList)
   (node RecordDecl (field keyword (alt "struct" "union")) (attributes)
     (? (field name IDENT)) (? (field body RecordBody)) (attributes))
-  (node RecordBody (@symbol-scope) "{" (field members (* RecordMember)) "}")
+  (node RecordBody (@symbol-scope) (@recover :until (RBRACE) :consume true)
+    "{" (field members (* RecordMember)) "}")
   (choice RecordMember (guard (and (peek IDENT "(") (matches MacroCall)) MacroItem)
     Directive StaticAssert FieldDecl EmptyStmt)
   (node FieldDecl (field type Type) (? (seq Field (* (seq "," Field)))) ";")
@@ -295,15 +311,31 @@
   (node GroupedAbstract "(" (field value AbstractDeclarator) ")")
   (template separator ()
     (alt (guard (not (peek "," ")")) ",") (virtual END :anchor before-trivia :when (peek RPAREN))))
-  (node ParamList "(" (field items (* (seq Param (separator)))) ")")
+  ;; A declaration with its own terminator cannot be the next parameter
+  ;; or argument. Leave it to the outer list when a ')' is missing.
+  (predicate NewFunction FunctionHead (ahead (alt "{" ";")))
+  (node ParamList (@recover :until (RPAREN SEMI LBRACE RBRACE) :consume true)
+    "(" (field items (* (guard (not (and (has-preceding-newline) (matches NewFunction)))
+                         (seq Param (separator))))) ")")
   (node Param (alt "..." Parameter))
-  (node Parameter (field type Type) (* Pointer) (? (field name (bind IDENT 0)))
-    (? (guard (or (peek "(" "*") (peek "(" QUALIFIER)) GroupedParam)) (suffixes) (attributes))
+  (template param-prefix () (* (guard (matches ParamPrefix) IDENT)))
+  ;; In '* RESTRICT_MACRO dst' the qualifier precedes the name. Leave
+  ;; '* dst OPTIONAL' to the name and trailing annotation instead.
+  (predicate PointerMacroHead IDENT NameAfterPrefix)
+  (template pointer-macro ()
+    (guard (and (after STAR) (peek IDENT IDENT) (matches PointerMacroHead))
+      (with-lex-mode macro_name (guard (peek UPPER_NAME) (with-lex-mode default IDENT)))))
+  (node Parameter (param-prefix) (field type Type) (* Pointer) (pointer-macro) (? (field name (bind IDENT 0)))
+    (? (guard (or (peek "(" "*") (peek "(" QUALIFIER)) GroupedParam)) (suffixes) (attributes)
+    (? (guard (peek IDENT) MacroSuffix))
+    (? (seq (+ Directive) "=" (field default Initializer) (+ Directive))))
+  (node MacroSuffix (with-lex-mode macro_name (virtual END :anchor before-trivia :when (peek UPPER_NAME)))
+    (field name IDENT) (? ParenTokens))
   (node GroupedParam "(" (* QUALIFIER) (+ Pointer) (? (field name (bind IDENT 0))) (suffixes) ")")
   (node TypedefDecl (? EXTENSION) "typedef" (field type Type)
     (? (seq (field first AliasDeclarator) (* (seq "," AliasDeclarator)))) ";")
   (node FuncDecl (@symbol-scope) (@contributes-interface)
-    (? (guard (matches MacroPrefix) IDENT)) (field result Type) (* Pointer)
+    (field result Type) (* Pointer)
     (? (guard (matches Convention) IDENT)) (field name (bind IDENT 0)) (attributes) (field params ParamList)
     (* (alt GnuAttribute (guard (peek "[" "[") Attribute) AsmExpr MacroAttribute))
     (* (guard (not (peek IDENT)) VarDecl)) (field body (alt Block ";")))
@@ -311,7 +343,11 @@
   (node VarDecl (field type Type) (? (field variables Declarators)) ";")
   (node Declarators (field first InitDeclarator) (* (seq "," InitDeclarator)))
   (node InitDeclarator (field declarator Declarator) (? (seq AsmExpr (attributes))) (? (seq "=" (field value Initializer))))
-  (choice Initializer InitList Expr)
+  (choice Initializer (guard (peek IDENT IDENT) MacroString) InitList Expr)
+  ;; Adjacent object-like macros can expand to concatenated string literals.
+  (node MacroString
+    (with-lex-mode macro_name (virtual END :anchor before-trivia :when (peek UPPER_NAME)))
+    IDENT (with-lex-mode macro_name (+ UPPER_NAME)))
   (node InitList "{" (field items (* (alt (guard (or (peek DIRECTIVE) (peek PP_OFF)) Directive) InitItem))) "}")
   (node InitItem
     (? (guard (or (not (peek IDENT)) (peek IDENT ":"))
@@ -320,7 +356,8 @@
     (alt "," (virtual END :anchor before-trivia :when (or (peek RBRACE) (peek DIRECTIVE)))))
   (node Designator (alt (seq "." IDENT) (seq "[" Expr (? (seq "..." Expr)) "]")))
 
-  (node Block (@symbol-scope) "{" (field stmts (* Stmt)) "}")
+  (node Block (@symbol-scope) (@recover :until (RBRACE) :consume true)
+    "{" (field stmts (* Stmt)) "}")
   (choice Stmt
     (guard (peek IDENT ":") LabelStmt)
     (guard (and (peek IDENT "(") (matches MacroLoop)) MacroLoopStmt)
@@ -367,7 +404,9 @@
          (Expr :min-bp 160)))
   (node GenericExpr "_Generic" "(" (field control Expr) "," GenericArm (* (seq "," GenericArm)) ")")
   (node GenericArm (alt "default" TypeRef) ":" (field value Expr))
-  (node CallArgs "(" (field items (* (seq Argument (separator)))) ")")
+  (node CallArgs (@recover :until (RPAREN SEMI RBRACE) :consume true)
+    "(" (field items (* (guard (not (and (has-preceding-newline) (matches NewFunction)))
+                         (seq Argument (separator))))) ")")
   (choice Argument
     (guard (or (peek "struct") (peek "union") (peek "enum") (matches BuiltinHead)
                (peek "const") (peek "volatile") (peek IDENT "*" ")") (peek IDENT "*" ",")) TypeRef)

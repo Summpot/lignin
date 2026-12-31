@@ -2218,6 +2218,7 @@ fn resolve_boundary_target_kind(
 
 struct LirEmitCtx<'a> {
     compiled: &'a CompiledGrammarIr,
+    recovering_list: Option<u16>,
     guard_metric: LirLayoutMetric,
     ctx_bits: &'a BTreeMap<String, u8>,
     strings: Vec<String>,
@@ -2731,7 +2732,8 @@ fn insert_operator_arm(
 fn parser_name(rule: &str) -> String {
     let name = to_snake_case(rule);
     match name.as_str() {
-        "file" | "file_with_reuse" | "boundary" | "template_fragment" | "events" | "interface" => {
+        "file" | "file_with_reuse" | "with_context" | "boundary" | "template_fragment"
+        | "events" | "interface" => {
             format!("rule_{name}")
         }
         _ => format!("parse_{name}"),
@@ -2751,6 +2753,7 @@ fn build_parser_lir(
         .unwrap_or_default();
     let mut ctx = LirEmitCtx {
         compiled,
+        recovering_list: None,
         guard_metric: guard_metric.into(),
         ctx_bits,
         strings: compiled.predicates.strings.clone(),
@@ -2799,6 +2802,11 @@ fn build_parser_lir(
         }
         match &r.body {
             CompiledRuleBody::Sequence(items) => {
+                let tail = recovery_list(r, items, r.name == root_name);
+                ctx.recovering_list = match tail {
+                    Some((kind, CompiledSeqItem::Rule { .. })) => Some(kind),
+                    _ => None,
+                };
                 let mark = locals.len() as u16;
                 if !r.cover_tables.is_empty() {
                     locals.push(LirType::U32);
@@ -2938,19 +2946,24 @@ fn build_parser_lir(
                             } = it
                             && r.recover_until.contains(kind)
                         {
-                            let stop = LirExpr::RecoveryContains {
-                                kind_expr: Box::new(LirExpr::Peek(PeekQuery::Kind {
-                                    lookahead: 0,
-                                })),
-                            };
+                            let mut stop = recovery_stop();
+                            // A guarded list can stop before syntax belonging to
+                            // its caller, even when the closing token is missing.
+                            if let Some((_, CompiledSeqItem::Guard { pred, .. })) = tail {
+                                let guard = ctx.lower_ctx_cond(pred);
+                                if read_only_guard(&guard) {
+                                    stop = LirExpr::OrElse(
+                                        Box::new(stop),
+                                        Box::new(LirExpr::Cmp(
+                                            CmpOp::Eq,
+                                            Box::new(guard),
+                                            Box::new(LirExpr::Const32(0)),
+                                        )),
+                                    );
+                                }
+                            }
                             body.push(LirStmt::If {
-                                cond: LirExpr::OrElse(
-                                    Box::new(stop),
-                                    Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
-                                        lookahead: 0,
-                                        flag_mask: 1 << 3,
-                                    })),
-                                ),
+                                cond: stop,
                                 then_body: vec![],
                                 else_body: vec![
                                     LirStmt::EmitDiag {
@@ -3048,23 +3061,25 @@ fn build_parser_lir(
                     args: vec![LirExpr::Const32(0)],
                 });
                 // Emit `parse_<name>_bp(min_bp: U32)`
-                let mut bp_locals = vec![LirType::U32]; // local 1 = marker (param 0 = min_bp)
+                // Trial checkpoints are indexed after both min_bp and the
+                // expression marker. Keep them in one index space during emission.
+                let mut bp_slots = vec![LirType::U32, LirType::U32];
                 let marker_local: u16 = 1;
                 let mut bp_body = Vec::new();
                 bp_body.push(LirStmt::LocalSet(marker_local, LirExpr::EventMark));
 
-                // Resolve explicit guards before prefix operators. This permits e.g.
+                // Resolve explicit guards and trials before prefix operators. This permits e.g.
                 // a generic arrow and a prefix expression to share the same token.
                 let (guarded_atoms, plain_atoms): (Vec<_>, Vec<_>) = atoms
                     .iter()
                     .cloned()
-                    .partition(|b| !b.peek.is_empty() || b.ctx_cond.is_some());
+                    .partition(|b| b.is_try || !b.peek.is_empty() || b.ctx_cond.is_some());
                 let mut atom_body = Vec::new();
                 emit_choice_branches(
                     &plain_atoms,
                     r.syntax_kind,
                     &mut atom_body,
-                    &mut bp_locals,
+                    &mut bp_slots,
                     &mut ctx,
                     None,
                 );
@@ -3129,7 +3144,7 @@ fn build_parser_lir(
                     &guarded_atoms,
                     r.syntax_kind,
                     &mut bp_body,
-                    &mut bp_locals,
+                    &mut bp_slots,
                     &mut ctx,
                     Some(prefix_or_atom),
                 );
@@ -3266,10 +3281,11 @@ fn build_parser_lir(
                     });
                 }
 
+                let bp_locals = bp_slots.split_off(1);
                 functions.push(LirFunction {
                     name: bp_fn_name,
                     rule_kind: r.syntax_kind,
-                    params: vec![LirType::U32],
+                    params: bp_slots,
                     locals: bp_locals,
                     ret: None,
                     body: bp_body,
@@ -3309,6 +3325,50 @@ fn build_parser_lir(
         tables: ctx.tables,
         strings: ctx.strings,
     })
+}
+
+// A list of independent items can resume at the next item starter. A list
+// with separators instead recovers as a unit at its closing delimiter.
+fn recovery_list<'a>(
+    rule: &CompiledRule,
+    items: &'a [CompiledSeqItem],
+    root: bool,
+) -> Option<(u16, &'a CompiledSeqItem)> {
+    use CompiledSeqItem as Item;
+    if !rule.recover_consume {
+        return None;
+    }
+    let tail = match items {
+        [
+            ..,
+            item,
+            Item::Token {
+                kind,
+                required: true,
+            },
+        ] if rule.recover_until.contains(kind) => item,
+        [.., item] if root => item,
+        _ => return None,
+    };
+    let Item::Field { item, .. } = tail else {
+        return None;
+    };
+    let Item::RepeatZero { list_kind, item } = item.as_ref() else {
+        return None;
+    };
+    Some((*list_kind, item))
+}
+
+fn recovery_stop() -> LirExpr {
+    LirExpr::OrElse(
+        Box::new(LirExpr::RecoveryContains {
+            kind_expr: Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: 0 })),
+        }),
+        Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
+            lookahead: 0,
+            flag_mask: 1 << 3,
+        })),
+    )
 }
 
 fn find_boundary_target_kind(
@@ -3779,12 +3839,38 @@ fn emit_seq_item_lir(
                 .into_iter()
                 .map(|tk| (tk as u32, inner_body.clone()))
                 .collect();
+            // Preserve a stray token and retry FIRST(item) without stealing
+            // a delimiter owned by this or an enclosing recovery frame.
+            let default = if ctx.recovering_list == Some(*list_kind) {
+                vec![
+                    LirStmt::BrIf {
+                        label: lbl,
+                        cond: recovery_stop(),
+                    },
+                    LirStmt::EmitDiag {
+                        code: 1002,
+                        msg_id: ctx.intern_str("unexpected token between items"),
+                    },
+                    LirStmt::StartNode {
+                        kind: 0x0FFE,
+                        is_list: false,
+                        ctx_hazard: 0,
+                    },
+                    LirStmt::Bump {
+                        expected_kind: None,
+                        required: true,
+                    },
+                    LirStmt::FinishNode,
+                ]
+            } else {
+                vec![LirStmt::Br(lbl)]
+            };
             body.push(LirStmt::Loop {
                 label: lbl,
                 body: vec![LirStmt::Switch {
                     scrutinee: LirExpr::Peek(PeekQuery::Kind { lookahead: 0 }),
                     arms,
-                    default: vec![LirStmt::Br(lbl)],
+                    default,
                 }],
             });
             body.push(LirStmt::FinishNode);

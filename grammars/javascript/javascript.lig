@@ -179,9 +179,10 @@
     (guard (peek "let" "[") VarDecl)
     ExportDecl IfStmt ForStmt WhileStmt DoStmt SwitchStmt TryStmt
     ReturnStmt ThrowStmt JumpStmt DebuggerStmt WithStmt EmptyStmt ExprStmt)
+  ;; A missing opening brace must not turn later declarations into locals.
   (node Block
     (@recover :until (RBRACE) :consume false)
-    "{" (field stmts (* Stmt)) "}")
+    "{" (guard (after LBRACE) (field stmts (* Stmt))) "}")
   (node HtmlComment "--" ">" (with-lex-mode line (? COMMENT_TEXT)))
   (node EmptyStmt ";")
   (node ExprStmt (field expr ExprList) (end))
@@ -329,6 +330,17 @@
     (? (guard (not (has-preceding-newline)) (seq (? "*") (field value Expr)))))
   (node NewTarget "new" "." (tok IDENT "target"))
   (node AsyncParam (tok IDENT "async") (field name IDENT))
+  ;; A slash or backtick can hide either ')' or '=>' from default-mode
+  ;; lookahead. Use the real parameter parser for those defaults.
+  (predicate AsyncLiteral (tok IDENT "async") "("
+    (* (alt (GroupHead (kind)) (seq (not (alt "(" "[" "{" ")" TICK "/" "/=")) _)))
+    (alt TICK "/" "/="))
+  (predicate AsyncArrowHead (tok IDENT "async")
+    (ahead "(") (GroupHead (kind)) (not (has-preceding-newline)) "=>")
+  (node AsyncParameters (:ctx (async-params bool false)) (tok IDENT "async")
+    (virtual END :anchor before-trivia :when (not (has-preceding-newline)))
+    (field params (ParamList :async-params true))
+    (virtual END :anchor before-trivia :when (and (not (has-preceding-newline)) (peek "=>"))))
 
   (pratt Expr
     (:ctx (no-in bool false))
@@ -337,6 +349,12 @@
       (guard (peek "async" "function") FunctionExpr)
       (guard (peek "async" IDENT "=>") AsyncParam)
       (guard (peek "function") FunctionExpr)
+      (guard (not (peek "async" "(")) NameExpr)
+      ;; Commit to an obvious arrow even if its bindings are invalid. Avoid
+      ;; recursively speculating on nested calls with assignment arguments.
+      (guard (and (not (matches AsyncLiteral)) (matches AsyncArrowHead)) AsyncParameters)
+      (guard (and async-params (not (matches AsyncLiteral))) NameExpr)
+      (try AsyncParameters)
       NameExpr LiteralExpr ParenCover ArrayExpr ObjectExpr ClassExpr RegExpLiteral
       TemplateLiteral JsxElement YieldExpr "this" "super" "import")
     (prec

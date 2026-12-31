@@ -1184,6 +1184,11 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             ),
             ("object_head", "{ [key(a,b)](x,y,z) { return x; } };"),
             ("arrow_cover", "const fn = (x, y,) => (x + y);"),
+            (
+                "async_arrow",
+                "const fn = async (path) => path; async(path); async (re = /[)]/) => re;",
+            ),
+            ("missing_body", "function broken( { }; function after(){}"),
             ("bad_arrow_binding", "let f = (a, f()) => b;"),
             ("truncated", "const bad = {a: [1, 2"),
         ],
@@ -1242,6 +1247,18 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         &[
             ("function", "int sum(int a, int b) { return a + b; }"),
             (
+                "annotated_parameters",
+                "#define OUT\ntypedef int D; typedef void (*fn_t)(OUT D *result); int next(void) { return 1; }",
+            ),
+            (
+                "recover_items",
+                "int broken = ?; int next(void) { return 1; }",
+            ),
+            (
+                "missing_closer",
+                "void broken(int x\nint next(void) { return 1; }",
+            ),
+            (
                 "pointer_result",
                 "int (*select_op(int op))(int, int) { return op ? add : sub; }",
             ),
@@ -1266,6 +1283,15 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         &[
             ("template", "template<typename T> T id(T x) { return x; }"),
             (
+                "conditional_default",
+                "EXPORT BOOL Recv(__in UINT64 flags\n#ifdef __cplusplus\n= 0\n#endif\n);",
+            ),
+            (
+                "recover_items",
+                "namespace N { int bad = ?; int next() {} }",
+            ),
+            ("missing_closer", "void broken(\nint next() { return 1; }"),
+            (
                 "angles",
                 "void f(int a, int b, int c) { auto n = f<A<B>>(a); bool x = a < b > c; a >>= 1; }",
             ),
@@ -1282,6 +1308,10 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         lignin_lang_csharp::ast::static_token_text,
         &[
             ("record", "public record Box<T>(T Value) where T : class;"),
+            (
+                "type_queries",
+                "class C { T F() => (T)typeof(C); U G() => (U)sizeof(int); }",
+            ),
             (
                 "clause directives",
                 "class C { void M() {\n#region A\nif (a) A();\n#endregion\nelse B();\n#region B\ntry { Cc(); }\n#endregion\ncatch (E e) { D(e); } } }",

@@ -3,8 +3,8 @@ use lignin_base::{TextRange, TextSize};
 use lignin_bundled::{source_extension, workspace};
 use lignin_db::{RootKind, VfsPath};
 use lignin_lang_bash::{BashLanguage, ast as bash};
-use lignin_lang_c::{CLanguage, ast as c};
-use lignin_lang_cpp::{CppLanguage, ast as cpp};
+use lignin_lang_c::{CLanguage, ast as c, parse_c_written};
+use lignin_lang_cpp::{CppLanguage, ast as cpp, parse_cpp_written};
 use lignin_lang_csharp::{CsharpLanguage, ast as cs};
 use lignin_lang_embedded_template::{EmbeddedTemplateLanguage, ast as embedded_template};
 use lignin_lang_jsdoc::{JsdocLanguage, ast as jsdoc};
@@ -20,10 +20,17 @@ use lignin_std::{
     AstNode, StaticSyntaxLanguage,
     traits::{CallExpr, FunctionDecl, MemberAccess, SymbolDecl},
 };
-use lignin_syntax::SyntaxNode;
+use lignin_syntax::{LigninFileTree, SyntaxNode};
 
 fn parse<L: StaticSyntaxLanguage>(source: &str, valid: bool) -> Vec<SyntaxNode> {
-    let tree = L::parse_file(source, None);
+    check_tree::<L>(source, L::parse_file(source, None), valid)
+}
+
+fn check_tree<L: StaticSyntaxLanguage>(
+    source: &str,
+    tree: LigninFileTree,
+    valid: bool,
+) -> Vec<SyntaxNode> {
     assert_eq!(tree.live_root.text(L::static_token_text), source);
     assert_eq!(
         tree.diagnostics.is_empty() && !tree.is_incomplete(),
@@ -155,6 +162,190 @@ void g(void) {
     assert_eq!(texts::<c::Directive>(&nodes).len(), 1);
     assert_eq!(texts::<c::TypedefName>(&nodes), ["Op"]);
     assert_eq!(texts::<c::CastExpr>(&nodes).len(), 1);
+}
+
+#[test]
+fn c_family_annotations_preserve_parameter_types_names_and_following_functions() {
+    let src = concat!(
+        "#define OUT\r\ntypedef int D;\r\n",
+        "typedef void (*fn_t)(IN const A *first, IN OUT void *data, OUT D *result);\r\n",
+        "struct S { DATA_ALIGN UINT8 bytes[1]; };\r\n",
+        "// 接收\r\nEXPORT BOOL Recv(__in HANDLE handle, __out_opt D *packet,\r\n",
+        "    __in UINT64 seed\r\n#ifdef __cplusplus\r\n    = 0\r\n#endif\r\n);\r\n",
+        "static INLINE int next(float *HWY_RESTRICT dst, D IN, D *OUT, D *ptr OPTIONAL,\r\n",
+        "    IN D value OPTIONAL, const D other OPTIONAL, D *PTR OPTIONAL, D OPTIONAL) {\r\n",
+        "    const wchar_t label[] = DEVICE_NAME VERSION_LSTR;\r\n",
+        "    use((const char*)&ptr);\r\n",
+        "    return (UINT64)(ULONG_PTR)dst;\r\n}\r\n"
+    );
+    macro_rules! check {
+        ($lang:ty, $ast:ident) => {{
+            let nodes = parse::<$lang>(src, true);
+            let text = $ast::static_token_text;
+            let functions: Vec<_> = nodes
+                .iter()
+                .cloned()
+                .filter_map($ast::FuncDecl::cast)
+                .collect();
+            assert_eq!(functions.len(), 2);
+            for (func, name) in functions.iter().zip(["Recv", "next"]) {
+                let token = func.name().unwrap();
+                assert_eq!(token.text(text), name);
+                assert_eq!(
+                    token.token_text_range(text).start.0 as usize,
+                    src.find(name).unwrap()
+                );
+            }
+            let decl = functions[0].syntax().trimmed_range(text).unwrap();
+            assert_eq!(
+                decl.slice_str(src),
+                &src[src.find("EXPORT").unwrap()..src.find(");\r\nstatic").unwrap() + 2]
+            );
+            assert_eq!(texts::<$ast::Variable>(&nodes), ["bytes", "label"]);
+            let params: Vec<_> = nodes
+                .iter()
+                .cloned()
+                .filter_map($ast::Parameter::cast)
+                .collect();
+            assert_eq!(params.len(), 14);
+            for (p, (ty, name)) in params.iter().zip([
+                ("const A", "first"),
+                ("void", "data"),
+                ("D", "result"),
+                ("HANDLE", "handle"),
+                ("D", "packet"),
+                ("UINT64", "seed"),
+                ("float", "dst"),
+                ("D", "IN"),
+                ("D", "OUT"),
+                ("D", "ptr"),
+                ("D", "value"),
+                ("const D", "other"),
+                ("D", "PTR"),
+                ("D", "OPTIONAL"),
+            ]) {
+                assert_eq!(p.field_type().unwrap().syntax().text(text).trim(), ty);
+                assert_eq!(p.name().unwrap().text(text), name);
+            }
+            assert_eq!(params[5].default().unwrap().syntax().text(text).trim(), "0");
+            assert_eq!(
+                texts::<$ast::CastExpr>(&nodes),
+                [
+                    "(const char*)&ptr",
+                    "(UINT64)(ULONG_PTR)dst",
+                    "(ULONG_PTR)dst"
+                ]
+            );
+        }};
+    }
+    check!(CLanguage, c);
+    check!(CppLanguage, cpp);
+    parse::<CLanguage>("int f(int value = 0);", false);
+    parse::<CppLanguage>("int f(int value = 0);", true);
+}
+
+#[test]
+fn c_family_recovers_at_independent_declarations() {
+    for bad in [
+        "typedef void (*fn_t)(OUT D @bad);",
+        "typedef void (*fn_t)(int));",
+        "int bad = ?;",
+        "void bad(",
+        "void bad(int n",
+        "void bad( {",
+        "void bad() { call(?, nested(1, 2)); }",
+        "struct S { int @bad; };",
+    ] {
+        let src = format!("int before(void);\n{bad}\nint after(void) {{ return 2; }}");
+        macro_rules! check {
+            ($lang:ty, $ast:ident) => {{
+                let nodes = parse::<$lang>(&src, false);
+                let root = $ast::TranslationUnit::cast(nodes[0].clone()).unwrap();
+                let last = root.items().last().unwrap().unwrap();
+                let f = $ast::FuncDecl::cast(last.syntax().clone()).expect("following function");
+                assert!(!f.is_incomplete(), "{bad}");
+                let name = f.name().unwrap();
+                assert_eq!(name.text($ast::static_token_text), "after");
+                assert_eq!(
+                    name.token_text_range($ast::static_token_text).start.0 as usize,
+                    src.find("after").unwrap()
+                );
+            }};
+        }
+        check!(CLanguage, c);
+        check!(CppLanguage, cpp);
+    }
+    let nested = "namespace N { struct S { int bad = ?; int method() { return 1; } }; }";
+    let nodes = parse::<CppLanguage>(nested, false);
+    assert_eq!(
+        texts::<cpp::FuncDecl>(&nodes),
+        ["int method() { return 1; }"]
+    );
+    parse::<CppLanguage>("Widget w({ Foo(1), Foo(2) });", true);
+    let multiline = "int apply(\nint callback(int),\nint value\n) { return callback(value); }";
+    parse::<CLanguage>(multiline, true);
+    parse::<CppLanguage>(multiline, true);
+}
+
+#[test]
+fn c_family_written_view_parses_nested_disabled_code_at_original_offsets() {
+    let src = concat!(
+        "/* #if 0 */\r\n# if  0 // 关闭\r\n",
+        "int hidden(int i) { return i; }\r\n",
+        "#if 0\r\nint inner(void);\r\n#endif\r\n",
+        "#else\r\nint visible(void) { return 1; }\r\n#endif\r\n",
+        "void run(void) {\r\n#if 0\r\nhidden(2);\r\n#endif\r\n}\r\n",
+    );
+    macro_rules! check {
+        ($lang:ty, $ast:ident, $written:ident) => {{
+            let normal = parse::<$lang>(src, true);
+            assert_eq!(texts::<$ast::FuncDecl>(&normal).len(), 2);
+            assert!(texts::<$ast::CallExpr>(&normal).is_empty());
+            let nodes = check_tree::<$lang>(src, $written(src), true);
+            assert!(texts::<$ast::DisabledRegion>(&nodes).is_empty());
+            assert_eq!(texts::<$ast::CallExpr>(&nodes), ["hidden(2)"]);
+            let functions: Vec<_> = nodes
+                .iter()
+                .cloned()
+                .filter_map($ast::FuncDecl::cast)
+                .collect();
+            assert_eq!(functions.len(), 4);
+            let hidden = functions[0]
+                .syntax()
+                .trimmed_range($ast::static_token_text)
+                .unwrap();
+            assert_eq!(hidden.slice_str(src), "int hidden(int i) { return i; }");
+            let edited = src.replace("return i;", "/* edit */ return i;");
+            let nodes = check_tree::<$lang>(&edited, $written(&edited), true);
+            let changed: Vec<_> = nodes
+                .iter()
+                .cloned()
+                .filter_map($ast::FuncDecl::cast)
+                .zip(&functions)
+                .filter_map(|(new, old)| {
+                    let text = $ast::static_token_text;
+                    let before = old.syntax().trimmed_range(text).unwrap().slice_str(src);
+                    let after = new.syntax().trimmed_range(text).unwrap().slice_str(&edited);
+                    (before != after).then_some(after)
+                })
+                .collect();
+            assert_eq!(changed, ["int hidden(int i) { /* edit */ return i; }"]);
+            for (f, name) in functions.iter().zip(["hidden", "inner", "visible", "run"]) {
+                let token = f.name().unwrap();
+                assert_eq!(token.text($ast::static_token_text), name);
+                assert_eq!(
+                    token.token_text_range($ast::static_token_text).start.0 as usize,
+                    src.find(name).unwrap()
+                );
+            }
+            let bad = "#if 0\n@;\n#endif\nint after(void);";
+            parse::<$lang>(bad, true);
+            let nodes = check_tree::<$lang>(bad, $written(bad), false);
+            assert_eq!(texts::<$ast::FuncDecl>(&nodes), ["int after(void);"]);
+        }};
+    }
+    check!(CLanguage, c, parse_c_written);
+    check!(CppLanguage, cpp, parse_cpp_written);
 }
 
 #[test]
@@ -531,11 +722,41 @@ fn cpp_member_pointers_and_chained_macro_calls_keep_their_operands() {
     );
     assert_eq!(texts::<cpp::MemberPointer>(&nodes), ["C::"]);
     assert_eq!(texts::<cpp::MacroInvocation>(&nodes), ["ASSERT_TRUE(ok);"]);
+    let invocation = nodes
+        .iter()
+        .cloned()
+        .find_map(cpp::MacroInvocation::cast)
+        .unwrap();
+    assert_eq!(
+        invocation.name().unwrap().text(cpp::static_token_text),
+        "ASSERT_TRUE"
+    );
+    assert_eq!(
+        invocation
+            .arguments()
+            .unwrap()
+            .syntax()
+            .text(cpp::static_token_text),
+        "(ok)"
+    );
     assert_eq!(
         texts::<cpp::CallExpr>(&nodes),
         ["EXPECT_EQ(1, obj.value())", "obj.value()"]
     );
     assert_eq!(texts::<cpp::ShiftExpr>(&nodes).len(), 1);
+    let nodes = parse::<CppLanguage>(
+        "BEGIN_NS(test)\nUINT32 value;\nvoid f() { call(1); }\nEND_NS\n",
+        true,
+    );
+    let names: Vec<_> = nodes
+        .iter()
+        .cloned()
+        .filter_map(cpp::MacroLine::cast)
+        .map(|m| m.name().unwrap().text(cpp::static_token_text).to_owned())
+        .collect();
+    assert_eq!(names, ["BEGIN_NS", "END_NS"]);
+    assert_eq!(texts::<cpp::Variable>(&nodes), ["value"]);
+    assert_eq!(texts::<cpp::CallExpr>(&nodes), ["call(1)"]);
 }
 
 #[test]

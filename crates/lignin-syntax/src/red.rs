@@ -97,6 +97,65 @@ impl SyntaxNode {
         TextRange::new(self.offset, self.offset + self.green.text_len())
     }
 
+    /// Span from the first through the last nonempty token, excluding outer trivia.
+    /// Returns `None` if the node contains only missing or virtual tokens and trivia.
+    pub fn trimmed_range(&self, static_text: fn(u16) -> Option<&'static str>) -> Option<TextRange> {
+        let range = self.text_range();
+        let start = range.start + self.edge_trivia_len(static_text, false)?;
+        let end = range.end - self.edge_trivia_len(static_text, true)?;
+        Some(TextRange::new(start, end))
+    }
+
+    // Walk only the requested edge, including reused subtrees. Empty lists and
+    // virtual terminators can precede the first or follow the last real token.
+    fn edge_trivia_len(
+        &self,
+        static_text: fn(u16) -> Option<&'static str>,
+        from_end: bool,
+    ) -> Option<TextSize> {
+        let root = &self.green;
+        let mut stack =
+            smallvec::SmallVec::<[(&GreenArena, std::slice::Iter<'_, TaggedSlot>); 8]>::new();
+        stack.push((&root.arena, root.arena.node_slots(root.node).iter()));
+        let mut skipped = 0;
+        while let Some((arena, slots)) = stack.last_mut() {
+            let arena = *arena;
+            let next = if from_end {
+                slots.next_back()
+            } else {
+                slots.next()
+            };
+            let Some(slot) = next else {
+                stack.pop();
+                continue;
+            };
+            match slot.decode() {
+                DecodedSlot::LocalNode(n) => {
+                    stack.push((arena, arena.node_slots(lignin_base::NodeId(n)).iter()));
+                }
+                DecodedSlot::External(e) => {
+                    let child = &arena.externals[e as usize];
+                    stack.push((&child.arena, child.arena.node_slots(child.node).iter()));
+                }
+                DecodedSlot::LocalToken(t) => {
+                    if arena.token_str(t, static_text).is_empty() {
+                        skipped += arena.token_byte_len(t, static_text).0;
+                        continue;
+                    }
+                    let (leading, trailing) = arena.split_token_trivia(t);
+                    for i in if from_end { trailing } else { leading } {
+                        skipped += arena.trivia_str(i).len() as u32;
+                    }
+                    return Some(TextSize(skipped));
+                }
+                DecodedSlot::Empty
+                | DecodedSlot::MissingRequired
+                | DecodedSlot::BoundaryStub(_) => {}
+            }
+        }
+        None
+    }
+
     #[inline]
     pub fn has_errors(&self) -> bool {
         self.header().has_error()

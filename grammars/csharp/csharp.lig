@@ -223,7 +223,8 @@
          (seq NamedHead (+ (alt "?" "*" RankHead)) ")")
          (seq (* IDENT ".") IDENT ArgsHead ")" (ahead "["))
          (seq TypeHead ")" (ahead (alt IDENT BUILTIN NUMBER STRING VERBATIM CHARACTER RAW_START
-             DOLLARS VERBATIM_START "(" "new" "true" "false" "null" "base" "this" "default" "delegate" "!" "~")))))
+             DOLLARS VERBATIM_START "(" "new" "true" "false" "null" "base" "this" "default" "delegate"
+             "typeof" "sizeof" "!" "~")))))
   (predicate LambdaHead (* Brackets) (* (alt "static" (tok IDENT "async")))
     (alt (seq ReturnHead Parens) IDENT Parens) "=>")
   (predicate AnonHead (* (alt "static" (tok IDENT "async"))) "delegate")

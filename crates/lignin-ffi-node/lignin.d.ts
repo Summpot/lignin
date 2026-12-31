@@ -2271,6 +2271,13 @@ export class JavascriptAsyncParam {
     name(): string;
 }
 
+export class JavascriptAsyncParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptAsyncParameters;
+    node(): AstNodeHandle;
+    params(): JavascriptParamList;
+}
+
 export class JavascriptCallArgs {
     private constructor();
     static cast(node: AstNodeHandle): JavascriptCallArgs;
@@ -5866,6 +5873,13 @@ export class TypescriptAsyncParam {
     name(): string;
 }
 
+export class TypescriptAsyncParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptAsyncParameters;
+    node(): AstNodeHandle;
+    params(): TypescriptParamList;
+}
+
 export class TypescriptCallArgs {
     private constructor();
     static cast(node: AstNodeHandle): TypescriptCallArgs;
@@ -6263,13 +6277,6 @@ export class TypescriptTypedParameters {
     node(): AstNodeHandle;
     params(): TypescriptParamList;
     result(): TypescriptTypeAnnotation | null;
-}
-
-export class TypescriptAsyncParameters {
-    private constructor();
-    static cast(node: AstNodeHandle): TypescriptAsyncParameters;
-    node(): AstNodeHandle;
-    params(): TypescriptParamList;
 }
 
 export class TypescriptTypeAssertion {
@@ -7208,6 +7215,13 @@ export class TsxAsyncParam {
     name(): string;
 }
 
+export class TsxAsyncParameters {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxAsyncParameters;
+    node(): AstNodeHandle;
+    params(): TsxParamList;
+}
+
 export class TsxCallArgs {
     private constructor();
     static cast(node: AstNodeHandle): TsxCallArgs;
@@ -7608,13 +7622,6 @@ export class TsxTypedParameters {
     node(): AstNodeHandle;
     params(): TsxParamList;
     result(): TsxTypeAnnotation | null;
-}
-
-export class TsxAsyncParameters {
-    private constructor();
-    static cast(node: AstNodeHandle): TsxAsyncParameters;
-    node(): AstNodeHandle;
-    params(): TsxParamList;
 }
 
 export class TsxTypeAssertion {
@@ -8478,6 +8485,14 @@ export class CParameter {
     node(): AstNodeHandle;
     fieldType(): CType;
     name(): string | null;
+    default(): CInitializer | null;
+}
+
+export class CMacroSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroSuffix;
+    node(): AstNodeHandle;
+    name(): string;
 }
 
 export class CGroupedParam {
@@ -8533,6 +8548,12 @@ export class CInitDeclarator {
     node(): AstNodeHandle;
     declarator(): CDeclarator;
     value(): CInitializer | null;
+}
+
+export class CMacroString {
+    private constructor();
+    static cast(node: AstNodeHandle): CMacroString;
+    node(): AstNodeHandle;
 }
 
 export class CInitList {
@@ -9402,6 +9423,13 @@ export class CppParameter {
     default(): CppInitializer | null;
 }
 
+export class CppMacroSuffix {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroSuffix;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
 export class CppGroupedParam {
     private constructor();
     static cast(node: AstNodeHandle): CppGroupedParam;
@@ -9456,6 +9484,12 @@ export class CppInitDeclarator {
     node(): AstNodeHandle;
     declarator(): CppObjectDeclarator;
     value(): CppInitDeclaratorValue | null;
+}
+
+export class CppMacroString {
+    private constructor();
+    static cast(node: AstNodeHandle): CppMacroString;
+    node(): AstNodeHandle;
 }
 
 export class CppInitList {
@@ -9705,15 +9739,15 @@ export class CppMacroInvocation {
     private constructor();
     static cast(node: AstNodeHandle): CppMacroInvocation;
     node(): AstNodeHandle;
-    name(): string;
-    arguments(): CppParenTokens;
+    name(): string | null;
+    arguments(): CppParenTokens | null;
 }
 
 export class CppMacroLine {
     private constructor();
     static cast(node: AstNodeHandle): CppMacroLine;
     node(): AstNodeHandle;
-    name(): string;
+    name(): string | null;
     args(): CppParenTokens | null;
 }
 
@@ -9985,13 +10019,6 @@ export class CppStructuredBinding {
     private constructor();
     static cast(node: AstNodeHandle): CppStructuredBinding;
     node(): AstNodeHandle;
-}
-
-export class CppMacroSuffix {
-    private constructor();
-    static cast(node: AstNodeHandle): CppMacroSuffix;
-    node(): AstNodeHandle;
-    name(): string;
 }
 
 export class CppExceptionSpec {

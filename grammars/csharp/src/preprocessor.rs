@@ -185,11 +185,23 @@ impl lignin_sem::PreprocessSourceHook for CsharpPreprocessor {
     }
 }
 
-/// Parse all syntactically complete alternatives, including code under #if false.
-/// Unlike the project view this reports syntax errors in disabled source.
-pub fn parse_csharp_written(source: &str) -> LigninFileTree {
+/// A source parse may need to select a configuration to join split syntax.
+#[derive(Clone, Debug)]
+pub struct CsharpSourceParse {
+    pub tree: LigninFileTree,
+    /// True if one or more conditional groups were resolved using file-local
+    /// symbols. Other alternatives in those groups are only present as trivia.
+    pub used_configuration: bool,
+}
+
+/// Parse syntactically complete alternatives, including code under `#if false`.
+/// Check `used_configuration` even if there are no syntax diagnostics.
+pub fn parse_csharp_written(source: &str) -> CsharpSourceParse {
     if !source.contains('#') {
-        return parse_file(source);
+        return CsharpSourceParse {
+            tree: parse_file(source),
+            used_configuration: false,
+        };
     }
     let mut view = source.to_owned();
     let mut pos = 0;
@@ -234,7 +246,24 @@ pub(super) fn parse_source_view(
     source: &str,
     lexed: &str,
     original: LigninFileTree,
-) -> LigninFileTree {
+) -> CsharpSourceParse {
+    match resolve_split_syntax(source, lexed, &original) {
+        Some(tree) => CsharpSourceParse {
+            tree,
+            used_configuration: true,
+        },
+        None => CsharpSourceParse {
+            tree: original,
+            used_configuration: false,
+        },
+    }
+}
+
+fn resolve_split_syntax(
+    source: &str,
+    lexed: &str,
+    original: &LigninFileTree,
+) -> Option<LigninFileTree> {
     let split = |tree: &LigninFileTree| {
         let tail = source
             .get(tree.diagnostics.first()?.range.start.0 as usize..)?
@@ -244,20 +273,15 @@ pub(super) fn parse_source_view(
         (line.starts_with('#') && matches!(directive(line).0, "if" | "elif" | "else" | "endif"))
             .then_some(at)
     };
-    let Some(mut at) = split(&original) else {
-        return original;
-    };
+    let mut at = split(original)?;
     let selection = CsharpPreprocessor::default().select(source);
     if !selection.errors.is_empty() {
-        return original;
+        return None;
     }
     let mut view = lexed.to_owned();
     // Bound the number of full reparses even on malformed, directive-heavy inputs.
     for _ in 0..8 {
-        let Some((group, active_parent)) = selection.groups.iter().find(|(r, _)| r.contains(&at))
-        else {
-            return original;
-        };
+        let (group, active_parent) = selection.groups.iter().find(|(r, _)| r.contains(&at))?;
         if *active_parent {
             view.replace_range(group.clone(), &selection.view[group.clone()]);
         } else {
@@ -268,7 +292,7 @@ pub(super) fn parse_source_view(
         }
         let tree = parse_view(&view, source);
         if tree.diagnostics.is_empty() && !tree.is_incomplete() {
-            return tree;
+            return Some(tree);
         }
         let Some(next) = split(&tree) else { break };
         if next == at {
@@ -278,11 +302,7 @@ pub(super) fn parse_source_view(
     }
     // Correlated groups may open and close a single block in separate directives.
     let tree = parse_view(&selection.view, source);
-    if tree.diagnostics.is_empty() && !tree.is_incomplete() {
-        tree
-    } else {
-        original
-    }
+    (tree.diagnostics.is_empty() && !tree.is_incomplete()).then_some(tree)
 }
 
 fn mask(source: &str, view: &mut [u8], mut start: usize, end: usize) {

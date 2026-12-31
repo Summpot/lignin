@@ -59,8 +59,6 @@
       (token DOT_STAR ".*")
       (token ARROW_STAR "->*")
       (token RAW_START #rx"(L|U|u8?)?R\""))
-    (mode macro_name :extends default
-      (token UPPER_NAME #rx"[A-Z_][A-Z_0-9]+"))
     (mode raw_header
       (token RAW_DELIMITER #rx"[^() \t\\\r\n]+")
       (token RAW_OPEN "("))
@@ -111,7 +109,7 @@
          (seq (? "typename") Path)))
   (predicate FunctionMacro IDENT
     (ahead (alt BuiltinHead (seq (+ IDENT) (alt BuiltinHead "inline" "constexpr" "static" "extern")) "inline" "constexpr" "static" "extern" "friend" "explicit" "typename"
-                (seq "const" SpecHead (alt IDENT "*" "&")) (seq Path IDENT)
+                (seq "const" SpecHead (alt IDENT "*" "&")) (seq Path NameAfterPrefix)
                 (seq Path "*" IDENT "(") "class" "struct")))
   (predicate ResultHead (* (alt PrefixHead FunctionMacro)) SpecHead (* (alt PrefixHead "*" "&" "&&")))
   (predicate LocalHead (:param env symbols)
@@ -121,9 +119,9 @@
     (alt (seq Parens (ahead (alt "{" "try" "const" "volatile" "noexcept" "throw" "->" "requires")))
          (seq "(" (? FormalHead (* "," FormalHead)) ")" (not ","))))
   (predicate FormalHead
-    (alt "..." (seq (* AttributeHead) (? "this") ResultHead (? "...") (? IDENT) (? IDENT)
+    (alt "..." (seq (* AttributeHead) (? "this") (* ParamPrefix) ResultHead (? "...") (? IDENT) (? IDENT)
           (? (seq (ahead (seq "(" (alt "*" "&" "&&" (seq IDENT "::" "*")))) Parens Parens))
-          (* BracketsHead) (* AttributeHead)
+          (* BracketsHead) (* AttributeHead) (* DIRECTIVE)
           (? "=" (+ (alt (Group (kind)) (seq (not (alt ")" "," "(" "[" "{")) _)))))))
   (predicate BracketsHead (ahead "[") (Group (kind)))
   (predicate CtorMacro IDENT (ahead (alt "explicit" "~" (seq IDENT "~")
@@ -135,8 +133,9 @@
   (predicate OperatorHead (? ResultHead) (* PrefixHead) (? "::") (* Qualifier) "operator")
   (predicate CastStart (:param env symbols) "("
     (alt (seq ResultHead ")"
-           (ahead (alt IDENT NUMBER STRING CHARACTER "this" "new" "!" "~" "{" "true" "false" "nullptr")))
-         (seq (alt (KnownType env) BuiltinHead) (* (alt BuiltinHead "*" "&" "const")) ")"
+           (ahead (alt IDENT NUMBER STRING CHARACTER "this" "new" "!" "~" "{" "true" "false" "nullptr"
+             (CastStart env))))
+         (seq (ahead (TypeStart env)) ResultHead ")"
            (not (alt ";" "," ")")))))
   (predicate ConstrainedType (alt "typename" "class") (not (seq IDENT "::")))
   (predicate TypeArgHead ResultHead (* (alt (seq (not (seq "(" (alt NUMBER STRING "sizeof" "alignof"))) Parens) BracketsHead))
@@ -148,13 +147,15 @@
     (* (alt (Group (kind)) (seq (not (alt "(" ")" "[" "]" "{" "}" ";")) _))) ";")
 
   ;; A macro standing alone on a line often opens or closes a namespace.
-  ;; Check its spelling without reserving upper-case identifiers globally.
+  ;; Only consume upper-case names in these trials. Otherwise the identifier
+  ;; stays in place and the trial ends before parsing any arguments.
   (node MacroInvocation
-    (with-lex-mode macro_name (virtual END :anchor before-trivia :when (peek UPPER_NAME)))
-    (field name IDENT) (field arguments ParenTokens) ";")
+    (field name (with-lex-mode macro_name (guard (peek UPPER_NAME "(") (with-lex-mode default IDENT))))
+    (field arguments (guard (peek "(") ParenTokens))
+    (guard (after RPAREN) ";"))
   (node MacroLine
-    (with-lex-mode macro_name (virtual END :anchor before-trivia :when (peek UPPER_NAME)))
-    (field name IDENT) (? (field args ParenTokens))
+    (field name (with-lex-mode macro_name (guard (peek UPPER_NAME) (with-lex-mode default IDENT))))
+    (? (field args ParenTokens))
     (virtual END :anchor before-trivia :when (and (or (has-preceding-newline) (at-eof))
       (not (or (peek "<<") (peek ".") (peek "->") (peek "::") (peek "=") (peek ":"))))))
   (choice Item
@@ -174,7 +175,8 @@
   (node NamespaceDecl (? "inline") "namespace" (attributes) (? (field name IDENT))
     (* (seq "::" (? "inline") IDENT))
     (alt NamespaceBody (seq "=" (field target TypePath) ";")))
-  (node NamespaceBody (@symbol-scope) "{" (field items (* Item)) "}")
+  (node NamespaceBody (@symbol-scope) (@recover :until (RBRACE) :consume true)
+    "{" (field items (* Item)) "}")
   (node ExportDecl "export" (field item (alt (guard (peek "{") NamespaceBody) Item)))
   (node ModuleDecl (field keyword IDENT)
     (? (alt STRING (seq "<" (+ (alt IDENT "." "/" "-")) ">")
@@ -290,8 +292,13 @@
     (? (seq Field (* (seq "," Field)))) ";")
   (node Field (? (guard (peek IDENT "::" "*") MemberPointer)) (alt (seq Declarator (? BitWidth) (? (alt InitList (seq "=" Initializer) MacroAttribute))) BitWidth))
   (node VarDecl (field type Type) (? (field variables Declarators)) ";")
+  ;; Do not let an unterminated '({' consume a following function definition
+  ;; as a sequence of constructor expressions. Leave that declaration to Item.
+  (predicate InterruptedInit "(" "{" FunctionHead (ahead "{"))
   (node InitDeclarator (field declarator ObjectDeclarator)
-    (? (field value (alt (seq "=" Initializer) InitList CallArgs))))
+    (? (field value (alt (seq "=" Initializer) InitList
+         (guard (and (peek "(" "{") (matches InterruptedInit)) (seq "(" "{" "}" ")"))
+         CallArgs))))
   (node ObjectDeclarator (* Pointer)
     (alt (guard (peek "(") (seq GroupedDeclarator (suffixes)))
          (guard (peek "[") StructuredBinding)
@@ -302,12 +309,11 @@
     (alt (seq (+ Pointer) (? (guard (peek "(" "*") GroupedAbstract)) (suffixes))
          (guard (or (peek "(" "*") (peek "(" IDENT "::" "*")) (seq GroupedAbstract (suffixes))) (+ Suffix)))
   (node GroupedAbstract "(" (? (guard (peek IDENT "::") MemberPointer)) (field value AbstractDeclarator) ")")
-  (node Parameter (? "this") (field type Type) (? (guard (peek IDENT "::" "*") MemberPointer)) (* Pointer) (? "...") (? (field name (bind IDENT 0)))
+  (node Parameter (? "this") (param-prefix) (field type Type) (? (guard (peek IDENT "::" "*") MemberPointer))
+    (* Pointer) (pointer-macro) (? "...") (? (field name (bind IDENT 0)))
     (? (guard (or (peek "(" "*") (peek "(" "&") (peek "(" QUALIFIER) (peek "(" IDENT "::" "*")) GroupedParam))
     (suffixes) (attributes) (? (guard (peek IDENT) MacroSuffix))
-    (? (seq "=" (field default Initializer))))
-  (node MacroSuffix (with-lex-mode macro_name (virtual END :anchor before-trivia :when (peek UPPER_NAME)))
-    (field name IDENT) (? ParenTokens))
+    (* Directive) (? (seq "=" (field default Initializer) (* Directive))))
   (node GroupedParam "(" (* QUALIFIER) (? (guard (peek IDENT "::") MemberPointer))
     (+ Pointer) (? (field name (bind IDENT 0))) (suffixes) ")")
   (node FunctionSuffix (@symbol-scope) (field params ParamList) (* (alt "const" "volatile" "&" "&&"))
@@ -401,8 +407,10 @@
     (guard (peek "using") UsingDecl) EmptyStmt (guard (not (peek IDENT)) VarDecl) ExprStmt)
   (node RangeClause (field type Type) (field variable ObjectDeclarator) ":" (field source Initializer))
   (node ReturnStmt (alt "return" "co_return") (? (field value (alt InitList ExprList))) ";")
-  (choice Initializer (guard (peek "{") InitList) Expr)
-  (choice Argument (guard (peek "{") InitList) Expr)
+  (choice Initializer (guard (peek IDENT IDENT) MacroString) (guard (peek "{") InitList) Expr)
+  (choice Argument
+    (guard (or (peek "struct") (peek "union") (peek "enum") (peek "class")) TypeRef)
+    (guard (peek "{") InitList) Expr)
 
   ;; A raw string's delimiter is local to this literal. Only a closing
   ;; parenthesis followed by that exact byte sequence and a quote can end it.
