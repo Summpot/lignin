@@ -1,87 +1,85 @@
+//! Conditional method arguments disappear with the invocation. The symbol
+//! expression is evaluated in the declaring scope and tested in the caller.
+use super::source::{Project, Scope};
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Default)]
-struct Imports {
-    diagnostics: bool,
-    statics: BTreeSet<String>,
-    aliases: BTreeMap<String, String>,
-    shadowed: BTreeSet<String>,
+pub(super) fn attributed_method(body: &Node) -> Option<Node> {
+    let decl = body.parent()?;
+    if kind(&decl) != K::MethodDecl {
+        return None;
+    }
+    let member = decl.parent()?;
+    child(&member, K::Attributes).map(|_| member)
 }
 
-impl Imports {
-    fn at(node: &Node) -> Self {
-        let mut imports = Self::default();
-        let mut scope = Some(node.clone());
-        while let Some(n) = scope {
-            scope = n.parent();
-            if !matches!(
-                kind(&n),
-                K::NamespaceBody | K::CompilationUnit | K::TypeBody
-            ) {
-                continue;
-            }
-            for item in children(&n) {
-                if kind(&item) == K::UsingDirective
-                    && let Some(path) = child(&item, K::Type)
-                {
-                    let path = spelling(&path);
-                    let path = path.trim_start_matches("global::");
-                    if let Some(name) = token(&item, 4) {
-                        imports
-                            .aliases
-                            .entry(name)
-                            .or_insert_with(|| path.to_owned());
-                    } else if token(&item, 2).as_deref() == Some("static") {
-                        imports.statics.insert(path.into());
-                    } else if path == "System.Diagnostics" {
-                        imports.diagnostics = true;
-                    }
-                } else if kind(&item) == K::MemberDecl
-                    && let Some(method) =
-                        child(&item, K::MethodDecl).and_then(ast::MethodDecl::cast)
-                    && let Ok(name) = method.name()
-                {
-                    imports.shadowed.insert(name.text(text).to_owned());
-                } else if let Some(decl) = ast::TypeDecl::cast(item)
-                    && let Ok(ty) = decl.value()
-                {
-                    let slot = if kind(ty.syntax()) == K::RecordDecl {
-                        2
-                    } else {
-                        1
-                    };
-                    imports.shadowed.extend(token(ty.syntax(), slot));
-                }
-            }
-        }
-        imports
+fn string_literal(raw: &str) -> Option<String> {
+    if let Some(verbatim) = raw.strip_prefix("@\"") {
+        return Some(verbatim.strip_suffix('"')?.replace("\"\"", "\""));
     }
-
-    fn framework_name(&self, name: &str) -> Option<String> {
-        if let Some(path) = name.strip_prefix("global::") {
-            return Some(path.to_owned());
+    let content = raw.strip_prefix('"')?.strip_suffix('"')?;
+    let mut chars = content.chars().peekable();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
         }
-        let first = name.split('.').next()?;
-        if self.shadowed.contains(first) {
+        let escape = chars.next()?;
+        let digits = match escape {
+            'x' | 'u' => 4,
+            'U' => 8,
+            // Other escapes cannot occur in a conditional symbol identifier.
+            _ => return None,
+        };
+        let mut code = 0u32;
+        let mut len = 0;
+        while len < digits
+            && let Some(n) = chars.peek().and_then(|c| c.to_digit(16))
+        {
+            chars.next();
+            code = (code << 4) | n;
+            len += 1;
+        }
+        if len == 0 || (escape != 'x' && len != digits) {
             return None;
         }
-        if let Some(path) = self.aliases.get(first) {
-            return Some(format!("{path}{}", &name[first.len()..]));
-        }
-        if self.diagnostics && first == name {
-            return Some(format!("System.Diagnostics.{name}"));
-        }
-        Some(name.to_owned())
+        out.push(char::from_u32(code)?);
     }
+    Some(out)
 }
 
-fn symbol_value(member: &Node, value: &Node, seen: &mut BTreeSet<String>) -> Option<String> {
+fn symbol_value(
+    project: &Project,
+    scope: &Scope,
+    value: &Node,
+    seen: &mut BTreeSet<String>,
+    remaining: &mut usize,
+) -> Option<String> {
+    // A chain of constants can double the number of additions at each
+    // level without ever forming a cycle. Bound the total expansion.
+    *remaining = remaining.checked_sub(1)?;
     match kind(value) {
-        K::LiteralExpr => {
+        K::LiteralExpr => string_literal(&spelling(value)),
+        K::RawString => {
             let raw = spelling(value);
-            let symbol = raw.strip_prefix('"')?.strip_suffix('"')?;
-            (!symbol.contains('\\')).then(|| symbol.to_owned())
+            let quotes = raw.chars().take_while(|c| *c == '"').count();
+            let delimiter = "\"".repeat(quotes);
+            let s = raw.strip_prefix(&delimiter)?.strip_suffix(&delimiter)?;
+            (!s.contains(['\r', '\n'])).then(|| s.to_owned())
+        }
+        K::ParenExpr => {
+            let item = child(value, K::TupleItem)?;
+            symbol_value(project, scope, &expr::operand(&item)?, seen, remaining)
+        }
+        K::AddExpr if token(value, 1).as_deref() == Some("+") => {
+            let parts = children(value);
+            let [left, right] = parts.as_slice() else {
+                return None;
+            };
+            let mut symbol = symbol_value(project, scope, left, seen, remaining)?;
+            symbol.push_str(&symbol_value(project, scope, right, seen, remaining)?);
+            Some(symbol)
         }
         K::CallExpr => {
             let call = ast::CallExpr::cast(value.clone())?;
@@ -96,36 +94,32 @@ fn symbol_value(member: &Node, value: &Node, seen: &mut BTreeSet<String>) -> Opt
             };
             Some(name.trim_start_matches('@').into())
         }
-        K::NameExpr => {
-            let key = spelling(value);
-            if !seen.insert(key.clone()) || seen.len() > 32 {
+        K::NameExpr | K::MemberExpr => {
+            let path = spelling(value);
+            let (owner, name) = if let Some((ty, name)) = path.rsplit_once('.') {
+                (project.lookup(scope, ty)?, name)
+            } else {
+                let owners = project.unqualified(scope, &path);
+                let [owner] = owners.as_slice() else {
+                    return None;
+                };
+                (owner.clone(), path.as_str())
+            };
+            let key = format!("{owner}.{name}");
+            let (declaring, expr) = project.constants.get(&key)?;
+            if seen.len() >= 32 || !seen.insert(key.clone()) {
                 return None;
             }
-            let mut scope = member.parent()?;
-            while kind(&scope) != K::TypeBody {
-                scope = scope.parent()?;
-            }
-            for item in children(&scope) {
-                if !has_modifier(&item, K::KwConst) {
-                    continue;
-                }
-                let vars = child(&item, K::FieldDecl).and_then(|f| child(&f, K::Declarators));
-                let Some(vars) = vars else { continue };
-                for var in children(&vars).into_iter().filter_map(ast::Variable::cast) {
-                    if spelling(var.name().ok()?.syntax()) == key {
-                        return symbol_value(member, var.value()?.syntax(), seen);
-                    }
-                }
-            }
-            None
+            let result = symbol_value(project, declaring, expr, seen, remaining);
+            seen.remove(&key);
+            result
         }
         _ => None,
     }
 }
 
-pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
+pub(super) fn attributes(project: &Project, scope: &Scope, member: &Node) -> BTreeSet<String> {
     let mut symbols = BTreeSet::new();
-    let mut imports = None;
     for group in children(member)
         .into_iter()
         .filter(|n| kind(n) == K::Attributes)
@@ -136,26 +130,30 @@ pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
         {
             let Ok(name) = attr.name() else { continue };
             let name = spelling(name.syntax());
-            if !name.contains("Conditional")
-                && !member.green().arena.token_text.contains("Conditional")
+            let owner = project
+                .lookup(scope, &name)
+                .or_else(|| project.lookup(scope, &format!("{name}Attribute")));
+            const ATTRIBUTE: &str = "System.Diagnostics.ConditionalAttribute";
+            if !matches!(
+                owner.as_deref(),
+                Some(ATTRIBUTE | "System.Diagnostics.Conditional")
+            ) || !project.framework(ATTRIBUTE)
             {
                 continue;
-            }
-            let imports = imports.get_or_insert_with(|| Imports::at(member));
-            if name == "Conditional" && imports.shadowed.contains("ConditionalAttribute") {
-                continue;
-            }
-            match imports.framework_name(&name).as_deref() {
-                Some(
-                    "System.Diagnostics.Conditional" | "System.Diagnostics.ConditionalAttribute",
-                ) => {}
-                _ => continue,
             }
             let symbol = attr
                 .args()
                 .and_then(|args| args.items().flatten().next())
                 .and_then(|arg| arg.value().ok())
-                .and_then(|value| symbol_value(member, value.syntax(), &mut BTreeSet::new()));
+                .and_then(|value| {
+                    symbol_value(
+                        project,
+                        scope,
+                        value.syntax(),
+                        &mut BTreeSet::new(),
+                        &mut 256,
+                    )
+                });
             // An unresolved attribute could enable the call independently.
             let Some(symbol) = symbol else {
                 return BTreeSet::new();
@@ -166,63 +164,106 @@ pub(super) fn attributes(member: &Node) -> BTreeSet<String> {
     symbols
 }
 
-/// Recognize unambiguous framework assertions in the absence of a host
-/// binding. A selected project or metadata symbol takes precedence.
+pub(super) fn framework_symbol(owner: &str, name: &str) -> Option<&'static str> {
+    let common = matches!(
+        name,
+        "Assert"
+            | "Fail"
+            | "Write"
+            | "WriteIf"
+            | "WriteLine"
+            | "WriteLineIf"
+            | "Close"
+            | "Flush"
+            | "Indent"
+            | "Unindent"
+    );
+    match owner {
+        "System.Diagnostics.Debug" if common || name == "Print" => Some("DEBUG"),
+        "System.Diagnostics.Trace"
+            if common || matches!(name, "TraceInformation" | "TraceWarning" | "TraceError") =>
+        {
+            Some("TRACE")
+        }
+        _ => None,
+    }
+}
+
+pub(super) struct FrameworkCall {
+    site: lignin_base::LocalNodeIndex,
+    qualifier: Option<String>,
+    name: String,
+}
+
+pub(super) fn candidate(site: lignin_base::LocalNodeIndex, callee: &Node) -> Option<FrameworkCall> {
+    let name = match kind(callee) {
+        K::MemberExpr => expr::member_name(&callee.child_at_slot(1, text)?),
+        K::NameExpr => spelling(callee),
+        _ => return None,
+    };
+    if framework_symbol("System.Diagnostics.Debug", &name).is_none()
+        && framework_symbol("System.Diagnostics.Trace", &name).is_none()
+    {
+        return None;
+    }
+    let qualifier = if kind(callee) == K::MemberExpr {
+        Some(spelling(&callee.child_at_slot(0, text)?))
+    } else {
+        None
+    };
+    Some(FrameworkCall {
+        site,
+        qualifier,
+        name,
+    })
+}
+
+/// The workspace applies explicit source and metadata bindings first.
 pub(super) fn framework_calls(
+    project: &Project,
+    scope: &Scope,
     body: &crate::CsharpBody<'_>,
     sig: &lignin_sem::ssa::FunctionSignature,
     symbols: &BTreeSet<String>,
+    calls: Vec<FrameworkCall>,
     context: &mut lignin_sem::CfgContext,
 ) {
-    if !body.syntax.green().arena.token_text.contains("Assert") {
-        return;
-    }
-    let mut imports = None;
-    for (site, node) in body.nodes() {
-        let Some(call) = ast::CallExpr::cast(node) else {
+    let locals: BTreeSet<_> = body
+        .nodes()
+        .filter_map(|(_, n)| expr::declared_name(&n).or_else(|| local_function_name(&n)))
+        .collect();
+    for call in calls {
+        let first = call
+            .qualifier
+            .as_deref()
+            .unwrap_or(&call.name)
+            .split('.')
+            .next()
+            .unwrap();
+        if sig.fields.contains_key(first)
+            || sig.parameters.iter().any(|p| p.name == first)
+            || locals.contains(first)
+        {
             continue;
-        };
-        let Ok(callee) = call.lhs() else { continue };
-        let qualifier = match kind(callee.syntax()) {
-            K::MemberExpr => {
-                let parts = children(callee.syntax());
-                let [base, tail] = parts.as_slice() else {
-                    continue;
-                };
-                if token(tail, 1).as_deref() != Some("Assert") {
+        }
+        let owner = match &call.qualifier {
+            Some(name) => project.lookup(scope, name),
+            None => {
+                let mut owners = project.unqualified(scope, &call.name);
+                if owners.len() != 1 {
                     continue;
                 }
-                Some(spelling(base))
+                owners.pop()
             }
-            K::NameExpr if spelling(callee.syntax()) == "Assert" => None,
-            _ => continue,
         };
-        let imports = imports.get_or_insert_with(|| {
-            let mut imports = Imports::at(&body.syntax);
-            imports
-                .shadowed
-                .extend(sig.parameters.iter().map(|p| p.name.clone()));
-            imports.shadowed.extend(sig.fields.keys().cloned());
-            imports
-                .shadowed
-                .extend(body.nodes().filter_map(|(_, n)| expr::declared_name(&n)));
-            imports
-        });
-        let owner = match qualifier {
-            Some(name) => imports.framework_name(&name),
-            None if imports.statics.len() == 1 && !imports.shadowed.contains("Assert") => {
-                imports.statics.first().cloned()
-            }
-            _ => None,
+        let Some(owner) = owner.filter(|ty| project.framework(ty)) else {
+            continue;
         };
-        let required = match owner.as_deref() {
-            Some("System.Diagnostics.Debug") => "DEBUG",
-            Some("System.Diagnostics.Trace") => "TRACE",
-            _ => continue,
-        };
-        context
-            .conditional_calls
-            .insert(site, symbols.contains(required));
-        context.static_calls.insert(site);
+        if let Some(flag) = framework_symbol(&owner, &call.name) {
+            context
+                .conditional_calls
+                .insert(call.site, symbols.contains(flag));
+            context.static_calls.insert(call.site);
+        }
     }
 }

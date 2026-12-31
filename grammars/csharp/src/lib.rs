@@ -48,6 +48,7 @@ impl lignin_sem::StaticSemanticLanguage for CsharpLanguage {
         lignin_sem::CfgSyntaxKinds {
             lower_body: Some(cfg::lower),
             signatures: Some(cfg::signatures),
+            source_index: Some(cfg::source_index),
             ..Default::default()
         }
     }

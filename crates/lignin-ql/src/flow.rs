@@ -133,6 +133,7 @@ fn opcode(op: &Op) -> &'static str {
         Op::CallResult => "CallResult",
         Op::WriteBack(_) => "WriteBack",
         Op::Capture => "Capture",
+        Op::CallbackTargets { .. } => "CallbackTargets",
         Op::CallbackWrite { .. } => "CallbackWrite",
         Op::CallbackTarget(_) => "CallbackTarget",
         Op::MonitorEnter => "MonitorEnter",
@@ -177,7 +178,9 @@ pub fn project_flow_facts(
     let body = || F::LocalNode(LocalNodeIndex(0));
     let node = |n| cfg_node_value(&ssa.cfg, n);
     let object = |loc| match loc {
-        AbstractLoc::Allocation(n) | AbstractLoc::Tuple { site: n, .. } => node(n),
+        AbstractLoc::Allocation(n)
+        | AbstractLoc::Closure(n)
+        | AbstractLoc::Tuple { site: n, .. } => node(n),
         AbstractLoc::External(v) => value(v),
         AbstractLoc::Parameter(i) => value(ssa.parameters[i]),
         AbstractLoc::Receiver => body(),

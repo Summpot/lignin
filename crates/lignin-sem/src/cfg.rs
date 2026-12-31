@@ -73,6 +73,8 @@ pub struct CfgContext {
     /// False suppresses the complete invocation, including receiver and arguments.
     pub conditional_calls: BTreeMap<LocalNodeIndex, bool>,
     pub static_calls: BTreeSet<LocalNodeIndex>,
+    /// Qualified access to storage shared by a declaring type.
+    pub static_members: BTreeMap<LocalNodeIndex, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -97,6 +99,8 @@ pub struct Capture {
     pub root: CaptureRoot,
     /// An empty path denotes a write to the captured variable itself.
     pub writes: BTreeSet<Vec<crate::flow::Member>>,
+    /// Calls through this cell read its value at invocation, not at creation.
+    pub invokes: BTreeSet<Vec<crate::flow::Member>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -112,6 +116,41 @@ pub type BodySignatures = fn(
 ) -> BTreeMap<BoundaryId, BodyInfo>;
 pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
 
+/// One language's declaration index, built for a pinned workspace snapshot.
+/// Files with no bodies can still provide imports, constants or type names.
+pub trait SourceIndex: Send + Sync {
+    /// Collect all files before requesting any signatures. A declaration
+    /// in a different file can change the meaning of a captured name.
+    fn collect(&mut self, file: lignin_base::FileId, tree: &lignin_syntax::LigninFileTree);
+
+    fn signatures(
+        &mut self,
+        file: lignin_base::FileId,
+        tree: &lignin_syntax::LigninFileTree,
+        symbols: Option<&BTreeSet<String>>,
+    ) -> BTreeMap<BoundaryId, BodyInfo>;
+
+    /// Return the owners visible at the first matching lexical scope. An
+    /// unqualified call has no receiver type. Overload selection follows.
+    fn owners(
+        &self,
+        caller: lignin_base::CanonicalAstId,
+        ty: Option<&str>,
+        name: &str,
+    ) -> Vec<String>;
+
+    fn static_member(
+        &self,
+        caller: lignin_base::CanonicalAstId,
+        qualifier: &str,
+        name: &str,
+    ) -> Option<String>;
+
+    /// Resolve a type spelling in the file that declares it. The resulting
+    /// name must refer to the same type when used in another file.
+    fn qualified_type(&self, body: lignin_base::CanonicalAstId, ty: &str) -> Option<String>;
+}
+
 /// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
 #[derive(Clone, Debug, Default)]
 pub struct CfgSyntaxKinds {
@@ -120,6 +159,8 @@ pub struct CfgSyntaxKinds {
     pub lower_body: Option<BodyLowering>,
     /// Called with the body in its enclosing file, before detaching the subtree.
     pub signatures: Option<BodySignatures>,
+    /// Project-wide lookup rules for source calls and declaration attributes.
+    pub source_index: Option<fn() -> Box<dyn SourceIndex>>,
     pub block_kinds: Vec<u16>,
     pub branch_kinds: Vec<u16>,
     pub loop_kinds: Vec<u16>,

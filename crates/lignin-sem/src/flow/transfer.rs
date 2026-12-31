@@ -232,7 +232,44 @@ impl<'a> Engine<'a> {
         summary: Option<&FunctionSummary>,
         ret: &Value,
     ) {
+        if let Op::Call {
+            receiver: true,
+            name,
+            ..
+        } = &inst.op
+            && let Some(base) = s.values.get(&inst.inputs[0])
+        {
+            for loc in &base.points_to {
+                if let Some(paths) = s.paths.get(loc) {
+                    if name == "Invoke" || name.is_empty() {
+                        self.result.summary.invokes.extend(paths.iter().cloned());
+                    } else if summary.is_none() {
+                        // A member call can be a delegate-valued field on the
+                        // actual receiver. Only that member is a candidate.
+                        self.result
+                            .summary
+                            .invokes
+                            .extend(paths.iter().map(|p| p.extend(Member::Field(name.clone()))));
+                    }
+                }
+            }
+        }
         if let Some(summary) = summary {
+            for path in &summary.invokes {
+                let base = target_value(s, inst, path.root, ret);
+                for loc in &base.points_to {
+                    if let Some(paths) = s.paths.get(loc) {
+                        self.result
+                            .summary
+                            .invokes
+                            .extend(paths.iter().map(|prefix| {
+                                path.members
+                                    .iter()
+                                    .fold(prefix.clone(), |p, m| p.extend(m.clone()))
+                            }));
+                    }
+                }
+            }
             for (write, paths) in [(false, &summary.reads), (true, &summary.writes)] {
                 for path in paths {
                     let base = target_value(s, inst, path.root, ret);
@@ -263,8 +300,16 @@ impl<'a> Engine<'a> {
                 self.result.summary.writes.extend(paths);
                 s.invalidate(self.body, value, &[Member::Any]);
             };
-            for id in &inst.inputs {
+            let args_start = usize::from(matches!(inst.op, Op::Call { receiver: true, .. }));
+            for (index, id) in inst.inputs.iter().enumerate() {
                 if let Some(value) = s.values.get(id).cloned() {
+                    if index >= args_start {
+                        for loc in &value.points_to {
+                            if let Some(paths) = s.paths.get(loc) {
+                                self.result.summary.invokes.extend(paths.iter().cloned());
+                            }
+                        }
+                    }
                     expose(s, &value);
                 }
             }
@@ -279,6 +324,59 @@ impl<'a> Engine<'a> {
             }
             expose(s, &global());
         }
+    }
+
+    fn callback_targets(
+        &self,
+        s: &State,
+        call: Node,
+        inputs: &[Rc<Value>],
+        indirect: &[(Node, Vec<Member>)],
+    ) -> Value {
+        let (direct, roots) = inputs.split_at(inputs.len() - indirect.len());
+        let mut targets = Value::default();
+        let inst = &self.body.instructions[&call];
+        let contract = self.contract(call).filter(|c| !c.unknown_effects);
+        for (i, value) in direct.iter().enumerate() {
+            // The callable operand of a local function is separate from
+            // actual arguments. Known callees describe which arguments run.
+            if contract.is_none()
+                || i >= inst.inputs.len()
+                || (i == 0 && matches!(inst.op, Op::Call { receiver: true, .. }))
+            {
+                targets.include_callbacks(value);
+            }
+        }
+        if let Some(summary) = contract {
+            for path in &summary.invokes {
+                let root = target_value(s, inst, path.root, &Value::default());
+                s.callback_path(self.body, &root, &path.members, &mut targets);
+            }
+        }
+        // A closure can invoke another closure through a captured variable.
+        // Expand each reachable site once, even in a cycle of delegates.
+        let mut pending = Vec::from_iter(targets.points_to.iter().copied());
+        while let Some(loc) = pending.pop() {
+            for ((site, path), root) in indirect.iter().zip(roots) {
+                if loc != AbstractLoc::Closure(*site) {
+                    continue;
+                }
+                let mut nested = Value::default();
+                s.callback_path(self.body, root, path, &mut nested);
+                for candidate in nested.points_to {
+                    if targets.points_to.insert(candidate) {
+                        pending.push(candidate);
+                    }
+                }
+            }
+        }
+        for value in inputs {
+            if !value.points_to.is_disjoint(&targets.points_to) {
+                targets.taint |= value.taint;
+                targets.dependencies.extend(&value.dependencies);
+            }
+        }
+        targets
     }
 
     fn call(
@@ -610,6 +708,9 @@ impl<'a> Engine<'a> {
                         return false;
                     }
                     v.range = x.range.arithmetic(*op, y.range);
+                    if matches!(op, Binary::Add | Binary::Sub) {
+                        v.multicast(x, *op, y);
+                    }
                 }
                 v
             }
@@ -664,10 +765,7 @@ impl<'a> Engine<'a> {
                     |symbol| Member::Bound(symbol.clone()),
                 );
                 let stored = self.project(s, id, &inputs[0], &member);
-                if stored.points_to.iter().any(|o| {
-                    matches!(o, AbstractLoc::Allocation(site)
-                    if self.body.instructions[site].op == Op::Capture)
-                }) {
+                if stored.has_callbacks() {
                     stored
                 } else {
                     (*inputs[0]).clone()
@@ -686,30 +784,33 @@ impl<'a> Engine<'a> {
                 v
             }
             Op::WriteBack(_) => Value::unknown(id),
+            Op::CallbackTargets { call, indirect } => {
+                self.callback_targets(s, *call, &inputs, indirect)
+            }
             Op::CallbackWrite { sites, members } => {
                 let mut value = (*inputs[0]).clone();
-                for callback in &inputs[1..] {
-                    if callback.points_to.iter().any(
-                        |loc| matches!(loc, AbstractLoc::Allocation(site) if sites.contains(site)),
-                    ) {
-                        if !members.is_empty() {
-                            for object in &value.points_to {
-                                for prefix in
-                                    s.paths.get(object).map(Rc::as_ref).into_iter().flatten()
-                                {
-                                    self.result.summary.writes.insert(
-                                        members.iter().fold(prefix.clone(), |path, member| {
-                                            path.extend(member.clone())
-                                        }),
-                                    );
-                                }
-                            }
-                            s.invalidate(self.body, &value, members);
-                            break;
-                        }
+                let targets = &inputs[1];
+                if targets
+                    .points_to
+                    .iter()
+                    .any(|loc| matches!(loc, AbstractLoc::Closure(site) if sites.contains(site)))
+                {
+                    if members.is_empty() {
                         value.join_assign(&Value::unknown(id), false);
-                        value.taint |= callback.taint;
-                        value.dependencies.extend(&callback.dependencies);
+                        value.taint |= targets.taint;
+                        value.dependencies.extend(&targets.dependencies);
+                    } else {
+                        for object in &value.points_to {
+                            for prefix in s.paths.get(object).map(Rc::as_ref).into_iter().flatten()
+                            {
+                                self.result.summary.writes.insert(
+                                    members.iter().fold(prefix.clone(), |path, member| {
+                                        path.extend(member.clone())
+                                    }),
+                                );
+                            }
+                        }
+                        s.invalidate(self.body, &value, members);
                     }
                 }
                 value
@@ -731,7 +832,9 @@ impl<'a> Engine<'a> {
                 {
                     return false;
                 }
-                derive(&inputs)
+                let mut iterator = derive(&inputs);
+                iterator.points_to.clone_from(&inputs[0].points_to);
+                iterator
             }
             Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
                 // Array and string iteration uses a bounds-checked index.
@@ -746,6 +849,11 @@ impl<'a> Engine<'a> {
                 if inst.op == Op::IterationValue {
                     value.nullness = Nullness::Maybe;
                     value.points_to.insert(AbstractLoc::External(id));
+                    s.element_callbacks(&inputs[0], &Member::AnyIndex, &mut value);
+                    let paths = s.paths_for(&inputs[0], &Member::AnyIndex);
+                    if !paths.is_empty() {
+                        s.paths.insert(AbstractLoc::External(id), Rc::new(paths));
+                    }
                 }
                 value
             }
@@ -756,7 +864,8 @@ impl<'a> Engine<'a> {
             }
             Op::Capture => {
                 let mut v = derive(&inputs);
-                v.points_to.insert(AbstractLoc::Allocation(node));
+                v.points_to.insert(AbstractLoc::Closure(node));
+                v.invocation_list = Some([node].into());
                 v
             }
             Op::ReturnCompleted => {

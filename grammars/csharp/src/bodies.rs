@@ -65,7 +65,7 @@ impl CsharpBody<'_> {
     #[cfg(feature = "sem")]
     pub fn ssa(&self) -> lignin_sem::ssa::SsaBody {
         let signature = crate::cfg::signature(&self.syntax);
-        let context = crate::cfg::context(self, &signature);
+        let context = crate::cfg::context(self, &signature, None);
         lignin_sem::ssa::SsaBody::build(
             std::sync::Arc::new(self.cfg_with_context(context)),
             signature,
@@ -76,19 +76,15 @@ impl CsharpBody<'_> {
     /// Build a graph with access to the declaration's parameter names.
     #[cfg(feature = "sem")]
     pub fn cfg(&self) -> lignin_sem::BodyCfg {
-        let context = if self.closures.is_empty() && self.enclosing_functions.is_empty() {
-            Default::default()
-        } else {
-            crate::cfg::context(self, &crate::cfg::signature(&self.syntax))
-        };
+        let context = crate::cfg::context(self, &crate::cfg::signature(&self.syntax), None);
         self.cfg_with_context(context)
     }
 
-    /// Get lexical captures and framework assertion sites for the caller's
+    /// Get lexical captures and conditional framework calls for the caller's
     /// active symbol set. A host can override sites with compiler bindings.
     #[cfg(feature = "sem")]
     pub fn context(&self, symbols: &std::collections::BTreeSet<String>) -> lignin_sem::CfgContext {
-        crate::cfg::configured_context(self, &crate::cfg::signature(&self.syntax), symbols)
+        crate::cfg::context(self, &crate::cfg::signature(&self.syntax), Some(symbols))
     }
 
     #[cfg(feature = "sem")]

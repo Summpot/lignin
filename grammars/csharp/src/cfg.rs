@@ -5,7 +5,10 @@ mod cleanup;
 mod conditional;
 mod control;
 mod expr;
+mod source;
 mod tuple;
+
+pub(super) use source::signatures;
 
 use crate::ast::{self, SyntaxKind as K, static_token_text as text};
 use lignin_sem::{
@@ -96,100 +99,81 @@ fn has_modifier(declaration: &Node, modifier: K) -> bool {
             .is_some_and(|n| contains(n, modifier))
 }
 
-fn fields(owner: &Node) -> BTreeMap<String, lignin_sem::ssa::Field> {
+fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Field>) {
     use lignin_sem::ssa::Field;
-    let mut fields = BTreeMap::new();
-    let Some(body) = child(owner, K::TypeBody) else {
-        return fields;
-    };
-    for member in children(&body)
-        .into_iter()
-        .filter(|n| kind(n) == K::MemberDecl)
+    let global = has_modifier(member, K::KwStatic) || has_modifier(member, K::KwConst);
+    if let Some(event) = child(member, K::EventDecl).and_then(ast::EventDecl::cast)
+        && child(event.syntax(), K::Accessors).is_none()
+        && let (Ok(name), Ok(ty)) = (event.name(), event.field_type())
     {
-        let global = has_modifier(&member, K::KwStatic);
-        if let Some(field) = child(&member, K::FieldDecl).and_then(ast::FieldDecl::cast)
-            && let Ok(vars) = field.variables()
+        let field = Field {
+            ty: spelling(ty.syntax()),
+            global,
+        };
+        fields.insert(name.text(text).to_owned(), field.clone());
+        for var in children(event.syntax())
+            .into_iter()
+            .filter_map(ast::Variable::cast)
         {
-            let ty = field
-                .field_type()
-                .map(|t| spelling(t.syntax()))
-                .unwrap_or_default();
-            for var in children(vars.syntax())
-                .into_iter()
-                .filter_map(ast::Variable::cast)
-            {
-                if let Ok(name) = var.name() {
-                    fields.insert(
-                        spelling(name.syntax()),
-                        Field {
-                            ty: ty.clone(),
-                            global,
-                        },
-                    );
-                }
+            if let Ok(name) = var.name() {
+                fields.insert(spelling(name.syntax()), field.clone());
             }
         }
-        if let Some(property) = child(&member, K::PropertyDecl).and_then(ast::PropertyDecl::cast)
-            && let Ok(name) = property.name()
+    }
+    if let Some(field) = child(member, K::FieldDecl).and_then(ast::FieldDecl::cast)
+        && let Ok(vars) = field.variables()
+    {
+        let ty = field
+            .field_type()
+            .map(|t| spelling(t.syntax()))
+            .unwrap_or_default();
+        for var in children(vars.syntax())
+            .into_iter()
+            .filter_map(ast::Variable::cast)
         {
-            let ty = property
-                .field_type()
-                .map(|t| spelling(t.syntax()))
-                .unwrap_or_default();
-            fields.insert(name.text(text).to_owned(), Field { ty, global });
+            if let Ok(name) = var.name() {
+                fields.insert(
+                    spelling(name.syntax()),
+                    Field {
+                        ty: ty.clone(),
+                        global,
+                    },
+                );
+            }
         }
     }
-    fields
+    if let Some(property) = child(member, K::PropertyDecl).and_then(ast::PropertyDecl::cast)
+        && let Ok(name) = property.name()
+    {
+        let ty = property
+            .field_type()
+            .map(|t| spelling(t.syntax()))
+            .unwrap_or_default();
+        fields.insert(name.text(text).to_owned(), Field { ty, global });
+    }
 }
 
 type Fields = std::sync::Arc<BTreeMap<String, lignin_sem::ssa::Field>>;
 
-#[derive(Default)]
-struct Owners {
-    fields: BTreeMap<lignin_base::TextSize, Fields>,
-    file_namespace: std::sync::OnceLock<Option<String>>,
-}
-
-pub(super) fn signatures(
-    file: lignin_base::FileId,
-    tree: &lignin_syntax::LigninFileTree,
-    symbols: Option<&std::collections::BTreeSet<String>>,
-) -> BTreeMap<lignin_base::BoundaryId, lignin_sem::BodyInfo> {
-    let mut owners = Owners::default();
-    crate::executable_bodies(file, tree)
-        .into_iter()
-        .map(|body| {
-            let signature = describe(&body.syntax, &mut owners);
-            let context = match symbols {
-                Some(symbols) => configured_context(&body, &signature, symbols),
-                None => context(&body, &signature),
-            };
-            (
-                body.id.boundary,
-                lignin_sem::BodyInfo { signature, context },
-            )
-        })
-        .collect()
-}
-
-pub(super) fn configured_context(
-    body: &crate::CsharpBody<'_>,
-    sig: &lignin_sem::ssa::FunctionSignature,
-    symbols: &std::collections::BTreeSet<String>,
-) -> lignin_sem::CfgContext {
-    let mut context = context(body, sig);
-    conditional::framework_calls(body, sig, symbols, &mut context);
-    context
+pub(super) fn source_index() -> Box<dyn lignin_sem::cfg::SourceIndex> {
+    Box::<source::Project>::default()
 }
 
 pub(super) fn context(
     body: &crate::CsharpBody<'_>,
     sig: &lignin_sem::ssa::FunctionSignature,
+    symbols: Option<&std::collections::BTreeSet<String>>,
+) -> lignin_sem::CfgContext {
+    body_context(body, sig, symbols, None)
+}
+
+fn body_context(
+    body: &crate::CsharpBody<'_>,
+    sig: &lignin_sem::ssa::FunctionSignature,
+    symbols: Option<&std::collections::BTreeSet<String>>,
+    source: Option<(&source::Project, &source::Scope)>,
 ) -> lignin_sem::CfgContext {
     let mut context = lignin_sem::CfgContext::default();
-    if body.closures.is_empty() && body.enclosing_functions.is_empty() {
-        return context;
-    }
     let functions: Vec<_> = body
         .closures
         .iter()
@@ -207,15 +191,30 @@ pub(super) fn context(
     for (site, id, declaration) in &body.closures {
         context.closures.insert(*site, closure(*id, declaration));
     }
+    if symbols.is_none()
+        && body.enclosing_functions.is_empty()
+        && sig.fields.is_empty()
+        && sig.parameters.is_empty()
+    {
+        return context;
+    }
+    let mut calls = Vec::new();
     for (site, node) in body.nodes() {
         match kind(&node) {
-            K::CallExpr
-                if let Some(callee) = node.child_at_slot(0, text)
-                    && kind(&callee) == K::NameExpr =>
-            {
-                let name = spelling(&callee);
-                if sig.fields.contains_key(&name) || sig.parameters.iter().any(|p| p.name == name) {
-                    context.value_calls.insert(site);
+            K::CallExpr if let Some(callee) = node.child_at_slot(0, text) => {
+                if kind(&callee) == K::NameExpr {
+                    let name = spelling(&callee);
+                    if sig.fields.contains_key(&name)
+                        || sig.parameters.iter().any(|p| p.name == name)
+                    {
+                        context.value_calls.insert(site);
+                        continue;
+                    }
+                }
+                if symbols.is_some()
+                    && let Some(call) = conditional::candidate(site, &callee)
+                {
+                    calls.push(call);
                 }
             }
             K::NameExpr if !body.enclosing_functions.is_empty() => {
@@ -231,6 +230,19 @@ pub(super) fn context(
             }
             _ => {}
         }
+    }
+    if !calls.is_empty()
+        && let Some(symbols) = symbols
+    {
+        let enclosing;
+        let (project, scope) = match source {
+            Some(scope) => scope,
+            None => {
+                enclosing = source::Project::enclosing(&body.syntax);
+                (&enclosing.0, enclosing.1.as_ref())
+            }
+        };
+        conditional::framework_calls(project, scope, body, sig, symbols, calls, &mut context);
     }
     context
 }
@@ -253,10 +265,15 @@ fn local_function_name(decl: &Node) -> Option<String> {
 }
 
 pub(super) fn signature(body: &Node) -> lignin_sem::ssa::FunctionSignature {
-    describe(body, &mut Owners::default())
+    let mut signature = describe(body, None);
+    if let Some(member) = conditional::attributed_method(body) {
+        let (project, scope) = source::Project::enclosing(body);
+        signature.conditional_symbols = conditional::attributes(&project, &scope, &member);
+    }
+    signature
 }
 
-fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignature {
+fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::FunctionSignature {
     use lignin_sem::ssa::{FunctionSignature, Parameter};
     let mut sig = FunctionSignature::default();
     if kind(body) == K::CompilationUnit {
@@ -297,11 +314,19 @@ fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignat
                 && (modifier(K::KwVirtual)
                     || modifier(K::KwOverride)
                     || (kind(&p) == K::InterfaceDecl && !modifier(K::KwPrivate)));
-            sig.fields = owners
-                .fields
-                .entry(p.text_range().start())
-                .or_insert_with(|| fields(&p).into())
-                .clone();
+            if let Some(name) = known_owner {
+                sig.owner = name.to_owned();
+                break;
+            }
+            if let Some(body) = child(&p, K::TypeBody) {
+                let fields = std::sync::Arc::make_mut(&mut sig.fields);
+                for member in children(&body)
+                    .into_iter()
+                    .filter(|n| kind(n) == K::MemberDecl)
+                {
+                    add_fields(&member, fields);
+                }
+            }
         }
         let name = match kind(&p) {
             K::ClassDecl | K::InterfaceDecl | K::StructDecl => token(&p, 1),
@@ -309,33 +334,27 @@ fn describe(body: &Node, owners: &mut Owners) -> lignin_sem::ssa::FunctionSignat
             K::NamespaceDecl => ast::NamespaceDecl::cast(p)
                 .and_then(|d| d.name().ok())
                 .map(|n| spelling(n.syntax())),
-            K::CompilationUnit if !owner.is_empty() => owners
-                .file_namespace
-                .get_or_init(|| {
-                    children(&p)
-                        .into_iter()
-                        .filter_map(ast::NamespaceDecl::cast)
-                        .find(|decl| {
-                            decl.body().is_ok_and(|body| {
-                                body.syntax()
-                                    .token_at_slot(0, text)
-                                    .is_some_and(|t| t.text(text) == ";")
-                            })
-                        })
-                        .and_then(|d| d.name().ok())
-                        .map(|n| spelling(n.syntax()))
+            K::CompilationUnit if !owner.is_empty() => children(&p)
+                .into_iter()
+                .filter_map(ast::NamespaceDecl::cast)
+                .find(|decl| {
+                    decl.body().is_ok_and(|body| {
+                        body.syntax()
+                            .token_at_slot(0, text)
+                            .is_some_and(|t| t.text(text) == ";")
+                    })
                 })
-                .clone(),
+                .and_then(|d| d.name().ok())
+                .map(|n| spelling(n.syntax())),
             _ => None,
         };
         owner.extend(name);
     }
-    owner.reverse();
-    sig.owner = owner.join(".");
+    if sig.owner.is_empty() {
+        owner.reverse();
+        sig.owner = owner.join(".");
+    }
     if let Some(method) = ast::MethodDecl::cast(decl.clone()) {
-        if let Some(member) = &member {
-            sig.conditional_symbols = conditional::attributes(member);
-        }
         if decl.parent().is_none_or(|p| kind(&p) != K::LocalFunction) {
             sig.name = method
                 .name()

@@ -377,6 +377,127 @@ fn local_functions_and_stored_callbacks_write_only_their_captured_cells() {
 }
 
 #[test]
+fn delegate_parameters_have_the_same_receiver_in_cfg_and_ssa() {
+    let tree = parse_csharp(
+        "class C { int M(System.Action cleanup) { try { return 42; } finally { cleanup(); } } }",
+    );
+    let bodies = executable_bodies(FileId(1), &tree);
+    let cfg = bodies[0].cfg();
+    let ssa = bodies[0].ssa();
+    assert_eq!(cfg.instructions, ssa.cfg.instructions);
+    let invoke = call(&ssa, "Invoke");
+    let receiver = ssa.instructions[&invoke].inputs[0];
+    assert_eq!(ssa.canonical(receiver), ssa.parameters[0]);
+    let facts = ssa.analyze(&Calls::new());
+    assert!(
+        facts
+            .summary
+            .invokes
+            .contains(&AccessPath::new(Target::Argument(0)))
+    );
+}
+
+#[test]
+fn callback_targets_follow_live_captures_and_multicast_values() {
+    for (code, reaches) in [
+        ("Action b = () => a(); b();", true),
+        ("Action b = () => a.Invoke(); b.Invoke();", true),
+        (
+            "Action b = () => a?.Invoke(); Action c = () => b(); c();",
+            true,
+        ),
+        ("Action b = () => a(); a = () => {}; b();", false),
+        ("Action b = () => a(); a = () => b(); b();", false),
+        ("Action b = () => a();", false),
+        ("Action b = () => { var copy = a; }; b();", false),
+        (
+            "Action b = () => { Action c = () => ok = true; }; b();",
+            false,
+        ),
+        ("Action b = () => { var copy = a; copy(); }; b();", true),
+        ("var run = new Action(() => ok = true);", false),
+        ("var run = new Action(() => ok = true); run();", true),
+        ("Action b = () => Task.Run(a); b();", true),
+        ("Action b = () => {}; b += a; b();", true),
+        ("Action b = () => {}; var c = a + b; c();", true),
+        ("Action b = () => {}; var c = b + a; c();", true),
+        ("Action b = () => {}; b += a;", false),
+        ("Action b = () => {}; b += a; b = () => {}; b();", false),
+        ("Action b = () => {}; b += a; b -= a; b();", false),
+        ("Action b = () => {}; b += a; b += a; b -= a; b();", true),
+        (
+            "Action b = () => {}; Action c = () => b(); b = a; c();",
+            true,
+        ),
+        (
+            "var box = new B { A = a }; Action b = () => box.A(); b();",
+            true,
+        ),
+        (
+            "var box = new B { A = a }; Action b = () => box.A.Invoke(); b();",
+            true,
+        ),
+        (
+            "var box = new B { A = a }; Action b = () => box.A(); box.A = () => {}; b();",
+            false,
+        ),
+        (
+            "var box = new B { A = a }; Action b = () => box.Other(); b();",
+            false,
+        ),
+        ("var box = new B { A = a }; box.Read(); box.A();", true),
+        (
+            "var box = new B { A = a }; box.Read(); box.A = () => {}; box.A();",
+            false,
+        ),
+        ("var box = new B { A = a }; box.Read(); box.Other();", false),
+        ("void Run() => a(); Run();", true),
+    ] {
+        let b = body(&format!(
+            "bool ok = false; Action a = () => ok = true; {code} if (ok) x.Use();"
+        ));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(r.reachable.contains(&call(&b, "Use")), reaches, "{code}");
+    }
+}
+
+#[test]
+fn indexed_callbacks_respect_element_selection_and_iteration() {
+    for (code, reaches) in [
+        ("Action[] jobs = { a }; jobs[0]();", true),
+        ("var jobs = new Action[] { a }; jobs[0]();", true),
+        ("Action[] jobs = [a]; jobs[0]();", true),
+        ("Action[,] jobs = {{a, () => {}}}; jobs[0,0]();", true),
+        ("Action[,] jobs = {{a, () => {}}}; jobs[0,1]();", false),
+        ("Action[] jobs = { a, () => {} }; jobs[1]();", false),
+        ("Action[] jobs = { a, () => {} }; jobs[i]();", true),
+        (
+            "Action[] jobs = { a }; jobs[0] = () => {}; jobs[0]();",
+            false,
+        ),
+        ("var jobs = new Action[1]; jobs[i] = a; jobs[0]();", true),
+        (
+            "Action[] jobs = { a }; Action run = () => jobs[0](); run();",
+            true,
+        ),
+        ("foreach (var job in new[] {a}) job();", true),
+        (
+            "var jobs = new[] {a}; Action run = () => {foreach (var job in jobs) job();}; run();",
+            true,
+        ),
+        ("foreach (var job in new[] {a}) Read(0);", false),
+        ("Action[] jobs = { a };", false),
+        ("var jobs = new Action[] { a };", false),
+    ] {
+        let b = body(&format!(
+            "bool ok = false; Action a = () => ok = true; {code} if (ok) x.Use();"
+        ));
+        let r = b.analyze(&Calls::new());
+        assert_eq!(r.reachable.contains(&call(&b, "Use")), reaches, "{code}");
+    }
+}
+
+#[test]
 fn callback_member_effects_follow_the_current_capture_and_preserve_sibling_fields() {
     for (action, expected) in [
         ("", Nullness::NonNull),

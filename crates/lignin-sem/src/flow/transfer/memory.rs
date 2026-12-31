@@ -277,8 +277,22 @@ impl Engine<'_> {
                 member: member.storage(self.body, object).into_owned(),
             };
             let v = if member == Member::AnyIndex {
-                Value::unknown(id)
+                let mut v = Value::unknown(id);
+                s.element_callbacks(&base, &member, &mut v);
+                v
             } else {
+                if matches!(member, Member::Index(_))
+                    && !s.heap.contains_key(&cell)
+                    && let Some(possible) = s
+                        .heap
+                        .get(&Cell {
+                            object,
+                            member: Member::AnyIndex,
+                        })
+                        .cloned()
+                {
+                    s.heap.insert(cell.clone(), possible);
+                }
                 s.heap
                     .entry(cell)
                     .or_insert_with(|| HeapValue::new(Value::unknown(id)))

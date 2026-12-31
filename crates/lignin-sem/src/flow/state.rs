@@ -131,9 +131,9 @@ impl<'a> LiveSet<'a> {
     fn object(&self, loc: AbstractLoc) -> Option<usize> {
         match loc {
             AbstractLoc::External(id) => Some(id.0 as usize),
-            AbstractLoc::Allocation(node) | AbstractLoc::Tuple { site: node, .. } => {
-                Some(self.values.len() + node.0 as usize)
-            }
+            AbstractLoc::Allocation(node)
+            | AbstractLoc::Closure(node)
+            | AbstractLoc::Tuple { site: node, .. } => Some(self.values.len() + node.0 as usize),
             _ => None,
         }
     }
@@ -182,9 +182,20 @@ impl HeapValue {
         true
     }
 
+    /// A possible write removes proofs but cannot rule out a previous
+    /// subscription. Only a strong store can replace it unconditionally.
+    fn retain_callbacks(&mut self) -> bool {
+        if !self.value.has_callbacks() {
+            return false;
+        }
+        self.weaken();
+        true
+    }
+
     fn possible(v: &Value) -> Self {
         let mut value = Value::default();
         value.join_sources(v);
+        value.include_callbacks(v);
         Self {
             value: Rc::new(value),
             partial: true,
@@ -193,7 +204,8 @@ impl HeapValue {
 
     fn write_possible(&mut self, value: &Value, widen: bool) -> bool {
         if self.partial {
-            Rc::make_mut(&mut self.value).join_sources(value)
+            let current = Rc::make_mut(&mut self.value);
+            current.join_sources(value) | current.include_callbacks(value)
         } else {
             Rc::make_mut(&mut self.value).join_assign(value, widen)
         }
@@ -454,7 +466,7 @@ impl State {
             if let Some(b) = other.heap.get(cell) {
                 changed |= a.join(b, widen);
                 true
-            } else if cell.object.is_root() {
+            } else if cell.object.is_root() || a.value.has_callbacks() {
                 changed |= a.weaken();
                 true
             } else {
@@ -462,7 +474,7 @@ impl State {
             }
         });
         for (cell, b) in &other.heap {
-            if cell.object.is_root() && !self.heap.contains_key(cell) {
+            if (cell.object.is_root() || b.value.has_callbacks()) && !self.heap.contains_key(cell) {
                 self.heap
                     .insert(cell.clone(), HeapValue::possible(&b.value));
                 changed = true;
@@ -891,6 +903,48 @@ impl State {
                     stored.write_possible(value, false);
                 }
             }
+            if value.has_callbacks() {
+                self.heap
+                    .entry(cell)
+                    .or_insert_with(|| HeapValue::possible(value));
+            }
+        }
+    }
+
+    /// A weak or dynamic element read may select any overlapping write.
+    /// Carry possible call targets without borrowing one element's proofs.
+    pub fn element_callbacks(&self, base: &Value, member: &Member, result: &mut Value) {
+        for (cell, item) in &self.heap {
+            if base.points_to.contains(&cell.object) && overlap(member, &cell.member) {
+                result.include_callbacks(&item.value);
+            }
+        }
+    }
+
+    pub fn callback_path(&self, body: &SsaBody, base: &Value, path: &[Member], result: &mut Value) {
+        if path.is_empty() {
+            result.include_callbacks(base);
+            return;
+        }
+        let mut roots = base.points_to.clone();
+        for (i, member) in path.iter().enumerate() {
+            let mut next = BTreeSet::new();
+            for (cell, stored) in &self.heap {
+                if roots.contains(&cell.object)
+                    && (*member == Member::Any
+                        || overlap(&cell.member, &member.storage(body, cell.object)))
+                {
+                    if i + 1 == path.len() {
+                        result.include_callbacks(&stored.value);
+                    } else {
+                        next.extend(&stored.value.points_to);
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            roots = next;
         }
     }
 
@@ -908,7 +962,8 @@ impl State {
                     && overlap(&key.member, &member.storage(body, key.object))
             };
             if i + 1 == members.len() {
-                self.heap.retain(|key, _| !selected(key));
+                self.heap
+                    .retain(|key, value| !selected(key) || value.retain_callbacks());
                 return;
             }
             roots = self
@@ -929,7 +984,8 @@ impl State {
                 break;
             }
         }
-        self.heap.retain(|cell, _| !roots.contains(&cell.object));
+        self.heap
+            .retain(|cell, value| !roots.contains(&cell.object) || value.retain_callbacks());
     }
 }
 

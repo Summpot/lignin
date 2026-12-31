@@ -56,6 +56,8 @@ pub struct CallEvent {
 pub struct FunctionSummary {
     pub reads: BTreeSet<AccessPath>,
     pub writes: BTreeSet<AccessPath>,
+    /// Callable values that may be invoked, including event backing fields.
+    pub invokes: BTreeSet<AccessPath>,
     /// A declaration without a body may mutate any reachable argument.
     pub unknown_effects: bool,
     pub is_static: bool,
@@ -97,6 +99,7 @@ impl FunctionSummary {
         let mut mapped = Self {
             reads: self.reads.iter().filter_map(path).collect(),
             writes: self.writes.iter().filter_map(path).collect(),
+            invokes: self.invokes.iter().filter_map(path).collect(),
             return_alias: self.return_alias.and_then(pos),
             ensures: self
                 .ensures

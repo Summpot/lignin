@@ -224,6 +224,9 @@ pub(super) fn build(
                     let mut place = p.clone();
                     if place.temporary.is_none()
                         && place.declaration.is_none()
+                        // Synthetic uses refer to the captured slot. Their
+                        // source location identifies the call, not the slot.
+                        && !matches!(i.op, Opcode::CallbackTargets { .. } | Opcode::CallbackWrite { .. })
                         && let Some(Symbol::Source(decl)) = cfg
                             .node_to_local
                             .get(&node)

@@ -347,6 +347,11 @@ pub(super) fn expression(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
             cfg.value(n, Op::Copy, [V::Local(slot)])
         }
         K::NewExpr => creation(cfg, n),
+        K::InitList | K::CollectionExpr => {
+            let instance = cfg.construct(n, "[]".into(), vec![]);
+            array_elements(cfg, n, &instance, &mut Vec::new());
+            instance
+        }
         K::AndExpr | K::OrExpr | K::IsExpr => choose(
             cfg,
             n,
@@ -523,7 +528,10 @@ pub(super) fn location(cfg: &mut CfgBuilder<'_>, n: &Node) -> Option<Destination
             let [base, tail] = parts.as_slice() else {
                 return None;
             };
-            let base = expression(cfg, base);
+            let base = match static_owner(cfg, n) {
+                Some(ty) => cfg.value(base, Op::TypeReference(ty), []),
+                None => expression(cfg, base),
+            };
             Some(Destination::Address(address(cfg, n, base, tail)))
         }
         _ => None,
@@ -739,12 +747,22 @@ fn chain(cfg: &mut CfgBuilder<'_>, n: &Node, skip: &mut Option<Id>) -> V {
             let [lhs, tail] = parts.as_slice() else {
                 return V::Unknown;
             };
-            let value = eval_receiver(cfg, lhs, kind(n) == K::ConditionalAccessExpr, skip);
+            let value = match static_owner(cfg, n) {
+                Some(ty) => cfg.value(lhs, Op::TypeReference(ty), []),
+                None => eval_receiver(cfg, lhs, kind(n) == K::ConditionalAccessExpr, skip),
+            };
             let addr = address(cfg, n, value, tail);
             fallible(cfg, n, Op::Load, [addr])
         }
         _ => expression(cfg, n),
     }
+}
+
+fn static_owner(cfg: &CfgBuilder<'_>, n: &Node) -> Option<String> {
+    if cfg.context.static_members.is_empty() {
+        return None;
+    }
+    cfg.context.static_members.get(&cfg.local(n)?).cloned()
 }
 
 fn address(cfg: &mut CfgBuilder<'_>, n: &Node, base: V, tail: &Node) -> V {
@@ -840,6 +858,7 @@ fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     let mut args = vec![];
     let mut ty = String::new();
     let mut initializer = None;
+    let mut array = false;
     if kind(&creation) == K::InitList {
         initializer = Some(creation);
     } else {
@@ -851,15 +870,50 @@ fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
                     }
                 }
                 K::Dimension => {
-                    expression(cfg, &part);
+                    array = true;
+                    ty.push('[');
+                    for child in part.children_with_tokens(text) {
+                        match child {
+                            SyntaxElement::Node(expr) => {
+                                expression(cfg, &expr);
+                            }
+                            SyntaxElement::Token(t) if t.text(text) == "," => ty.push(','),
+                            _ => {}
+                        }
+                    }
+                    ty.push(']');
                 }
                 K::InitList => initializer = Some(part),
                 _ => ty = spelling(&part),
             }
         }
     }
+    if args.len() == 1
+        && let Some(site) = cfg.local(n)
+        && matches!(
+            ty.trim_start_matches("global::")
+                .trim_start_matches("System.")
+                .split('<')
+                .next(),
+            Some("Action" | "Func" | "Predicate" | "Comparison" | "Converter" | "EventHandler")
+        )
+    {
+        // A delegate constructor wraps its target without invoking it.
+        use lignin_sem::flow::{FunctionSummary, Target};
+        cfg.intrinsic_calls.insert(
+            site,
+            FunctionSummary {
+                return_alias: Some(Target::Argument(0)),
+                ..Default::default()
+            },
+        );
+    }
     let instance = cfg.construct(n, ty, args);
     if let Some(init) = initializer {
+        if array {
+            array_elements(cfg, &init, &instance, &mut Vec::new());
+            return instance;
+        }
         for item in children(&init) {
             if let Some(value) = child(&item, K::AssignmentExpr)
                 && let [lhs, rhs] = children(&value).as_slice()
@@ -874,6 +928,27 @@ fn creation(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
         }
     }
     instance
+}
+
+fn array_elements(cfg: &mut CfgBuilder<'_>, init: &Node, instance: &V, indices: &mut Vec<V>) {
+    for (i, item) in children(init)
+        .into_iter()
+        .filter(|item| matches!(kind(item), K::InitItem | K::CollectionElement))
+        .enumerate()
+    {
+        let index = cfg.value(&item, Op::Const(Constant::Int(i as i64)), []);
+        indices.push(index);
+        if let Some(nested) = child(&item, K::InitList) {
+            array_elements(cfg, &nested, instance, indices);
+        } else {
+            let value = expression(cfg, &item);
+            let mut address = vec![instance.clone()];
+            address.extend_from_slice(indices);
+            let address = cfg.value(&item, Op::IndexAddr, address);
+            cfg.value(&item, Op::Store, [address, value]);
+        }
+        indices.pop();
+    }
 }
 
 pub(super) fn declared_name(n: &Node) -> Option<String> {

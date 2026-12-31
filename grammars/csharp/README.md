@@ -55,17 +55,27 @@ spelling of individual tokens.
 
 The `sem` feature enables `body.cfg()` and `body.ssa()`. These entry points
 use the lexical context and keep all calls in the supplied tree. Pass
-the effective symbols to `body.context` for framework assertions. A host
-can set `context.conditional_calls` by local invocation ID before lowering.
-A disabled call skips the receiver and every argument.
+the effective symbols to `body.context` to evaluate conditional members of
+`System.Diagnostics.Debug` and `Trace`, including `Assert` and `WriteLine`.
+A host can set `context.conditional_calls` by local invocation ID before
+lowering. A disabled call skips the receiver and every argument.
 
 `cfg.closures` maps delegate creation sites to nested body IDs.
 `cfg.local_calls` maps direct calls to the local function selected in
 the enclosing block, including calls before its declaration. Creating
-a delegate records captures without executing the body. A call through
-a local, field or tuple element can invalidate proofs about the captured
-variables and member paths that the selected callback may write. Passing
-a delegate as an argument also permits the callee to invoke it.
+a delegate records captures without executing the body. Invocation follows
+delegates through locals, fields, tuple elements, array elements and
+field-like events. The analysis reads captured variables at the call site
+and invalidates proofs about the cells reachable callbacks may write.
+Multicast subtraction removes the last matching subsequence. After a
+merge that loses ordering or a list exceeding 32 entries, the analysis
+keeps the set of possible targets.
+
+`FunctionSummary::invokes` records calls through arguments, receiver
+members and static storage. For example, a method that raises an event
+can run handlers registered on the caller's object. Passing a delegate
+to an unknown callee permits invocation. A known method that only reads
+the argument preserves proofs about its captures.
 
 `lock`, `foreach` and `await foreach` evaluate their input once. Acquisition
 can throw before cleanup becomes active. After acquisition, jumps and
@@ -113,12 +123,20 @@ signatures and solves the reachable call graph, including recursive groups.
 Register `CsharpPreprocessor` with `Workspace::register_preprocess_hook`
 before adding files for a configured view. The workspace uses the calling
 file's symbols to evaluate bound `ConditionalAttribute` declarations.
+The symbol expression is resolved in the declaring scope. Supported
+forms include string literals, concatenation, `nameof` and references
+to source constants across files. Cycles, unsupported expressions and
+excessive expansion leave the call in the graph.
 Source calls use named and positional arguments in evaluation order.
 Omitted parameters take their declared defaults. A compiler can supply
 `Bindings::argument_orders` to map parameter indices to actual operands
 and specify the constants for omitted parameters.
-The built-in lookup covers unique matches by declaring type, name, actual
-parameters and available type information. Supply compiler bindings for
+The C# source index treats the workspace as one compilation. It collects
+declarations from all source files, including files with only imports,
+constants or fields of a partial type. Lookup observes block and file-scoped
+namespaces, aliases, `using static` and `global using`. It selects a unique
+method by declaring type, name, actual parameters and available type
+information. Explicit compiler bindings take precedence. Supply them for
 virtual dispatch, extension methods, generic substitutions and project
 references. Ambiguous calls have unknown effects.
 

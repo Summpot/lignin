@@ -245,6 +245,75 @@ fn conditional_bindings_follow_attributes_imports_and_overload_types() {
 }
 
 #[test]
+fn conditional_symbols_use_constant_strings_and_framework_members() {
+    let check = |source: &str, symbols: &[&str], expected: Nullness| {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        ws.register_preprocess_hook(Arc::new(lignin_lang_csharp::CsharpPreprocessor::new(
+            symbols.iter().copied(),
+        )));
+        let file = ws.add_file(VfsPath::new("Log.cs"), RootKind::Workspace, lang, source);
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        assert_eq!(receiver(&a, "Use"), expected, "{source} {symbols:?}");
+    };
+    for expr in [
+        r#""FL" + "AG""#,
+        r#"@"FLAG""#,
+        r#""\u0046LAG""#,
+        r#""\U00000046LAG""#,
+        r#""\x46LAG""#,
+        r#""FL" + (Tail)"#,
+        "Flags.Name",
+        "Flags.Prefix + Flags.End",
+        "Prefix + Prefix + Tail",
+    ] {
+        let code = format!(
+            r#"using System.Diagnostics;
+            class C {{
+                static void M(string x) {{ F(x = "set"); x.Use(); }}
+                const string Prefix="F", Tail="AG";
+                class Flags {{
+                    public const string Prefix="FL", End=Tail, Name=Prefix + End;
+                }}
+                [Conditional({expr})] static void F(string x) {{}}
+            }}"#
+        );
+        let flag = if expr == "Prefix + Prefix + Tail" {
+            "FFAG"
+        } else {
+            "FLAG"
+        };
+        check(&code, &[], Nullness::Maybe);
+        check(&code, &[flag], Nullness::NonNull);
+    }
+    for (imports, callee, flag) in [
+        ("using System.Diagnostics;", "Debug.WriteLine", "DEBUG"),
+        ("using System.Diagnostics;", "Trace.WriteLine", "TRACE"),
+        ("using D = System.Diagnostics.Debug;", "D.Write", "DEBUG"),
+        (
+            "using static System.Diagnostics.Trace;",
+            "TraceInformation",
+            "TRACE",
+        ),
+        ("", "global::System.Diagnostics.Trace.TraceError", "TRACE"),
+    ] {
+        let code = format!(
+            r#"{imports} class C {{ void M(string x) {{ {callee}(x = "set"); x.Use(); }} }}"#
+        );
+        check(&code, &[], Nullness::Maybe);
+        check(&code, &[flag], Nullness::NonNull);
+    }
+    check(
+        r#"using System.Diagnostics; class C {
+        void M(string x, Logger Debug) { Debug.WriteLine(x = "set"); x.Use(); }
+    }"#,
+        &[],
+        Nullness::NonNull,
+    );
+}
+
+#[test]
 fn workspace_captures_match_the_live_body_and_invalidate_on_nested_edits() {
     let src = r#"class C { void M(Action done, object x) {
         bool ok = false;
@@ -885,6 +954,152 @@ fn switch_local_functions_span_sections_and_end_at_the_switch() {
 }
 
 #[test]
+fn event_dispatch_invokes_the_selected_subscribers_only() {
+    for (action, reached) in [
+        ("b.Fire();", true),
+        ("b.Explicit();", true),
+        ("b.Forward();", true),
+        ("b.Read();", false),
+        ("b.Other();", false),
+        ("new B().Fire();", false),
+        ("", false),
+    ] {
+        let source = format!(
+            "using System; class C {{
+                static void M(string s) {{
+                    bool ok = false; var b = new B(); b.A += () => ok = true;
+                    {action} if (ok) s.Use();
+                }}
+                class B {{
+                    public event Action A; public event Action D;
+                    public void Fire() => A();
+                    public void Explicit() => this.A();
+                    public void Forward() => Fire();
+                    public void Read() {{ var x = A; }}
+                    public void Other() => D?.Invoke();
+                }}
+            }}"
+        );
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        let file = ws.add_file(
+            VfsPath::new("Events.cs"),
+            RootKind::Workspace,
+            lang,
+            &source,
+        );
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        let use_site = a
+            .ssa
+            .instructions
+            .iter()
+            .find_map(|(&k, i)| {
+                matches!(&i.op, Opcode::Call { name, .. } if name == "Use").then_some(k)
+            })
+            .unwrap();
+        assert_eq!(a.flow.reachable.contains(&use_site), reached, "{action}");
+    }
+}
+
+#[test]
+fn callback_summaries_follow_static_events_and_invoked_argument_paths() {
+    for (action, reached) in [
+        ("B.A += a; B.Fire();", true),
+        ("B.A += a; B.A -= a; B.Fire();", false),
+        ("B.A += a; B.A += a; B.A -= a; B.Fire();", true),
+        ("B.A += a; B.Read(a);", false),
+        ("B.Run(new [] { a });", true),
+        ("B.Read(a);", false),
+        ("B.Call(new B { Handler = a });", true),
+        ("B.Call(new B { Handler = () => {} });", false),
+    ] {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        let file = ws.add_file(
+            VfsPath::new("Use.cs"),
+            RootKind::Workspace,
+            lang,
+            &format!(
+                "using System; using B = Lib.Callbacks;
+             class C {{ static void M(string s) {{ bool ok = false; Action a = () => ok = true;
+                {action} if (ok) s.Use(); }} }}"
+            ),
+        );
+        ws.add_file(
+            VfsPath::new("Callbacks.cs"),
+            RootKind::Workspace,
+            lang,
+            "using System; namespace Lib; class Callbacks {
+                public static event Action A;
+                public Action Handler;
+                public static void Fire() => A?.Invoke();
+                public static void Run(Action[] items) => items[0]();
+                public static void Read(Action item) { var copy = item; }
+                public static void Call(Callbacks b) => b.Handler();
+            }",
+        );
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        let site = a
+            .ssa
+            .instructions
+            .iter()
+            .find_map(|(&k, i)| {
+                matches!(&i.op, Opcode::Call { name, .. } if name == "Use").then_some(k)
+            })
+            .unwrap();
+        assert_eq!(a.flow.reachable.contains(&site), reached, "{action}");
+    }
+}
+
+#[test]
+fn partial_event_declarations_participate_in_dispatch_in_either_file_order() {
+    for fields_first in [false, true] {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        let file = ws.add_file(
+            VfsPath::new("Use.cs"),
+            RootKind::Workspace,
+            lang,
+            "using System; using B = Lib.Callbacks;
+             class C {
+                static void M(string s) { bool ok = false; B.A += () => ok = true;
+                    B.Fire(); if (ok) s.Use(); }
+                static void N(string s) { bool ok = false; var b = new B(); b.D += () => ok = true;
+                    b.Dispatch(); if (ok) s.Use(); }
+             }",
+        );
+        let mut parts = [
+            (
+                "Events.cs",
+                "using System; namespace Lib; partial class Callbacks {
+                public static event Action A; public event Action D;
+            }",
+            ),
+            (
+                "Dispatch.cs",
+                "namespace Lib { partial class Callbacks {
+                public static void Fire() => A();
+                public void Dispatch() => D();
+            } }",
+            ),
+        ];
+        if !fields_first {
+            parts.reverse();
+        }
+        for (path, text) in parts {
+            ws.add_file(VfsPath::new(path), RootKind::Workspace, lang, text);
+        }
+        let snap = ws.snapshot();
+        for i in [0, 2] {
+            let a = snap.analyze_body(file, method(&snap, file, i)).unwrap();
+            assert_eq!(receiver(&a, "Use"), Nullness::Maybe, "{fields_first} {i}");
+        }
+    }
+}
+
+#[test]
 fn workspace_invokes_the_delegate_in_an_implicit_field() {
     let src = "class C { Action Set; void M(object x) {
        bool ok = false; Set = () => ok = true; Set(); if (ok) x.Use();
@@ -895,6 +1110,236 @@ fn workspace_invokes_the_delegate_in_an_implicit_field() {
     let snap = ws.snapshot();
     let body = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
     assert_eq!(receiver(&body, "Use"), Nullness::Maybe);
+}
+
+#[test]
+fn source_lookup_obeys_namespace_import_alias_and_static_precedence() {
+    for (imports, call, other, expected) in [
+        ("using Lib;", "Repo.Make()", "", Some(Nullness::Null)),
+        ("using Lib;", "Repo.Make()", "global", Some(Nullness::Null)),
+        (
+            "using Repo=Lib.Service;",
+            "Repo.Make()",
+            "global",
+            Some(Nullness::Null),
+        ),
+        ("using static Lib.Repo;", "Make()", "", Some(Nullness::Null)),
+        (
+            "using static Lib.Repo;",
+            "Make()",
+            "global",
+            Some(Nullness::Null),
+        ),
+        (
+            "using Repo=Lib.Service;",
+            "Repo.Make()",
+            "nested",
+            Some(Nullness::Null),
+        ),
+        ("using Lib;", "Repo.Make()", "same", Some(Nullness::NonNull)),
+        ("using Lib; using Other;", "Repo.Make()", "ambiguous", None),
+        ("using Lib;", "Repo.Make()", "empty", None),
+        (
+            "using L=global::Lib;",
+            "L.Repo.Make()",
+            "global",
+            Some(Nullness::Null),
+        ),
+        (
+            "using Lib;",
+            "global::Repo.Make()",
+            "global",
+            Some(Nullness::NonNull),
+        ),
+        (
+            "using Lib;",
+            "Repo.Make()",
+            "relative",
+            Some(Nullness::NonNull),
+        ),
+        (
+            "using static Lib.Repo; using static Other.Repo;",
+            "Make()",
+            "ambiguous",
+            None,
+        ),
+    ] {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        let make = ws.add_file(
+            VfsPath::new("Make.cs"),
+            RootKind::Workspace,
+            lang,
+            "namespace Lib { public static class Repo { public static string Make()=>null; }
+             public static class Service { public static string Make()=>null; } }",
+        );
+        let safe = r#"public static class Repo { public static string Make() => "safe"; }"#;
+        let extra = match other {
+            "global" => safe.to_owned(),
+            "same" => format!("namespace App; {safe}"),
+            "empty" => "namespace App; class Repo {}".to_owned(),
+            "nested" => format!("namespace App.More; {safe}"),
+            "relative" => format!("namespace App.Lib; {safe}"),
+            "ambiguous" => format!("namespace Other; {safe}"),
+            _ => String::new(),
+        };
+        let alt = ws.add_file(VfsPath::new("Other.cs"), RootKind::Workspace, lang, &extra);
+        let source = format!(
+            "namespace App {{ {imports} class Use {{ static void Run() {{ var s={call}; s.Use(); }} }} }}"
+        );
+        let file = ws.add_file(VfsPath::new("Use.cs"), RootKind::Workspace, lang, &source);
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        let target = expected.map(|n| if n == Nullness::Null { make } else { alt });
+        assert_eq!(
+            a.callees.values().map(|t| t.file).collect::<Vec<_>>(),
+            Vec::from_iter(target),
+            "{source} {other}"
+        );
+        assert_eq!(
+            receiver(&a, "Use"),
+            expected.unwrap_or(Nullness::Maybe),
+            "{source} {other}"
+        );
+    }
+}
+
+#[test]
+fn nested_imports_can_use_enclosing_aliases_but_not_their_peers() {
+    for (imports, call, outer) in [
+        ("using R = L.Repo;", "R.Make()", true),
+        ("using R = L::Repo;", "R.Make()", true),
+        ("using static L.Repo;", "Make()", true),
+        ("using L = Lib; using R = L.Repo;", "R.Make()", false),
+    ] {
+        let mut ws = Workspace::new();
+        let lang = ws.register::<CsharpLanguage>().unwrap();
+        let alias = if outer { "using L = global::Lib;" } else { "" };
+        let file = ws.add_file(
+            VfsPath::new("Use.cs"),
+            RootKind::Workspace,
+            lang,
+            &format!(
+                "{alias} namespace App {{ {imports} class Use {{ static void Run() {{
+                var s={call}; s.Use();
+            }} }} }}"
+            ),
+        );
+        ws.add_file(
+            VfsPath::new("Make.cs"),
+            RootKind::Workspace,
+            lang,
+            "namespace Lib; class Repo { public static string Make() => null; }",
+        );
+        let snap = ws.snapshot();
+        let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+        assert_eq!(a.callees.len(), usize::from(outer), "{alias} {imports}");
+        assert_eq!(
+            receiver(&a, "Use"),
+            if outer {
+                Nullness::Null
+            } else {
+                Nullness::Maybe
+            }
+        );
+    }
+}
+
+#[test]
+fn import_and_constant_edits_update_callers_without_changing_pinned_snapshots() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    ws.register_preprocess_hook(Arc::new(lignin_lang_csharp::CsharpPreprocessor::new([
+        "TRACE",
+    ])));
+    let file = ws.add_file(
+        VfsPath::new("Use.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"
+        namespace App;
+        class Use {
+            public static void Run() { var x = Repo.Make(); x.Use(); }
+            public static void Check(string x) { Log(x = "set"); x.Use(); }
+        }"#,
+    );
+    ws.add_file(
+        VfsPath::new("Methods.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"
+        namespace Lib {
+            public static class First { public static string Make() => null; }
+            public static class Other { public static string Make() => "ok"; }
+            public static class Record {
+                [Conditional(Flags.Name)] public static void Log(string value) {}
+            }
+        }"#,
+    );
+    let declarations = r#"
+        global using System.Diagnostics;
+        global using static Lib.Record;
+        global using Repo = Lib.First;
+        namespace Lib { public static class Flags { public const string Name = "DEBUG"; } }"#;
+    let path = VfsPath::new("Global.cs");
+    let globals = ws.add_file(path.clone(), RootKind::Workspace, lang, declarations);
+    let check = |snap: &WorkspaceSnapshot, run, log| {
+        for (i, expected) in [(0, run), (1, log)] {
+            let a = snap.analyze_body(file, method(snap, file, i)).unwrap();
+            assert_eq!(receiver(&a, "Use"), expected, "method {i}");
+        }
+    };
+    let old = ws.snapshot();
+    check(&old, Nullness::Null, Nullness::Maybe);
+    let changed = declarations
+        .replace("First", "Other")
+        .replace("DEBUG", "TRACE");
+    assert_eq!(
+        globals,
+        ws.add_file(path, RootKind::Workspace, lang, &changed)
+    );
+    check(&ws.snapshot(), Nullness::NonNull, Nullness::NonNull);
+    check(&old, Nullness::Null, Nullness::Maybe);
+}
+
+#[test]
+fn returned_types_and_using_aliases_belong_to_their_declaring_scope() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("Use.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"
+        namespace App {
+            using Repo = Lib.Factory;
+            class First { string M() { var x = Repo.Get().Make(); x.Use(); return x; } }
+        }
+        namespace App {
+            using Repo = Other.Factory;
+            class Second { string M() { var x = Repo.Get().Make(); x.Use(); return x; } }
+        }
+        class Product { public string Make() => "wrong"; }"#,
+    );
+    for (ns, result) in [("Lib", "null"), ("Other", r#""ok""#)] {
+        let source = format!(
+            r#"namespace {ns};
+            public class Product {{ public string Make() => {result}; }}
+            public class Factory {{ public static Product Get() => new Product(); }}"#
+        );
+        ws.add_file(
+            VfsPath::new(format!("{ns}.cs")),
+            RootKind::Workspace,
+            lang,
+            &source,
+        );
+    }
+    let snap = ws.snapshot();
+    for (i, n) in [Nullness::Null, Nullness::NonNull].into_iter().enumerate() {
+        let a = snap.analyze_body(file, method(&snap, file, i)).unwrap();
+        assert_eq!(a.callees.len(), 2);
+        assert_eq!(receiver(&a, "Use"), n);
+    }
 }
 
 #[test]

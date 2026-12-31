@@ -125,20 +125,24 @@ impl Graph {
         }
     }
 
-    /// A backward goto can make a previously skipped label reachable. Only after
-    /// all labels have been wired can dead labeled blocks be dropped.
-    fn prune_unreachable(&mut self) {
+    fn reachable_from(&self, mut stack: Vec<Id>) -> Vec<bool> {
         let mut successors = vec![vec![]; self.incoming.len()];
         for edge in &self.edges {
             successors[edge.from.0 as usize].push(edge.to);
         }
         let mut live = vec![false; self.incoming.len()];
-        let mut stack = vec![ENTRY];
         while let Some(id) = stack.pop() {
             if !std::mem::replace(&mut live[id.0 as usize], true) {
                 stack.extend_from_slice(&successors[id.0 as usize]);
             }
         }
+        live
+    }
+
+    /// A backward goto can make a previously skipped label reachable. Only after
+    /// all labels have been wired can dead labeled blocks be dropped.
+    fn prune_unreachable(&mut self) {
+        let live = self.reachable_from(vec![ENTRY]);
         self.edges
             .retain(|e| live[e.from.0 as usize] || e.to == EXIT);
         self.branches.retain(|e| live[e.from.0 as usize]);
@@ -194,6 +198,8 @@ pub struct CfgBuilder<'a> {
     pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
     references: BTreeSet<CfgPlace>,
     writers: BTreeMap<(Operand, Vec<crate::flow::Member>), Vec<Id>>,
+    invokes: Vec<(Id, Operand, Vec<crate::flow::Member>)>,
+    callbacks: BTreeMap<Id, Operand>,
     stored_members: BTreeSet<String>,
     tree: &'a GreenSubtree,
     ids: &'a LocalAstIdMap,
@@ -222,6 +228,8 @@ impl<'a> CfgBuilder<'a> {
             intrinsic_calls: BTreeMap::new(),
             references: BTreeSet::new(),
             writers: BTreeMap::new(),
+            invokes: Vec::new(),
+            callbacks: BTreeMap::new(),
             stored_members: BTreeSet::new(),
             tree,
             ids,
@@ -256,6 +264,9 @@ impl<'a> CfgBuilder<'a> {
         }
         if !self.references.is_empty() {
             self.graph.expand_references();
+        }
+        if !self.writers.is_empty() {
+            self.expand_callbacks();
         }
         let mut cfg = self.graph.finish(boundary);
         self.closures
@@ -489,6 +500,7 @@ impl<'a> CfgBuilder<'a> {
     ) -> Operand {
         let mut inputs = Vec::new();
         let mut written = Vec::new();
+        let mut invoked = Vec::new();
         for capture in captures {
             let root = match &capture.root {
                 super::CaptureRoot::Variable { name, local_only } => {
@@ -507,6 +519,12 @@ impl<'a> CfgBuilder<'a> {
                     .iter()
                     .map(|path| (root.clone(), path.clone())),
             );
+            invoked.extend(
+                capture
+                    .invokes
+                    .iter()
+                    .map(|path| (root.clone(), path.clone())),
+            );
             inputs.push(root);
         }
         let value = self.value(n, Op::Capture, inputs);
@@ -517,6 +535,8 @@ impl<'a> CfgBuilder<'a> {
             for place in written {
                 self.writers.entry(place).or_default().push(site);
             }
+            self.invokes
+                .extend(invoked.into_iter().map(|(root, path)| (site, root, path)));
         }
         value
     }
@@ -549,42 +569,16 @@ impl<'a> CfgBuilder<'a> {
                 a.info
             })
             .collect();
-        // A callback may run before the callee returns or throws. All actual
-        // arguments have already been evaluated at this point.
-        if !self.writers.is_empty() && (!inputs.is_empty() || callback.is_some()) {
-            let writers = std::mem::take(&mut self.writers);
-            for ((root, members), sites) in &writers {
-                if let Operand::Local(place) = root
-                    && self.place(place.name.clone()) != *place
-                {
-                    continue;
-                }
-                let mut operands = vec![root.clone()];
-                operands.extend(callback.iter().cloned());
-                operands.extend_from_slice(&inputs);
-                let mut inst = Inst::new(
-                    Op::CallbackWrite {
-                        sites: sites.clone(),
-                        members: members.clone(),
-                    },
-                    operands,
-                );
-                if members.is_empty()
-                    && let Operand::Local(place) = root
-                {
-                    inst.target = Some(place.clone());
-                }
-                self.emit(n, inst);
-            }
-            self.writers = writers;
-        }
         let Some(id) = self.fallible(n, Inst::new(op(info), inputs)) else {
             return Operand::Unknown;
         };
-        if let Some(Operand::Result(site)) = callback
-            && let Some(&body) = self.closures.get(&site)
-        {
-            self.local_calls.insert(id, body);
+        if let Some(callback) = callback {
+            if let Operand::Result(site) = callback
+                && let Some(&body) = self.closures.get(&site)
+            {
+                self.local_calls.insert(id, body);
+            }
+            self.callbacks.insert(id, callback);
         }
         let result = self.value(n, Op::CallResult, [Operand::Result(id)]);
         for (i, dest) in writes {
@@ -606,6 +600,77 @@ impl<'a> CfgBuilder<'a> {
             }
         }
         result
+    }
+
+    /// Resolve the complete set of invoked closures after argument evaluation
+    /// and before the first write. The extra SSA uses read captured cells by
+    /// reference, including assignments reaching a call through a backedge.
+    fn expand_callbacks(&mut self) {
+        let graph = &mut self.graph;
+        // A syntactically earlier call can invoke a writer on a later
+        // iteration, but calls outside every writer's reach need no copies.
+        let reachable = graph.reachable_from(self.writers.values().flatten().copied().collect());
+        let mut dispatches = BTreeMap::new();
+        let count = graph.edges.len();
+        let calls: Vec<_> = graph
+            .instructions
+            .iter()
+            .filter_map(|(&node, inst)| {
+                (reachable[node.0 as usize]
+                    && (matches!(inst.op, Op::Call { .. })
+                        || matches!(inst.op, Op::Alloc { .. }) && !inst.inputs.is_empty()))
+                .then_some(node)
+            })
+            .collect();
+        for call in calls {
+            let origin = graph.origins.get(&call).copied();
+            let node = graph.node(origin);
+            let mut args = graph.instructions[&call].inputs.clone();
+            args.extend(self.callbacks.remove(&call));
+            let indirect = self
+                .invokes
+                .iter()
+                .map(|(site, root, path)| {
+                    args.push(root.clone());
+                    (*site, path.clone())
+                })
+                .collect();
+            graph.instructions.insert(
+                node,
+                Inst::new(Op::CallbackTargets { call, indirect }, args),
+            );
+            dispatches.insert(call, node);
+            let mut last = node;
+            for ((root, members), sites) in &self.writers {
+                let mut inst = Inst::new(
+                    Op::CallbackWrite {
+                        sites: sites.clone(),
+                        members: members.clone(),
+                    },
+                    [root.clone(), Operand::Result(node)],
+                );
+                if members.is_empty()
+                    && let Operand::Local(place) = root
+                {
+                    inst.target = Some(place.clone());
+                }
+                let id = graph.node(origin);
+                graph.instructions.insert(id, inst);
+                graph.edge(last, id, Edge::Normal);
+                last = id;
+            }
+            graph.edge(last, call, Edge::Normal);
+        }
+        for edge in &mut graph.edges[..count] {
+            if let Some(&dispatch) = dispatches.get(&edge.to) {
+                edge.to = dispatch;
+            }
+        }
+        for branch in &mut graph.branches {
+            if let Some(&dispatch) = dispatches.get(&branch.to) {
+                branch.to = dispatch;
+            }
+        }
     }
 
     pub fn depth(&self) -> usize {

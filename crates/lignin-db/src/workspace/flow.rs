@@ -37,6 +37,7 @@ pub(super) struct Settings {
 pub(super) struct Index {
     methods: BTreeMap<Id, Method>,
     names: BTreeMap<(LanguageId, String, String), Vec<Id>>,
+    sources: BTreeMap<LanguageId, Box<dyn lignin_sem::cfg::SourceIndex>>,
 }
 
 struct Method {
@@ -46,6 +47,12 @@ struct Method {
     context: lignin_sem::CfgContext,
     plan: OnceLock<Plan>,
     analysis: OnceLock<Arc<BodyAnalysis>>,
+}
+
+#[derive(Default)]
+struct StaticBindings {
+    calls: BTreeMap<LocalNodeIndex, Id>,
+    members: BTreeMap<LocalNodeIndex, String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -197,6 +204,7 @@ impl WorkspaceSnapshot {
     fn methods(&self) -> &Index {
         self.flow_index.get_or_init(|| {
             let mut index = Index::default();
+            let mut files = Vec::new();
             for (&file, skeleton) in self.file_skeleton_inputs.iter() {
                 let language = *skeleton.language(&self.db);
                 let bundle = &self.languages[&language];
@@ -205,35 +213,51 @@ impl WorkspaceSnapshot {
                 {
                     continue;
                 }
-                let mut signatures = if let Some(signatures) = bundle.cfg_kinds.signatures {
-                    let symbols = self
-                        .vfs
-                        .entry(file)
-                        .and_then(|e| e.preprocessed.as_ref())
-                        .and_then(|view| view.symbols.as_ref());
-                    if let Some(tree) = self.tree(file) {
-                        signatures(file, tree, symbols)
-                    } else {
+                let tree = bundle.cfg_kinds.signatures.map(|_| {
+                    self.tree(file).cloned().unwrap_or_else(|| {
                         let text = self.vfs.load_analysis_text(file).unwrap_or_else(|_| {
                             std::panic::resume_unwind(Box::new(salsa::Cancelled::Local))
                         });
-                        signatures(file, &bundle.syntax.parse_file(&text, None), symbols)
-                    }
-                } else {
-                    BTreeMap::new()
-                };
+                        bundle.syntax.parse_file(&text, None)
+                    })
+                });
+                if let (Some(make), Some(tree)) = (bundle.cfg_kinds.source_index, &tree) {
+                    index
+                        .sources
+                        .entry(language)
+                        .or_insert_with(make)
+                        .collect(file, tree);
+                }
+                files.push((file, language, tree));
+            }
+            for (file, language, tree) in files {
+                let bundle = &self.languages[&language];
+                let mut signatures =
+                    if let (Some(signatures), Some(tree)) = (bundle.cfg_kinds.signatures, tree) {
+                        let symbols = self
+                            .vfs
+                            .entry(file)
+                            .and_then(|e| e.preprocessed.as_ref())
+                            .and_then(|view| view.symbols.as_ref());
+                        match index.sources.get_mut(&language) {
+                            Some(source) => source.signatures(file, &tree, symbols),
+                            None => signatures(file, &tree, symbols),
+                        }
+                    } else {
+                        BTreeMap::new()
+                    };
                 for boundary in self.boundary_ids_for_file(file) {
-                    let lignin_sem::BodyInfo { signature, context } =
-                        match signatures.remove(&boundary) {
-                            Some(info) => info,
-                            None if bundle.cfg_kinds.signatures.is_some()
-                                || boundary == BoundaryId::ROOT =>
-                            {
-                                continue;
-                            }
-                            None => Default::default(),
-                        };
+                    let info = match signatures.remove(&boundary) {
+                        Some(info) => info,
+                        None if bundle.cfg_kinds.signatures.is_some()
+                            || boundary == BoundaryId::ROOT =>
+                        {
+                            continue;
+                        }
+                        None => Default::default(),
+                    };
                     let id = identity(file, boundary);
+                    let lignin_sem::BodyInfo { signature, context } = info;
                     if !signature.name.is_empty() {
                         index
                             .names
@@ -244,7 +268,7 @@ impl WorkspaceSnapshot {
                     index.methods.insert(
                         id,
                         Method {
-                            block: self.boundary_block_inputs[&(file, boundary)],
+                            block: self.boundary_block_inputs[&(id.file, id.boundary)],
                             language,
                             signature: Arc::new(signature),
                             context,
@@ -414,14 +438,20 @@ impl Index {
                 .entry(id.file)
                 .and_then(|e| e.preprocessed.as_ref())
                 .and_then(|view| view.symbols.as_ref());
-            let Some(symbols) = symbols else {
-                return self.bind_calls(snap, method, bindings);
-            };
-            let plan = self.bind_calls(snap, method, bindings.clone());
+            let mut statics = StaticBindings::default();
+            let plan = self.bind_calls(snap, method, bindings.clone(), &mut statics);
             // Binding uses the full syntax so overload selection can see the
             // arguments. Lower the selected invocations before evaluating them.
-            let mut changed = false;
+            let mut changed = !statics.calls.is_empty() || !statics.members.is_empty();
+            bindings.context.static_members.extend(statics.members);
+            // Namespace and type qualifiers are not runtime field accesses.
+            // Keep the selected source symbol when removing a static receiver.
+            for (origin, target) in statics.calls {
+                bindings.context.static_calls.insert(origin);
+                bindings.symbols.insert(origin, Symbol::Source(target));
+            }
             for (&site, symbol) in &plan.bindings.symbols {
+                let Some(symbols) = symbols else { break };
                 if bindings.context.conditional_calls.contains_key(&site) {
                     continue;
                 }
@@ -450,7 +480,7 @@ impl Index {
                 }
             }
             if changed {
-                self.bind_calls(snap, method, bindings)
+                self.bind_calls(snap, method, bindings, &mut StaticBindings::default())
             } else {
                 plan
             }
@@ -462,6 +492,7 @@ impl Index {
         snap: &WorkspaceSnapshot,
         method: &Method,
         mut bindings: Bindings,
+        statics: &mut StaticBindings,
     ) -> Plan {
         let provider = snap.flow_settings.provider.as_deref();
         let ssa = boundary_ssa_query(
@@ -473,7 +504,18 @@ impl Index {
         let mut contracts = Calls::new();
         let mut targets = BTreeMap::new();
         let mut resolved = BTreeMap::new();
+        let caller = identity(*method.block.file_id(&snap.db), ssa.cfg.boundary_id);
         for (&site, inst) in &ssa.instructions {
+            if let Opcode::FieldAddr(name) = &inst.op
+                && let Some(index) = self.sources.get(&method.language)
+                && let Some(&origin) = ssa.cfg.node_to_local.get(&site)
+                && ssa.symbol(site).is_none()
+                && !bindings.context.static_members.contains_key(&origin)
+                && let Some(qualifier) = source_qualifier(ssa, inst.inputs[0])
+                && let Some(owner) = index.static_member(caller, &qualifier, name)
+            {
+                statics.members.insert(origin, owner);
+            }
             if inst.op.arguments().is_none() {
                 continue;
             }
@@ -503,21 +545,28 @@ impl Index {
                 let source = match &symbol {
                     Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
                         let sig = &self.methods[t].signature;
-                        order(ssa, site, sig, false).map(|indices| (*t, indices))
+                        order(ssa, site, sig, |_, _| true).map(|indices| (*t, indices))
                     }
                     None if !bindings.context.static_calls.contains(&origin) => {
-                        self.resolve(method.language, ssa, site, &bindings)
+                        self.resolve(method.language, caller.file, ssa, site, &bindings)
                     }
                     _ => None,
                 };
                 if let Some((t, _)) = source {
+                    if self.methods[&t].signature.is_static
+                        && matches!(inst.op, Opcode::Call { receiver: true, .. })
+                    {
+                        statics.calls.insert(origin, t);
+                    }
                     bindings.symbols.insert(origin, Symbol::Source(t));
                     let ty = &self.methods[&t].signature.return_type;
                     if !ty.is_empty() {
-                        bindings
-                            .type_names
-                            .entry(origin)
-                            .or_insert_with(|| ty.clone());
+                        bindings.type_names.entry(origin).or_insert_with(|| {
+                            self.sources
+                                .get(&self.methods[&t].language)
+                                .and_then(|index| index.qualified_type(t, ty))
+                                .unwrap_or_else(|| ty.clone())
+                        });
                     }
                     (source, None)
                 } else if let Some(symbol) = symbol {
@@ -547,11 +596,13 @@ impl Index {
     fn resolve(
         &self,
         language: LanguageId,
+        file: FileId,
         ssa: &SsaBody,
         site: Node,
         bindings: &Bindings,
     ) -> Option<(Id, ArgumentOrder)> {
         let inst = &ssa.instructions[&site];
+        let qualifier;
         let (owner, name, require_static) = match &inst.op {
             Opcode::Call {
                 name,
@@ -575,14 +626,8 @@ impl Index {
                 }) {
                     (ty, name.as_str(), Some(false))
                 } else {
-                    let Definition::Entry(Slot::Local(p)) = &ssa.definitions[&ssa.canonical(base)]
-                    else {
-                        return None;
-                    };
-                    if p.declaration.is_some() || p.temporary.is_some() {
-                        return None;
-                    }
-                    (p.name.as_str(), name.as_str(), Some(true))
+                    qualifier = source_qualifier(ssa, base)?;
+                    (qualifier.as_str(), name.as_str(), Some(true))
                 }
             }
             Opcode::Alloc { ty, .. } => (ty.as_str(), ty.rsplit('.').next()?, Some(false)),
@@ -591,28 +636,52 @@ impl Index {
         if owner.is_empty() || name.is_empty() {
             return None;
         }
-        let namespace = ssa.signature.owner.rsplit_once('.').map(|(ns, _)| ns);
-        let mut owners = vec![owner.to_owned()];
-        if !owner.contains('.') && owner != ssa.signature.owner && !ssa.signature.owner.is_empty() {
-            owners.push(format!("{}.{owner}", ssa.signature.owner));
-        }
-        if let Some(ns) = namespace
-            && !owner.contains('.')
-        {
-            owners.push(format!("{ns}.{owner}"));
-        }
+        let simple = matches!(
+            inst.op,
+            Opcode::Call {
+                receiver: false,
+                ..
+            }
+        );
+        let caller = identity(file, ssa.cfg.boundary_id);
+        let source = self.sources.get(&language);
+        let owners = source.map_or_else(
+            || vec![owner.to_owned()],
+            |index| index.owners(caller, (!simple).then_some(owner), name),
+        );
         let mut candidates = owners
             .into_iter()
-            .filter_map(|ty| self.names.get(&(language, ty, name.to_owned())))
+            .filter_map(|ty| {
+                let member = if matches!(inst.op, Opcode::Alloc { .. }) {
+                    ty.rsplit('.').next()?
+                } else {
+                    name
+                };
+                let member = member.to_owned();
+                self.names.get(&(language, ty, member))
+            })
             .flatten()
             .filter_map(|&t| {
                 let signature = &self.methods[&t].signature;
                 if require_static.is_some_and(|required| required != signature.is_static)
+                    || (simple && signature.owner != ssa.signature.owner && !signature.is_static)
                     || signature.constructor != matches!(inst.op, Opcode::Alloc { .. })
                 {
                     return None;
                 }
-                Some((t, order(ssa, site, signature, true)?))
+                let matches_type = |actual: &str, formal: &str| {
+                    if actual == "[]" {
+                        return formal.ends_with("[]");
+                    }
+                    let Some(index) = source else {
+                        return actual == formal;
+                    };
+                    let actual_type = index.qualified_type(caller, actual);
+                    let formal_type = index.qualified_type(t, formal);
+                    actual_type.as_deref().unwrap_or(actual)
+                        == formal_type.as_deref().unwrap_or(formal)
+                };
+                Some((t, order(ssa, site, signature, matches_type)?))
             });
         let result = candidates.next()?;
         if candidates.next().is_some() || self.methods[&result.0].signature.overridable {
@@ -668,11 +737,45 @@ impl Index {
     }
 }
 
+/// Follow a dotted name only to an unbound name at entry. A parameter,
+/// field, local or expression result cannot act as a namespace prefix.
+fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option<String> {
+    let mut parts = Vec::new();
+    loop {
+        base = ssa.canonical(base);
+        match &ssa.definitions[&base] {
+            Definition::Entry(Slot::Local(p))
+                if p.declaration.is_none()
+                    && p.temporary.is_none()
+                    && !ssa.parameters.contains(&base) =>
+            {
+                parts.push(&p.name[..]);
+                parts.reverse();
+                return Some(parts.join("."));
+            }
+            Definition::Instruction(load) if ssa.instructions[load].op == Opcode::Load => {
+                let Definition::Instruction(address) =
+                    ssa.definitions[&ssa.instructions[load].inputs[0]]
+                else {
+                    return None;
+                };
+                let addr = &ssa.instructions[&address];
+                let Opcode::FieldAddr(member) = &addr.op else {
+                    return None;
+                };
+                parts.push(member.as_str());
+                base = addr.inputs[0];
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn order(
     ssa: &SsaBody,
     site: Node,
     sig: &FunctionSignature,
-    check_types: bool,
+    matches_type: impl Fn(&str, &str) -> bool,
 ) -> Option<ArgumentOrder> {
     let inst = &ssa.instructions[&site];
     let args = inst.op.arguments()?;
@@ -703,11 +806,10 @@ fn order(
         if p.mode != args.get(i)?.mode || std::mem::replace(&mut used[i], true) {
             return None;
         }
-        if check_types
-            && let Some(ty) = ssa.type_name(inst.inputs[i + offset])
+        if let Some(ty) = ssa.type_name(inst.inputs[i + offset])
             && !ty.is_empty()
             && !p.ty.is_empty()
-            && ty != p.ty
+            && !matches_type(ty, &p.ty)
         {
             return None;
         }

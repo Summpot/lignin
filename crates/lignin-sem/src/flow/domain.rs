@@ -21,6 +21,7 @@ pub enum Initialization {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AbstractLoc {
     Allocation(Node),
+    Closure(Node),
     /// Tuple copies own distinct fields and share their element names.
     Tuple {
         site: Node,
@@ -163,6 +164,9 @@ pub struct Value {
     pub range: Interval,
     pub initialized: Initialization,
     pub points_to: BTreeSet<AbstractLoc>,
+    /// Ordered occurrences of locally tracked callback sites. Unknown order
+    /// or multiplicity still retains possible targets in `points_to`.
+    pub invocation_list: Option<Arc<[Node]>>,
     pub references: Option<Arc<BTreeSet<Reference>>>,
     /// For each allocation, this value denotes it on every path where the
     /// allocation still has an outstanding ownership obligation.
@@ -173,6 +177,63 @@ pub struct Value {
 }
 
 impl Value {
+    pub(super) fn has_callbacks(&self) -> bool {
+        self.points_to
+            .iter()
+            .any(|loc| matches!(loc, AbstractLoc::Closure(_)))
+    }
+
+    pub(super) fn include_callbacks(&mut self, source: &Self) -> bool {
+        let before = self.points_to.len();
+        self.points_to.extend(
+            source
+                .points_to
+                .iter()
+                .filter(|loc| matches!(loc, AbstractLoc::Closure(_))),
+        );
+        self.points_to.len() != before
+    }
+
+    pub(super) fn multicast(&mut self, left: &Self, op: Binary, right: &Self) {
+        if !left.has_callbacks() && !right.has_callbacks() {
+            return;
+        }
+        self.include_callbacks(left);
+        if op == Binary::Add {
+            self.include_callbacks(right);
+        } else {
+            self.nullness = Nullness::Maybe;
+        }
+        fn occurrences(value: &Value) -> Option<&[Node]> {
+            if value.has_callbacks() {
+                value.invocation_list.as_deref()
+            } else {
+                Some(&[])
+            }
+        }
+        let (Some(a), Some(b)) = (occurrences(left), occurrences(right)) else {
+            return;
+        };
+        let mut list = a.to_vec();
+        if op == Binary::Add {
+            // Widen repeated subscriptions in loops to a finite set.
+            if a.len() + b.len() > 32 {
+                return;
+            }
+            list.extend_from_slice(b);
+        } else if !b.is_empty()
+            && right.invocation_list.is_some()
+            && let Some(start) = a.windows(b.len()).rposition(|part| part == b)
+        {
+            list.drain(start..start + b.len());
+            self.points_to
+                .retain(|loc| !matches!(loc, AbstractLoc::Closure(site) if !list.contains(site)));
+        }
+        if !list.is_empty() {
+            self.invocation_list = Some(list.into());
+        }
+    }
+
     pub(super) fn covers(&self, object: AbstractLoc) -> bool {
         self.owned_targets
             .as_ref()
@@ -229,6 +290,9 @@ impl Value {
 
     pub(super) fn join_assign(&mut self, b: &Self, widen: bool) -> bool {
         let mut changed = self.join_sources(b);
+        if self.invocation_list != b.invocation_list {
+            changed |= self.invocation_list.take().is_some();
+        }
         if self.owned_targets != b.owned_targets {
             changed |= self.owned_targets.take().is_some();
         }

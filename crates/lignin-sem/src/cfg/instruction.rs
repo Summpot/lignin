@@ -140,8 +140,13 @@ pub enum Opcode {
     CallResult,
     WriteBack(usize),
     Capture,
-    /// The first input is the old binding. Remaining inputs are possible
-    /// callbacks whose execution can write to this captured cell.
+    /// Resolve indirect calls before any captured cell is modified. Each
+    /// trailing input supplies the live root for a (closure, path) pair.
+    CallbackTargets {
+        call: CfgNodeId,
+        indirect: Vec<(CfgNodeId, Vec<crate::flow::Member>)>,
+    },
+    /// The inputs are the old binding and the invocation's resolved target set.
     CallbackWrite {
         sites: Vec<CfgNodeId>,
         members: Vec<crate::flow::Member>,
@@ -195,7 +200,11 @@ impl Opcode {
     pub fn reads_memory(&self) -> bool {
         matches!(
             self,
-            Self::Load | Self::RefRead(_) | Self::TupleElement(_) | Self::CallbackTarget(_)
+            Self::Load
+                | Self::RefRead(_)
+                | Self::TupleElement(_)
+                | Self::CallbackTarget(_)
+                | Self::CallbackTargets { .. }
         ) || self.writes_memory()
     }
     pub fn arguments(&self) -> Option<&[CfgArgument]> {
