@@ -107,9 +107,9 @@ pub(super) fn declaration(cfg: &mut CfgBuilder<'_>, decl: &Node, using: Option<b
     };
     for var in children(&list).into_iter().filter_map(ast::Variable::cast) {
         let Ok(name) = var.name() else { continue };
-        let value = var
-            .value()
-            .map_or(V::Uninitialized, |init| expression(cfg, init.syntax()));
+        let value = var.value().map_or(V::Uninitialized, |init| {
+            expr::contextual_expression(cfg, init.syntax(), ty.as_deref())
+        });
         if let Some(pattern) = child(name.syntax(), K::Designation) {
             tuple::declare(cfg, &pattern, value);
             continue;

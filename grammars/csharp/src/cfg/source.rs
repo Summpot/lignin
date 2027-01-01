@@ -2,15 +2,19 @@
 //! its using directives, even when other declarations have the same name.
 use super::*;
 use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, TextSize};
-use lignin_sem::{BodyInfo, cfg::SourceIndex};
+use lignin_sem::{
+    BodyInfo,
+    cfg::{MemberLookup, SourceIndex},
+    ssa::TypeRef,
+};
 use lignin_syntax::LigninFileTree;
 use std::{collections::BTreeSet, sync::Arc};
 
 #[derive(Default, Clone)]
-struct Imports {
-    namespaces: BTreeSet<String>,
-    statics: BTreeSet<String>,
-    aliases: BTreeMap<String, String>,
+pub(super) struct Imports {
+    pub(super) namespaces: BTreeSet<String>,
+    pub(super) statics: BTreeSet<String>,
+    pub(super) aliases: BTreeMap<String, String>,
 }
 
 impl Imports {
@@ -39,7 +43,9 @@ impl Imports {
 #[derive(Default, Clone)]
 pub(super) struct Scope {
     pub owner: String,
-    levels: Vec<(String, Imports)>,
+    pub metadata_owner: String,
+    pub type_parameters: Vec<String>,
+    pub(super) levels: Vec<(String, Imports)>,
 }
 
 impl Scope {
@@ -54,12 +60,12 @@ impl Scope {
         }
     }
 
-    fn types(&self) -> impl Iterator<Item = &str> {
+    pub(super) fn types(&self) -> impl Iterator<Item = &str> {
         prefixes(&self.owner).take_while(|ty| *ty != self.namespace())
     }
 }
 
-fn qualify(base: &str, name: &str) -> String {
+pub(super) fn qualify(base: &str, name: &str) -> String {
     if base.is_empty() {
         name.to_owned()
     } else {
@@ -77,7 +83,9 @@ fn prefixes(name: &str) -> impl Iterator<Item = &str> {
 pub(super) struct Project {
     types: BTreeSet<String>,
     namespaces: BTreeSet<String>,
-    members: BTreeMap<String, BTreeSet<String>>,
+    /// Method names and whether any declaration can be inherited.
+    members: BTreeMap<String, BTreeMap<String, bool>>,
+    pub(super) shapes: BTreeMap<String, types::Declaration>,
     fields: BTreeMap<String, Fields>,
     global: Imports,
     files: BTreeMap<FileId, Scopes>,
@@ -145,6 +153,7 @@ impl Project {
                     };
                     nested.owner = qualify(parent, &name);
                     self.types.insert(nested.owner.clone());
+                    types::collect(self, &mut nested, ty);
                     scopes
                         .types
                         .insert(ty.text_range().start(), Arc::new(nested.clone()));
@@ -153,25 +162,38 @@ impl Project {
                     }
                 }
                 K::MemberDecl => {
+                    if let Some(ty) = self.shapes.get_mut(&scope.metadata_owner) {
+                        ty.member(&scope, &item);
+                    }
                     let fields = self.fields.entry(scope.owner.clone()).or_default();
                     add_fields(&item, Arc::make_mut(fields));
                     if let Some(method) =
                         child(&item, K::MethodDecl).and_then(ast::MethodDecl::cast)
                         && let Ok(name) = method.name()
                     {
+                        let inherited = [K::KwPublic, K::KwInternal, K::KwProtected]
+                            .into_iter()
+                            .any(|modifier| has_modifier(&item, modifier));
                         self.members
                             .entry(scope.owner.clone())
                             .or_default()
-                            .insert(name.text(text).to_owned());
+                            .entry(name.text(text).to_owned())
+                            .and_modify(|visible| *visible |= inherited)
+                            .or_insert(inherited);
                     }
                     if has_modifier(&item, K::KwConst)
                         && let Some(vars) =
-                            child(&item, K::FieldDecl).and_then(|f| child(&f, K::Declarators))
+                            child(&item, K::FieldDecl).and_then(|f| child(&f, K::FieldDeclarators))
                     {
                         let owner = Arc::new(scope.clone());
-                        for var in children(&vars).into_iter().filter_map(ast::Variable::cast) {
-                            if let (Ok(name), Some(value)) = (var.name(), var.value()) {
-                                let key = qualify(&scope.owner, &spelling(name.syntax()));
+                        for var in children(&vars)
+                            .into_iter()
+                            .filter_map(ast::FieldVariable::cast)
+                        {
+                            if let (Ok(name), Some(value)) =
+                                (var.name(), var.initializer().and_then(|i| i.value().ok()))
+                            {
+                                let key = qualify(&scope.owner, name.text(text));
                                 self.constants.insert(key, (owner.clone(), syntax(value)));
                             }
                         }
@@ -227,7 +249,7 @@ impl Project {
 
     /// The right side of a using directive sees aliases from enclosing
     /// scopes. Peer directives cannot refer to one another.
-    fn import_path(&self, scope: &Scope, level: usize, path: &str) -> Option<String> {
+    pub(super) fn import_path(&self, scope: &Scope, level: usize, path: &str) -> Option<String> {
         if let Some(path) = path.strip_prefix("global::") {
             return Some(path.to_owned());
         }
@@ -258,7 +280,11 @@ impl Project {
         None
     }
 
-    fn imports<'a>(&'a self, ns: &str, local: &'a Imports) -> impl Iterator<Item = &'a Imports> {
+    pub(super) fn imports<'a>(
+        &'a self,
+        ns: &str,
+        local: &'a Imports,
+    ) -> impl Iterator<Item = &'a Imports> {
         std::iter::once(local).chain(ns.is_empty().then_some(&self.global))
     }
 
@@ -313,29 +339,72 @@ impl Project {
         None
     }
 
-    pub fn unqualified(&self, scope: &Scope, name: &str) -> Vec<String> {
-        let declares = |owner: &str| {
-            self.members.get(owner).is_some_and(|m| m.contains(name))
-                || self
-                    .fields
-                    .get(owner)
-                    .is_some_and(|fields| fields.contains_key(name))
+    fn declares(&self, owner: &str, name: &str) -> bool {
+        self.members
+            .get(owner)
+            .is_some_and(|m| m.contains_key(name))
+            || self
+                .fields
+                .get(owner)
+                .is_some_and(|fields| fields.contains_key(name))
+    }
+
+    fn inherited(&self, types: &types::Types<'_>, ty: TypeRef, name: &str) -> Option<String> {
+        types.classes(ty).skip(1).find_map(|(base, _)| {
+            let owner = &self.shapes.get(&base)?.scope.owner;
+            self.members.get(owner)?.get(name)?.then(|| owner.clone())
+        })
+    }
+
+    pub fn unqualified(
+        &self,
+        scope: &Scope,
+        name: &str,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> MemberLookup {
+        let types = types::Types {
+            project: self,
+            provider,
         };
-        if let Some(owner) = scope.types().find(|ty| declares(ty)) {
-            return vec![owner.to_owned()];
+        for (index, (owner, definition)) in scope
+            .types()
+            .zip(prefixes(&scope.metadata_owner))
+            .enumerate()
+        {
+            let ty = TypeRef::Named(
+                definition.into(),
+                (0..scope.type_parameters.len())
+                    .map(TypeRef::Parameter)
+                    .collect(),
+            );
+            if let Some(owner) = self
+                .declares(owner, name)
+                .then(|| owner.to_owned())
+                .or_else(|| self.inherited(&types, ty, name))
+            {
+                return MemberLookup {
+                    owners: vec![owner],
+                    static_only: index != 0,
+                };
+            }
         }
         for (level, (ns, imports)) in scope.levels.iter().enumerate().rev() {
             let owners: BTreeSet<_> = self
                 .imports(ns, imports)
                 .flat_map(|i| &i.statics)
                 .filter_map(|path| self.import_path(scope, level, path))
-                .filter(|ty| declares(ty) || conditional::framework_symbol(ty, name).is_some())
+                .filter(|ty| {
+                    self.declares(ty, name) || conditional::framework_symbol(ty, name).is_some()
+                })
                 .collect();
             if !owners.is_empty() {
-                return owners.into_iter().collect();
+                return MemberLookup {
+                    owners: owners.into_iter().collect(),
+                    static_only: true,
+                };
             }
         }
-        Vec::new()
+        MemberLookup::default()
     }
 
     pub fn framework(&self, owner: &str) -> bool {
@@ -385,26 +454,141 @@ impl SourceIndex for Project {
         bodies
     }
 
-    fn owners(&self, caller: Id, ty: Option<&str>, name: &str) -> Vec<String> {
+    fn operations(
+        &self,
+        caller: Id,
+        ssa: &lignin_sem::ssa::SsaBody,
+        bindings: &lignin_sem::ssa::Bindings,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> lignin_sem::cfg::BoundOperations {
+        self.bind_operations(&self.scopes[&caller], ssa, bindings, provider)
+    }
+
+    fn owners(
+        &self,
+        caller: Id,
+        ty: Option<&str>,
+        name: &str,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> MemberLookup {
         let scope = &self.scopes[&caller];
-        match ty {
-            Some(ty) if ty == scope.owner => vec![ty.to_owned()],
-            Some(ty) => self.lookup(scope, ty).into_iter().collect(),
-            None => self.unqualified(scope, name),
+        let Some(ty) = ty else {
+            return self.unqualified(scope, name, provider);
+        };
+        let types = types::Types {
+            project: self,
+            provider,
+        };
+        let owner = if let Some(ty) = types.parse(scope, ty)
+            && let TypeRef::Named(definition, _) = &ty
+            && let Some(decl) = self.shapes.get(definition)
+        {
+            let owner = &decl.scope.owner;
+            if self.declares(owner, name) {
+                Some(owner.clone())
+            } else {
+                Some(
+                    self.inherited(&types, ty, name)
+                        .unwrap_or_else(|| owner.clone()),
+                )
+            }
+        } else if ty == scope.owner {
+            Some(ty.to_owned())
+        } else {
+            self.lookup(scope, ty)
+        };
+        MemberLookup {
+            owners: owner.into_iter().collect(),
+            static_only: false,
         }
     }
 
-    fn static_member(&self, caller: Id, qualifier: &str, name: &str) -> Option<String> {
-        let owner = self.lookup(&self.scopes[&caller], qualifier)?;
-        self.fields.get(&owner)?.get(name)?.global.then_some(owner)
+    fn static_member(
+        &self,
+        caller: Id,
+        qualifier: &str,
+        name: &str,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> Option<String> {
+        let scope = &self.scopes[&caller];
+        if let Some(owner) = self.lookup(scope, qualifier)
+            && self.types.contains(&owner)
+        {
+            return self.fields.get(&owner)?.get(name)?.global.then_some(owner);
+        }
+        let types = types::Types {
+            project: self,
+            provider,
+        };
+        let ty = types.parse(scope, qualifier)?;
+        let lignin_sem::ssa::TypeRef::Named(owner, _) = &ty else {
+            return None;
+        };
+        if let Some(declaration) = self.shapes.get(owner) {
+            if !self.fields.get(&declaration.scope.owner)?.get(name)?.global {
+                return None;
+            }
+        } else {
+            types.metadata(owner)?;
+        }
+        // Static fields belong to the constructed type. Separate closed
+        // instantiations of one declaration have different storage.
+        Some(types::display(&ty))
     }
 
-    fn qualified_type(&self, body: Id, ty: &str) -> Option<String> {
-        let element = ty.trim_end_matches("[]");
-        let owner = self.lookup(&self.scopes[&body], element)?;
-        self.types
-            .contains(&owner)
-            .then(|| format!("global::{owner}{}", &ty[element.len()..]))
+    fn qualified_type(
+        &self,
+        body: Id,
+        ty: &str,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> Option<String> {
+        let types = types::Types {
+            project: self,
+            provider,
+        };
+        let ty = types.parse(&self.scopes[&body], ty)?;
+        types::closed(&ty).then(|| format!("global::{}", types::display(&ty)))
+    }
+
+    fn conversion(
+        &self,
+        caller: Id,
+        actual: lignin_sem::cfg::ArgumentType<'_>,
+        callee: Id,
+        formal: &str,
+        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
+    ) -> Option<lignin_sem::cfg::ArgumentConversion> {
+        use lignin_sem::{
+            cfg::{ArgumentConversion::*, ArgumentType},
+            ssa::TypeRef,
+        };
+        let types = types::Types {
+            project: self,
+            provider,
+        };
+        let formal_ty = types.parse(&self.scopes[&callee], formal);
+        let actual = match actual {
+            ArgumentType::Null => {
+                return (!formal_ty
+                    .as_ref()
+                    .is_some_and(|ty| types.non_nullable_value(ty)))
+                .then_some(Implicit);
+            }
+            ArgumentType::Named("[]") => return formal.ends_with("[]").then_some(Implicit),
+            ArgumentType::Named(name) => name,
+        };
+        let actual_ty = types.parse(&self.scopes[&caller], actual);
+        match (actual_ty, formal_ty) {
+            (Some(from), Some(to)) if from == to => Some(Identity),
+            (Some(from), Some(to))
+                if matches!(&to, TypeRef::Named(name, _) if name == "System.Object")
+                    || types.hierarchy(&from).any(|ty| ty == to) =>
+            {
+                Some(Implicit)
+            }
+            (None, None) if actual == formal => Some(Identity),
+            _ => None,
+        }
     }
 }
 

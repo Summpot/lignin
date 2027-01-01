@@ -236,7 +236,7 @@ impl Usage {
                     usage.invokes.insert(path);
                     break;
                 }
-                K::TupleItem | K::ParenExpr | K::Unknown => {}
+                K::TupleItem | K::ParenExpr | K::Deconstruction | K::Unknown => {}
                 _ if p.header().is_list() => {}
                 _ => {
                     let written = match kind(&p) {

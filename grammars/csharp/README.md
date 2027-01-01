@@ -35,6 +35,33 @@ assert!(parsed.tree.diagnostics.is_empty());
 assert!(!parsed.tree.is_incomplete());
 ```
 
+For checks that must see disabled syntax even when delimiters span branches,
+call `CsharpPreprocessor::visit_written_branches`. The first tree is the
+project configuration. Subsequent trees expose additional arms with the
+enclosing groups selected together. Each complete tree covers every arm
+it selected. The returned half-open UTF-8 ranges identify arms left
+uncovered, including malformed branches. Deduplicate findings by rule and
+original source range. These extra trees are syntax views. They do not
+enumerate all combinations of project symbols.
+
+```rust
+use lignin_lang_csharp::CsharpPreprocessor;
+
+let source = "#if A\nclass A {\n#else\nclass B {\n#endif\n}";
+let mut views = 0;
+let remaining = CsharpPreprocessor::new(["A"]).visit_written_branches(source, |tree| {
+    assert!(tree.diagnostics.is_empty());
+    views += 1;
+});
+assert_eq!(views, 2);
+assert!(remaining.is_empty());
+```
+
+A call-depth error reports the original failing call. Recovery can continue
+after a delimiter, so an intact sibling declaration can still be analyzed.
+Fuel exhaustion and layout overflow apply to the entire parse. All views
+retain source bytes, including comments between nested operators.
+
 ## Inspect executable bodies
 
 ```rust
@@ -63,6 +90,9 @@ for body in executable_bodies(FileId(1), &tree) {
 `body.parent` connects nested lambdas, anonymous methods and local functions
 to their enclosing bodies. The typed `body.declaration` distinguishes methods,
 constructors, destructors, accessors, expression getters and operators.
+Each field, field-like event or automatic property initializer has its own
+`CsharpDeclaration::MemberInitializer` boundary, including separate declarators
+in the same field declaration. Its completed result is delivered to the owner.
 Signature-only methods and automatic accessors have no executable body.
 Top-level statements share one `CsharpDeclaration::TopLevel` entry at
 `BoundaryId::ROOT`. Its locals and `using` declarations span the program.
@@ -107,7 +137,29 @@ lexical invocation paths for local copies and compound expressions.
 can throw before cleanup becomes active. After acquisition, jumps and
 exceptional exits unwind the protected region. The iteration instructions
 distinguish acquisition, advancement, element access and cleanup. Synchronous
-iteration over a known array or string uses indexed access.
+iteration over a known array or string uses indexed access. The source index
+resolves the enumeration pattern, including generic substitutions in base
+types, `Current`, advancement and the async awaiter. A host supplies reference
+type signatures through `ExternalSummaryProvider::type_shape`. An unresolved
+element type leaves nullness unknown. Explicit and inferred iteration types
+are available on the `IterationValue` instruction.
+
+Source and metadata signatures retain every overload, including optional and
+variadic parameters. Synchronous enumeration uses parameterless methods.
+Async enumeration resolves the empty argument list, preferring normal
+invocation over expanded forms and complete argument lists over omitted
+defaults. Ties leave the element unresolved. Each partial declaration's
+signature uses the imports visible in its own file.
+
+A value-type receiver has storage even when a nullable value is empty.
+`HasValue` tests the payload and `Value` throws on the empty path.
+Calling `ToString()` on an empty `Nullable<T>` leaves it empty. Calling
+`GetType()` boxes the same value and dereferences a null reference.
+
+Ordinary arguments and tuple values are expressions. Declaration elements
+are parsed in deconstruction targets and `out` arguments. User-defined binary
+operators are calls to the selected operator. A null pattern such as
+`x is not null` always tests the value directly.
 
 ## Analyze values and effects
 
@@ -155,9 +207,10 @@ to source constants across files and interpolations made of constant
 strings without alignment or formatting. Cycles, unsupported expressions and
 excessive expansion leave the call in the graph.
 Source calls use named and positional arguments in evaluation order.
-Omitted parameters take their declared defaults. A compiler can supply
-`Bindings::argument_orders` to map parameter indices to actual operands
-and specify the constants for omitted parameters.
+`Bindings::argument_orders` records the selected parameter mapping and
+the constants for omitted arguments. A compiler can supply the mapping
+directly. `ArgumentOrder::parameter_indices()` lists the formal parameter
+for each supplied operand in evaluation order.
 The C# source index treats the workspace as one compilation. It collects
 declarations from all source files, including files with only imports,
 constants or fields of a partial type. Lookup observes block and file-scoped
@@ -165,7 +218,21 @@ namespaces, aliases, `using static` and `global using`. It selects a unique
 method by declaring type, name, actual parameters and available type
 information. Explicit compiler bindings take precedence. Supply them for
 virtual dispatch, extension methods, generic substitutions and project
-references. Ambiguous calls have unknown effects.
+references. Identity conversions take precedence over conversions through
+base classes and interfaces. A null literal excludes non-nullable value
+parameters. For two applicable reference targets, a one-way implicit
+conversion selects the more specific target. Ambiguous calls have unknown
+effects. Static storage on a constructed type includes its type arguments,
+so `Slot<string>.Value` and `Slot<object>.Value` denote distinct locations.
+
+`snapshot.analyze_null_diagnostics(file, boundary)` observes independent
+receivers even after a potential null dereference. The query still follows
+explicit branches, early exits and call effects. It shares the bound SSA
+with `analyze_body` and computes separate summaries throughout the call graph.
+Use execution results for ownership and other lifetime obligations.
+`BodyAnalysis::calls` contains bound call summaries in operand order.
+`BodyCfg::roles` labels structured control-flow nodes, and `unevaluated`
+identifies omitted syntax such as arguments to disabled conditional calls.
 
 ## Supply bound contracts
 
@@ -209,6 +276,16 @@ writers, and binary readers and writers in `System.IO`. A method name alone
 does not establish release. The reader processes metadata without executing
 assembly code. The host resolves references across assemblies and supplies
 contracts for custom factories, ownership transfer and other APIs.
+
+A local store preserves ownership. The analysis follows the contents of
+arrays, objects and tuples when their root escapes. `FunctionSummary::stores`
+describes guaranteed stores relative to actual arguments, the receiver or
+a fresh result. Setting `FlowConfig::transfer_on_store` to false requires a
+separate release or transfer even for stores to external objects. Explicit
+ownership sinks and completed returns still apply. `Bindings::ownership`
+can express a bound API's acquisition or release contract independently of
+its implementation. `FlowConfig::parameter_nullness` supplies invocation
+preconditions without changing the instructions.
 
 A scoped cleanup saves the value at registration. `Return` saves the
 result before unwinding and `ReturnCompleted` transfers it to the caller

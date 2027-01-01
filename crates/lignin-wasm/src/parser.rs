@@ -133,19 +133,7 @@ impl WasmExecState {
     fn finish_tree(&mut self, whole_file: bool) -> LigninFileTree {
         self.reuse = None;
         let st = self;
-        if let Some(trap) = st.rt.trap {
-            let code = match trap {
-                TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
-                TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
-                TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
-                TrapCode::None => DiagnosticCode::PARSE_ERROR,
-            };
-            st.diags.push(Diagnostic::error(
-                code,
-                "parser trap triggered",
-                TextRange::empty(TextSize(st.pos as u32)),
-            ));
-        }
+        st.rt.report_trap(st.pos, &mut st.diags);
         if whole_file {
             st.finish_trailing();
         }
@@ -192,12 +180,7 @@ impl WasmExecState {
         }
     }
     fn trap(&mut self, code: i32) {
-        self.rt.trap = Some(match code {
-            1 => TrapCode::DepthExceeded,
-            2 => TrapCode::LayoutOverflow,
-            3 => TrapCode::FuelExhausted,
-            _ => TrapCode::DepthExceeded,
-        });
+        self.rt.raise_trap(code as u32, self.pos);
     }
     fn previous_kind(&mut self) -> i32 {
         self.rt.prev_kind as i32
@@ -247,7 +230,7 @@ impl WasmExecState {
     }
     fn precede(&mut self, m: i32, k: i32) -> i32 {
         if m as usize >= self.rt.events.len() {
-            self.rt.trap = Some(TrapCode::DepthExceeded);
+            self.rt.raise_trap(TrapCode::DepthExceeded as u32, self.pos);
             return 0;
         }
         self.rt.precede(m as usize, k as u16) as i32

@@ -52,6 +52,41 @@ fn expression_binding_powers_require_explicit_unsigned_values() {
 }
 
 #[test]
+fn grammar_calls_supply_the_initial_pratt_binding_power_directly() {
+    use lignin_grammar_ir::{LirExpr, LirStmt};
+    let src = r#"(grammar demo
+        (lexer (mode default (token A "a") (token B "b")))
+        (node File Expr (Expr :min-bp 5))
+        (pratt Expr (atom A) (prec (infix 40 Join B))))"#;
+    let ir = lignin_codegen::lower_source(src, None).unwrap().lir;
+    let root = ir
+        .functions
+        .iter()
+        .find(|f| f.name == ir.root_func)
+        .unwrap();
+    let calls = root
+        .body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            LirStmt::Call { func_name, args } => Some((func_name.as_str(), args.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            ("parse_expr_bp", vec![LirExpr::Const32(0)]),
+            ("parse_expr_bp", vec![LirExpr::Const32(5)]),
+        ]
+    );
+    assert!(
+        ir.functions
+            .iter()
+            .any(|f| f.name == "parse_expr" && f.params.is_empty())
+    );
+}
+
+#[test]
 fn layout_queries_use_the_declared_column_metric() {
     let source = r#"(grammar demo
         (lexer (virtual-token OPEN CLOSE END) (mode default (token A "a")))

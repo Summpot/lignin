@@ -51,6 +51,112 @@ fn release() -> FunctionSummary {
 }
 
 #[test]
+fn enumeration_resolves_overloads_independently_of_declaration_order() {
+    let zero = "public Cursor<int> GetAsyncEnumerator() => null;";
+    let optional = "public Cursor<string> GetAsyncEnumerator(int count = 0) => null;";
+    let other = "public Cursor<int> GetAsyncEnumerator(bool cancel = false) => null;";
+    let expanded = "public Cursor<int> GetAsyncEnumerator(params int[] args) => null;";
+    let both =
+        "public Cursor<string> GetAsyncEnumerator(bool b = false, params int[] args) => null;";
+    for (a, b, expected) in [
+        (zero, optional, Some("System.Int32")),
+        (optional, expanded, Some("System.String")),
+        (expanded, both, Some("System.Int32")),
+        (expanded, "", Some("System.Int32")),
+        (optional, other, None),
+    ] {
+        for declarations in [format!("{a} {b}"), format!("{b} {a}")] {
+            let source = format!(
+                r#"
+                using System.Threading.Tasks;
+                class Result : System.Runtime.CompilerServices.INotifyCompletion {{
+                    public Result GetAwaiter() => this;
+                    public bool IsCompleted => true;
+                    public bool GetResult() => false;
+                    public void OnCompleted(System.Action callback) {{}}
+                }}
+                class Cursor<T> {{
+                    public T Current => default(T);
+                    public Result MoveNextAsync(int index = 0) => new Result();
+                    public bool MoveNext() => false;
+                }}
+                class Bag {{
+                    public Cursor<int> GetEnumerator() => null;
+                    public Cursor<string> GetEnumerator(bool b = true) => null;
+                    {declarations}
+                }}
+                class Consumer {{
+                    async Task M(Bag xs) {{
+                        foreach (var i in xs) i.ToString();
+                        await foreach (var x in xs) x.ToString();
+                    }}
+                }}
+            "#
+            );
+            let methods = bodies(&source);
+            let types = methods
+                .last()
+                .unwrap()
+                .instructions
+                .values()
+                .filter(|i| i.op == Opcode::IterationValue)
+                .map(|i| i.ty.as_deref())
+                .collect::<Vec<_>>();
+            assert_eq!(types, [Some("System.Int32"), expected], "{declarations}");
+        }
+    }
+}
+
+#[test]
+fn long_expressions_keep_each_operation_in_evaluation_order() {
+    let depth = 700;
+    let calls = 110;
+    let src = format!(
+        "class C {{
+            C Next;
+            int Add(int x) => x{};
+            C Read(C x) => x{};
+            bool Check(bool x) => x{};
+            int Nest(int x) => {}x{};
+            int F(int x) => x;
+        }}",
+        "+1".repeat(depth),
+        ".Next".repeat(depth),
+        "&&x".repeat(depth),
+        "F(".repeat(calls),
+        ")".repeat(calls)
+    );
+    let methods = bodies(&src);
+    for (body, op, count) in [
+        (&methods[0], Opcode::Binary(lignin_sem::Binary::Add), depth),
+        (&methods[1], Opcode::Load, depth),
+        (&methods[2], Opcode::Branch, depth + 1),
+    ] {
+        assert_eq!(
+            body.instructions.values().filter(|i| i.op == op).count(),
+            count,
+            "{op:?}"
+        );
+    }
+    let nested = &methods[3];
+    let mut previous = None;
+    let mut total = 0;
+    for (site, instruction) in &nested.instructions {
+        match &instruction.op {
+            Opcode::Call { name, .. } if name == "F" => {
+                if let Some(result) = previous.take() {
+                    assert_eq!(instruction.inputs, [result]);
+                }
+                total += 1;
+            }
+            Opcode::CallResult => previous = Some(nested.results[site]),
+            _ => {}
+        }
+    }
+    assert_eq!(total, calls);
+}
+
+#[test]
 fn joined_field_loads_keep_alternative_sources_until_a_strong_write() {
     let b = body(
         "var root = new Box(); if (flag) root.F = new A(); else root.F = new B(); var v = root.F; root.F = null; return root.F;",
@@ -1210,7 +1316,7 @@ fn custom_machine_tracks_bound_field_store_and_receiver_event() {
     let mut cfg = FlowConfig::default();
     cfg.machines.insert("task".into(), machine);
     cfg.store_events.insert(
-        symbol,
+        Member::Bound(symbol),
         vec![StoreEvent {
             value: Some(lignin_sem::Constant::Bool(true)),
             event: Event::new("task", "enable"),
@@ -1282,5 +1388,380 @@ fn ordered_machine_events_cross_a_wrapper_and_conditional_effects_stay_local() {
             .summary
             .events
             .is_empty()
+    );
+}
+
+#[test]
+fn diagnostic_continuations_keep_guards_and_do_not_change_execution() {
+    for (code, expected) in [
+        ("if(x==null)return; if(x==null)x.Use();", 0),
+        ("x.Use(); if(x==null)x.Use();", 2),
+        ("x=null; x.Use(); y.Use();", 2),
+        ("x=null; x.Use(); if(x!=null)y.Use();", 1),
+    ] {
+        let b = body(code);
+        let executable = b.analyze(&Calls::new());
+        let diagnostic = analyze_null_diagnostics(&b, &Calls::new(), &FlowConfig::default());
+        assert_eq!(diagnostic.dereferences.len(), expected, "{code}");
+        assert!(diagnostic.reachable.contains(&b.cfg.normal_exit));
+        if code.starts_with("x=null;") {
+            assert!(executable.summary.never_returns);
+            assert!(!diagnostic.summary.never_returns);
+        }
+        assert_eq!(executable, b.analyze(&Calls::new()));
+    }
+}
+
+#[test]
+fn only_externally_reachable_containers_transfer_owned_handles() {
+    for (code, strict, leaks) in [
+        ("var a=new[]{Open()};", false, true),
+        (
+            "var a=new[]{Open()}; var b=a; b[0].Dispose();",
+            false,
+            false,
+        ),
+        ("var a=new[]{Open()}; a[0]=null; return a;", false, true),
+        ("var a=new[]{Open()}; return a;", true, false),
+        ("var a=new Box(); a.Item=Open();", false, true),
+        (
+            "var a=new Box(); a.Item=Open(); this.Field=a;",
+            false,
+            false,
+        ),
+        ("var a=new Box(); a.Item=Open(); this.Field=a;", true, true),
+        (
+            "var a=new Box(); a.Next=a; a.Item=Open(); return a;",
+            true,
+            false,
+        ),
+        (
+            "var a=new Box(); this.Field=a; a.Item=Open();",
+            false,
+            false,
+        ),
+        (
+            "var a=new Box(); var b=new Box(); b.Item=Open(); a.Next=b; return a;",
+            false,
+            false,
+        ),
+        (
+            "var a=new[]{Open()}; try { return a; } finally { throw x; }",
+            false,
+            true,
+        ),
+    ] {
+        let b = body(code);
+        let mut calls = Calls::from([(call(&b, "Open"), own())]);
+        if code.contains("Dispose") {
+            calls.insert(call(&b, "Dispose"), release());
+        }
+        let r = analyze(
+            &b,
+            &calls,
+            &FlowConfig {
+                transfer_on_store: !strict,
+                ..Default::default()
+            },
+        );
+        assert_eq!(!r.leaks().is_empty(), leaks, "{code}: {:?}", r.transitions);
+        assert!(r.returned_allocations.is_empty(), "{code}");
+    }
+}
+
+#[test]
+fn only_a_live_direct_result_is_a_factory() {
+    for (code, delivers) in [
+        ("return Open();", true),
+        ("var x=Open(); this.Saved=x; return x;", false),
+        ("using var x=Open(); return x;", false),
+        ("try { return Open(); } finally { throw y; }", false),
+    ] {
+        let b = body(code);
+        let site = call(&b, "Open");
+        let flow = b.analyze(&Calls::from([(site, own())]));
+        assert_eq!(
+            flow.returned_allocations.contains(&site),
+            delivers,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn explicit_ownership_sinks_capture_transitive_contents_only_on_success() {
+    let b = body("var a=new[]{Open()}; Sink(a);");
+    for (captures, no_throw, leaks) in [
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+    ] {
+        let mut sink = FunctionSummary {
+            unknown_effects: true,
+            no_throw,
+            ..Default::default()
+        };
+        if captures {
+            sink.captures.insert(Target::Argument(0));
+        }
+        let calls = Calls::from([(call(&b, "Open"), own()), (call(&b, "Sink"), sink)]);
+        let result = b.analyze(&calls);
+        assert_eq!(!result.leaks().is_empty(), leaks, "{captures} {no_throw}");
+        if captures && !no_throw {
+            assert!(
+                result
+                    .obligations
+                    .iter()
+                    .all(|o| Some(o.exit) == b.cfg.exception_exit)
+            );
+        }
+    }
+}
+
+#[test]
+fn bound_ownership_composes_with_the_implementation_and_its_continuations() {
+    let preliminary = body("var r = new R(); Check(); r.Free();");
+    let alloc = preliminary
+        .instructions
+        .iter()
+        .find_map(|(&id, inst)| matches!(inst.op, Opcode::Alloc { .. }).then_some(id))
+        .unwrap();
+    let free = call(&preliminary, "Free");
+    let check = call(&preliminary, "Check");
+    let mut bindings = preliminary.bindings;
+    bindings
+        .ownership
+        .entry(preliminary.cfg.node_to_local[&alloc])
+        .or_default()
+        .returns_owned = true;
+    bindings
+        .ownership
+        .entry(preliminary.cfg.node_to_local[&free])
+        .or_default()
+        .releases
+        .insert(Target::Receiver);
+    let b = SsaBody::build(preliminary.cfg, preliminary.signature, bindings);
+    let safe = FunctionSummary {
+        no_throw: true,
+        ..Default::default()
+    };
+    let mut calls = Calls::from([(alloc, safe.clone()), (check, safe.clone()), (free, safe)]);
+    let result = b.analyze(&calls);
+    assert!(result.leaks().is_empty());
+    assert!(result.summary.no_throw);
+    assert!(
+        result
+            .transitions
+            .iter()
+            .any(|e| e.site == free && e.state == "released")
+    );
+    calls.remove(&check);
+    assert!(b.analyze(&calls).leaks().contains(&alloc));
+    calls.get_mut(&alloc).unwrap().never_returns = true;
+    assert!(!b.analyze(&calls).reachable.contains(&free));
+}
+
+#[test]
+fn a_null_only_path_carries_no_argument_obligation() {
+    for (code, guaranteed) in [
+        ("if (x is not null) x.Free();", true),
+        ("if (x == null) return null; x.Free();", true),
+        ("if (x != null && flag) x.Free();", false),
+        ("if (y == null) return null; x.Free();", false),
+        ("if (x != null) return null; x.Free();", false),
+    ] {
+        let b = body(code);
+        let s = b
+            .analyze(&Calls::from([(call(&b, "Free"), release())]))
+            .summary;
+        let arg = Target::Argument(0);
+        assert_eq!(
+            s.releases.contains(&arg) || s.releases_on_return.contains(&arg),
+            guaranteed,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn nullable_value_receivers_have_storage_independent_of_their_payload() {
+    for ty in ["var", "int?", "System.Nullable<int>"] {
+        let b = bodies(&format!(
+            r#"
+            class C {{
+                void M(int?[] items) {{
+                    foreach ({ty} x in items) {{
+                        x.ToString();
+                        if (!x.HasValue) {{
+                            if (x != null) Impossible();
+                            x.GetType();
+                            AfterBox();
+                        }} else {{
+                            var item = x.Value;
+                            if (x == null) Contradiction();
+                            Present();
+                        }}
+                    }}
+                }}
+            }}"#
+        ))
+        .remove(0);
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences[&call(&b, "ToString")],
+            Nullness::NonNull,
+            "{ty}"
+        );
+        assert_eq!(r.dereferences[&call(&b, "GetType")], Nullness::Null, "{ty}");
+        for name in ["Impossible", "AfterBox", "Contradiction"] {
+            assert!(!r.reachable.contains(&call(&b, name)), "{ty} {name}");
+        }
+        assert!(r.reachable.contains(&call(&b, "Present")), "{ty}");
+        for (site, inst) in &b.instructions {
+            if inst.op == Opcode::Load {
+                assert_eq!(r.dereferences[site], Nullness::NonNull, "{ty}");
+                assert!(
+                    !r.feasible_edges
+                        .contains(&(*site, b.cfg.exception_exit.unwrap())),
+                    "{ty}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_value_unwrap_throws_even_in_the_null_diagnostic_query() {
+    let b =
+        bodies("class C { void M(int? x) { if (x.HasValue) return; var y = x.Value; After(); } }")
+            .remove(0);
+    for r in [
+        b.analyze(&Calls::new()),
+        analyze_null_diagnostics(&b, &Calls::new(), &FlowConfig::default()),
+    ] {
+        assert!(!r.reachable.contains(&call(&b, "After")));
+        assert!(r.reachable.contains(&b.cfg.exception_exit.unwrap()));
+        assert_eq!(r.dereferences.len(), 2);
+        assert!(r.dereferences.values().all(|n| *n == Nullness::NonNull));
+    }
+}
+
+#[test]
+fn members_named_like_optional_properties_keep_their_declared_semantics() {
+    let b = bodies("class Box { public bool HasValue; public string Value; void M(Box x) { if (x.HasValue) x.Value.ToString(); } }").remove(0);
+    let r = b.analyze(&Calls::new());
+    assert_eq!(r.dereferences[&call(&b, "ToString")], Nullness::Maybe);
+    assert_eq!(
+        r.dereferences
+            .values()
+            .filter(|n| **n == Nullness::Maybe)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn assigned_and_merged_slots_keep_their_declared_receiver_types() {
+    for decl in ["", "int? y = x;", "var y = x;"] {
+        let target = if decl.is_empty() { "x" } else { "y" };
+        let b = bodies(&format!(
+            r#"
+            class C {{
+                void M(int? x, bool b) {{
+                    {decl}
+                    if (b) {target} = null;
+                    {target}.ToString();
+                    {target} = null;
+                    {target}.GetHashCode();
+                    {target}.GetType();
+                }}
+            }}"#
+        ))
+        .remove(0);
+        let r = b.analyze(&Calls::new());
+        for name in ["ToString", "GetHashCode"] {
+            let site = call(&b, name);
+            assert_eq!(
+                b.type_name(b.instructions[&site].inputs[0]),
+                Some("int?"),
+                "{decl}"
+            );
+            assert_eq!(r.dereferences[&site], Nullness::NonNull);
+        }
+        assert_eq!(r.dereferences[&call(&b, "GetType")], Nullness::Null);
+    }
+}
+
+#[test]
+fn empty_optional_construction_and_indexed_elements_keep_the_static_type() {
+    for decl in [
+        "var x = new int?();",
+        "var x = new System.Nullable<int>();",
+        "int? x = new();",
+        "var x = default(int?);",
+        "int? x = default;",
+    ] {
+        let b = bodies(&format!(
+            "class C {{void M() {{ {decl} x.ToString(); if (x.HasValue) Never(); x.GetType(); }} }}"
+        ))
+        .remove(0);
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences[&call(&b, "ToString")],
+            Nullness::NonNull,
+            "{decl}"
+        );
+        assert!(!r.reachable.contains(&call(&b, "Never")), "{decl}");
+        assert_eq!(
+            r.dereferences[&call(&b, "GetType")],
+            Nullness::Null,
+            "{decl}"
+        );
+        assert!(
+            b.instructions
+                .values()
+                .all(|i| !matches!(i.op, Opcode::Alloc { .. })),
+            "{decl}"
+        );
+    }
+    for source in ["items", "new int?[1]"] {
+        let b = bodies(&format!("class C {{void M(int?[] items) {{ var a = {source}; var x = a[0]; x.ToString(); if(!x.HasValue) x.GetType(); }} }}")).remove(0);
+        let r = b.analyze(&Calls::new());
+        assert_eq!(
+            r.dereferences[&call(&b, "ToString")],
+            Nullness::NonNull,
+            "{source}"
+        );
+        assert_eq!(
+            r.dereferences[&call(&b, "GetType")],
+            Nullness::Null,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn nested_value_receiver_lookup_preserves_the_generic_owner() {
+    let source = r#"
+        using static N.Box<int>;
+        namespace N {
+            class Box<T> {
+                public struct Entry { }
+                void M(Entry v) { v.ToString(); }
+            }
+            class Box {
+                public class Entry { }
+                void M(Entry v) { v.ToString(); }
+            }
+        }
+        class Consumer { void M(Entry v) { v.ToString(); } }
+    "#;
+    let states = bodies(source)
+        .into_iter()
+        .map(|b| b.analyze(&Calls::new()).dereferences[&call(&b, "ToString")])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [Nullness::NonNull, Nullness::Maybe, Nullness::NonNull]
     );
 }

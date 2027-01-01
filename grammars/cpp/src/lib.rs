@@ -64,7 +64,7 @@ pub fn parse_cpp(source: &str) -> LigninFileTree {
 /// Parse declarations and statements in every branch, including literal `#if 0`.
 /// Disabled text that is not valid C++ can produce diagnostics in this view.
 pub fn parse_cpp_written(source: &str) -> LigninFileTree {
-    generated::parser_lir::parse_with_context(source, [true])
+    generated::parser_lir::parse_with_context(source, source, [true])
 }
 
 pub fn parse_cpp_root(source: &str) -> Option<ast::TranslationUnit> {

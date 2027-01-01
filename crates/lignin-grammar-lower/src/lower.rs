@@ -2218,6 +2218,7 @@ fn resolve_boundary_target_kind(
 
 struct LirEmitCtx<'a> {
     compiled: &'a CompiledGrammarIr,
+    direct_pratt: BTreeSet<&'a str>,
     recovering_list: Option<u16>,
     guard_metric: LirLayoutMetric,
     ctx_bits: &'a BTreeMap<String, u8>,
@@ -2270,6 +2271,18 @@ fn combine_guard(op: AluOp, left: LirExpr, right: LirExpr) -> LirExpr {
 }
 
 impl<'a> LirEmitCtx<'a> {
+    // A Pratt entry point supplies the initial binding power for external
+    // callers. An internal invocation is one grammar call at any binding power.
+    fn call(&self, name: &str, min_bp: Option<u32>) -> LirStmt {
+        let mut func_name = parser_name(name);
+        let mut args = Vec::new();
+        if min_bp.is_some() || self.direct_pratt.contains(name) {
+            func_name.push_str("_bp");
+            args.push(LirExpr::Const32(min_bp.unwrap_or(0)));
+        }
+        LirStmt::Call { func_name, args }
+    }
+
     fn intern_str(&mut self, s: &str) -> u32 {
         if let Some(pos) = self.strings.iter().position(|x| x == s) {
             return pos as u32;
@@ -2753,6 +2766,16 @@ fn build_parser_lir(
         .unwrap_or_default();
     let mut ctx = LirEmitCtx {
         compiled,
+        direct_pratt: compiled
+            .rules
+            .iter()
+            .filter(|rule| {
+                matches!(rule.body, CompiledRuleBody::Pratt { .. })
+                    && rule.recover_until.is_empty()
+                    && !rule.symbol_scope
+            })
+            .map(|r| r.name.as_str())
+            .collect(),
         recovering_list: None,
         guard_metric: guard_metric.into(),
         ctx_bits,
@@ -2847,10 +2870,7 @@ fn build_parser_lir(
                                 checkpoint_local: cp,
                             }];
                             retry.extend_from_slice(&cleanup);
-                            retry.push(LirStmt::Call {
-                                func_name: parser_name(target),
-                                args: vec![],
-                            });
+                            retry.push(ctx.call(target, None));
                             retry.push(LirStmt::Return(None));
                             retry
                         },
@@ -3195,10 +3215,7 @@ fn build_parser_lir(
                         kind: pr.op_kind,
                     }];
                     if let Some(pf_rule) = &pr.postfix_rule {
-                        op_then.push(LirStmt::Call {
-                            func_name: parser_name(pf_rule),
-                            args: vec![],
-                        });
+                        op_then.push(ctx.call(pf_rule, None));
                     } else if pr.fixity == PrattFixity::Postfix {
                         op_then.push(LirStmt::Bump {
                             expected_kind: None,
@@ -3393,7 +3410,6 @@ fn find_boundary_target_kind(
 }
 
 fn branch_body(b: &CompiledBranch, choice_kind: u16, ctx: &LirEmitCtx<'_>) -> Vec<LirStmt> {
-    let target_fn = parser_name(&b.target_rule);
     let is_tok = ctx.compiled.tokens.iter().any(|t| t.name == b.target_rule);
     if is_tok {
         // A bare token needs an owning node for typed lists and Pratt's Precede marker.
@@ -3410,10 +3426,7 @@ fn branch_body(b: &CompiledBranch, choice_kind: u16, ctx: &LirEmitCtx<'_>) -> Ve
             LirStmt::FinishNode,
         ]
     } else {
-        let call = LirStmt::Call {
-            func_name: target_fn,
-            args: vec![],
-        };
+        let call = ctx.call(&b.target_rule, None);
         match b.argument {
             Some(arg) => vec![
                 LirStmt::Action(Action::Push(arg)),
@@ -3636,10 +3649,7 @@ fn emit_seq_item_lir(
             });
         }
         CompiledSeqItem::Rule { name, .. } => {
-            body.push(LirStmt::Call {
-                func_name: parser_name(name),
-                args: vec![],
-            });
+            body.push(ctx.call(name, None));
         }
         CompiledSeqItem::CallWithCtx {
             name,
@@ -3679,16 +3689,10 @@ fn emit_seq_item_lir(
                 body.push(LirStmt::CtxMaskSet(new_ctx));
                 saved_local
             });
-            let mut func_name = parser_name(name);
-            let mut args = Vec::new();
-            if let Some(bp) = min_bp {
-                func_name.push_str("_bp");
-                args.push(LirExpr::Const32(*bp));
-            }
             if let Some(arg) = argument {
                 body.push(LirStmt::Action(Action::Push(*arg)));
             }
-            body.push(LirStmt::Call { func_name, args });
+            body.push(ctx.call(name, *min_bp));
             if argument.is_some() {
                 body.push(LirStmt::Action(Action::Pop));
             }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, TextSize};
 use lignin_std::{LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, TemplateError, TemplateGreenArena, TemplateSigil, check_layout_enter, check_layout_next};
-use lignin_syntax::{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind};
+use lignin_syntax::{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TreeSink, TreeSinkConfig, TriviaKind};
 use lignin_syntax::simd;
 use lignin_syntax::dfa::Scan;
 use lignin_syntax::incremental::ListTrace;
@@ -1094,6 +1094,17 @@ impl<'a> ParseState<'a> {
         self.bytes.get(e.token_start as usize..e.token_end as usize) == Some(expected.as_bytes())
     }
 
+    #[cold]
+    fn emit_diag(&mut self, code: DiagnosticCode, message: &'static str) {
+        self.diags.push(Diagnostic::error(code, message, TextRange::empty(TextSize(self.pos as u32))));
+    }
+
+    #[cold]
+    fn missing_child(&mut self) {
+        let at = self.peek_entry(0).token_start;
+        self.rt.missing_child(&mut self.diags, at);
+    }
+
     #[inline]
     fn flush_trivia_until(&mut self, stop: usize) {
         let mode = self.rt.lex_mode;
@@ -1364,7 +1375,7 @@ impl lignin_syntax::peg::Input for ParseState<'_> {
     fn runtime(&mut self) -> &mut HostRuntime { &mut self.rt }
 }
 fn parse_source_file(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(512, false, 0);
     parse_list_581(st, usize::MAX).consider(&mut st.list);
     st.rt.finish_node();
@@ -1395,7 +1406,7 @@ fn parse_list_581(st: &mut ParseState<'_>, stop: usize) -> ListTrace {
 }
 
 fn parse_item(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(513, false, 0);
     st.rt.start_node(582, true, 0);
     'blk_1: loop {
@@ -1419,7 +1430,7 @@ fn parse_item(st: &mut ParseState<'_>) {
 }
 
 fn parse_annotation(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(514, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         58 => {
@@ -1449,8 +1460,7 @@ fn parse_annotation(st: &mut ParseState<'_>) {
             st.bump(Some(39), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -1458,7 +1468,7 @@ fn parse_annotation(st: &mut ParseState<'_>) {
 }
 
 fn parse_annotation_arg(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(515, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         31 => {
@@ -1477,8 +1487,7 @@ fn parse_annotation_arg(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -1494,7 +1503,7 @@ fn parse_annotation_arg(st: &mut ParseState<'_>) {
 }
 
 fn parse_import_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(516, false, 0);
     st.bump(Some(13), true);
     parse_import_path(st);
@@ -1514,7 +1523,7 @@ fn parse_import_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_import_path(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(517, false, 0);
     st.bump(Some(65), true);
     st.rt.start_node(585, true, 0);
@@ -1572,7 +1581,7 @@ fn parse_import_path(st: &mut ParseState<'_>) {
 }
 
 fn parse_module_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(518, false, 0);
     st.bump(Some(19), true);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -1610,14 +1619,12 @@ fn parse_module_decl(st: &mut ParseState<'_>) {
                     st.bump(Some(40), true);
                 }
                 _ => {
-                    let at = st.peek_entry(0).token_start;
-                    st.rt.missing_child(&mut st.diags, at);
+                    st.missing_child();
                 }
             }
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -1625,7 +1632,7 @@ fn parse_module_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_module_body(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(519, false, 0);
     st.bump(Some(36), true);
     parse_list_588(st, usize::MAX).consider(&mut st.list);
@@ -1658,7 +1665,7 @@ fn parse_list_588(st: &mut ParseState<'_>, stop: usize) -> ListTrace {
 }
 
 fn parse_module_params(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(520, false, 0);
     st.bump(Some(52), true);
     parse_module_param(st);
@@ -1685,7 +1692,7 @@ fn parse_module_params(st: &mut ParseState<'_>) {
 }
 
 fn parse_module_param(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(521, false, 0);
     parse_signature(st);
     st.bump(Some(65), true);
@@ -1694,7 +1701,7 @@ fn parse_module_param(st: &mut ParseState<'_>) {
 }
 
 fn parse_signature(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(522, false, 0);
     parse_type(st);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -1713,7 +1720,7 @@ fn parse_signature(st: &mut ParseState<'_>) {
 }
 
 fn parse_type_args(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(523, false, 0);
     st.bump(Some(52), true);
     parse_signature(st);
@@ -1740,7 +1747,7 @@ fn parse_type_args(st: &mut ParseState<'_>) {
 }
 
 fn parse_type(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(524, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         64 => {
@@ -1750,8 +1757,7 @@ fn parse_type(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -1792,7 +1798,7 @@ fn parse_type(st: &mut ParseState<'_>) {
 }
 
 fn parse_type_list(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(525, false, 0);
     parse_type(st);
     st.rt.start_node(593, true, 0);
@@ -1817,7 +1823,7 @@ fn parse_type_list(st: &mut ParseState<'_>) {
 }
 
 fn parse_class_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(526, false, 0);
     st.bump(Some(14), true);
     st.bump(Some(65), true);
@@ -1853,8 +1859,7 @@ fn parse_class_decl(st: &mut ParseState<'_>) {
                     st.bump(Some(40), true);
                 }
                 _ => {
-                    let at = st.peek_entry(0).token_start;
-                    st.rt.missing_child(&mut st.diags, at);
+                    st.missing_child();
                 }
             }
         }
@@ -1881,8 +1886,7 @@ fn parse_class_decl(st: &mut ParseState<'_>) {
             st.bump(Some(40), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -1890,7 +1894,7 @@ fn parse_class_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_class_body(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(527, false, 0);
     st.bump(Some(36), true);
     parse_list_597(st, usize::MAX).consider(&mut st.list);
@@ -1923,7 +1927,7 @@ fn parse_list_597(st: &mut ParseState<'_>, stop: usize) -> ListTrace {
 }
 
 fn parse_member(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(528, false, 0);
     st.rt.start_node(598, true, 0);
     'blk_12: loop {
@@ -1947,7 +1951,7 @@ fn parse_member(st: &mut ParseState<'_>) {
 }
 
 fn parse_constructor_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(529, false, 0);
     st.bump(Some(65), true);
     st.bump(Some(34), true);
@@ -1958,7 +1962,7 @@ fn parse_constructor_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_field_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(530, false, 0);
     parse_type(st);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -1969,8 +1973,7 @@ fn parse_field_decl(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.bump(Some(40), true);
@@ -1979,7 +1982,7 @@ fn parse_field_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_newtype_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(531, false, 0);
     st.bump(Some(20), true);
     st.bump(Some(65), true);
@@ -2007,7 +2010,7 @@ fn parse_newtype_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_variant(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(532, false, 0);
     st.rt.start_node(600, true, 0);
     'blk_14: loop {
@@ -2040,7 +2043,7 @@ fn parse_variant(st: &mut ParseState<'_>) {
 }
 
 fn parse_predicate_decl(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(533, false, 0);
     parse_predicate_decl_result(st);
     st.bump(Some(65), true);
@@ -2062,10 +2065,10 @@ fn parse_predicate_decl(st: &mut ParseState<'_>) {
 }
 
 fn parse_alias(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(534, false, 0);
     st.bump(Some(54), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     match ((st.peek_kind(0) as u32)) as u32 {
         40 => {
             st.bump(Some(40), true);
@@ -2079,17 +2082,17 @@ fn parse_alias(st: &mut ParseState<'_>) {
 }
 
 fn parse_body(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(535, false, 0);
     st.bump(Some(36), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.bump(Some(37), true);
     st.rt.finish_node();
     st.rt.exit_call();
 }
 
 fn parse_param_list(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(536, false, 0);
     st.bump(Some(34), true);
     st.rt.start_node(601, true, 0);
@@ -2105,16 +2108,14 @@ fn parse_param_list(st: &mut ParseState<'_>) {
                         if (((((((((((((st.peek_kind(0) as u32)) as u32) == ((43u32) as u32)) as u32)) != 0 && ((((((st.peek_kind(1) as u32)) as u32) == ((35u32) as u32)) as u32)) != 0) as u32)) as u32) == ((0u32) as u32)) as u32)) != 0 {
                             st.bump(Some(43), true);
                         } else {
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.missing_child();
                         }
                     }
                     _ => {
                         if ((((((st.peek_kind(0) as u32)) as u32) == ((35u32) as u32)) as u32)) != 0 {
                             st.rt.push_virtual_before_trivia(66, 4294967295);
                         } else {
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.missing_child();
                         }
                     }
                 }
@@ -2132,7 +2133,7 @@ fn parse_param_list(st: &mut ParseState<'_>) {
 }
 
 fn parse_parameter(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(537, false, 0);
     parse_type(st);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -2143,8 +2144,7 @@ fn parse_parameter(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2152,7 +2152,7 @@ fn parse_parameter(st: &mut ParseState<'_>) {
 }
 
 fn parse_select_stmt(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(538, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         5 => {
@@ -2185,7 +2185,7 @@ fn parse_select_stmt(st: &mut ParseState<'_>) {
 }
 
 fn parse_from_clause(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(539, false, 0);
     st.bump(Some(5), true);
     parse_variables(st);
@@ -2194,7 +2194,7 @@ fn parse_from_clause(st: &mut ParseState<'_>) {
 }
 
 fn parse_variables(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(540, false, 0);
     parse_variable(st);
     st.rt.start_node(602, true, 0);
@@ -2219,7 +2219,7 @@ fn parse_variables(st: &mut ParseState<'_>) {
 }
 
 fn parse_variable(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(541, false, 0);
     parse_type(st);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -2230,8 +2230,7 @@ fn parse_variable(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2239,16 +2238,16 @@ fn parse_variable(st: &mut ParseState<'_>) {
 }
 
 fn parse_where_clause(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(542, false, 0);
     st.bump(Some(6), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.rt.finish_node();
     st.rt.exit_call();
 }
 
 fn parse_columns(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(543, false, 0);
     parse_column(st);
     st.rt.start_node(603, true, 0);
@@ -2273,9 +2272,9 @@ fn parse_columns(st: &mut ParseState<'_>) {
 }
 
 fn parse_column(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(544, false, 0);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     match ((st.peek_kind(0) as u32)) as u32 {
         12 => {
             st.rt.start_node(604, false, 0);
@@ -2292,7 +2291,7 @@ fn parse_column(st: &mut ParseState<'_>) {
 }
 
 fn parse_order_by(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(545, false, 0);
     st.bump(Some(8), true);
     st.bump(Some(9), true);
@@ -2319,9 +2318,9 @@ fn parse_order_by(st: &mut ParseState<'_>) {
 }
 
 fn parse_ordering(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(546, false, 0);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     match ((st.peek_kind(0) as u32)) as u32 {
         10 | 11 => {
             match ((st.peek_kind(0) as u32)) as u32 {
@@ -2332,8 +2331,7 @@ fn parse_ordering(st: &mut ParseState<'_>) {
                     st.bump(Some(11), true);
                 }
                 _ => {
-                    let at = st.peek_entry(0).token_start;
-                    st.rt.missing_child(&mut st.diags, at);
+                    st.missing_child();
                 }
             }
         }
@@ -2346,7 +2344,7 @@ fn parse_ordering(st: &mut ParseState<'_>) {
 }
 
 fn parse_quantified_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(547, false, 0);
     st.bump(Some(60), true);
     st.bump(Some(34), true);
@@ -2357,7 +2355,7 @@ fn parse_quantified_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_aggregate_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(548, false, 0);
     st.bump(Some(61), true);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -2383,15 +2381,14 @@ fn parse_aggregate_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_bound_aggregate(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(549, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         51 => {
             if ((((((st.peek_kind(0) as u32)) as u32) == ((51u32) as u32)) as u32)) != 0 {
                 parse_aggregate_filter(st);
             } else {
-                let at = st.peek_entry(0).token_start;
-                st.rt.missing_child(&mut st.diags, at);
+                st.missing_child();
             }
         }
         64 | 65 => {
@@ -2406,8 +2403,7 @@ fn parse_bound_aggregate(st: &mut ParseState<'_>) {
             }
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2415,12 +2411,12 @@ fn parse_bound_aggregate(st: &mut ParseState<'_>) {
 }
 
 fn parse_aggregate_filter(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(550, false, 0);
     st.bump(Some(51), true);
     match ((st.peek_kind(0) as u32)) as u32 {
         19 | 21 | 24 | 29 | 30 | 31 | 32 | 33 | 34 | 38 | 46 | 47 | 59 | 60 | 61 | 62 | 63 | 64 | 65 => {
-            parse_expr(st);
+            parse_expr_bp(st, (0u32) as u32);
         }
         _ => {
             st.rt.push_empty();
@@ -2442,7 +2438,7 @@ fn parse_aggregate_filter(st: &mut ParseState<'_>) {
 }
 
 fn parse_projection(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(551, false, 0);
     parse_columns(st);
     match ((st.peek_kind(0) as u32)) as u32 {
@@ -2458,20 +2454,20 @@ fn parse_projection(st: &mut ParseState<'_>) {
 }
 
 fn parse_conditional_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(552, false, 0);
     st.bump(Some(21), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.bump(Some(22), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.bump(Some(23), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.rt.finish_node();
     st.rt.exit_call();
 }
 
 fn parse_literal_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(553, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         29 => {
@@ -2487,8 +2483,7 @@ fn parse_literal_expr(st: &mut ParseState<'_>) {
             st.bump(Some(63), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2496,7 +2491,7 @@ fn parse_literal_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_name_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(554, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         19 => {
@@ -2521,8 +2516,7 @@ fn parse_name_expr(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2530,7 +2524,7 @@ fn parse_name_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_directive_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(555, false, 0);
     st.bump(Some(59), true);
     st.bump(Some(38), true);
@@ -2542,17 +2536,17 @@ fn parse_directive_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_paren_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(556, false, 0);
     st.bump(Some(34), true);
-    parse_expr(st);
+    parse_expr_bp(st, (0u32) as u32);
     st.bump(Some(35), true);
     st.rt.finish_node();
     st.rt.exit_call();
 }
 
 fn parse_cast_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(557, false, 0);
     st.bump(Some(34), true);
     parse_type(st);
@@ -2563,17 +2557,17 @@ fn parse_cast_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_set_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(558, false, 0);
     st.bump(Some(38), true);
     match ((st.peek_kind(0) as u32)) as u32 {
         19 | 21 | 24 | 29 | 30 | 31 | 32 | 33 | 34 | 38 | 46 | 47 | 59 | 60 | 61 | 62 | 63 | 64 | 65 => {
             st.rt.start_node(608, false, 0);
-            parse_expr(st);
+            parse_expr_bp(st, (0u32) as u32);
             match ((st.peek_kind(0) as u32)) as u32 {
                 42 => {
                     st.bump(Some(42), true);
-                    parse_expr(st);
+                    parse_expr_bp(st, (0u32) as u32);
                 }
                 43 => {
                     st.rt.start_node(607, true, 0);
@@ -2585,7 +2579,7 @@ fn parse_set_expr(st: &mut ParseState<'_>) {
                             43 => {
                                 if (((((((((((((st.peek_kind(0) as u32)) as u32) == ((43u32) as u32)) as u32)) != 0 && ((((((st.peek_kind(1) as u32)) as u32) == ((39u32) as u32)) as u32)) != 0) as u32)) as u32) == ((0u32) as u32)) as u32)) != 0 {
                                     st.bump(Some(43), true);
-                                    parse_expr(st);
+                                    parse_expr_bp(st, (0u32) as u32);
                                 } else {
                                     break 'blk_19;
                                 }
@@ -2616,7 +2610,7 @@ fn parse_set_expr(st: &mut ParseState<'_>) {
                             43 => {
                                 if (((((((((((((st.peek_kind(0) as u32)) as u32) == ((43u32) as u32)) as u32)) != 0 && ((((((st.peek_kind(1) as u32)) as u32) == ((39u32) as u32)) as u32)) != 0) as u32)) as u32) == ((0u32) as u32)) as u32)) != 0 {
                                     st.bump(Some(43), true);
-                                    parse_expr(st);
+                                    parse_expr_bp(st, (0u32) as u32);
                                 } else {
                                     break 'blk_19;
                                 }
@@ -2650,7 +2644,7 @@ fn parse_set_expr(st: &mut ParseState<'_>) {
 }
 
 fn parse_call_args(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(559, false, 0);
     st.bump(Some(34), true);
     st.rt.start_node(609, true, 0);
@@ -2660,22 +2654,20 @@ fn parse_call_args(st: &mut ParseState<'_>) {
         let _prev_pk = st.rt.prev_kind;
         match ((st.peek_kind(0) as u32)) as u32 {
             19 | 21 | 24 | 29 | 30 | 31 | 32 | 33 | 34 | 38 | 46 | 47 | 59 | 60 | 61 | 62 | 63 | 64 | 65 => {
-                parse_expr(st);
+                parse_expr_bp(st, (0u32) as u32);
                 match ((st.peek_kind(0) as u32)) as u32 {
                     43 => {
                         if (((((((((((((st.peek_kind(0) as u32)) as u32) == ((43u32) as u32)) as u32)) != 0 && ((((((st.peek_kind(1) as u32)) as u32) == ((35u32) as u32)) as u32)) != 0) as u32)) as u32) == ((0u32) as u32)) as u32)) != 0 {
                             st.bump(Some(43), true);
                         } else {
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.missing_child();
                         }
                     }
                     _ => {
                         if ((((((st.peek_kind(0) as u32)) as u32) == ((35u32) as u32)) as u32)) != 0 {
                             st.rt.push_virtual_before_trivia(66, 4294967295);
                         } else {
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.missing_child();
                         }
                     }
                 }
@@ -2693,7 +2685,7 @@ fn parse_call_args(st: &mut ParseState<'_>) {
 }
 
 fn parse_closure_args(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(560, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         46 => {
@@ -2703,8 +2695,7 @@ fn parse_closure_args(st: &mut ParseState<'_>) {
             st.bump(Some(48), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     parse_call_args(st);
@@ -2713,7 +2704,7 @@ fn parse_closure_args(st: &mut ParseState<'_>) {
 }
 
 fn parse_path_tail(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(561, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         52 => {
@@ -2732,8 +2723,7 @@ fn parse_path_tail(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -2741,7 +2731,7 @@ fn parse_path_tail(st: &mut ParseState<'_>) {
 }
 
 fn parse_member_tail(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(562, false, 0);
     st.bump(Some(41), true);
     parse_member_tail_member(st);
@@ -2750,7 +2740,7 @@ fn parse_member_tail(st: &mut ParseState<'_>) {
 }
 
 fn parse_declaration(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     match ((st.peek_kind(0) as u32)) as u32 {
         19 => {
             parse_module_decl(st);
@@ -2771,15 +2761,14 @@ fn parse_declaration(st: &mut ParseState<'_>) {
             parse_select_stmt(st);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.exit_call();
 }
 
 fn parse_class_member(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     let mut _local_1: u32 = 0;
     'blk_21: {
         if (((((((((st.peek_kind(0) as u32)) as u32) == ((65u32) as u32)) as u32)) != 0 && ((((((st.peek_kind(1) as u32)) as u32) == ((34u32) as u32)) as u32)) != 0) as u32)) != 0 {
@@ -2801,8 +2790,7 @@ fn parse_class_member(st: &mut ParseState<'_>) {
                 parse_predicate_decl(st);
             }
             _ => {
-                let at = st.peek_entry(0).token_start;
-                st.rt.missing_child(&mut st.diags, at);
+                st.missing_child();
             }
         }
     }
@@ -2810,7 +2798,7 @@ fn parse_class_member(st: &mut ParseState<'_>) {
 }
 
 fn parse_aggregate_body(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     'blk_22: {
         match ((st.peek_kind(0) as u32)) as u32 {
             51 | 64 | 65 => {
@@ -2831,8 +2819,7 @@ fn parse_aggregate_body(st: &mut ParseState<'_>) {
                 parse_projection(st);
             }
             _ => {
-                let at = st.peek_entry(0).token_start;
-                st.rt.missing_child(&mut st.diags, at);
+                st.missing_child();
             }
         }
     }
@@ -2840,7 +2827,7 @@ fn parse_aggregate_body(st: &mut ParseState<'_>) {
 }
 
 fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     let mut _local_0: u32 = _param_0;
     let mut _local_1: u32 = 0;
     _local_1 = ((st.rt.events.len() as u32)) as u32;
@@ -2902,8 +2889,7 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                         parse_directive_expr(st);
                     }
                     _ => {
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.missing_child();
                     }
                 }
             }
@@ -2961,9 +2947,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                         _local_1 = st.rt.precede(_local_1 as usize, 572) as u32;
                         st.bump(None, true);
                         if (st.peek_flag(0, 8)) != 0 {
-                            st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                            st.missing_child();
                         } else {
                             parse_expr_bp(st, (151u32) as u32);
                         }
@@ -2978,9 +2963,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 572) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (151u32) as u32);
                     }
@@ -3003,9 +2987,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                         _local_1 = st.rt.precede(_local_1 as usize, 573) as u32;
                         st.bump(None, true);
                         if (st.peek_flag(0, 8)) != 0 {
-                            st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                            st.missing_child();
                         } else {
                             parse_expr_bp(st, (141u32) as u32);
                         }
@@ -3020,9 +3003,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 573) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (141u32) as u32);
                     }
@@ -3036,9 +3018,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 574) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (131u32) as u32);
                     }
@@ -3052,9 +3033,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 575) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (121u32) as u32);
                     }
@@ -3077,9 +3057,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                         _local_1 = st.rt.precede(_local_1 as usize, 575) as u32;
                         st.bump(None, true);
                         if (st.peek_flag(0, 8)) != 0 {
-                            st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                            let at = st.peek_entry(0).token_start;
-                            st.rt.missing_child(&mut st.diags, at);
+                            st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                            st.missing_child();
                         } else {
                             parse_expr_bp(st, (121u32) as u32);
                         }
@@ -3094,9 +3073,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 576) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (111u32) as u32);
                     }
@@ -3110,9 +3088,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 578) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (91u32) as u32);
                     }
@@ -3126,9 +3103,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 579) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (81u32) as u32);
                     }
@@ -3142,9 +3118,8 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
                     _local_1 = st.rt.precede(_local_1 as usize, 580) as u32;
                     st.bump(None, true);
                     if (st.peek_flag(0, 8)) != 0 {
-                        st.diags.push(Diagnostic::error(DiagnosticCode(1004), "expected operand after operator", TextRange::empty(TextSize(st.pos as u32))));
-                        let at = st.peek_entry(0).token_start;
-                        st.rt.missing_child(&mut st.diags, at);
+                        st.emit_diag(DiagnosticCode(1004), "expected operand after operator");
+                        st.missing_child();
                     } else {
                         parse_expr_bp(st, (71u32) as u32);
                     }
@@ -3161,13 +3136,13 @@ fn parse_expr_bp(st: &mut ParseState<'_>, _param_0: u32) {
 }
 
 fn parse_expr(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     parse_expr_bp(st, (0u32) as u32);
     st.rt.exit_call();
 }
 
 fn parse_predicate_decl_result(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(610, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         18 => {
@@ -3177,8 +3152,7 @@ fn parse_predicate_decl_result(st: &mut ParseState<'_>) {
             parse_type(st);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -3186,7 +3160,7 @@ fn parse_predicate_decl_result(st: &mut ParseState<'_>) {
 }
 
 fn parse_predicate_decl_body(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(611, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         36 => {
@@ -3199,8 +3173,7 @@ fn parse_predicate_decl_body(st: &mut ParseState<'_>) {
             parse_alias(st);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -3208,7 +3181,7 @@ fn parse_predicate_decl_body(st: &mut ParseState<'_>) {
 }
 
 fn parse_member_tail_member(st: &mut ParseState<'_>) {
-    if !st.rt.enter_call() { return ; }
+    if !st.rt.enter_call(st.pos) { return ; }
     st.rt.start_node(612, false, 0);
     match ((st.peek_kind(0) as u32)) as u32 {
         33 => {
@@ -3226,8 +3199,7 @@ fn parse_member_tail_member(st: &mut ParseState<'_>) {
             st.bump(Some(65), true);
         }
         _ => {
-            let at = st.peek_entry(0).token_start;
-            st.rt.missing_child(&mut st.diags, at);
+            st.missing_child();
         }
     }
     st.rt.finish_node();
@@ -3249,15 +3221,7 @@ pub fn raw_tokens(source: &str) -> impl Iterator<Item = lignin_std::RawToken> + 
 pub fn parse_events(source: &str) -> Vec<lignin_syntax::FlatEvent> {
     let mut st=ParseState::new(source,None);
     parse_source_file(&mut st);
-    if let Some(trap) = st.rt.trap {
-        let code = match trap {
-            TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
-            TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
-            TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
-            TrapCode::None => DiagnosticCode::PARSE_ERROR,
-        };
-        st.diags.push(Diagnostic::error(code, "parser trap triggered", TextRange::empty(TextSize(st.pos as u32))));
-    }
+    st.rt.report_trap(st.pos, &mut st.diags);
     let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);
     if had_root_finish { st.rt.events.pop(); }
     st.flush_trivia_until(st.bytes.len());
@@ -3488,15 +3452,7 @@ pub fn parse_template_fragment(rule_id: RuleId, snippet: &str, sigil: Option<&Te
 }
 
 fn finalize_tree(mut st: ParseState<'_>, source: &str) -> LigninFileTree {
-    if let Some(trap) = st.rt.trap {
-        let code = match trap {
-            TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
-            TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
-            TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
-            TrapCode::None => DiagnosticCode::PARSE_ERROR,
-        };
-        st.diags.push(Diagnostic::error(code, "parser trap triggered", TextRange::empty(TextSize(st.pos as u32))));
-    }
+    st.rt.report_trap(st.pos, &mut st.diags);
     let had_root_finish = st.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);
     if had_root_finish { st.rt.events.pop(); }
     st.flush_trivia_until(st.bytes.len());

@@ -39,6 +39,47 @@ fn calls(tree: &LigninFileTree) -> Vec<String> {
 }
 
 #[test]
+fn declarations_are_restricted_to_deconstruction_and_out_destinations() {
+    let src = r#"unsafe class C {
+        void M(int i, C x) {
+            var a = (x.A * i);
+            F(x.A * i, (x.A * i, i * i));
+            F(out C* p);
+            (C* q, (var r, x.A)) = Read();
+            foreach ((int a, int b) in pairs) { F(a * b); }
+        }
+    }"#;
+    let t = parse_csharp(src);
+    valid(src, &t);
+    assert_eq!(nodes::<ast::MulExpr>(&t).len(), 5);
+    assert_eq!(nodes::<ast::Deconstruction>(&t).len(), 3);
+    let declarations: Vec<_> = nodes::<ast::DeclaredValue>(&t)
+        .iter()
+        .map(|d| d.name().unwrap().text(text).to_owned())
+        .collect();
+    assert_eq!(declarations, ["p", "q", "r", "a", "b"]);
+}
+
+#[test]
+fn nested_prefixes_keep_each_operator_and_the_following_declaration() {
+    for (op, ty) in [("!", "bool"), ("~", "int"), ("+", "int")] {
+        for trivia in ["", "/* note */"] {
+            let depth = 110;
+            let source = format!(
+                "class C {{ {ty} M({ty} x) => {}(x){}; int Other(string s) => s.Length; }}",
+                format!("{op}({trivia}").repeat(depth),
+                ")".repeat(depth)
+            );
+            let tree = parse_csharp(&source);
+            valid(&source, &tree);
+            assert_eq!(nodes::<ast::UnaryExpr>(&tree).len(), depth);
+            assert_eq!(nodes::<ast::ParenExpr>(&tree).len(), depth + 1);
+            assert_eq!(nodes::<ast::MethodDecl>(&tree).len(), 2);
+        }
+    }
+}
+
+#[test]
 fn named_casts_accept_type_queries_and_their_postfix_operations() {
     let src = r#"class C {
         System.Type M() => (System.Type)typeof(C);
@@ -362,4 +403,120 @@ fn malformed_conditional_compilation_reports_original_offsets() {
         "{:?}",
         t.diagnostics
     );
+}
+
+#[test]
+fn written_views_cover_nested_and_correlated_arms_without_losing_project_selection() {
+    let source = "class C { void M(bool b) {\n#if A\nFirst(); if (b) {\n#elif B\nSecond(); if (!b) {\n#else\nThird(); {\n#endif\n#if false\nFourth();\n#endif\n}\n#if A\nif(b) {\n#endif\nAlways();\n#if A\n}\n#endif\n} }";
+    let mut views = Vec::new();
+    let remaining = CsharpPreprocessor::new(["B"]).visit_written_branches(source, |tree| {
+        valid(source, &tree);
+        views.push(calls(&tree));
+    });
+    assert!(remaining.is_empty(), "{remaining:?}");
+    assert_eq!(views[0], ["Second", "Always"]);
+    for name in ["First", "Second", "Third", "Fourth"] {
+        assert!(views.iter().flatten().any(|s| s == name), "{views:?}");
+    }
+    let invalid = "class C {\n#if false\nvoid Broken(\n#else\nvoid Ok() {}\n#endif\n}";
+    let remaining =
+        CsharpPreprocessor::default().visit_written_branches(invalid, |tree| valid(invalid, &tree));
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(&invalid[remaining[0].clone()], "#if false\nvoid Broken(\n");
+}
+
+#[test]
+fn written_views_re_evaluate_correlated_conditions_with_the_same_symbols() {
+    for (open, close) in [
+        ("A", "!A"),
+        ("A == true", "A != true"),
+        ("A && B", "!A || !B"),
+        ("A || B", "!(B || A)"),
+        ("!A && B", "A || !B"),
+        ("(A || B) && (A || !B)", "!(A || B) || !(A || !B)"),
+        ("(A == B) && (A != !B) && (A || B)", "!(A == B && (A || B))"),
+    ] {
+        let source = format!(
+            "class C {{ void M(bool b) {{\n#if {open}\nFirst(); if (b) {{\n#endif\nAlways();\n#if {close}\nSecond();\n#else\n}}\n#endif\n}} }}"
+        );
+        let mut views = Vec::new();
+        let uncovered = CsharpPreprocessor::default().visit_written_branches(&source, |tree| {
+            valid(&source, &tree);
+            views.push(calls(&tree));
+        });
+        assert!(uncovered.is_empty(), "{open}: {uncovered:?}");
+        assert_eq!(views, [["Always", "Second"], ["First", "Always"]]);
+    }
+}
+
+#[test]
+fn depth_exhaustion_is_local_to_the_enclosing_expression() {
+    for (open, close) in [("!(/* note */", ")"), ("(", ")"), ("f(", ")"), ("!", "")] {
+        let value = format!("{}x{}", open.repeat(700), close.repeat(700));
+        for body in [format!("=> {value};"), format!("{{ return {value}; }}")] {
+            let src = format!(
+                "class C {{ bool M(bool x) {body} void Other(string s) {{ Log(s.Length); }} }}"
+            );
+            let tree = parse_csharp(&src);
+            assert_eq!(tree.live_root.text(text), src);
+            let methods = nodes::<ast::MethodDecl>(&tree);
+            assert_eq!(
+                methods.len(),
+                2,
+                "{open}, {:?} {:?}",
+                &body[..2],
+                tree.diagnostics.first()
+            );
+            let trap = tree
+                .diagnostics
+                .iter()
+                .find(|d| d.code == lignin_base::DiagnosticCode::TRAP_DEPTH_EXCEEDED)
+                .unwrap();
+            assert!((trap.range.start.0 as usize) < src.find("Other").unwrap());
+            assert_eq!(methods[1].name().unwrap().text(text), "Other");
+            assert!(!methods[1].syntax().header().has_error());
+            assert!(methods[1].syntax().text(text).contains("Log(s.Length)"));
+        }
+    }
+}
+
+#[test]
+fn written_literals_do_not_constrain_correlated_inner_groups() {
+    for parent in [
+        "#if false",
+        "#if true\n#else",
+        "#if NEVER && false",
+        "#if NEVER && !NEVER",
+    ] {
+        let src = format!(
+            "class C {{ void M(bool b) {{\n{parent}\n#if A\nStart(); if (b) {{\n#endif\nInside();\n#if !A\nAlternate();\n#else\n}}\n#endif\n#endif\n}} }}"
+        );
+        let mut views = Vec::new();
+        let uncovered = CsharpPreprocessor::default().visit_written_branches(&src, |tree| {
+            valid(&src, &tree);
+            views.push(calls(&tree));
+        });
+        assert!(uncovered.is_empty(), "{parent}: {uncovered:?}");
+        assert!(views[0].is_empty());
+        assert!(views.iter().any(|v| v == &["Start", "Inside"]));
+        assert!(views.iter().any(|v| v == &["Inside", "Alternate"]));
+    }
+}
+
+#[test]
+fn contradictory_directives_do_not_enumerate_irrelevant_symbols() {
+    let mut test = (0..32)
+        .map(|i| format!("(A{i} || !A{i})"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    test.push_str(" && B && !B");
+    let source =
+        format!("class C {{void M() {{\n#if {test}\nWritten();\n#else\nActive();\n#endif\n}}}}");
+    let mut views = Vec::new();
+    let uncovered = CsharpPreprocessor::default().visit_written_branches(&source, |tree| {
+        valid(&source, &tree);
+        views.push(calls(&tree));
+    });
+    assert!(uncovered.is_empty());
+    assert_eq!(views, [["Active"], ["Written"]]);
 }

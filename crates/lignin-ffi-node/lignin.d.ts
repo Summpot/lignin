@@ -11183,7 +11183,7 @@ export class CsharpPropertyDecl {
     fieldType(): CsharpReturnType;
     name(): string;
     body(): CsharpPropertyDeclBody;
-    value(): CsharpInitializer | null;
+    initializer(): CsharpMemberInitializer | null;
 }
 
 export class CsharpExpressionGetter {
@@ -11236,7 +11236,29 @@ export class CsharpFieldDecl {
     static cast(node: AstNodeHandle): CsharpFieldDecl;
     node(): AstNodeHandle;
     fieldType(): CsharpReturnType;
-    variables(): CsharpDeclarators;
+    variables(): CsharpFieldDeclarators;
+}
+
+export class CsharpFieldDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFieldDeclarators;
+    node(): AstNodeHandle;
+    first(): CsharpFieldVariable;
+}
+
+export class CsharpFieldVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpFieldVariable;
+    node(): AstNodeHandle;
+    name(): string;
+    initializer(): CsharpMemberInitializer | null;
+}
+
+export class CsharpMemberInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpMemberInitializer;
+    node(): AstNodeHandle;
+    value(): CsharpInitializer;
 }
 
 export class CsharpParamList {
@@ -11543,7 +11565,14 @@ export class CsharpTupleItem {
     static cast(node: AstNodeHandle): CsharpTupleItem;
     node(): AstNodeHandle;
     label(): CsharpNameColon | null;
-    value(): CsharpTupleItemValue;
+    value(): CsharpExpr;
+}
+
+export class CsharpDeconstruction {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpDeconstruction;
+    node(): AstNodeHandle;
+    first(): CsharpTargetItem;
 }
 
 export class CsharpDeclaredValue {
@@ -12182,6 +12211,12 @@ export class CsharpUsingForm {
     node(): AstNodeHandle;
 }
 
+export class CsharpTargetItem {
+    private constructor();
+    static cast(node: AstNodeHandle): CsharpTargetItem;
+    node(): AstNodeHandle;
+}
+
 export class CsharpArgValue {
     private constructor();
     static cast(node: AstNodeHandle): CsharpArgValue;
@@ -12499,12 +12534,6 @@ export class CsharpVariableName {
 export class CsharpForeachStmtVariable {
     private constructor();
     static cast(node: AstNodeHandle): CsharpForeachStmtVariable;
-    node(): AstNodeHandle;
-}
-
-export class CsharpTupleItemValue {
-    private constructor();
-    static cast(node: AstNodeHandle): CsharpTupleItemValue;
     node(): AstNodeHandle;
 }
 

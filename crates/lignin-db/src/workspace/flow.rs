@@ -10,7 +10,11 @@ use crate::{
 use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, LanguageId, LocalNodeIndex};
 use lignin_sem::{
     ArgumentMode, CfgNodeId as Node, Opcode,
-    flow::{Calls, ExternalSummaryProvider, FlowConfig, FlowResult, FunctionSummary, analyze},
+    cfg::{ArgumentConversion, ArgumentType, MemberLookup},
+    flow::{
+        Calls, ExternalSummaryProvider, FlowConfig, FlowResult, FunctionSummary, analyze,
+        analyze_null_diagnostics,
+    },
     ssa::{ArgumentOrder, Bindings, Definition, FunctionSignature, Slot, SsaBody, Symbol},
 };
 use std::{
@@ -22,6 +26,9 @@ use std::{
 pub struct BodyAnalysis {
     pub ssa: Arc<SsaBody>,
     pub flow: FlowResult,
+    /// Contracts bound at this revision, in operand order. Additional
+    /// intraprocedural queries must see the same dispatch decisions.
+    pub calls: Arc<Calls>,
     pub callees: BTreeMap<Node, Id>,
     pub iterations: usize,
     pub converged: bool,
@@ -48,11 +55,30 @@ struct Method {
     context: lignin_sem::CfgContext,
     plan: OnceLock<Plan>,
     analysis: OnceLock<Arc<BodyAnalysis>>,
+    diagnostics: OnceLock<Arc<BodyAnalysis>>,
+}
+
+/// Calls use summaries from their own path semantics, including recursive
+/// calls. The binding plan, CFG and SSA are identical for both queries.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Query {
+    Execution,
+    NullDiagnostics,
+}
+
+impl Method {
+    fn result(&self, query: Query) -> &OnceLock<Arc<BodyAnalysis>> {
+        match query {
+            Query::Execution => &self.analysis,
+            Query::NullDiagnostics => &self.diagnostics,
+        }
+    }
 }
 
 #[derive(Default)]
 struct StaticBindings {
-    calls: BTreeMap<LocalNodeIndex, Id>,
+    operations: lignin_sem::cfg::BoundOperations,
+    calls: BTreeMap<LocalNodeIndex, Option<Id>>,
     members: BTreeMap<LocalNodeIndex, String>,
     groups: BTreeMap<LocalNodeIndex, Id>,
 }
@@ -117,6 +143,7 @@ pub fn boundary_ssa_query(
     bindings
         .argument_orders
         .extend(host.argument_orders.clone());
+    bindings.ownership.extend(host.ownership.clone());
     bindings.types.extend(host.types.clone());
     bindings.type_names.extend(host.type_names.clone());
     Arc::new(SsaBody::build(cfg.clone(), (*signature).clone(), bindings))
@@ -141,6 +168,7 @@ fn component_query(
     db: &dyn LigninDb,
     anchor: BoundaryBlockInput,
     plans: Arc<BTreeMap<Id, Plan>>,
+    query: Query,
     config: Arc<FlowConfig>,
 ) -> Arc<BTreeMap<Id, Arc<BodyAnalysis>>> {
     let _ = anchor;
@@ -175,7 +203,10 @@ fn component_query(
                 }
             }
             let ssa = bodies[&id].clone();
-            let flow = analyze(&ssa, &calls, &config);
+            let flow = match query {
+                Query::Execution => analyze(&ssa, &calls, &config),
+                Query::NullDiagnostics => analyze_null_diagnostics(&ssa, &calls, &config),
+            };
             // Constructing a delegate establishes a summary dependency only.
             let callees = p
                 .targets
@@ -189,6 +220,7 @@ fn component_query(
                 BodyAnalysis {
                     ssa,
                     flow,
+                    calls: Arc::new(calls),
                     callees,
                     iterations: iteration,
                     converged: !fallback,
@@ -306,6 +338,7 @@ impl WorkspaceSnapshot {
                             context,
                             plan: OnceLock::new(),
                             analysis: OnceLock::new(),
+                            diagnostics: OnceLock::new(),
                         },
                     );
                 }
@@ -323,13 +356,33 @@ impl WorkspaceSnapshot {
 
     /// Solve this body and its reachable callees in the pinned revision.
     pub fn analyze_body(&self, file: FileId, boundary: BoundaryId) -> Option<Arc<BodyAnalysis>> {
+        self.analyze(file, boundary, Query::Execution)
+    }
+
+    /// Check independent null faults across calls. A successful dereference
+    /// does not by itself establish an argument or return guarantee here.
+    /// Executable queries and exported method summaries are unaffected.
+    pub fn analyze_null_diagnostics(
+        &self,
+        file: FileId,
+        boundary: BoundaryId,
+    ) -> Option<Arc<BodyAnalysis>> {
+        self.analyze(file, boundary, Query::NullDiagnostics)
+    }
+
+    fn analyze(
+        &self,
+        file: FileId,
+        boundary: BoundaryId,
+        query: Query,
+    ) -> Option<Arc<BodyAnalysis>> {
         let id = identity(file, boundary);
         let index = self.methods();
-        let method = index.methods.get(&id)?;
-        if method.analysis.get().is_none() {
-            index.solve(self, [id]);
+        let result = index.methods.get(&id)?.result(query);
+        if result.get().is_none() {
+            index.solve(self, [id], query);
         }
-        method.analysis.get().cloned()
+        result.get().cloned()
     }
 
     pub fn function_summary(&self, file: FileId, boundary: BoundaryId) -> Option<FunctionSummary> {
@@ -408,7 +461,7 @@ impl WorkspaceSnapshot {
         let needs_flow = active.0.iter().any(|&p| lignin_ql::is_flow_predicate(p));
         let needs_cfg = active.0.iter().any(|&p| lignin_ql::is_cfg_predicate(p));
         if needs_flow {
-            index.solve(self, affected.iter().copied());
+            index.solve(self, affected.iter().copied(), Query::Execution);
         }
         for id in affected {
             let method = &index.methods[&id];
@@ -518,9 +571,11 @@ impl Index {
             let plan = self.bind_calls(snap, method, bindings.clone(), &mut statics);
             // Binding uses the full syntax so overload selection can see the
             // arguments. Lower the selected invocations before evaluating them.
-            let mut changed = !statics.calls.is_empty()
+            let mut changed = statics.operations != bindings.context.operations
+                || !statics.calls.is_empty()
                 || !statics.members.is_empty()
                 || !statics.groups.is_empty();
+            bindings.context.operations = statics.operations;
             bindings.context.static_members.extend(statics.members);
             for (origin, target) in statics.groups {
                 bindings
@@ -533,7 +588,9 @@ impl Index {
             // Keep the selected source symbol when removing a static receiver.
             for (origin, target) in statics.calls {
                 bindings.context.static_calls.insert(origin);
-                bindings.symbols.insert(origin, Symbol::Source(target));
+                if let Some(target) = target {
+                    bindings.symbols.insert(origin, Symbol::Source(target));
+                }
             }
             for (&site, symbol) in &plan.bindings.symbols {
                 let Some(symbols) = symbols else { break };
@@ -626,7 +683,7 @@ impl Index {
                 && let Some(target) = match ssa.symbol(site) {
                     Some(Symbol::Source(t)) if self.methods.contains_key(t) => Some(*t),
                     None => self
-                        .resolve(method.language, caller.file, ssa, site, &bindings)
+                        .resolve(method.language, caller.file, ssa, site, &bindings, provider)
                         .map(|p| p.0),
                     _ => None,
                 }
@@ -640,7 +697,7 @@ impl Index {
                 && ssa.symbol(site).is_none()
                 && !bindings.context.static_members.contains_key(&origin)
                 && let Some(qualifier) = source_qualifier(ssa, inst.inputs[0])
-                && let Some(owner) = index.static_member(caller, &qualifier, name)
+                && let Some(owner) = index.static_member(caller, &qualifier, name, provider)
             {
                 statics.members.insert(origin, owner);
             }
@@ -673,26 +730,27 @@ impl Index {
                 let source = match &symbol {
                     Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
                         let sig = &self.methods[t].signature;
-                        order(ssa, site, sig, |_, _| true).map(|indices| (*t, indices))
+                        order(ssa, site, sig, |_, _, _, _, _| true).map(|indices| (*t, indices))
                     }
                     None if !bindings.context.static_calls.contains(&origin) => {
-                        self.resolve(method.language, caller.file, ssa, site, &bindings)
+                        self.resolve(method.language, caller.file, ssa, site, &bindings, provider)
                     }
                     _ => None,
                 };
-                if let Some((t, _)) = source {
+                if let Some((t, ref order)) = source {
                     if self.methods[&t].signature.is_static
                         && matches!(inst.op, Opcode::Call { receiver: true, .. })
                     {
-                        statics.calls.insert(origin, t);
+                        statics.calls.insert(origin, Some(t));
                     }
                     bindings.symbols.insert(origin, Symbol::Source(t));
+                    bindings.argument_orders.insert(origin, order.clone());
                     let ty = &self.methods[&t].signature.return_type;
                     if !ty.is_empty() {
                         bindings.type_names.entry(origin).or_insert_with(|| {
                             self.sources
                                 .get(&self.methods[&t].language)
-                                .and_then(|index| index.qualified_type(t, ty))
+                                .and_then(|index| index.qualified_type(t, ty, provider))
                                 .unwrap_or_else(|| ty.clone())
                         });
                     }
@@ -714,9 +772,26 @@ impl Index {
                     },
                 );
             }
+            if target.is_none()
+                && let Opcode::Call {
+                    name,
+                    receiver: true,
+                    ..
+                } = &inst.op
+                && let Some(index) = self.sources.get(&method.language)
+                && let Some(qualifier) = source_qualifier(ssa, inst.inputs[0])
+                && index
+                    .static_member(caller, &qualifier, name, provider)
+                    .is_some()
+            {
+                statics.calls.insert(origin, None);
+            }
             if let Some(s) = summary {
                 contracts.insert(site, s.clone());
             }
+        }
+        if let Some(index) = self.sources.get(&method.language) {
+            statics.operations = index.operations(caller, ssa, &bindings, provider);
         }
         Plan {
             block: method.block,
@@ -734,8 +809,14 @@ impl Index {
         ssa: &SsaBody,
         site: Node,
         bindings: &Bindings,
+        provider: Option<&dyn ExternalSummaryProvider>,
     ) -> Option<(Id, ArgumentOrder)> {
         let inst = &ssa.instructions[&site];
+        let operator = ssa
+            .cfg
+            .node_to_local
+            .get(&site)
+            .and_then(|origin| bindings.context.operations.operators.get(origin));
         let qualifier;
         let (owner, name, require_static) = match &inst.op {
             Opcode::Copy => (
@@ -786,11 +867,21 @@ impl Index {
         );
         let caller = identity(file, ssa.cfg.boundary_id);
         let source = self.sources.get(&language);
-        let owners = source.map_or_else(
-            || vec![owner.to_owned()],
-            |index| index.owners(caller, (!simple).then_some(owner), name),
-        );
-        let mut candidates = owners
+        let lookup = if let Some(operator) = operator {
+            MemberLookup {
+                owners: operator.owners.iter().cloned().collect(),
+                static_only: true,
+            }
+        } else if let Some(index) = source {
+            index.owners(caller, (!simple).then_some(owner), name, provider)
+        } else {
+            MemberLookup {
+                owners: vec![owner.to_owned()],
+                static_only: false,
+            }
+        };
+        let candidates: Vec<_> = lookup
+            .owners
             .into_iter()
             .filter_map(|ty| {
                 let member = if matches!(inst.op, Opcode::Alloc { .. }) {
@@ -804,43 +895,72 @@ impl Index {
             .flatten()
             .filter_map(|&t| {
                 let signature = &self.methods[&t].signature;
-                if require_static.is_some_and(|required| required != signature.is_static)
-                    || (simple && signature.owner != ssa.signature.owner && !signature.is_static)
+                if (lookup.static_only && !signature.is_static)
+                    || require_static.is_some_and(|required| required != signature.is_static)
                     || signature.constructor != matches!(inst.op, Opcode::Alloc { .. })
                 {
                     return None;
                 }
-                let matches_type = |actual: &str, formal: &str| {
-                    if actual == "[]" {
-                        return formal.ends_with("[]");
-                    }
-                    let Some(index) = source else {
-                        return actual == formal;
+                let mut conversions = BTreeMap::new();
+                let matches_type =
+                    |index, parameter, mode, actual: ArgumentType<'_>, formal: &str| {
+                        let Some(source) = source else {
+                            return actual == ArgumentType::Named(formal);
+                        };
+                        match source.conversion(caller, actual, t, formal, provider) {
+                            Some(ArgumentConversion::Identity) => true,
+                            Some(ArgumentConversion::Implicit) if mode == ArgumentMode::Value => {
+                                conversions.insert(index, parameter);
+                                true
+                            }
+                            _ => false,
+                        }
                     };
-                    let actual_type = index.qualified_type(caller, actual);
-                    let formal_type = index.qualified_type(t, formal);
-                    actual_type.as_deref().unwrap_or(actual)
-                        == formal_type.as_deref().unwrap_or(formal)
-                };
                 let order = if matches!(inst.op, Opcode::FieldAddr(_) | Opcode::Copy) {
                     ArgumentOrder::default()
                 } else {
                     order(ssa, site, signature, matches_type)?
                 };
-                Some((t, order))
-            });
-        let result = candidates.next()?;
-        if candidates.next().is_some() || self.methods[&result.0].signature.overridable {
-            return None;
-        }
-        Some(result)
+                Some((t, order, conversions))
+            })
+            .collect();
+        // A better member must win on at least one argument and lose on
+        // none. Between two implicit targets (e.g. null to R or object),
+        // a one-way implicit conversion selects the more specific type.
+        let (target, order, _) = candidates.iter().find(|(target, _, conversions)| {
+            candidates.iter().all(|(other, _, more)| {
+                if other == target {
+                    return true;
+                }
+                let mut better = conversions.len() < more.len();
+                for (i, &left) in conversions {
+                    let Some(&right) = more.get(i) else {
+                        return false;
+                    };
+                    let Some(source) = source else { return false };
+                    let a = &self.methods[target].signature.parameters[left].ty;
+                    let b = &self.methods[other].signature.parameters[right].ty;
+                    match source.conversion(*target, ArgumentType::Named(a), *other, b, provider) {
+                        Some(ArgumentConversion::Identity) => {}
+                        Some(ArgumentConversion::Implicit) => {
+                            better |= source
+                                .conversion(*other, ArgumentType::Named(b), *target, a, provider)
+                                .is_none();
+                        }
+                        None => return false,
+                    }
+                }
+                better
+            })
+        })?;
+        (!self.methods[target].signature.overridable).then(|| (*target, order.clone()))
     }
 
-    fn solve(&self, snap: &WorkspaceSnapshot, roots: impl IntoIterator<Item = Id>) {
+    fn solve(&self, snap: &WorkspaceSnapshot, roots: impl IntoIterator<Item = Id>, query: Query) {
         let mut stack = Vec::from_iter(roots);
         let mut edges = BTreeMap::new();
         while let Some(id) = stack.pop() {
-            if self.methods[&id].analysis.get().is_some() || edges.contains_key(&id) {
+            if self.methods[&id].result(query).get().is_some() || edges.contains_key(&id) {
                 continue;
             }
             let children: BTreeSet<_> = self
@@ -848,7 +968,7 @@ impl Index {
                 .targets
                 .values()
                 .map(|t| t.body)
-                .filter(|t| self.methods[t].analysis.get().is_none())
+                .filter(|t| self.methods[t].result(query).get().is_none())
                 .collect();
             stack.extend(children.iter().copied());
             edges.insert(id, children);
@@ -861,7 +981,7 @@ impl Index {
                 for (&site, target) in &plan.targets {
                     if group.binary_search(&target.body).is_err() {
                         let callee = self.methods[&target.body]
-                            .analysis
+                            .result(query)
                             .get()
                             .expect("callee precedes caller");
                         plan.contracts
@@ -874,10 +994,11 @@ impl Index {
                 &snap.db,
                 self.methods[&group[0]].block,
                 Arc::new(plans),
+                query,
                 snap.flow_settings.config.clone(),
             );
             for (&id, analysis) in results.iter() {
-                let _ = self.methods[&id].analysis.set(analysis.clone());
+                let _ = self.methods[&id].result(query).set(analysis.clone());
             }
         }
     }
@@ -903,8 +1024,13 @@ fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option
         match &ssa.definitions[&base] {
             Definition::Entry(_) => {
                 parts.push(unbound_name(ssa, base)?);
-                parts.reverse();
-                return Some(parts.join("."));
+                break;
+            }
+            Definition::Instruction(site)
+                if let Opcode::TypeReference(name) = &ssa.instructions[site].op =>
+            {
+                parts.push(name);
+                break;
             }
             Definition::Instruction(load) if ssa.instructions[load].op == Opcode::Load => {
                 let Definition::Instruction(address) =
@@ -922,13 +1048,15 @@ fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option
             _ => return None,
         }
     }
+    parts.reverse();
+    Some(parts.join("."))
 }
 
 fn order(
     ssa: &SsaBody,
     site: Node,
     sig: &FunctionSignature,
-    matches_type: impl Fn(&str, &str) -> bool,
+    mut matches_type: impl FnMut(usize, usize, ArgumentMode, ArgumentType<'_>, &str) -> bool,
 ) -> Option<ArgumentOrder> {
     let inst = &ssa.instructions[&site];
     let args = inst.op.arguments()?;
@@ -959,10 +1087,9 @@ fn order(
         if p.mode != args.get(i)?.mode || std::mem::replace(&mut used[i], true) {
             return None;
         }
-        if let Some(ty) = ssa.type_name(inst.inputs[i + offset])
-            && !ty.is_empty()
+        if let Some(ty) = ssa.argument_type(inst.inputs[i + offset])
             && !p.ty.is_empty()
-            && !matches_type(ty, &p.ty)
+            && !matches_type(i, formal, p.mode, ty, &p.ty)
         {
             return None;
         }

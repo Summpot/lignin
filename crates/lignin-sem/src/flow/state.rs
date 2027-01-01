@@ -232,6 +232,11 @@ pub(super) struct State {
     pub heap: BTreeMap<Cell, HeapValue>,
     pub paths: BTreeMap<AbstractLoc, Rc<BTreeSet<AccessPath>>>,
     pub machines: Machines,
+    /// Local roots definitely published on this path. Future writes through
+    /// any alias of a published object are externally visible.
+    published: BTreeSet<AbstractLoc>,
+    /// Formal inputs handed to explicit ownership sinks on this path.
+    pub captured: BTreeSet<Target>,
     pub events: Option<Vec<CallEvent>>,
     pub returned: Option<Value>,
     pub returned_owned: bool,
@@ -257,6 +262,11 @@ impl State {
                             symbol: Some(id),
                             points_to: BTreeSet::from([loc]),
                             dependencies: BTreeSet::from([target]),
+                            nullness: config
+                                .parameter_nullness
+                                .get(&i)
+                                .copied()
+                                .unwrap_or_default(),
                             taint: config.parameter_taint.get(&i).copied().unwrap_or_default(),
                             initialized: if body.signature.parameters[i].mode == ArgumentMode::Out {
                                 Initialization::Uninitialized
@@ -532,6 +542,12 @@ impl State {
             known.extend(states.iter().cloned());
             changed |= known.len() != count;
         }
+        let n = self.published.len();
+        self.published.retain(|loc| other.published.contains(loc));
+        changed |= self.published.len() != n;
+        let n = self.captured.len();
+        self.captured.retain(|t| other.captured.contains(t));
+        changed |= self.captured.len() != n;
         if self.events != other.events {
             changed |= self.events.take().is_some();
         }
@@ -760,6 +776,9 @@ impl State {
                 v.points_to.insert(loc);
             }
         }
+        if self.published.remove(&old) || self.external(old) {
+            self.published.insert(loc);
+        }
         if let Some(paths) = self.paths.remove(&old) {
             Rc::make_mut(self.paths.entry(loc).or_default()).extend(paths.iter().cloned());
         }
@@ -919,6 +938,84 @@ impl State {
             let loc = AbstractLoc::External(id);
             self.paths.insert(loc, Rc::new(paths));
             result.points_to.insert(loc);
+        }
+    }
+
+    fn formal(loc: AbstractLoc) -> Option<Target> {
+        match loc {
+            AbstractLoc::Receiver => Some(Target::Receiver),
+            AbstractLoc::Global => Some(Target::Global),
+            AbstractLoc::Parameter(i) => Some(Target::Argument(i)),
+            _ => None,
+        }
+    }
+
+    pub fn fresh_result(&self) -> Option<AbstractLoc> {
+        let v = self.returned.as_ref()?;
+        let &loc = v.points_to.first()?;
+        (v.nullness == Nullness::NonNull
+            && v.points_to.len() == 1
+            && matches!(loc, AbstractLoc::Allocation(_)))
+        .then_some(loc)
+    }
+
+    /// Summarize the final contents, so an overwrite or a possible write
+    /// cannot be confused with a guaranteed assignment.
+    pub fn stores(&self, fresh_result: bool) -> BTreeSet<StoredValue> {
+        let result = if fresh_result {
+            self.fresh_result()
+        } else {
+            None
+        };
+        let target =
+            |loc| Self::formal(loc).or_else(|| (Some(loc) == result).then_some(Target::Result));
+        self.heap
+            .iter()
+            .filter_map(|(cell, slot)| {
+                let v = &slot.value;
+                if slot.partial || v.nullness == Nullness::Null || v.points_to.len() != 1 {
+                    return None;
+                }
+                Some(StoredValue {
+                    base: target(cell.object)?,
+                    member: cell.member.clone(),
+                    value: target(*v.points_to.first()?)?,
+                })
+            })
+            .collect()
+    }
+
+    pub fn external(&self, loc: AbstractLoc) -> bool {
+        !matches!(
+            loc,
+            AbstractLoc::Allocation(_) | AbstractLoc::Tuple { .. } | AbstractLoc::Closure(_)
+        ) || self.published.contains(&loc)
+    }
+
+    /// Re-entering an allocation in a loop creates a fresh container.
+    pub fn fresh(&mut self, loc: AbstractLoc) {
+        self.published.remove(&loc);
+        self.heap.retain(|cell, _| cell.object != loc);
+    }
+
+    /// Visit the current contents of newly exposed containers. Strong writes
+    /// replace old edges, so overwritten handles cannot escape accidentally.
+    pub fn publish(&mut self, v: &Value, children: &mut Vec<Rc<Value>>, sink: bool) {
+        if v.nullness == Nullness::Null || v.points_to.len() != 1 {
+            return;
+        }
+        let loc = *v.points_to.first().unwrap();
+        if sink && let Some(target) = Self::formal(loc) {
+            self.captured.insert(target);
+        }
+        if self.external(loc) {
+            return;
+        }
+        self.published.insert(loc);
+        for (cell, value) in &self.heap {
+            if cell.object == loc && !value.partial && !value.value.points_to.is_empty() {
+                children.push(value.value.clone());
+            }
         }
     }
 

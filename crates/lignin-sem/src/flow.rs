@@ -7,7 +7,7 @@ mod state;
 mod summary;
 mod transfer;
 pub use domain::*;
-pub use solve::analyze;
+pub use solve::{analyze, analyze_null_diagnostics};
 pub use summary::*;
 
 use crate::{
@@ -22,6 +22,9 @@ pub type Calls = BTreeMap<Node, FunctionSummary>;
 /// event. Missing transitions in a strict machine report a violation.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StateMachine {
+    /// If supplied, only these bound receivers can instantiate this machine.
+    /// A namesake field on an unrelated object never acquires the protocol.
+    pub objects: Option<BTreeSet<AbstractLoc>>,
     pub initial: String,
     pub transitions: BTreeMap<(String, String), String>,
     pub obligations: BTreeSet<String>,
@@ -42,7 +45,15 @@ impl StateMachine {
         for from in ["untracked", "owned", "released", "escaped"] {
             machine.transition(from, "acquire", "owned");
             machine.transition(from, "release", "released");
-            machine.transition(from, "escape", "escaped");
+            machine.transition(
+                from,
+                "escape",
+                if from == "released" {
+                    "released"
+                } else {
+                    "escaped"
+                },
+            );
         }
         machine
     }
@@ -77,8 +88,13 @@ pub struct FlowConfig {
     pub path_budget: usize,
     pub widen_after: usize,
     pub machines: BTreeMap<String, StateMachine>,
-    pub store_events: BTreeMap<Symbol, Vec<StoreEvent>>,
+    pub store_events: BTreeMap<Member, Vec<StoreEvent>>,
+    /// Discharge ownership when a value becomes reachable from external storage.
+    /// Returning a value or calling an explicit ownership sink is independent.
+    pub transfer_on_store: bool,
     pub parameter_taint: BTreeMap<usize, u64>,
+    /// Preconditions for one invocation, indexed by formal parameter.
+    pub parameter_nullness: BTreeMap<usize, Nullness>,
 }
 
 impl Default for FlowConfig {
@@ -88,7 +104,9 @@ impl Default for FlowConfig {
             widen_after: 3,
             machines: BTreeMap::from([(OWNERSHIP.into(), StateMachine::ownership())]),
             store_events: BTreeMap::new(),
+            transfer_on_store: true,
             parameter_taint: BTreeMap::new(),
+            parameter_nullness: BTreeMap::new(),
         }
     }
 }
@@ -124,6 +142,9 @@ pub struct FlowResult {
     pub transitions: BTreeSet<Transition>,
     pub violations: BTreeSet<Transition>,
     pub obligations: BTreeSet<Obligation>,
+    /// Allocation sites whose outstanding handle was delivered directly to
+    /// the caller. A shared, previously released, or nested handle is excluded.
+    pub returned_allocations: BTreeSet<Node>,
     pub merged_at: BTreeSet<Node>,
 }
 
@@ -162,6 +183,7 @@ struct Engine<'a> {
     body: &'a SsaBody,
     calls: &'a Calls,
     config: &'a FlowConfig,
+    continue_after_null: bool,
     result: FlowResult,
 }
 

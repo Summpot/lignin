@@ -49,6 +49,15 @@ pub struct ArgumentOrder {
     pub defaults: BTreeMap<usize, crate::Constant>,
 }
 
+impl ArgumentOrder {
+    /// Parameter index for each supplied operand in evaluation order.
+    pub fn parameter_indices(&self) -> Vec<usize> {
+        let mut supplied: Vec<_> = self.supplied.iter().map(|(&p, &i)| (i, p)).collect();
+        supplied.sort_unstable();
+        supplied.into_iter().map(|(_, p)| p).collect()
+    }
+}
+
 impl FunctionSignature {
     /// Map the arguments of a selected overload. The resolver determines
     /// whether omitted parameters are allowed by the language.
@@ -82,12 +91,118 @@ pub enum Symbol {
     External(String),
 }
 
+/// How a public instance member can be read or invoked without supplying
+/// arguments. The language frontend decides which forms participate in
+/// lookup and how to rank them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum MemberForm {
+    Property,
+    Parameterless,
+    Optional,
+    /// An empty argument list expands the final parameter to zero elements.
+    Variadic {
+        optional_prefix: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MemberSignature<T = TypeRef> {
+    pub form: MemberForm,
+    pub result: T,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+/// Member signatures of a metadata type definition, keyed by its qualified
+/// name and generic arity. References are supplied by the binding host.
+pub struct TypeShape {
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub value_type: bool,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub interface: bool,
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
+    pub bases: Vec<TypeRef>,
+    /// Retain all candidates, including equally applicable overloads.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub members: BTreeMap<String, Vec<MemberSignature>>,
+    /// Formal operand types for public static binary operators.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+    )]
+    pub operators: BTreeMap<String, Vec<[TypeRef; 2]>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+/// Type in a reference signature. A parameter refers to a slot in the
+/// declaring type, including slots inherited from a containing type.
+pub enum TypeRef {
+    Named(String, Vec<TypeRef>),
+    Parameter(usize),
+    Array(Box<TypeRef>, usize),
+}
+
+impl TypeRef {
+    /// Instantiate a signature without re-substituting parameters in the
+    /// caller's arguments. The ordinary type-term limits apply to the result,
+    /// including when a recursive base duplicates one of its arguments.
+    pub fn substitute(&self, arguments: &[TypeRef]) -> Option<Self> {
+        fn visit(
+            ty: &TypeRef,
+            args: Option<&[TypeRef]>,
+            depth: u8,
+            budget: &mut usize,
+        ) -> Option<TypeRef> {
+            if let (TypeRef::Parameter(i), Some(args)) = (ty, args) {
+                return visit(args.get(*i)?, None, depth, budget);
+            }
+            if depth >= crate::types::MAX_TYPE_TERM_DEPTH {
+                return None;
+            }
+            *budget = budget.checked_sub(1)?;
+            Some(match ty {
+                TypeRef::Parameter(i) => TypeRef::Parameter(*i),
+                TypeRef::Array(element, rank) => {
+                    TypeRef::Array(Box::new(visit(element, args, depth + 1, budget)?), *rank)
+                }
+                TypeRef::Named(name, inner) => TypeRef::Named(
+                    name.clone(),
+                    inner
+                        .iter()
+                        .map(|arg| visit(arg, args, depth + 1, budget))
+                        .collect::<Option<_>>()?,
+                ),
+            })
+        }
+        let mut budget = crate::types::MAX_TYPE_TERM_NODES;
+        visit(self, Some(arguments), 0, &mut budget)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Bindings {
     pub context: crate::CfgContext,
     pub symbols: BTreeMap<LocalNodeIndex, Symbol>,
-    /// Host-selected mapping and call-site defaults for a bound source call.
+    /// Selected argument mapping and call-site defaults for a bound source call.
     pub argument_orders: BTreeMap<LocalNodeIndex, ArgumentOrder>,
+    /// Ownership contracts attach to the operation, including implicit
+    /// constructors with no method body or metadata token to bind.
+    pub ownership: BTreeMap<LocalNodeIndex, crate::flow::OwnershipContract>,
     pub types: BTreeMap<LocalNodeIndex, TypeTerm>,
     pub type_names: BTreeMap<LocalNodeIndex, String>,
 }
@@ -173,6 +288,9 @@ pub struct SsaBody {
     pub cfg: Arc<BodyCfg>,
     pub signature: FunctionSignature,
     pub bindings: Bindings,
+    /// Static types belong to storage declarations, including across SSA
+    /// updates that replace their contents with an untyped null literal.
+    pub local_types: BTreeMap<CfgPlace, String>,
     pub instructions: BTreeMap<Node, Instruction<ValueId>>,
     pub results: BTreeMap<Node, ValueId>,
     pub memory: BTreeMap<Node, MemoryAccess>,
@@ -246,6 +364,20 @@ impl SsaBody {
         }
     }
 
+    /// An explicitly typed expression keeps its declared type, even if its
+    /// current value is known to be null.
+    pub fn argument_type(&self, value: ValueId) -> Option<crate::cfg::ArgumentType<'_>> {
+        use crate::cfg::ArgumentType;
+        if let Some(ty) = self.type_name(value).filter(|ty| !ty.is_empty()) {
+            return Some(ArgumentType::Named(ty));
+        }
+        let Definition::Instruction(site) = self.definitions.get(&self.canonical(value))? else {
+            return None;
+        };
+        (self.instructions[site].op == Opcode::Const(crate::Constant::Null))
+            .then_some(ArgumentType::Null)
+    }
+
     pub fn type_name(&self, mut value: ValueId) -> Option<&str> {
         loop {
             if let Some(name) = self
@@ -254,25 +386,24 @@ impl SsaBody {
             {
                 return Some(name);
             }
-            let Some(Definition::Instruction(node)) = self.definitions.get(&value) else {
-                if let Some(p) = self.parameters.iter().position(|v| *v == value) {
-                    return Some(&self.signature.parameters[p].ty);
+            let node = match self.definitions.get(&value)? {
+                Definition::Instruction(node) => node,
+                Definition::Entry(Slot::Local(p)) => {
+                    return self.local_types.get(p).map(String::as_str);
                 }
-                if let Some(Definition::Entry(Slot::Local(place))) = self.definitions.get(&value)
-                    && place.declaration.is_none()
-                    && place.temporary.is_none()
-                {
-                    return self
-                        .bindings
-                        .context
-                        .captures
-                        .get(&place.name)?
-                        .ty
-                        .as_deref();
+                Definition::Phi(node) => {
+                    let phi = self.phis.get(node)?.iter().find(|p| p.result == value)?;
+                    let Slot::Local(place) = &phi.slot else {
+                        return None;
+                    };
+                    return self.local_types.get(place).map(String::as_str);
                 }
-                return None;
+                _ => return None,
             };
             let inst = &self.instructions[node];
+            if let Some(name) = inst.target.as_ref().and_then(|p| self.local_types.get(p)) {
+                return Some(name);
+            }
             if let Some(ty) = &inst.ty {
                 return Some(ty);
             }

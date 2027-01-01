@@ -151,7 +151,7 @@ fn symbol_value(
             let (owner, name) = if let Some((ty, name)) = path.rsplit_once('.') {
                 (project.lookup(scope, ty)?, name)
             } else {
-                let owners = project.unqualified(scope, &path);
+                let owners = project.unqualified(scope, &path, None).owners;
                 let [owner] = owners.as_slice() else {
                     return None;
                 };
@@ -301,7 +301,7 @@ pub(super) fn framework_calls(
         let owner = match &call.qualifier {
             Some(name) => project.lookup(scope, name),
             None => {
-                let mut owners = project.unqualified(scope, &call.name);
+                let mut owners = project.unqualified(scope, &call.name, None).owners;
                 if owners.len() != 1 {
                     continue;
                 }

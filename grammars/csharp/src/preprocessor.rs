@@ -2,11 +2,11 @@
 //! the original UTF-8 bytes at the same offsets, including disabled lines and directives.
 
 use crate::ast::SyntaxKind as K;
-use crate::generated::parser_lir::{parse_file, parse_lexed, raw_tokens};
+use crate::generated::parser_lir::{parse_file, parse_lexed, parse_with_context, raw_tokens};
 use lignin_base::{Diagnostic, DiagnosticCode, TextRange, TextSize};
 use lignin_std::RawSyntaxKind;
 use lignin_syntax::LigninFileTree;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -23,6 +23,13 @@ struct Branch {
     outer: bool,
     taken: bool,
     saw_else: bool,
+    arm: usize,
+}
+
+struct Arm {
+    group: usize,
+    range: Range<usize>,
+    selected: bool,
 }
 
 struct Selection {
@@ -30,6 +37,26 @@ struct Selection {
     symbols: BTreeSet<String>,
     errors: Vec<Diagnostic>,
     groups: Vec<(Range<usize>, bool)>,
+    arms: Vec<Arm>,
+}
+
+impl Selection {
+    fn selected(&self) -> impl Iterator<Item = usize> + '_ {
+        self.arms
+            .iter()
+            .filter(|a| a.selected)
+            .map(|a| a.range.start)
+    }
+
+    fn parse(&mut self, source: &str) -> LigninFileTree {
+        let mut tree = parse_view(&self.view, source, false);
+        if !self.errors.is_empty() {
+            self.errors.extend_from_slice(&tree.diagnostics);
+            self.errors.sort_by_key(|e| e.range.start.0);
+            tree.diagnostics = std::mem::take(&mut self.errors).into();
+        }
+        tree
+    }
 }
 
 impl CsharpPreprocessor {
@@ -52,28 +79,88 @@ impl CsharpPreprocessor {
         if !source.contains('#') {
             return (parse_file(source), self.symbols.clone());
         }
-        let Selection {
-            view,
-            symbols,
-            mut errors,
-            ..
-        } = self.select(source);
-        let mut tree = parse_view(&view, source);
-        if !errors.is_empty() {
-            errors.extend_from_slice(&tree.diagnostics);
-            errors.sort_by_key(|e| e.range.start.0);
-            tree.diagnostics = errors.into();
+        let mut selection = self.select(source);
+        (selection.parse(source), selection.symbols)
+    }
+
+    /// Visit the project view first and then one syntax view per uncovered
+    /// conditional arm, including disabled arms. Ancestors are selected with
+    /// the arm, so this does not enumerate products of independent groups.
+    /// Only the first view has semantic meaning. Return the original ranges
+    /// of arms for which no complete syntax view could be constructed.
+    pub fn visit_written_branches(
+        &self,
+        source: &str,
+        mut visit: impl FnMut(LigninFileTree),
+    ) -> Vec<Range<usize>> {
+        let mut project = self.select(source);
+        let mut covered = BTreeSet::new();
+        let tree = project.parse(source);
+        if tree.diagnostics.is_empty() && !tree.is_incomplete() {
+            covered.extend(project.selected());
         }
-        (tree, symbols)
+        visit(tree);
+        // A selected nested arm also covers the enclosing arms.
+        for target in project.arms.iter().rev() {
+            if covered.contains(&target.range.start) {
+                continue;
+            }
+            let mut choices = BTreeMap::new();
+            for arm in &project.arms {
+                if arm.range.contains(&target.range.start) {
+                    choices.insert(arm.group, arm.range.start);
+                }
+            }
+            // Separate groups may supply the opening and closing tokens of
+            // the same construct. Evaluate all groups with a shared valuation.
+            let mut tests = Vec::new();
+            for arm in &project.arms {
+                if let Some(&choice) = choices.get(&arm.group)
+                    && arm.range.start <= choice
+                {
+                    let line = source[arm.range.clone()].split(NEWLINES).next().unwrap();
+                    let (keyword, arg) = directive(line);
+                    if keyword != "else" {
+                        tests.push((arg, arm.range.start == choice));
+                    }
+                }
+            }
+            let values = written_symbols(&project.symbols, &tests);
+            let variant = self.select_with(source, &choices, &values);
+            if !variant.errors.is_empty() {
+                continue;
+            }
+            let tree = parse_view(&variant.view, source, true);
+            if tree.diagnostics.is_empty() && !tree.is_incomplete() {
+                covered.extend(variant.selected());
+                visit(tree);
+            }
+        }
+        project
+            .arms
+            .into_iter()
+            .map(|arm| arm.range)
+            .filter(|r| !covered.contains(&r.start))
+            .collect()
     }
 
     fn select(&self, source: &str) -> Selection {
+        self.select_with(source, &BTreeMap::new(), &BTreeMap::new())
+    }
+
+    fn select_with(
+        &self,
+        source: &str,
+        choices: &BTreeMap<usize, usize>,
+        values: &BTreeMap<&str, bool>,
+    ) -> Selection {
         let mut symbols = self.symbols.clone();
         let mut stack = Vec::<Branch>::new();
         let mut active = true;
         let mut view = source.as_bytes().to_vec();
         let mut errors = Vec::new();
         let mut groups = Vec::new();
+        let mut arms = Vec::new();
         let mut pos = 0;
         while pos < source.len() {
             let tail = &source[pos..];
@@ -100,35 +187,60 @@ impl CsharpPreprocessor {
                     range,
                 ))
             };
-            let mut test = || {
-                Expr::evaluate(arg, &symbols).unwrap_or_else(|| {
+            let mut test = |group| {
+                let value = Expr::evaluate(arg, |name| {
+                    Truth::constant(
+                        values
+                            .get(name)
+                            .copied()
+                            .unwrap_or_else(|| symbols.contains(name)),
+                    )
+                });
+                let Some(Truth::Known(value, _)) = value else {
                     error("invalid conditional compilation expression");
-                    false
-                })
+                    return false;
+                };
+                // A written alternative can be unreachable under *all*
+                // configurations, for example the body of #if false.
+                choices.get(&group).map_or(value, |&chosen| chosen == at)
             };
             match keyword {
                 "if" => {
-                    let taken = test();
+                    let taken = test(at);
                     stack.push(Branch {
                         start: at,
                         outer: active,
                         taken,
                         saw_else: false,
+                        arm: arms.len(),
                     });
                     active &= taken;
+                    arms.push(Arm {
+                        group: at,
+                        range: at..source.len(),
+                        selected: active,
+                    });
                 }
                 "elif" | "else" => {
                     if let Some(b) = stack.last_mut().filter(|b| !b.saw_else) {
                         b.saw_else = keyword == "else";
-                        let selected = b.saw_else || test();
+                        arms[b.arm].range.end = at;
+                        b.arm = arms.len();
+                        let selected = b.saw_else || test(b.start);
                         active = b.outer && !b.taken && selected;
                         b.taken |= selected;
+                        arms.push(Arm {
+                            group: b.start,
+                            range: at..source.len(),
+                            selected: active,
+                        });
                     } else {
                         error("unexpected conditional compilation alternative");
                     }
                 }
                 "endif" => match stack.pop() {
                     Some(b) => {
+                        arms[b.arm].range.end = at;
                         groups.push((b.start..pos, b.outer));
                         active = b.outer;
                     }
@@ -160,6 +272,7 @@ impl CsharpPreprocessor {
             symbols,
             errors,
             groups,
+            arms,
         }
     }
 }
@@ -203,26 +316,18 @@ pub fn parse_csharp_written(source: &str) -> CsharpSourceParse {
             used_configuration: false,
         };
     }
-    let mut view = source.to_owned();
-    let mut pos = 0;
-    while let Some(next) = live_directive(&source[pos..]) {
-        let at = pos + next;
-        pos = at + source[at..].find(NEWLINES).unwrap_or(source.len() - at);
-        let line = &source[at..pos];
-        if directive(line) == ("if", "false") {
-            // The general PP_IF token parses both arms. PP_FALSE enters disabled mode.
-            let i = at + line.find("false").unwrap();
-            view.replace_range(i..i + 1, "F");
-        }
-    }
-    parse_source_view(source, &view, parse_view(&view, source))
+    parse_source_view(source, true, parse_view(source, source, true))
 }
 
-fn parse_view(view: &str, source: &str) -> LigninFileTree {
-    if view == source {
+fn parse_view(view: &str, source: &str, written: bool) -> LigninFileTree {
+    if !written && view == source {
         return parse_file(source);
     }
-    let mut tree = parse_lexed(view, source);
+    let mut tree = if written {
+        parse_with_context(view, source, [true])
+    } else {
+        parse_lexed(view, source)
+    };
     // A symbol edit can change the token stream in a later, textually untouched body.
     let boundaries = Arc::make_mut(&mut tree.boundaries);
     boundaries.list = None;
@@ -244,10 +349,10 @@ fn directive(line: &str) -> (&str, &str) {
 /// configuration for that group only, preserving independent alternatives elsewhere.
 pub(super) fn parse_source_view(
     source: &str,
-    lexed: &str,
+    written: bool,
     original: LigninFileTree,
 ) -> CsharpSourceParse {
-    match resolve_split_syntax(source, lexed, &original) {
+    match resolve_split_syntax(source, written, &original) {
         Some(tree) => CsharpSourceParse {
             tree,
             used_configuration: true,
@@ -261,7 +366,7 @@ pub(super) fn parse_source_view(
 
 fn resolve_split_syntax(
     source: &str,
-    lexed: &str,
+    written: bool,
     original: &LigninFileTree,
 ) -> Option<LigninFileTree> {
     let split = |tree: &LigninFileTree| {
@@ -278,19 +383,23 @@ fn resolve_split_syntax(
     if !selection.errors.is_empty() {
         return None;
     }
-    let mut view = lexed.to_owned();
-    // Bound the number of full reparses even on malformed, directive-heavy inputs.
-    for _ in 0..8 {
+    let mut view = source.to_owned();
+    // Each pass must resolve a previously unselected group.
+    let mut resolved = BTreeSet::new();
+    loop {
         let (group, active_parent) = selection.groups.iter().find(|(r, _)| r.contains(&at))?;
+        if !resolved.insert(group.start) {
+            break;
+        }
         if *active_parent {
             view.replace_range(group.clone(), &selection.view[group.clone()]);
         } else {
             // In the source view an inactive parent is still visible. Resolve the
             // nested group independently so its shared body keeps its delimiters.
-            let nested = CsharpPreprocessor::default().select(&lexed[group.clone()]);
+            let nested = CsharpPreprocessor::default().select(&source[group.clone()]);
             view.replace_range(group.clone(), &nested.view);
         }
-        let tree = parse_view(&view, source);
+        let tree = parse_view(&view, source, written);
         if tree.diagnostics.is_empty() && !tree.is_incomplete() {
             return Some(tree);
         }
@@ -301,7 +410,7 @@ fn resolve_split_syntax(
         at = next;
     }
     // Correlated groups may open and close a single block in separate directives.
-    let tree = parse_view(&selection.view, source);
+    let tree = parse_view(&selection.view, source, written);
     (tree.diagnostics.is_empty() && !tree.is_incomplete()).then_some(tree)
 }
 
@@ -380,16 +489,121 @@ fn identifier(input: &str) -> Option<&str> {
     Some(&input[token.range])
 }
 
-struct Expr<'a> {
-    rest: &'a str,
-    symbols: &'a BTreeSet<String>,
+/// Partial evaluation returns either a symbol still needed or a result and
+/// a sufficient set of bindings for that result. An absorbing operand makes
+/// the other side irrelevant. Ordinary compilation only uses constants.
+enum Truth<'a> {
+    Known(bool, BTreeSet<&'a str>),
+    Unknown(&'a str),
 }
 
-impl<'a> Expr<'a> {
-    fn evaluate(input: &'a str, symbols: &'a BTreeSet<String>) -> Option<bool> {
+impl<'a> Truth<'a> {
+    fn constant(value: bool) -> Self {
+        Self::Known(value, BTreeSet::new())
+    }
+
+    fn negate(self, negated: bool) -> Self {
+        match self {
+            Self::Known(v, support) => Self::Known(v ^ negated, support),
+            other => other,
+        }
+    }
+
+    fn logical(self, other: Self, absorbing: bool) -> Self {
+        match (self, other) {
+            (v @ Self::Known(x, _), _) if x == absorbing => v,
+            (_, v @ Self::Known(x, _)) if x == absorbing => v,
+            (Self::Known(x, mut a), Self::Known(_, b)) => {
+                a.extend(b);
+                Self::Known(x, a)
+            }
+            (v @ Self::Unknown(_), _) | (_, v @ Self::Unknown(_)) => v,
+        }
+    }
+
+    fn equal(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Known(x, mut a), Self::Known(y, b)) => {
+                a.extend(b);
+                Self::Known(x == y, a)
+            }
+            (v @ Self::Unknown(_), _) | (_, v @ Self::Unknown(_)) => v,
+        }
+    }
+}
+
+/// A written arm can be impossible in every compilation. Its explicit
+/// selection still exposes its syntax. Keep all compatible constraints,
+/// starting with the target, so an impossible enclosing condition cannot
+/// discard a nested arm's valuation for matching delimiters.
+fn written_symbols<'a>(
+    project: &BTreeSet<String>,
+    tests: &[(&'a str, bool)],
+) -> BTreeMap<&'a str, bool> {
+    let mut compatible = Vec::new();
+    let mut values = BTreeMap::new();
+    for &test in tests.iter().rev() {
+        compatible.push(test);
+        if let Some(solution) = satisfy(project, &compatible) {
+            values = solution;
+        } else {
+            compatible.pop();
+        }
+    }
+    values
+}
+
+/// Prefer the project setting. If the two choices for a symbol both fail,
+/// the union of their remaining reasons rules out that prefix.
+fn satisfy<'a>(
+    project: &BTreeSet<String>,
+    tests: &[(&'a str, bool)],
+) -> Option<BTreeMap<&'a str, bool>> {
+    let mut values = BTreeMap::new();
+    let mut decisions = Vec::new();
+    loop {
+        let mut result = Truth::constant(true);
+        for &(expr, expected) in tests {
+            let value = Expr::evaluate(expr, |name| match values.get(name) {
+                Some(&value) => Truth::Known(value, BTreeSet::from([name])),
+                None => Truth::Unknown(name),
+            })?;
+            result = result.logical(value.negate(!expected), false);
+        }
+        match result {
+            Truth::Known(true, _) => return Some(values),
+            Truth::Unknown(name) => {
+                values.insert(name, project.contains(name));
+                decisions.push((name, None));
+            }
+            Truth::Known(false, mut conflict) => loop {
+                let (name, previous) = decisions.pop()?;
+                let value = values.remove(name).unwrap();
+                if !conflict.remove(name) {
+                    continue;
+                }
+                if let Some(first) = previous {
+                    conflict.extend(first);
+                } else {
+                    decisions.push((name, Some(conflict)));
+                    values.insert(name, !value);
+                    break;
+                }
+            },
+        }
+    }
+}
+
+struct Expr<'a, F> {
+    rest: &'a str,
+    symbol: F,
+}
+
+impl<'a, F: Fn(&'a str) -> Truth<'a>> Expr<'a, F> {
+    fn evaluate(input: &'a str, symbol: F) -> Option<Truth<'a>> {
         let mut expr = Self {
             rest: input,
-            symbols,
+            symbol,
         };
         let result = expr.or(0)?;
         expr.rest.trim().is_empty().then_some(result)
@@ -405,36 +619,36 @@ impl<'a> Expr<'a> {
         }
     }
 
-    fn or(&mut self, depth: usize) -> Option<bool> {
+    fn or(&mut self, depth: usize) -> Option<Truth<'a>> {
         let mut value = self.and(depth)?;
         while self.eat("||") {
-            value |= self.and(depth)?;
+            value = value.logical(self.and(depth)?, true);
         }
         Some(value)
     }
 
-    fn and(&mut self, depth: usize) -> Option<bool> {
+    fn and(&mut self, depth: usize) -> Option<Truth<'a>> {
         let mut value = self.equality(depth)?;
         while self.eat("&&") {
-            value &= self.equality(depth)?;
+            value = value.logical(self.equality(depth)?, false);
         }
         Some(value)
     }
 
-    fn equality(&mut self, depth: usize) -> Option<bool> {
+    fn equality(&mut self, depth: usize) -> Option<Truth<'a>> {
         let mut value = self.unary(depth)?;
         loop {
             if self.eat("==") {
-                value = value == self.unary(depth)?;
+                value = value.equal(self.unary(depth)?);
             } else if self.eat("!=") {
-                value = value != self.unary(depth)?;
+                value = value.equal(self.unary(depth)?).negate(true);
             } else {
                 return Some(value);
             }
         }
     }
 
-    fn unary(&mut self, depth: usize) -> Option<bool> {
+    fn unary(&mut self, depth: usize) -> Option<Truth<'a>> {
         let mut negated = false;
         while self.eat("!") {
             negated = !negated;
@@ -449,11 +663,11 @@ impl<'a> Expr<'a> {
             let name = identifier(self.rest)?;
             self.rest = &self.rest[name.len()..];
             match name {
-                "true" => true,
-                "false" => false,
-                _ => self.symbols.contains(name),
+                "true" => Truth::constant(true),
+                "false" => Truth::constant(false),
+                _ => (self.symbol)(name),
             }
         };
-        Some(value ^ negated)
+        Some(value.negate(negated))
     }
 }

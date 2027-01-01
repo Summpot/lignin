@@ -90,9 +90,52 @@ fn live_values(body: &SsaBody, cut: &[bool]) -> Vec<Vec<ValueId>> {
 /// merging a partition all further incoming states monotonically grow it.
 /// Only joins need retained inputs. Straight-line transfers consume their state.
 pub fn analyze(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult {
+    solve(body, calls, config, false)
+}
+
+/// Diagnose independent uses even after an earlier null fault. A dereference
+/// in this query is an observation, not an assertion that it succeeded.
+/// Explicit branch predicates and call preconditions still constrain paths.
+/// Its summary is for propagation within this query only. Do not mix it
+/// with executable summaries (e.g. resource transfer on exceptional exits).
+pub fn analyze_null_diagnostics(body: &SsaBody, calls: &Calls, config: &FlowConfig) -> FlowResult {
+    solve(body, calls, config, true)
+}
+
+fn solve(
+    body: &SsaBody,
+    calls: &Calls,
+    config: &FlowConfig,
+    continue_after_null: bool,
+) -> FlowResult {
+    let mut contracts = std::borrow::Cow::Borrowed(calls);
+    if !body.bindings.ownership.is_empty() {
+        for (&id, instruction) in &body.instructions {
+            if instruction.op.arguments().is_none() {
+                continue;
+            }
+            if let Some(contract) = body
+                .cfg
+                .node_to_local
+                .get(&id)
+                .and_then(|origin| body.bindings.ownership.get(origin))
+            {
+                let call = contracts
+                    .to_mut()
+                    .entry(id)
+                    .or_insert_with(|| FunctionSummary {
+                        unknown_effects: true,
+                        ..Default::default()
+                    });
+                call.returns_owned |= contract.returns_owned;
+                call.releases.extend(&contract.releases);
+            }
+        }
+    }
     let mut engine = Engine {
+        continue_after_null,
         body,
-        calls,
+        calls: &contracts,
         config,
         result: FlowResult::default(),
     };
@@ -245,12 +288,26 @@ fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown
     {
         let key = (loc, OWNERSHIP.to_owned());
         let guaranteed = |exits: &[State], status: &str| {
-            !exits.is_empty()
-                && exits.iter().all(|s| {
-                    s.machines
-                        .get(&key)
-                        .is_some_and(|states| states.len() == 1 && states.contains(status))
-                })
+            // A null argument carries no ownership. Only paths on which
+            // the incoming object can exist constrain its disposition.
+            // Still require a witness: a dead exit proves no effects.
+            let mut observed = false;
+            for state in exits {
+                if let Target::Argument(i) = target
+                    && state.get(body.parameters[i]).nullness == Nullness::Null
+                {
+                    continue;
+                }
+                if !state
+                    .machines
+                    .get(&key)
+                    .is_some_and(|states| states.len() == 1 && states.contains(status))
+                {
+                    return false;
+                }
+                observed = true;
+            }
+            observed
         };
         match (
             guaranteed(normal, "released"),
@@ -267,12 +324,19 @@ fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown
             }
             _ => {}
         }
-        if guaranteed(normal, "escaped") {
-            summary.captures.insert(target);
-        }
     }
     if normal.is_empty() {
         return;
+    }
+    summary.fresh_result = normal.iter().all(|s| s.fresh_result().is_some());
+    summary.stores = normal[0].stores(summary.fresh_result);
+    summary.captures = normal[0].captured.clone();
+    for state in &normal[1..] {
+        if !summary.stores.is_empty() {
+            let stores = state.stores(summary.fresh_result);
+            summary.stores.retain(|store| stores.contains(store));
+        }
+        summary.captures.retain(|t| state.captured.contains(t));
     }
     // Only effects shared by every completing path escape the body. A
     // common prefix of all exceptional paths also holds on failed calls.
@@ -331,9 +395,6 @@ fn infer(summary: &mut FunctionSummary, body: &SsaBody, normal: &[State], thrown
                 summary.taint_source |= v.taint;
             }
         }
-    }
-    if let Some(alias) = summary.return_alias {
-        summary.captures.remove(&alias);
     }
     for condition in conditions {
         for truth in [false, true] {

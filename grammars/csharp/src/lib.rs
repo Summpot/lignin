@@ -31,7 +31,7 @@ impl StaticSyntaxLanguage for CsharpLanguage {
             Some(r) => (Self::PARSER.parse_file_with_reuse)(source, r),
             None => (Self::PARSER.parse_file)(source),
         };
-        preprocessor::parse_source_view(source, source, tree).tree
+        preprocessor::parse_source_view(source, false, tree).tree
     }
 }
 

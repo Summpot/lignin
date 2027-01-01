@@ -61,6 +61,16 @@ fn call(cfg: &BodyCfg, method: &str) -> Id {
     )
 }
 
+#[test]
+fn products_lower_member_read_and_multiplication_in_all_value_positions() {
+    for expression in ["x.A*i", "(x.A*i)", "F(x.A*i)", "(x.A*i,0)", "(0,x.A*i)"] {
+        let cfg = method(&format!("C x = null; int i = 3; return {expression};"));
+        let load = one(&cfg, |op| *op == Op::Load);
+        let product = one(&cfg, |op| *op == Op::Binary(Binary::Mul));
+        assert!(cfg.dominates(load, product));
+    }
+}
+
 fn matching(cfg: &BodyCfg, p: impl Fn(&lignin_sem::CfgInstruction) -> bool) -> Vec<Id> {
     cfg.instructions
         .iter()
@@ -495,4 +505,45 @@ fn lambdas_capture_without_executing_and_methods_have_distinct_boundaries() {
         ["p", "x"]
     );
     assert!(places[1].declaration.is_some());
+}
+
+#[test]
+fn structural_targets_share_the_source_origin_without_relying_on_numbering() {
+    use lignin_sem::CfgNodeRole as Role;
+    let cfg =
+        method("for(int i=0;i<10;i++){ switch (i) {case 1: continue; default: break;} } return 0;");
+    let role = |r| {
+        let ids = cfg
+            .roles
+            .iter()
+            .filter(|(_, v)| **v == r)
+            .map(|(&id, _)| id)
+            .collect::<Vec<_>>();
+        assert_eq!(ids.len(), 1);
+        ids[0]
+    };
+    let header = role(Role::LoopHeader);
+    for marker in [Role::LoopBody, Role::LoopUpdate, Role::LoopExit] {
+        assert_eq!(cfg.node_to_local[&header], cfg.node_to_local[&role(marker)]);
+    }
+    let switch = one(&cfg, |op| matches!(op, Op::Switch));
+    assert_eq!(
+        cfg.node_to_local[&switch],
+        cfg.node_to_local[&role(Role::SwitchJoin)]
+    );
+    assert_ne!(cfg.node_to_local[&switch], cfg.node_to_local[&header]);
+}
+
+#[test]
+fn prefix_operations_keep_their_own_sites() {
+    let src = format!("return {}1{};", "~(/*level*/".repeat(110), ")".repeat(110));
+    let g = method(&src);
+    let inversions = sites(&g, |op| matches!(op, Op::Unary(Unary::Complement)));
+    let origins: BTreeSet<_> = inversions.iter().map(|id| g.node_to_local[id]).collect();
+    assert_eq!(origins.len(), 110);
+    assert!(
+        inversions
+            .windows(2)
+            .all(|pair| g.dominates(pair[0], pair[1]))
+    );
 }

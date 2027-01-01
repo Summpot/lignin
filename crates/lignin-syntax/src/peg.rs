@@ -122,17 +122,19 @@ struct Entry {
     end: Option<Cursor>,
 }
 
+const MAX_FRAMES: usize = 16_384;
 const CAPACITY: usize = 256;
 const SLOTS: usize = CAPACITY * 2;
 const CONFLICT_LIMIT: u32 = 32;
 
-/// Direct indices into a FIFO ring. Always compare the complete key, even
+/// Direct indices into a ring. Always compare the complete key, even
 /// after wraparound. Promote to an exact secondary index on sustained clashes.
 /// Both indices refer to the same bounded storage.
 #[derive(Debug)]
 struct Memo {
     direct: [u16; SLOTS],
     ring: Vec<Entry>,
+    limit: usize,
     next: usize,
     conflicts: u32,
     secondary: Option<HashMap<Key, usize>>,
@@ -143,6 +145,7 @@ impl Default for Memo {
         Self {
             direct: [u16::MAX; SLOTS],
             ring: Vec::with_capacity(CAPACITY),
+            limit: CAPACITY,
             next: 0,
             conflicts: 0,
             secondary: None,
@@ -190,8 +193,44 @@ impl Memo {
         Some(self.ring[i].end)
     }
 
+    // A recursive recognition may be queried again at each inner cursor.
+    // Evicting its own results while unwinding turns balanced lookahead
+    // into repeated full scans. Retain one entry per continuation frame,
+    // bounded by the same hard limit as the recognizer stack.
+    fn retain_frames(&mut self, frames: usize) {
+        const { assert!(MAX_FRAMES < u16::MAX as usize) };
+        if frames <= self.limit {
+            return;
+        }
+        // Grow geometrically. A wrapped ring must be put back into FIFO
+        // order before appending, or new entries would evict each other.
+        self.limit = frames.min(MAX_FRAMES).next_power_of_two();
+        if self.next != 0 {
+            self.ring.rotate_left(self.next);
+            let len = self.ring.len();
+            let rotated = |i: usize| (i + len - self.next) % len;
+            for i in &mut self.direct {
+                if *i != u16::MAX {
+                    *i = rotated(*i as usize) as u16;
+                }
+            }
+            if let Some(index) = &mut self.secondary {
+                for i in index.values_mut() {
+                    *i = rotated(*i);
+                }
+            }
+            self.next = 0;
+        }
+    }
+
     fn put(&mut self, entry: Entry) {
-        let i = self.next;
+        let i = if self.ring.len() < self.limit {
+            self.ring.len()
+        } else {
+            let i = self.next;
+            self.next = (i + 1) % self.limit;
+            i
+        };
         if i < self.ring.len() {
             let old = self.ring[i].key;
             let old_slot = Self::slot(old);
@@ -211,7 +250,6 @@ impl Memo {
         if let Some(index) = &mut self.secondary {
             index.insert(entry.key, i);
         }
-        self.next = (i + 1) % CAPACITY;
     }
 }
 
@@ -352,7 +390,7 @@ pub trait Input {
 
 pub fn matches(input: &mut impl Input, pc: u32, pos: usize) -> bool {
     let rt = input.runtime();
-    if rt.trap.is_some() {
+    if rt.terminal_trap() {
         return false;
     }
     let start = Cursor {
@@ -386,8 +424,8 @@ impl State {
                 return false;
             }
             *budget -= 1;
-            if self.stack.len() > 16384 {
-                input.runtime().trap = Some(TrapCode::DepthExceeded);
+            if self.stack.len() > MAX_FRAMES {
+                input.runtime().depth_exceeded(cursor.pos as usize);
                 return false;
             }
             let start = Mark {
@@ -419,9 +457,11 @@ impl State {
                         arg: value,
                         environment: self.symbols.log.last().map_or(0, |b| b.version),
                     });
-                    if let Some(end) =
-                        key.and_then(|key| self.memo.get_or_insert_with(Default::default).get(key))
-                    {
+                    if let Some(end) = key.and_then(|key| {
+                        let memo = self.memo.get_or_insert_with(Default::default);
+                        memo.retain_frames(self.stack.len());
+                        memo.get(key)
+                    }) {
                         if let Some(end) = end {
                             cursor = end;
                         }
@@ -729,7 +769,49 @@ mod tests {
         assert_eq!(memo.get(a), None);
         assert_eq!(memo.get(b), None);
         assert_eq!(memo.ring.len(), CAPACITY);
-        assert_eq!(memo.secondary.unwrap().len(), CAPACITY);
+        assert_eq!(memo.secondary.as_ref().unwrap().len(), CAPACITY);
+
+        // Grow after wrapping the initial storage. All of the deeper
+        // recognizer's results must still be addressable when it unwinds.
+        let depth = CAPACITY * 4;
+        memo.retain_frames(depth);
+        for i in 0..depth {
+            let k = key(i as u32);
+            memo.put(Entry {
+                key: k,
+                end: Some(k.start),
+            });
+        }
+        for i in (0..depth).rev() {
+            let k = key(i as u32);
+            assert_eq!(memo.get(k), Some(Some(k.start)));
+        }
+        memo.retain_frames(1);
+        assert_eq!(memo.limit, depth);
+        // The cursor is no longer at the start of the ring.
+        memo.put(Entry {
+            key: key(50_000),
+            end: None,
+        });
+        memo.retain_frames(usize::MAX);
+        assert_eq!(memo.get(key(50_000)), Some(None));
+        for i in 1..depth {
+            let k = key(i as u32);
+            assert_eq!(memo.get(k), Some(Some(k.start)));
+        }
+        assert_eq!(memo.limit, MAX_FRAMES);
+        for i in 0..MAX_FRAMES {
+            memo.put(Entry {
+                key: key(i as u32 + 100_000),
+                end: None,
+            });
+        }
+        assert_eq!(memo.get(key(50_000)), None);
+        for i in 0..MAX_FRAMES {
+            assert_eq!(memo.get(key(i as u32 + 100_000)), Some(None));
+        }
+        assert_eq!(memo.ring.len(), MAX_FRAMES);
+        assert_eq!(memo.secondary.unwrap().len(), MAX_FRAMES);
     }
 
     #[test]
@@ -962,6 +1044,33 @@ mod tests {
         assert!(!rt.try_commit(cp, 1, diags.len()));
         assert_eq!(rt.rollback_branch(cp, &mut diags), Some(0));
         assert!(diags.is_empty());
+    }
+
+    #[test]
+    fn local_depth_failures_do_not_disable_independent_recognition() {
+        let mut t = Tokens::new(vec![Op::Token(1)], &[1, 1]);
+        let mut diags = vec![];
+        let trial = t.rt.begin_branch(0, 0);
+        t.rt.depth_exceeded(0);
+        assert!(!t.rt.try_commit(trial, 1, 0));
+        assert_eq!(t.rt.rollback_branch(trial, &mut diags), Some(0));
+        assert!(t.rt.trap.is_none());
+
+        t.rt.call_depth = crate::MAX_PARSE_DEPTH;
+        assert!(!t.rt.enter_call(1));
+        t.rt.exit_call();
+        assert!(t.rt.enter_call(2));
+        t.rt.exit_call();
+        assert!(matches(&mut t, 0, 1));
+        let next = t.rt.begin_branch(1, 0);
+        assert!(t.rt.try_commit(next, 2, 0));
+        assert_eq!(t.rt.trap_offset(2), 1);
+
+        t.rt.fuel_rem = 0;
+        assert!(!matches(&mut t, 0, 1));
+        t.rt.depth_exceeded(2);
+        assert_eq!(t.rt.trap, Some(TrapCode::FuelExhausted));
+        assert_eq!(t.rt.trap_offset(2), 2);
     }
 
     #[test]

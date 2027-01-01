@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn statement(cfg: &mut CfgBuilder<'_>, n: &Node) {
     use ast::Stmt::*;
     if cfg.current.is_none() {
+        cfg.omit(n);
         return;
     }
     let Some(stmt) = ast::Stmt::cast(n.clone()) else {
@@ -246,13 +247,24 @@ fn foreach_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::ForeachStmt) {
         |cfg| {
             if let Ok(variable) = stmt.variable() {
                 let site = variable.syntax();
-                let target = cfg.declare(site, spelling(site));
-                let mut item = Inst::new(Op::IterationValue, [V::Result(start)]).bind(target);
-                item.ty = stmt
-                    .field_type()
-                    .map(|t| spelling(t.syntax()))
-                    .filter(|t| t != "var");
-                cfg.fallible(site, item);
+                let mut item = Inst::new(Op::IterationValue, [V::Result(start)]);
+                if let Some(target) = child(site, K::Deconstruction) {
+                    if let Some(value) = cfg.fallible(site, item) {
+                        tuple::iteration(cfg, &target, V::Result(value));
+                    }
+                } else {
+                    let target = cfg.declare(site, spelling(site));
+                    item.ty = stmt
+                        .field_type()
+                        .map(|t| spelling(t.syntax()))
+                        .filter(|t| t != "var")
+                        .or_else(|| {
+                            cfg.local(site)
+                                .and_then(|id| cfg.context.operations.elements.get(&id))
+                                .map(|ty| ty.name.clone())
+                        });
+                    cfg.fallible(site, item.bind(target));
+                }
             }
             if let Ok(body) = stmt.body() {
                 statement(cfg, body.syntax());
@@ -271,7 +283,7 @@ fn switch_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::SwitchStmt) {
     let Some(dispatch) = cfg.emit(stmt.syntax(), Inst::new(Op::Switch, [selector.clone()])) else {
         return;
     };
-    let after = cfg.node(None);
+    let after = cfg.structural_node(stmt.syntax(), lignin_sem::CfgNodeRole::SwitchJoin);
     let mut default = after;
     let mut cases = BTreeMap::new();
     let mut sections = Vec::new();

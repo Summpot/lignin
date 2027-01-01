@@ -50,20 +50,23 @@ enum Target {
     Discard,
 }
 
-fn targets(cfg: &mut CfgBuilder<'_>, n: &Node) -> Target {
-    if kind(n) == K::ParenExpr {
-        let mut elements: Vec<_> = items(n).map(|(_, part)| targets(cfg, &part)).collect();
-        return if elements.len() == 1 {
-            elements.remove(0)
-        } else {
-            Target::Nested(elements)
-        };
+fn targets(cfg: &mut CfgBuilder<'_>, n: &Node, declare: bool) -> Target {
+    if kind(n) == K::Deconstruction {
+        return Target::Nested(
+            children(n)
+                .iter()
+                .map(|part| targets(cfg, part, declare))
+                .collect(),
+        );
     }
     if matches!(kind(n), K::NameExpr | K::DeclaredValue)
         && (spelling(n) == "_" || expr::declared_name(n).as_deref() == Some("_"))
         && cfg.place("_".into()).declaration.is_none()
     {
         return Target::Discard;
+    }
+    if declare && kind(n) == K::NameExpr {
+        return Target::Place(n.clone(), Destination::Local(cfg.declare(n, spelling(n))));
     }
     expr::location(cfg, n).map_or(Target::Discard, |d| Target::Place(n.clone(), d))
 }
@@ -90,14 +93,23 @@ fn extract(
 /// Evaluate every address before the RHS. Save every component before the
 /// first store, including when a later destination aliases an earlier source.
 pub(super) fn assignment(cfg: &mut CfgBuilder<'_>, lhs: &Node, rhs: &Node) -> V {
-    let target = targets(cfg, lhs);
+    let target = targets(cfg, lhs, false);
     let value = expression(cfg, rhs);
+    assign_targets(cfg, lhs, target, value.clone());
+    value
+}
+
+pub(super) fn iteration(cfg: &mut CfgBuilder<'_>, lhs: &Node, value: V) {
+    let target = targets(cfg, lhs, true);
+    assign_targets(cfg, lhs, target, value);
+}
+
+fn assign_targets(cfg: &mut CfgBuilder<'_>, lhs: &Node, target: Target, value: V) {
     let mut writes = Vec::new();
-    extract(cfg, lhs, target, value.clone(), &mut writes);
+    extract(cfg, lhs, target, value, &mut writes);
     for (site, dest, element) in writes {
         expr::write(cfg, &site, dest, element);
     }
-    value
 }
 
 pub(super) fn declare(cfg: &mut CfgBuilder<'_>, pattern: &Node, value: V) {

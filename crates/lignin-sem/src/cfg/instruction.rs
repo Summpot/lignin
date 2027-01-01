@@ -98,6 +98,7 @@ pub enum Binary {
     Xor,
     Shl,
     Shr,
+    UnsignedShr,
     Other,
 }
 

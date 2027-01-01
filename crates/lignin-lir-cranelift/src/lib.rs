@@ -593,7 +593,7 @@ impl<'a> JitExecState<'a> {
 
 extern "C" fn jit_enter_call(ctx: *mut JitExecState<'_>) -> u32 {
     let st = unsafe { &mut *ctx };
-    st.rt.enter_call() as u32
+    st.rt.enter_call(st.pos) as u32
 }
 
 extern "C" fn jit_exit_call(ctx: *mut JitExecState<'_>) {
@@ -608,12 +608,7 @@ extern "C" fn jit_consume_fuel(ctx: *mut JitExecState<'_>, cost: u64) -> u32 {
 
 extern "C" fn jit_trap(ctx: *mut JitExecState<'_>, code: u32) {
     let st = unsafe { &mut *ctx };
-    st.rt.trap = Some(match code {
-        1 => TrapCode::DepthExceeded,
-        2 => TrapCode::LayoutOverflow,
-        3 => TrapCode::FuelExhausted,
-        _ => TrapCode::DepthExceeded,
-    });
+    st.rt.raise_trap(code, st.pos);
 }
 
 extern "C" fn jit_current_pos(ctx: *const JitExecState<'_>) -> u32 {
@@ -2434,19 +2429,7 @@ impl CraneliftJitModule {
         let mut st = JitExecState::new(source, self, None, reuse, fuel);
         self.invoke_fn_ptr(self.root_ptr, self.root_ret, &mut st);
 
-        if let Some(trap) = st.rt.trap {
-            let code = match trap {
-                TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
-                TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
-                TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
-                TrapCode::None => DiagnosticCode::PARSE_ERROR,
-            };
-            st.diags.push(Diagnostic::error(
-                code,
-                "parser trap triggered",
-                TextRange::empty(TextSize(st.pos as u32)),
-            ));
-        }
+        st.rt.report_trap(st.pos, &mut st.diags);
         st.finish_trailing();
 
         let events = st.rt.events;

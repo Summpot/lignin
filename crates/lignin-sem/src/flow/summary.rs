@@ -54,6 +54,27 @@ pub struct CallEvent {
     pub on_attempt: bool,
 }
 
+/// Ownership established by a bound API (for example an interface slot)
+/// is independent of the executable summary of its implementation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct OwnershipContract {
+    /// Successful construction or a factory result produces an owned object.
+    pub returns_owned: bool,
+    /// Targets discharged on dispatch, also when the implementation throws.
+    /// Argument positions are in the bound caller's evaluation order.
+    pub releases: BTreeSet<Target>,
+}
+
+/// A strong heap edge that holds on every successful return. Both ends are
+/// relative to the call site. Storing an argument in the receiver does not,
+/// by itself, mean the receiver is externally reachable in the caller.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StoredValue {
+    pub base: Target,
+    pub member: Member,
+    pub value: Target,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FunctionSummary {
     pub reads: BTreeSet<AccessPath>,
@@ -76,7 +97,11 @@ pub struct FunctionSummary {
     /// Additional guarantees specific to the indicated continuation.
     pub releases_on_return: BTreeSet<Target>,
     pub releases_on_throw: BTreeSet<Target>,
+    /// Explicit sinks take ownership independently of a field transfer policy.
     pub captures: BTreeSet<Target>,
+    /// A newly allocated result has a distinct heap identity at the call site.
+    pub fresh_result: bool,
+    pub stores: BTreeSet<StoredValue>,
     pub never_returns: bool,
     pub no_throw: bool,
     pub events: Vec<CallEvent>,
@@ -144,6 +169,17 @@ impl FunctionSummary {
                 .filter_map(pos)
                 .collect(),
             captures: self.captures.iter().copied().filter_map(pos).collect(),
+            stores: self
+                .stores
+                .iter()
+                .filter_map(|s| {
+                    Some(StoredValue {
+                        base: pos(s.base)?,
+                        member: s.member.clone(),
+                        value: pos(s.value)?,
+                    })
+                })
+                .collect(),
             taint_from: self.taint_from.iter().copied().filter_map(pos).collect(),
             events: self
                 .events
@@ -200,6 +236,10 @@ impl FunctionSummary {
 /// A host can supply compiler bindings and metadata contracts. The optional
 /// binder must return a unique symbol, including the selected overload.
 pub trait ExternalSummaryProvider: Send + Sync {
+    /// Declaration metadata used by the language's type-directed lowering.
+    fn type_shape(&self, _name: &str) -> Option<&crate::ssa::TypeShape> {
+        None
+    }
     fn bindings(&self, _body: lignin_base::CanonicalAstId, _bindings: &mut crate::ssa::Bindings) {}
     fn bind(&self, _body: &SsaBody, _site: Node) -> Option<Symbol> {
         None

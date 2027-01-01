@@ -2,7 +2,8 @@
 
 use super::{
     BodyCfg, CallArgument, CfgBranchEdge, CfgBranchKind as Branch, CfgEdge, CfgEdgeKind as Edge,
-    CfgInstruction as Inst, CfgNodeId as Id, CfgPlace, Destination, Opcode as Op, Operand, Unary,
+    CfgInstruction as Inst, CfgNodeId as Id, CfgNodeRole as Role, CfgPlace, Destination,
+    Opcode as Op, Operand, Unary,
 };
 use lignin_base::{BoundaryId, LocalNodeIndex};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, SyntaxNode as Node};
@@ -17,6 +18,7 @@ pub(super) struct Graph {
     edges: Vec<CfgEdge>,
     branches: Vec<CfgBranchEdge>,
     origins: BTreeMap<Id, LocalNodeIndex>,
+    roles: BTreeMap<Id, Role>,
     instructions: BTreeMap<Id, Inst>,
 }
 
@@ -27,6 +29,7 @@ impl Graph {
             edges: Vec::new(),
             branches: Vec::new(),
             origins: BTreeMap::new(),
+            roles: BTreeMap::new(),
             instructions: BTreeMap::new(),
         }
     }
@@ -64,6 +67,7 @@ impl Graph {
             self.branches,
             self.origins,
         );
+        cfg.roles = self.roles;
         cfg.instructions = self.instructions;
         cfg
     }
@@ -141,13 +145,20 @@ impl Graph {
 
     /// A backward goto can make a previously skipped label reachable. Only after
     /// all labels have been wired can dead labeled blocks be dropped.
-    fn prune_unreachable(&mut self) {
+    fn prune_unreachable(&mut self, unevaluated: &mut BTreeSet<LocalNodeIndex>) {
         let live = self.reachable_from(vec![ENTRY]);
         self.edges
             .retain(|e| live[e.from.0 as usize] || e.to == EXIT);
         self.branches.retain(|e| live[e.from.0 as usize]);
         self.instructions.retain(|id, _| live[id.0 as usize]);
-        self.origins.retain(|id, _| live[id.0 as usize]);
+        self.roles.retain(|id, _| live[id.0 as usize]);
+        self.origins.retain(|id, origin| {
+            let reachable = live[id.0 as usize];
+            if !reachable {
+                unevaluated.insert(*origin);
+            }
+            reachable
+        });
     }
 }
 
@@ -196,6 +207,8 @@ pub struct CfgBuilder<'a> {
     closures: BTreeMap<Id, BoundaryId>,
     local_calls: BTreeMap<Id, BoundaryId>,
     pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
+    unevaluated: BTreeSet<LocalNodeIndex>,
+    pub array_shapes: BTreeMap<LocalNodeIndex, Vec<usize>>,
     references: BTreeSet<CfgPlace>,
     writers: BTreeMap<(Operand, Vec<crate::flow::Member>), Vec<Id>>,
     dispatch_sites: Vec<Id>,
@@ -227,6 +240,8 @@ impl<'a> CfgBuilder<'a> {
             closures: BTreeMap::new(),
             local_calls: BTreeMap::new(),
             intrinsic_calls: BTreeMap::new(),
+            unevaluated: BTreeSet::new(),
+            array_shapes: BTreeMap::new(),
             references: BTreeSet::new(),
             writers: BTreeMap::new(),
             dispatch_sites: Vec::new(),
@@ -262,7 +277,7 @@ impl<'a> CfgBuilder<'a> {
         self.edge(self.normal, EXIT, Edge::Normal);
         self.edge(self.exception, EXIT, Edge::Exceptional);
         if self.pending_labels {
-            self.graph.prune_unreachable();
+            self.graph.prune_unreachable(&mut self.unevaluated);
         }
         if !self.references.is_empty() {
             self.graph.expand_references();
@@ -278,6 +293,10 @@ impl<'a> CfgBuilder<'a> {
             .retain(|site, _| cfg.instructions.contains_key(site));
         cfg.local_calls = self.local_calls;
         cfg.intrinsic_calls = self.intrinsic_calls;
+        self.unevaluated
+            .retain(|id| !cfg.local_to_node.contains_key(id));
+        cfg.unevaluated = self.unevaluated;
+        cfg.array_shapes = self.array_shapes;
         cfg.normal_exit = self.normal;
         cfg.exception_exit = Some(self.exception);
         cfg
@@ -286,6 +305,12 @@ impl<'a> CfgBuilder<'a> {
     pub fn local(&self, n: &Node) -> Option<LocalNodeIndex> {
         Arc::ptr_eq(&self.tree.arena, &n.green().arena)
             .then(|| self.ids.local_of(n.green().node))?
+    }
+
+    pub fn omit(&mut self, node: &Node) {
+        if let Some(id) = self.local(node) {
+            self.unevaluated.insert(id);
+        }
     }
 
     pub fn place(&self, name: String) -> CfgPlace {
@@ -322,6 +347,12 @@ impl<'a> CfgBuilder<'a> {
 
     pub fn node(&mut self, origin: Option<&Node>) -> Id {
         self.graph.node(origin.and_then(|n| self.local(n)))
+    }
+
+    pub fn structural_node(&mut self, origin: &Node, role: Role) -> Id {
+        let id = self.node(Some(origin));
+        self.graph.roles.insert(id, role);
+        id
     }
 
     pub fn target(&self, node: Id) -> CfgTarget {
@@ -718,6 +749,8 @@ impl<'a> CfgBuilder<'a> {
     }
 
     /// Split on a possibly short-circuiting test. Only completing arms rejoin.
+    /// Both callbacks run, so frontends can mark an arm whose cursor is
+    /// absent as unevaluated, just as for code following a jump.
     pub fn if_else(
         &mut self,
         test: impl FnOnce(&mut Self, Id, Id),
@@ -729,19 +762,16 @@ impl<'a> CfgBuilder<'a> {
         let done = self.node(None);
         test(self, yes, no);
         self.resume(yes);
-        if self.current.is_some() {
-            when_true(self);
-        }
+        when_true(self);
         self.jump(done);
         self.resume(no);
-        if self.current.is_some() {
-            when_false(self);
-        }
+        when_false(self);
         self.join(done);
     }
 
     /// A continue always reaches the update, followed by the next test. In a
-    /// post-test loop only the first iteration bypasses the test.
+    /// post-test loop only the first iteration bypasses the test. The body
+    /// callback sees an absent cursor when its test cannot complete.
     pub fn loop_body(
         &mut self,
         origin: &Node,
@@ -750,10 +780,10 @@ impl<'a> CfgBuilder<'a> {
         body: impl FnOnce(&mut Self),
         update: impl FnOnce(&mut Self),
     ) {
-        let header = self.node(Some(origin));
-        let body_start = self.node(None);
-        let advance = self.node(None);
-        let after = self.node(None);
+        let header = self.structural_node(origin, Role::LoopHeader);
+        let body_start = self.structural_node(origin, Role::LoopBody);
+        let advance = self.structural_node(origin, Role::LoopUpdate);
+        let after = self.structural_node(origin, Role::LoopExit);
         let routes = self.routes;
         self.routes.on_break = Some(self.target(after));
         self.routes.on_continue = Some(self.target(advance));
@@ -769,9 +799,7 @@ impl<'a> CfgBuilder<'a> {
             self.join(header);
             test(self, body_start, after);
             self.resume(body_start);
-            if self.current.is_some() {
-                body(self);
-            }
+            body(self);
             self.join(advance);
             update(self);
         }

@@ -1309,6 +1309,18 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         &[
             ("record", "public record Box<T>(T Value) where T : class;"),
             (
+                "member initializers and products",
+                "class C { int x = (v.A * i), y = F(v.B * j); int P { get; set; } = 1; }",
+            ),
+            (
+                "depth recovery before another member",
+                &format!(
+                    "class C {{ bool M(bool x) => {}x{}; int Other(string s) => s.Length; }}",
+                    "!(/*note*/".repeat(700),
+                    ")".repeat(700)
+                ),
+            ),
+            (
                 "type_queries",
                 "class C { T F() => (T)typeof(C); U G() => (U)sizeof(int); }",
             ),

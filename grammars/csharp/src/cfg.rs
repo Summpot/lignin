@@ -5,8 +5,11 @@ mod cleanup;
 mod conditional;
 mod control;
 mod expr;
+mod iteration;
+mod operators;
 mod source;
 mod tuple;
+mod types;
 
 pub(super) use source::signatures;
 
@@ -28,7 +31,9 @@ pub(super) fn lower(cfg: &mut CfgBuilder<'_>, root: &Node) {
     if let Some(unit) = ast::CompilationUnit::cast(root.clone()) {
         let statements: Vec<_> = unit.items().flatten().map(syntax).collect();
         control::statements(cfg, &statements);
-    } else if ast::Expr::can_cast(kind(root)) {
+    } else if ast::Expr::can_cast(kind(root)) || kind(root) == K::InitList {
+        // A member initializer is an expression body. Only its completed
+        // result is delivered to the owner, including a bare array initializer.
         return_value(cfg, root, Some(root));
     } else {
         statement(cfg, root);
@@ -67,16 +72,16 @@ fn syntax<T: AstNode>(v: T) -> Node {
 
 /// Token spelling excludes comments, virtual list terminators and leading/trailing trivia.
 fn spelling(node: &Node) -> String {
-    fn append(node: &Node, out: &mut String) {
-        for element in node.children_with_tokens(text) {
-            match element {
-                SyntaxElement::Node(n) => append(&n, out),
-                SyntaxElement::Token(t) => out.push_str(t.text(text)),
+    let mut out = String::new();
+    let mut pending = vec![SyntaxElement::Node(node.clone())];
+    while let Some(element) = pending.pop() {
+        match element {
+            SyntaxElement::Node(n) => {
+                pending.extend(n.children_with_tokens(text).into_iter().rev())
             }
+            SyntaxElement::Token(t) => out.push_str(t.text(text)),
         }
     }
-    let mut out = String::new();
-    append(node, &mut out);
     out
 }
 
@@ -92,11 +97,13 @@ fn has_modifier(declaration: &Node, modifier: K) -> bool {
             SyntaxElement::Token(t) => K::from_raw(t.kind()) == modifier,
         })
     }
-    matches!(kind(declaration), K::MemberDecl | K::TypeDecl)
-        && declaration
-            .child_at_slot(1, text)
-            .as_ref()
-            .is_some_and(|n| contains(n, modifier))
+    matches!(
+        kind(declaration),
+        K::MemberDecl | K::TypeDecl | K::Parameter
+    ) && declaration
+        .child_at_slot(1, text)
+        .as_ref()
+        .is_some_and(|n| contains(n, modifier))
 }
 
 fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Field>) {
@@ -113,10 +120,10 @@ fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Fiel
         fields.insert(name.text(text).to_owned(), field.clone());
         for var in children(event.syntax())
             .into_iter()
-            .filter_map(ast::Variable::cast)
+            .filter_map(ast::FieldVariable::cast)
         {
             if let Ok(name) = var.name() {
-                fields.insert(spelling(name.syntax()), field.clone());
+                fields.insert(name.text(text).to_owned(), field.clone());
             }
         }
     }
@@ -129,11 +136,11 @@ fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Fiel
             .unwrap_or_default();
         for var in children(vars.syntax())
             .into_iter()
-            .filter_map(ast::Variable::cast)
+            .filter_map(ast::FieldVariable::cast)
         {
             if let Ok(name) = var.name() {
                 fields.insert(
-                    spelling(name.syntax()),
+                    name.text(text).to_owned(),
                     Field {
                         ty: ty.clone(),
                         global,
@@ -164,7 +171,31 @@ pub(super) fn context(
     sig: &lignin_sem::ssa::FunctionSignature,
     symbols: Option<&std::collections::BTreeSet<String>>,
 ) -> lignin_sem::CfgContext {
-    body_context(body, sig, symbols, None)
+    let mut context = body_context(body, sig, symbols, None);
+    let receivers = body.nodes().any(|(_, n)| {
+        matches!(
+            kind(&n),
+            K::ForeachStmt
+                | K::MemberExpr
+                | K::IndexExpr
+                | K::ConditionalAccessExpr
+                | K::NewExpr
+                | K::DefaultExpr
+        )
+    });
+    if receivers || body.nodes().any(|(_, n)| operators::candidate(kind(&n))) {
+        let (project, scope) = source::Project::enclosing(&body.syntax);
+        if receivers || project.has_operators() {
+            let preliminary = lignin_sem::ssa::SsaBody::build(
+                std::sync::Arc::new(body.cfg_with_context(context.clone())),
+                sig.clone(),
+                Default::default(),
+            );
+            context.operations =
+                project.bind_operations(&scope, &preliminary, &preliminary.bindings, None);
+        }
+    }
+    context
 }
 
 fn body_context(
@@ -294,9 +325,13 @@ fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::Function
     let Some(decl) = body.parent() else {
         return sig;
     };
-    let member = decl.parent();
+    let member = if kind(&decl) == K::MemberInitializer {
+        std::iter::successors(decl.parent(), Node::parent).find(|p| kind(p) == K::MemberDecl)
+    } else {
+        decl.parent()
+    };
     let modifier = |k| member.as_ref().is_some_and(|p| has_modifier(p, k));
-    sig.is_static = modifier(K::KwStatic);
+    sig.is_static = modifier(K::KwStatic) || modifier(K::KwConst);
     let mut owner = Vec::new();
     let mut parent = member.clone();
     while let Some(p) = parent {
@@ -369,6 +404,22 @@ fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::Function
             .result()
             .map(|t| spelling(t.syntax()))
             .unwrap_or_default();
+    } else if let Some(operator) = ast::OperatorDecl::cast(decl.clone()) {
+        sig.is_static = true;
+        sig.name = operators::name(&operator).unwrap_or_default().into();
+        sig.return_type = operator
+            .result()
+            .map(|t| spelling(t.syntax()))
+            .unwrap_or_default();
+    } else if kind(&decl) == K::MemberInitializer {
+        if let Some(member) = member {
+            sig.return_type = children(&member)
+                .into_iter()
+                .flat_map(|part| children(&part))
+                .find(|ty| matches!(kind(ty), K::ReturnType | K::Type))
+                .map(|ty| spelling(&ty))
+                .unwrap_or_default();
+        }
     } else if kind(&decl) == K::ConstructorDecl {
         sig.constructor = true;
         sig.name = token(&decl, 0).unwrap_or_default();

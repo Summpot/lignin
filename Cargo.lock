@@ -1792,6 +1792,7 @@ dependencies = [
  "lignin-std",
  "lignin-syntax",
  "rkyv",
+ "serde",
 ]
 
 [[package]]

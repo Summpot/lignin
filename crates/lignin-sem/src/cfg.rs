@@ -62,9 +62,46 @@ impl EulerInterval {
     }
 }
 
+/// Operations whose lowering depends on the static types of their operands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BoundOperations {
+    pub operators: BTreeMap<LocalNodeIndex, OperatorCall>,
+    /// Bound type of an iteration variable or an indexed element.
+    pub elements: BTreeMap<LocalNodeIndex, ElementType>,
+    /// Direct value accesses have storage even when the value has no payload.
+    pub value_receivers: BTreeMap<LocalNodeIndex, ValueReceiver>,
+    /// Optional construction either wraps its input or creates an absent
+    /// value. Neither operation allocates a new reference.
+    pub optional_constructions: BTreeSet<LocalNodeIndex>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValueReceiver {
+    Direct,
+    /// Test whether the optional payload is present.
+    Presence,
+    /// Read the payload, throwing on absence.
+    Unwrap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ElementType {
+    pub name: String,
+    pub non_null: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OperatorCall {
+    pub name: String,
+    /// Candidate declaring types. Overload resolution selects the method
+    /// after the operands have become ordinary call arguments.
+    pub owners: BTreeSet<String>,
+}
+
 /// Lexical facts outside a detached body that can affect its instructions.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CfgContext {
+    pub operations: BoundOperations,
     pub closures: BTreeMap<LocalNodeIndex, Closure>,
     /// Lexical inputs of this body, indexed by name in the enclosing scope.
     pub captures: BTreeMap<String, CapturedSlot>,
@@ -131,6 +168,29 @@ pub type BodySignatures = fn(
 ) -> BTreeMap<BoundaryId, BodyInfo>;
 pub type BodyLowering = fn(&mut CfgBuilder<'_>, &lignin_syntax::SyntaxNode);
 
+/// A null literal can participate in overload selection even though it has
+/// no static type. An unavailable argument type is represented by `None`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArgumentType<'a> {
+    Named(&'a str),
+    Null,
+}
+
+/// Applicability of one operand when selecting a source overload.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ArgumentConversion {
+    Identity,
+    Implicit,
+}
+
+/// Candidate declaring types in one scope. An implicit receiver can
+/// dispatch to a base class, but cannot supply an instance to an import.
+#[derive(Default)]
+pub struct MemberLookup {
+    pub owners: Vec<String>,
+    pub static_only: bool,
+}
+
 /// One language's declaration index, built for a pinned workspace snapshot.
 /// Files with no bodies can still provide imports, constants or type names.
 pub trait SourceIndex: Send + Sync {
@@ -145,6 +205,16 @@ pub trait SourceIndex: Send + Sync {
         symbols: Option<&BTreeSet<String>>,
     ) -> BTreeMap<BoundaryId, BodyInfo>;
 
+    /// Resolve type-directed operations on the preliminary SSA before
+    /// lowering the bound body. Includes result types of bound invocations.
+    fn operations(
+        &self,
+        caller: lignin_base::CanonicalAstId,
+        ssa: &crate::ssa::SsaBody,
+        bindings: &crate::ssa::Bindings,
+        provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
+    ) -> BoundOperations;
+
     /// Return the owners visible at the first matching lexical scope. An
     /// unqualified call has no receiver type. Overload selection follows.
     fn owners(
@@ -152,18 +222,38 @@ pub trait SourceIndex: Send + Sync {
         caller: lignin_base::CanonicalAstId,
         ty: Option<&str>,
         name: &str,
-    ) -> Vec<String>;
+        provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
+    ) -> MemberLookup;
 
+    /// Resolve a type qualifier without treating a namespace or type name
+    /// as a chain of receiver loads. Local values take precedence.
     fn static_member(
         &self,
         caller: lignin_base::CanonicalAstId,
         qualifier: &str,
         name: &str,
+        provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
     ) -> Option<String>;
 
     /// Resolve a type spelling in the file that declares it. The resulting
     /// name must refer to the same type when used in another file.
-    fn qualified_type(&self, body: lignin_base::CanonicalAstId, ty: &str) -> Option<String>;
+    fn qualified_type(
+        &self,
+        body: lignin_base::CanonicalAstId,
+        ty: &str,
+        provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
+    ) -> Option<String>;
+
+    /// Resolve actual and formal in their own lexical scopes. An absent
+    /// conversion makes the candidate inapplicable.
+    fn conversion(
+        &self,
+        caller: lignin_base::CanonicalAstId,
+        actual: ArgumentType<'_>,
+        callee: lignin_base::CanonicalAstId,
+        formal: &str,
+        provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
+    ) -> Option<ArgumentConversion>;
 }
 
 /// Maps language-specific syntax kinds to Layer 3 control flow and cleanup operations.
@@ -257,6 +347,17 @@ impl CfgSyntaxKinds {
     }
 }
 
+/// Structural targets recorded while lowering. Their identifiers have no
+/// prescribed ordering and may be separated by arbitrary evaluation steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CfgNodeRole {
+    LoopHeader,
+    LoopBody,
+    LoopUpdate,
+    LoopExit,
+    SwitchJoin,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyCfg {
     pub boundary_id: BoundaryId,
@@ -268,6 +369,7 @@ pub struct BodyCfg {
     pub node_count: usize,
     pub edges: Vec<CfgEdge>,
     pub branch_edges: Vec<CfgBranchEdge>,
+    pub roles: BTreeMap<CfgNodeId, CfgNodeRole>,
     pub node_to_local: BTreeMap<CfgNodeId, LocalNodeIndex>,
     /// The first execution site for each syntax node. Unwinding may create additional sites.
     pub local_to_node: BTreeMap<LocalNodeIndex, CfgNodeId>,
@@ -278,6 +380,11 @@ pub struct BodyCfg {
     pub local_calls: BTreeMap<CfgNodeId, BoundaryId>,
     /// Language-defined contracts for invocations with an intrinsic target.
     pub intrinsic_calls: BTreeMap<LocalNodeIndex, crate::flow::FunctionSummary>,
+    /// Subtrees known not to execute (e.g. control already left the block,
+    /// or a source-language conditional invocation was removed).
+    pub unevaluated: BTreeSet<LocalNodeIndex>,
+    /// Statically known lengths for each dimension of an array creation.
+    pub array_shapes: BTreeMap<LocalNodeIndex, Vec<usize>>,
     /// Forward reverse-postorder rank, indexed by node. Unreachable nodes rank last.
     pub(crate) rpo: Vec<usize>,
     pub dom_intervals: BTreeMap<CfgNodeId, EulerInterval>,
@@ -845,10 +952,13 @@ impl BodyCfg {
             branch_edges,
             node_to_local,
             local_to_node,
+            roles: BTreeMap::new(),
             instructions: BTreeMap::new(),
             closures: BTreeMap::new(),
             local_calls: BTreeMap::new(),
             intrinsic_calls: BTreeMap::new(),
+            unevaluated: BTreeSet::new(),
+            array_shapes: BTreeMap::new(),
             rpo,
             dom_intervals,
             pdom_intervals,

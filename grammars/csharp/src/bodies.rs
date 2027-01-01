@@ -15,12 +15,34 @@ pub enum CsharpDeclaration {
     Conversion(ast::ConversionDecl),
     Accessor(ast::Accessor),
     ExpressionGetter(ast::ExpressionGetter),
+    /// Evaluate the initializer to the value supplied to the member. Each
+    /// declarator has a distinct boundary, even in a multi-field declaration.
+    MemberInitializer(ast::MemberInitializer),
     LocalFunction(ast::LocalFunction),
     Lambda(ast::LambdaExpr),
     AnonymousMethod(ast::AnonymousMethod),
 }
 
 impl CsharpDeclaration {
+    /// The exact declaration node in the live file, including its containing
+    /// boundary. No search by name or token range is necessary.
+    pub fn syntax(&self) -> &SyntaxNode {
+        match self {
+            Self::TopLevel(n) => n.syntax(),
+            Self::Method(n) => n.syntax(),
+            Self::Constructor(n) => n.syntax(),
+            Self::Destructor(n) => n.syntax(),
+            Self::Operator(n) => n.syntax(),
+            Self::Conversion(n) => n.syntax(),
+            Self::Accessor(n) => n.syntax(),
+            Self::ExpressionGetter(n) => n.syntax(),
+            Self::MemberInitializer(n) => n.syntax(),
+            Self::LocalFunction(n) => n.syntax(),
+            Self::Lambda(n) => n.syntax(),
+            Self::AnonymousMethod(n) => n.syntax(),
+        }
+    }
+
     fn owner(body: &SyntaxNode) -> Option<Self> {
         let n = body.parent()?;
         Some(match K::from_raw(n.kind()) {
@@ -34,6 +56,7 @@ impl CsharpDeclaration {
             K::ConversionDecl => Self::Conversion(ast::ConversionDecl::cast(n)?),
             K::Accessor => Self::Accessor(ast::Accessor::cast(n)?),
             K::ExpressionGetter => Self::ExpressionGetter(ast::ExpressionGetter::cast(n)?),
+            K::MemberInitializer => Self::MemberInitializer(ast::MemberInitializer::cast(n)?),
             K::LambdaExpr => Self::Lambda(ast::LambdaExpr::cast(n)?),
             K::AnonymousMethod => Self::AnonymousMethod(ast::AnonymousMethod::cast(n)?),
             _ => return None,
@@ -66,10 +89,14 @@ impl CsharpBody<'_> {
     pub fn ssa(&self) -> lignin_sem::ssa::SsaBody {
         let signature = crate::cfg::signature(&self.syntax);
         let context = crate::cfg::context(self, &signature, None);
+        let graph = self.cfg_with_context(context.clone());
         lignin_sem::ssa::SsaBody::build(
-            std::sync::Arc::new(self.cfg_with_context(context)),
+            std::sync::Arc::new(graph),
             signature,
-            Default::default(),
+            lignin_sem::ssa::Bindings {
+                context,
+                ..Default::default()
+            },
         )
     }
 
@@ -125,7 +152,7 @@ fn belongs_to_entry(syntax: &SyntaxNode) -> bool {
     false
 }
 
-/// Return implemented members, local functions and closures in source order.
+/// Return implemented members, member initializers, local functions and closures in source order.
 /// Signature-only declarations and automatic accessors have no executable body.
 pub fn executable_bodies(file: FileId, tree: &LigninFileTree) -> Vec<CsharpBody<'_>> {
     let id = |boundary| CanonicalAstId::new(file, boundary, LocalNodeIndex(0));

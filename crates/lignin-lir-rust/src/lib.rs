@@ -31,7 +31,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TrapCode, TreeSink, TreeSinkConfig, TriviaKind}};"
+        "use lignin_syntax::{{BoundaryTable, BoundaryTermination, HostRuntime, LayoutFlags, LayoutFrame, LigninFileTree, ParseBoundaryState, ParseCheckpoint, ScanCacheEntry, TreeSink, TreeSinkConfig, TriviaKind}};"
     );
     let _ = writeln!(out, "use lignin_syntax::simd;");
     let _ = writeln!(out, "use lignin_syntax::dfa::Scan;");
@@ -698,6 +698,22 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
+    // Keep diagnostic construction and lookahead temporaries out of
+    // recursive rule frames, including in an unoptimized parser.
+    out.push_str(
+        r#"    #[cold]
+    fn emit_diag(&mut self, code: DiagnosticCode, message: &'static str) {
+        self.diags.push(Diagnostic::error(code, message, TextRange::empty(TextSize(self.pos as u32))));
+    }
+
+    #[cold]
+    fn missing_child(&mut self) {
+        let at = self.peek_entry(0).token_start;
+        self.rt.missing_child(&mut self.diags, at);
+    }
+
+"#,
+    );
     // flush_trivia_until
     let _ = writeln!(out, "    #[inline]");
     let _ = writeln!(out, "    fn flush_trivia_until(&mut self, stop: usize) {{");
@@ -1107,7 +1123,7 @@ impl lignin_syntax::peg::Input for ParseState<'_> {
         let _ = writeln!(out, "fn {}({sig_params}){ret_sig} {{", f.name);
         let _ = writeln!(
             out,
-            "    if !st.rt.enter_call() {{ return {default_ret}; }}"
+            "    if !st.rt.enter_call(st.pos) {{ return {default_ret}; }}"
         );
         for (pi, &pt) in f.params.iter().enumerate() {
             let rty = rust_ty_str(pt);
@@ -1233,10 +1249,11 @@ pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
     {
         let _ = writeln!(
             out,
-            "pub(crate) fn parse_with_context(source: &str, values: [bool; {}]) -> LigninFileTree {{",
+            "pub(crate) fn parse_with_context(lexed: &str, source: &str, values: [bool; {}]) -> LigninFileTree {{",
             root.ctx_params.len()
         );
-        let _ = writeln!(out, "    let mut st = ParseState::new(source, None);");
+        let _ = writeln!(out, "    assert_eq!(lexed.len(), source.len());");
+        let _ = writeln!(out, "    let mut st = ParseState::new(lexed, None);");
         for (i, param) in root.ctx_params.iter().enumerate() {
             let _ = writeln!(
                 out,
@@ -1511,30 +1528,7 @@ fn emit_finalize(out: &mut String, st: &str, source: &str) {
 }
 
 fn emit_finish_events(out: &mut String, st: &str) {
-    let _ = writeln!(out, "    if let Some(trap) = {st}.rt.trap {{");
-    let _ = writeln!(out, "        let code = match trap {{");
-    let _ = writeln!(
-        out,
-        "            TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,"
-    );
-    let _ = writeln!(
-        out,
-        "            TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,"
-    );
-    let _ = writeln!(
-        out,
-        "            TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,"
-    );
-    let _ = writeln!(
-        out,
-        "            TrapCode::None => DiagnosticCode::PARSE_ERROR,"
-    );
-    let _ = writeln!(out, "        }};");
-    let _ = writeln!(
-        out,
-        "        {st}.diags.push(Diagnostic::error(code, \"parser trap triggered\", TextRange::empty(TextSize({st}.pos as u32))));"
-    );
-    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "    {st}.rt.report_trap({st}.pos, &mut {st}.diags);");
     let _ = writeln!(
         out,
         "    let had_root_finish = {st}.rt.events.last().is_some_and(|e| e.tag() == lignin_syntax::EventTag::Finish);"
@@ -1792,8 +1786,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             }
         }
         LirStmt::EmitMissing => {
-            let _ = writeln!(out, "{pad}let at = st.peek_entry(0).token_start;");
-            let _ = writeln!(out, "{pad}st.rt.missing_child(&mut st.diags, at);");
+            let _ = writeln!(out, "{pad}st.missing_child();");
         }
         LirStmt::EmitEmpty => {
             let _ = writeln!(out, "{pad}st.rt.push_empty();");
@@ -1891,11 +1884,6 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             }
         }
         LirStmt::Trap(code) => {
-            let trap_variant = match *code {
-                2 => "TrapCode::LayoutOverflow",
-                3 => "TrapCode::FuelExhausted",
-                _ => "TrapCode::DepthExceeded",
-            };
             let ret_val = match ctx.fn_ret {
                 Some(LirType::U32) => " 0u32",
                 Some(LirType::U64) => " 0u64",
@@ -1903,7 +1891,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
             };
             let _ = writeln!(
                 out,
-                "{pad}st.rt.trap = Some({trap_variant}); st.diags.push(Diagnostic::error(DiagnosticCode({code}), \"parser trap\", TextRange::empty(TextSize(st.pos as u32)))); st.rt.exit_call(); return{ret_val};"
+                "{pad}st.rt.raise_trap({code}, st.pos); st.rt.exit_call(); return{ret_val};"
             );
         }
         LirStmt::LexModeSet(mode_id) => {
@@ -2026,10 +2014,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                 .get(*msg_id as usize)
                 .map(String::as_str)
                 .unwrap_or("parse error");
-            let _ = writeln!(
-                out,
-                "{pad}st.diags.push(Diagnostic::error(DiagnosticCode({code}), {msg:?}, TextRange::empty(TextSize(st.pos as u32))));"
-            );
+            let _ = writeln!(out, "{pad}st.emit_diag(DiagnosticCode({code}), {msg:?});");
         }
         LirStmt::BoundaryHook { op, rule_id } => match op {
             BoundaryHookOp::Enter => {

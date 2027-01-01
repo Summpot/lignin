@@ -585,6 +585,9 @@ fn named_arguments_and_ambiguous_overloads_require_a_unique_target() {
     let snap = ws.snapshot();
     let run = snap.analyze_body(file, method(&snap, file, 3)).unwrap();
     assert_eq!(run.callees.len(), 1);
+    let site = run.callees.keys().next().unwrap();
+    let order = &run.ssa.bindings.argument_orders[&run.ssa.cfg.node_to_local[site]];
+    assert_eq!(order.parameter_indices(), [1, 0]);
     assert_eq!(
         run.flow.dereferences.values().copied().collect::<Vec<_>>(),
         [Nullness::NonNull]
@@ -1392,4 +1395,397 @@ fn block_namespaces_do_not_prefix_sibling_or_global_types() {
         let body = snap.analyze_body(file, method(&snap, file, index)).unwrap();
         assert_eq!(body.ssa.signature.owner, expected);
     }
+}
+
+#[test]
+fn operator_dispatch_uses_the_declaration_and_invalidates_only_the_affected_call() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let ops = "namespace Domain { public class R {
+        public static bool operator ==(R lhs, R rhs) => true;
+        public static bool operator !=(R lhs, R rhs) => false;
+        public static bool operator ==(R lhs, int rhs) => false;
+        public static bool operator !=(R lhs, int rhs) => true;
+        public static bool operator ==(int lhs, R rhs) => false;
+        public static bool operator !=(int lhs, R rhs) => true;
+        public static bool operator ==(R lhs, object rhs) => false;
+        public static bool operator !=(R lhs, object rhs) => true;
+        public static bool operator ==(object lhs, R rhs) => false;
+        public static bool operator !=(object lhs, R rhs) => true;
+    }}";
+    let library = ws.add_file(VfsPath::new("R.cs"), RootKind::Workspace, lang, ops);
+    let client = ws.add_file(
+        VfsPath::new("C.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Alias = Domain.R; class C {
+            void Check(Alias? v) { if (v != null) Hit(); }
+            void Pattern(Alias? v) { if (v is not null) Hit(); }
+            void Reversed(Alias? v) { if (null != v) Hit(); }
+        }",
+    );
+    let check = |snap: &WorkspaceSnapshot, expected: bool| {
+        let target = method(snap, library, 1);
+        for i in 0..3 {
+            let a = snap.analyze_body(client, method(snap, client, i)).unwrap();
+            let site = |target: &str| {
+                a.ssa.instructions.iter().find_map(|(&id, inst)| {
+                    matches!(&inst.op,Opcode::Call{name,..} if name==target).then_some(id)
+                })
+            };
+            if i == 1 {
+                assert!(site("op_Inequality").is_none());
+                assert!(a.flow.reachable.contains(&site("Hit").unwrap()));
+            } else {
+                let op = site("op_Inequality").expect("overloaded inequality is an actual call");
+                let callee = a.callees.get(&op).expect("bound source operator");
+                assert_eq!((callee.file, callee.boundary), (library, target));
+                assert_eq!(a.calls[&op].return_truth, Some(expected));
+                assert_eq!(a.flow.reachable.contains(&site("Hit").unwrap()), expected);
+            }
+        }
+    };
+    let before = ws.snapshot();
+    check(&before, false);
+    let offset = ops.find("false").unwrap() as u32;
+    ws.edit_file(
+        library,
+        TextRange::new(TextSize(offset), TextSize(offset + 5)),
+        "true",
+    );
+    check(&ws.snapshot(), true);
+    check(&before, false);
+}
+
+#[test]
+fn iteration_instantiates_the_pattern_across_files_and_handles_recursive_bases() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let defs = "namespace Model {
+        public struct Point {}
+        public class Bag<K,T> {
+            public struct Cursor {
+                public T Current {get;}
+                public bool MoveNext()=>false;
+            }
+            public Cursor GetEnumerator() => new Cursor();
+        }
+        public class Points : Bag<string,Point> {}
+        public class Cycle<T> : Cycle<Cycle<T>> {}
+    }";
+    ws.add_file(VfsPath::new("Bag.cs"), RootKind::Workspace, lang, defs);
+    let client = ws.add_file(
+        VfsPath::new("C.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Model; class C {
+            void Value(Points xs) { foreach (var x in xs) x.Use(); }
+            void Reference(Bag<int,string> xs) { foreach (var x in xs) x.Use(); }
+            void Invalid(Cycle<int> xs) { foreach (var x in xs) x.Use(); }
+        }",
+    );
+    let snap = ws.snapshot();
+    for (i, (expected, null)) in [
+        (Some("Model.Point"), Nullness::NonNull),
+        (Some("System.String"), Nullness::Maybe),
+        (None, Nullness::Maybe),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let a = snap.analyze_body(client, method(&snap, client, i)).unwrap();
+        let item = a
+            .ssa
+            .instructions
+            .values()
+            .find(|inst| inst.op == Opcode::IterationValue)
+            .unwrap();
+        assert_eq!(item.ty.as_deref(), expected);
+        assert_eq!(receiver(&a, "Use"), null);
+    }
+}
+
+#[test]
+fn enumeration_looks_up_each_partial_declaration_in_its_own_scope() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    ws.add_file(
+        VfsPath::new("One.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Item = System.String;
+         public partial class Bag {
+             public Cursor<Item> GetEnumerator(int n = 0) => null;
+         }
+         public class Cursor<T> {
+             public T Current => default(T);
+             public bool MoveNext() => false;
+         }",
+    );
+    ws.add_file(
+        VfsPath::new("Two.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Item = System.Int32;
+         public partial class Bag {
+             public Cursor<Item> GetEnumerator() => null;
+         }",
+    );
+    let client = ws.add_file(
+        VfsPath::new("Use.cs"),
+        RootKind::Workspace,
+        lang,
+        "class C { void M(Bag xs) { foreach (var x in xs) x.ToString(); } }",
+    );
+    let snap = ws.snapshot();
+    let a = snap.analyze_body(client, method(&snap, client, 0)).unwrap();
+    let item = a
+        .ssa
+        .instructions
+        .values()
+        .find(|i| i.op == Opcode::IterationValue)
+        .unwrap();
+    assert_eq!(item.ty.as_deref(), Some("System.Int32"));
+    assert_eq!(receiver(&a, "ToString"), Nullness::NonNull);
+}
+
+#[test]
+fn diagnostic_calls_do_not_export_successful_dereferences_as_proofs() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("guards.cs"),
+        RootKind::Workspace,
+        lang,
+        "class C {
+            static object Pass(object v) { v.ToString(); return v; }
+            void M(object input) { Pass(input).Use(); }
+        }",
+    );
+    let snap = ws.snapshot();
+    let caller = method(&snap, file, 1);
+    let diagnostics = snap.analyze_null_diagnostics(file, caller).unwrap();
+    let execution = snap.analyze_body(file, caller).unwrap();
+    assert!(Arc::ptr_eq(&diagnostics.ssa, &execution.ssa));
+    assert_eq!(receiver(&diagnostics, "Use"), Nullness::Maybe);
+    assert_eq!(receiver(&execution, "Use"), Nullness::NonNull);
+    let helper = method(&snap, file, 0);
+    assert_eq!(
+        snap.function_summary(file, helper).unwrap().return_null,
+        Nullness::NonNull
+    );
+    assert_eq!(
+        snap.analyze_null_diagnostics(file, helper)
+            .unwrap()
+            .flow
+            .summary
+            .return_null,
+        Nullness::Maybe
+    );
+}
+
+#[test]
+fn each_member_initializer_has_its_own_expression_body_and_binding() {
+    use lignin_lang_csharp::CsharpDeclaration;
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let src = r#"class C {
+        object first = new object(), second = null;
+        static object P { get; } = Make();
+        object[] array = { new object() };
+        static object Make() => new object();
+    }"#;
+    let file = ws.add_file(VfsPath::new("init.cs"), RootKind::Workspace, lang, src);
+    let snap = ws.snapshot();
+    let tree = snap.tree(file).unwrap();
+    assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
+    let bodies = executable_bodies(file, tree);
+    assert_eq!(bodies.len(), 5);
+    for (index, (is_static, ty, nullness)) in [
+        (false, "object", Nullness::NonNull),
+        (false, "object", Nullness::Null),
+        (true, "object", Nullness::NonNull),
+        (false, "object[]", Nullness::NonNull),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let body = &bodies[index];
+        assert!(matches!(
+            body.declaration,
+            CsharpDeclaration::MemberInitializer(_)
+        ));
+        let analysis = snap.analyze_body(file, body.id.boundary).unwrap();
+        assert_eq!(analysis.ssa.signature.is_static, is_static);
+        assert_eq!(analysis.ssa.signature.return_type, ty);
+        assert_eq!(analysis.flow.summary.return_null, nullness);
+        if is_static {
+            assert_eq!(
+                analysis.callees.values().copied().collect::<Vec<_>>(),
+                [bodies[4].id]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_store_is_relative_to_the_receiver_and_preserves_a_named_argument() {
+    use lignin_sem::flow::{FlowConfig, Member, StoredValue, analyze};
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let source = r#"class Box {
+        public object Item;
+        void Save(bool flag, object value) { Item = value; }
+        void Forward(object x) { Save(value: x, flag: true); }
+        void Local() { var b = new Box(); b.Forward(new object()); b.Item.Use(); }
+        void Publish() { Forward(new object()); }
+        Box Create(object v) { var b = new Box(); b.Forward(v); return b; }
+        void Replace(bool b, object x) { Item=x; if(b) Item=null; }
+    }"#;
+    let file = ws.add_file(VfsPath::new("store.cs"), RootKind::Workspace, lang, source);
+    let snap = ws.snapshot();
+    let analyze_body = |i| snap.analyze_body(file, method(&snap, file, i)).unwrap();
+    for (index, base) in [(1, Target::Receiver), (4, Target::Result)] {
+        let a = analyze_body(index);
+        let summary = &a.flow.summary;
+        assert!(summary.captures.is_empty());
+        assert_eq!(summary.fresh_result, index == 4);
+        assert_eq!(
+            summary.stores,
+            [StoredValue {
+                base,
+                member: Member::Field("Item".into()),
+                value: Target::Argument(0),
+            }]
+            .into()
+        );
+    }
+    assert!(analyze_body(5).flow.summary.stores.is_empty());
+    assert_eq!(receiver(&analyze_body(2), "Use"), Nullness::NonNull);
+    for (i, transfers) in [(2, false), (3, true)] {
+        let a = analyze_body(i);
+        let mut calls = (*a.calls).clone();
+        let allocation = *a
+            .ssa
+            .instructions
+            .iter()
+            .find(|(_, inst)| matches!(&inst.op, Opcode::Alloc { ty, .. } if ty == "object"))
+            .unwrap()
+            .0;
+        calls.entry(allocation).or_default().returns_owned = true;
+        for transfer_on_store in [false, true] {
+            let flow = analyze(
+                &a.ssa,
+                &calls,
+                &FlowConfig {
+                    transfer_on_store,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(flow.obligations.is_empty(), transfers && transfer_on_store);
+        }
+    }
+}
+
+#[test]
+fn overload_selection_uses_constructed_bases_and_never_ranks_by_declaration_order() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("overloads.cs"),
+        RootKind::Workspace,
+        lang,
+        r#"
+        interface I<T> {}
+        class Base<T> : I<T> {}
+        class D : Base<string> {}
+        class C {
+            void Take(I<int> item) {}
+            void Take(I<string> item) {}
+            void Exact(I<string> item) {}
+            void Exact(D item) {}
+            void Neither(D left, I<string> right) {}
+            void Neither(I<string> left, D right) {}
+            void Use(D x) { Take(x); Exact(x); Neither(x,x); }
+        }
+    "#,
+    );
+    let snap = ws.snapshot();
+    let a = snap.analyze_body(file, method(&snap, file, 6)).unwrap();
+    let callees: std::collections::BTreeSet<_> = a.callees.values().map(|t| t.boundary).collect();
+    assert_eq!(
+        callees,
+        [method(&snap, file, 1), method(&snap, file, 3)].into()
+    );
+}
+
+#[test]
+fn member_lookup_uses_the_declaring_type_before_searching_static_imports() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let file = ws.add_file(
+        VfsPath::new("Lookup.cs"),
+        RootKind::Workspace,
+        lang,
+        "using static Helpers;
+        static class Helpers { public static string Read() => null; }
+        class Base<T> { protected string Read() => \"ok\"; }
+        class Derived : Base<int> {
+            public static string Make() => \"ok\";
+            void Run() { Read().ToString(); Box<int>.Make().GetHashCode(); }
+        }
+        static class Box<T> { public static string Make() => null; }",
+    );
+    let snap = ws.snapshot();
+    let run = snap.analyze_body(file, method(&snap, file, 3)).unwrap();
+    let targets: Vec<_> = run.callees.values().map(|t| t.boundary).collect();
+    assert_eq!(targets, [method(&snap, file, 1), method(&snap, file, 4)]);
+    assert_eq!(receiver(&run, "ToString"), Nullness::NonNull);
+    assert_eq!(receiver(&run, "GetHashCode"), Nullness::Null);
+}
+
+#[test]
+fn separate_constructed_types_have_distinct_static_storage() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let source = r#"namespace N {
+        class Slot<T> { public static object Value; }
+        class C {
+            void M() {
+                Slot<string>.Value = new object();
+                Slot<object>.Value = null;
+                var a = Slot<string>.Value;
+                var b = N.Slot<object>.Value;
+                a.ToString();
+                b.GetHashCode();
+            }
+        }
+    }"#;
+    let file = ws.add_file(VfsPath::new("slot.cs"), RootKind::Workspace, lang, source);
+    let snap = ws.snapshot();
+    let a = snap.analyze_body(file, method(&snap, file, 0)).unwrap();
+    let types = a
+        .ssa
+        .instructions
+        .values()
+        .filter_map(|inst| {
+            if let Opcode::TypeReference(owner) = &inst.op {
+                Some(owner.as_str())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        types,
+        [
+            "N.Slot<System.String>",
+            "N.Slot<System.Object>",
+            "N.Slot<System.String>",
+            "N.Slot<System.Object>"
+        ]
+    );
+    assert_eq!(receiver(&a, "ToString"), Nullness::NonNull);
+    assert_eq!(receiver(&a, "GetHashCode"), Nullness::Null);
+    assert_eq!(a.flow.dereferences.len(), 2);
 }

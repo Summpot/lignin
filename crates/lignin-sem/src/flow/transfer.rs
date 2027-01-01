@@ -3,7 +3,8 @@ mod memory;
 use super::state::{HeapValue, Predicate, State};
 use super::*;
 use crate::{
-    ArgumentMode, Binary, CfgBranchKind, Instruction, Opcode as Op, Unary, ssa::Definition,
+    ArgumentMode, Binary, CfgBranchKind, Instruction, Opcode as Op, Unary, cfg::ValueReceiver,
+    ssa::Definition,
 };
 use std::rc::Rc;
 
@@ -54,6 +55,15 @@ fn target_value(s: &State, inst: &Instruction<ValueId>, t: Target, result: &Valu
     })
 }
 
+fn presence(value: &Value, positive: bool) -> Option<bool> {
+    match value.nullness {
+        Nullness::NonNull => Some(positive),
+        Nullness::Null => Some(!positive),
+        Nullness::Maybe if value.initialized == Initialization::Uninitialized => Some(!positive),
+        _ => None,
+    }
+}
+
 fn derive(inputs: &[Rc<Value>]) -> Value {
     let mut value = Value {
         nullness: Nullness::NonNull,
@@ -81,7 +91,13 @@ impl<'a> Engine<'a> {
         let Some(machine) = self.config.machines.get(&e.machine) else {
             return;
         };
-        if v.nullness == Nullness::Null {
+        let accepts = |object| {
+            machine
+                .objects
+                .as_ref()
+                .is_none_or(|set| set.contains(&object))
+        };
+        if v.nullness == Nullness::Null || !v.points_to.iter().copied().any(accepts) {
             return;
         }
         // Preserve the order of exported machine events. Unbounded traces
@@ -109,7 +125,12 @@ impl<'a> Engine<'a> {
                 }
             }
         }
-        for &object in &v.points_to {
+        for object in v
+            .points_to
+            .iter()
+            .copied()
+            .filter(|&object| accepts(object))
+        {
             let states = s
                 .machines
                 .entry((object, e.machine.clone()))
@@ -155,6 +176,18 @@ impl<'a> Engine<'a> {
         self.event(s, node, v, &Event::new(OWNERSHIP, event), false);
     }
 
+    /// Only actual escape roots transfer obligations. A local heap edge alone
+    /// cannot discharge one. Publishing a root exposes its current object graph.
+    fn escape(&mut self, s: &mut State, node: Node, value: &Value, sink: bool) {
+        let mut pending = Vec::new();
+        s.publish(value, &mut pending, sink);
+        self.ownership(s, node, value, "escape");
+        while let Some(child) = pending.pop() {
+            s.publish(&child, &mut pending, sink);
+            self.ownership(s, node, &child, "escape");
+        }
+    }
+
     fn acquire(&mut self, s: &mut State, node: Node, value: &mut Value) {
         if value.points_to.len() == 1
             && let Some(&object) = value.points_to.first()
@@ -191,6 +224,28 @@ impl<'a> Engine<'a> {
         }
     }
 
+    fn value_receiver(&self, node: Node) -> Option<ValueReceiver> {
+        let receivers = &self.body.bindings.context.operations.value_receivers;
+        if receivers.is_empty() {
+            return None;
+        }
+        let inst = &self.body.instructions[&node];
+        // A store may have a different source origin than the member whose
+        // address was evaluated before its right hand side.
+        let site = match inst.op {
+            Op::Load | Op::Store | Op::Reference(None) => {
+                let Definition::Instruction(addr) = self.body.definitions[&inst.inputs[0]] else {
+                    return None;
+                };
+                addr
+            }
+            _ => node,
+        };
+        receivers
+            .get(self.body.cfg.node_to_local.get(&site)?)
+            .copied()
+    }
+
     /// Return the receiver state on this edge. A null receiver throws before
     /// dispatch, so none of the callee's effects can have happened.
     fn dereference(
@@ -204,6 +259,19 @@ impl<'a> Engine<'a> {
         if self.type_qualifier(id).is_some() {
             return (!exception || other_fault).then_some(Nullness::NonNull);
         }
+        if let Some(receiver) = self.value_receiver(node) {
+            self.result.dereferences.insert(node, Nullness::NonNull);
+            if receiver == ValueReceiver::Unwrap {
+                // This is a payload check, never a null reference fault.
+                let required = if exception {
+                    Nullness::Null
+                } else {
+                    Nullness::NonNull
+                };
+                return s.nullness(id, required).then_some(Nullness::NonNull);
+            }
+            return (!exception || other_fault).then_some(Nullness::NonNull);
+        }
         let n = s.values.get(&id).map(|v| v.nullness).unwrap_or_default();
         self.result
             .dereferences
@@ -214,7 +282,7 @@ impl<'a> Engine<'a> {
                 }
             })
             .or_insert(n);
-        if exception && other_fault {
+        if (exception && other_fault) || (!exception && self.continue_after_null) {
             return Some(n);
         }
         let required = if exception {
@@ -490,7 +558,10 @@ impl<'a> Engine<'a> {
         let summary = self.contract(node);
         let alloc = matches!(inst.op, Op::Alloc { .. });
         let mut ret = Value::unknown(id);
-        if alloc || summary.is_some_and(|c| c.returns_owned) {
+        if alloc || summary.is_some_and(|c| c.returns_owned || c.fresh_result) {
+            if !exception {
+                s.fresh(AbstractLoc::Allocation(node));
+            }
             ret.points_to = BTreeSet::from([AbstractLoc::Allocation(node)]);
         }
         if alloc {
@@ -513,6 +584,16 @@ impl<'a> Engine<'a> {
             }
         } else if exception && summary.is_some_and(|c| c.no_throw) {
             return None;
+        }
+        // A successful ownership sink receives the graph as it was passed.
+        // Capture those edges before unknown writes invalidate the caller's
+        // heap. A failed dispatch or exceptional exit transfers nothing.
+        if !exception && let Some(c) = summary {
+            for &target in &c.captures {
+                if target != Target::Result {
+                    self.escape(s, node, &target_value(s, inst, target, &ret), true);
+                }
+            }
         }
         self.apply_accesses(s, inst, summary.filter(|c| !c.unknown_effects), &ret);
         let Some(c) = summary else {
@@ -585,9 +666,15 @@ impl<'a> Engine<'a> {
         if c.returns_owned {
             self.acquire(s, node, &mut ret);
         }
-        for &t in &c.captures {
-            let v = target_value(s, inst, t, &ret);
-            self.ownership(s, node, &v, "escape");
+        // Replay only guaranteed postconditions, after potential writes have
+        // invalidated earlier cells. The caller decides which roots escape.
+        for store in &c.stores {
+            let base = target_value(s, inst, store.base, &ret);
+            let value = Rc::new(target_value(s, inst, store.value, &ret));
+            self.store_member(s, node, &base, &store.member, &value);
+        }
+        if c.captures.contains(&Target::Result) {
+            self.escape(s, node, &ret, true);
         }
         for e in c.events.iter().filter(|e| !e.on_attempt) {
             let v = target_value(s, inst, e.target, &ret);
@@ -778,14 +865,7 @@ impl<'a> Engine<'a> {
                     Unary::Neg => v.range = Interval::exact(0).arithmetic(Binary::Sub, x.range),
                     Unary::Present | Unary::IsNull => {
                         let positive = *op == Unary::Present;
-                        v.truth = match x.nullness {
-                            Nullness::NonNull => Some(positive),
-                            Nullness::Null => Some(!positive),
-                            Nullness::Maybe if x.initialized == Initialization::Uninitialized => {
-                                Some(!positive)
-                            }
-                            _ => None,
-                        };
+                        v.truth = presence(x, positive);
                         predicate = Some(Predicate::Present(args[0], positive));
                     }
                     _ => {}
@@ -855,6 +935,7 @@ impl<'a> Engine<'a> {
                     site: node,
                     shape: node,
                 };
+                s.fresh(object);
                 value.points_to.insert(object);
                 for (i, element) in inputs.iter().enumerate() {
                     s.heap.insert(
@@ -958,7 +1039,18 @@ impl<'a> Engine<'a> {
                 }
                 let mut value = derive(&inputs);
                 if inst.op == Op::IterationValue {
-                    value.nullness = Nullness::Maybe;
+                    value.nullness = if self
+                        .body
+                        .cfg
+                        .node_to_local
+                        .get(&node)
+                        .and_then(|site| self.body.bindings.context.operations.elements.get(site))
+                        .is_some_and(|ty| ty.non_null)
+                    {
+                        Nullness::NonNull
+                    } else {
+                        Nullness::Maybe
+                    };
                     value.points_to.insert(AbstractLoc::External(id));
                     s.element_callbacks(&inputs[0], &Member::AnyIndex, &mut value);
                     let paths = s.paths_for(&inputs[0], &Member::AnyIndex);
@@ -996,8 +1088,17 @@ impl<'a> Engine<'a> {
                             .get(&(*loc, OWNERSHIP.into()))
                             .is_some_and(|states| states.contains("owned"))
                     });
+                for &loc in &value.points_to {
+                    if let AbstractLoc::Allocation(site) = loc
+                        && s.machines
+                            .get(&(loc, OWNERSHIP.into()))
+                            .is_some_and(|states| states.contains("owned"))
+                    {
+                        self.result.returned_allocations.insert(site);
+                    }
+                }
                 s.returned = Some(value.clone());
-                self.ownership(s, node, value, "escape");
+                self.escape(s, node, value, false);
                 value.clone()
             }
             Op::Branch => {

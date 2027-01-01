@@ -201,6 +201,7 @@ pub struct BranchCheckpoint {
     data: crate::peg::DataMark,
     anchors: usize,
     recovery_depth: usize,
+    depth_failures: usize,
     ctx_mask: u8,
     pub(crate) cut: bool,
 }
@@ -215,6 +216,7 @@ impl BranchCheckpoint {
             data: rt.data_mark(),
             anchors: rt.pending_anchors.len(),
             recovery_depth: rt.recovery_stack.len(),
+            depth_failures: rt.depth_failures,
             ctx_mask: rt.ctx_mask,
             cut: false,
         }
@@ -224,7 +226,8 @@ impl BranchCheckpoint {
         pos > self.parser.src_pos as usize
             && diagnostics == self.diagnostics
             && rt.diags.len() == self.parser.diags_len as usize
-            && rt.trap.is_none()
+            && !rt.terminal_trap()
+            && rt.depth_failures == self.depth_failures
             && rt
                 .events
                 .get(self.parser.events_len as usize..)
@@ -248,6 +251,10 @@ impl BranchCheckpoint {
         rt.ctx_mask = self.ctx_mask;
         rt.rewind_data(self.data);
         rt.recovery_stack.truncate(self.recovery_depth);
+        rt.depth_failures = self.depth_failures;
+        if self.depth_failures == 0 && rt.trap == Some(TrapCode::DepthExceeded) {
+            rt.trap = None;
+        }
         rt.rewind_anchors(self.anchors);
         rt.rollback(self.parser)
     }
@@ -507,6 +514,8 @@ pub struct HostRuntime {
     pub call_depth: u32,
     pub fuel_rem: u64,
     pub trap: Option<TrapCode>,
+    depth_failures: usize,
+    first_depth_offset: u32,
 }
 
 impl HostRuntime {
@@ -529,6 +538,8 @@ impl HostRuntime {
             call_depth: 0,
             fuel_rem: u64::MAX,
             trap: None,
+            depth_failures: 0,
+            first_depth_offset: 0,
         }
     }
 
@@ -821,10 +832,69 @@ impl HostRuntime {
             .is_some_and(|bm| bm.contains(kind))
     }
 
+    /// Running out of call frames fails the current invocation. After
+    /// unwinding, the grammar can synchronize at a delimiter and recognize
+    /// later declarations. Fuel and layout failure affect the entire parse.
     #[inline]
-    pub fn enter_call(&mut self) -> bool {
+    pub(crate) fn terminal_trap(&self) -> bool {
+        !matches!(self.trap, None | Some(TrapCode::DepthExceeded))
+    }
+
+    /// Common trap entry point for the numeric ParserLir ABI.
+    pub fn raise_trap(&mut self, code: u32, pos: usize) {
+        match code {
+            1 => self.depth_exceeded(pos),
+            2 => self.trap = Some(TrapCode::LayoutOverflow),
+            3 => self.trap = Some(TrapCode::FuelExhausted),
+            _ => self.trap = Some(TrapCode::None),
+        }
+    }
+
+    pub(crate) fn depth_exceeded(&mut self, pos: usize) {
+        if self.terminal_trap() {
+            return;
+        }
+        if self.depth_failures == 0 {
+            self.first_depth_offset = pos as u32;
+        }
+        self.depth_failures += 1;
+        self.trap = Some(TrapCode::DepthExceeded);
+    }
+
+    pub(crate) fn trap_offset(&self, pos: usize) -> u32 {
+        if self.trap == Some(TrapCode::DepthExceeded) && self.depth_failures != 0 {
+            self.first_depth_offset
+        } else {
+            pos as u32
+        }
+    }
+
+    /// A parser may have emitted further diagnostics after recovering from
+    /// a failed call. Insert the trap at the original call site in that case.
+    pub fn report_trap(&self, pos: usize, diagnostics: &mut Vec<lignin_base::Diagnostic>) {
+        use lignin_base::{Diagnostic, DiagnosticCode, TextRange, TextSize};
+        let Some(trap) = self.trap else { return };
+        let code = match trap {
+            TrapCode::DepthExceeded => DiagnosticCode::TRAP_DEPTH_EXCEEDED,
+            TrapCode::LayoutOverflow => DiagnosticCode::TRAP_STACK_OVERFLOW,
+            TrapCode::FuelExhausted => DiagnosticCode::TRAP_FUEL_EXHAUSTED,
+            TrapCode::None => DiagnosticCode::PARSE_ERROR,
+        };
+        let at = TextSize(self.trap_offset(pos));
+        let index = diagnostics
+            .iter()
+            .rposition(|d| d.range.start <= at)
+            .map_or(0, |i| i + 1);
+        diagnostics.insert(
+            index,
+            Diagnostic::error(code, "parser trap triggered", TextRange::empty(at)),
+        );
+    }
+
+    #[inline]
+    pub fn enter_call(&mut self, pos: usize) -> bool {
         if self.call_depth >= MAX_PARSE_DEPTH {
-            self.trap = Some(TrapCode::DepthExceeded);
+            self.depth_exceeded(pos);
             return false;
         }
         self.call_depth += 1;
@@ -953,7 +1023,7 @@ impl HostRuntime {
     pub fn missing_child(&mut self, diagnostics: &mut Vec<lignin_base::Diagnostic>, at: u32) {
         use lignin_base::{Diagnostic, DiagnosticCode, TextRange, TextSize};
         self.push_missing();
-        if self.trap.is_none() && diagnostics.last().is_none_or(|d| d.range.start.0 != at) {
+        if !self.terminal_trap() && diagnostics.last().is_none_or(|d| d.range.start.0 != at) {
             diagnostics.push(Diagnostic::error(
                 DiagnosticCode::PARSE_ERROR,
                 "missing required syntax",

@@ -324,10 +324,36 @@ pub(super) fn build(
     for output in outputs.values_mut() {
         *output = root(&aliases, *output);
     }
-    SsaBody {
+    let mut local_types: BTreeMap<_, _> = bindings
+        .context
+        .captures
+        .iter()
+        .filter_map(|(name, cap)| {
+            Some((
+                CfgPlace {
+                    name: name.clone(),
+                    ..Default::default()
+                },
+                cap.ty.clone()?,
+            ))
+        })
+        .collect();
+    for param in &signature.parameters {
+        if !param.ty.is_empty() {
+            local_types.insert(
+                CfgPlace {
+                    name: param.name.clone(),
+                    ..Default::default()
+                },
+                param.ty.clone(),
+            );
+        }
+    }
+    let mut body = SsaBody {
         cfg,
         signature,
         bindings,
+        local_types,
         instructions,
         results,
         memory,
@@ -336,5 +362,19 @@ pub(super) fn build(
         phis,
         parameters,
         outputs,
+    };
+    // Take the type of the declaration or its initializer once. Looking at
+    // subsequent writes would conflate the declared type and runtime value.
+    for (&node, inst) in &body.instructions {
+        if let Some(target) = &inst.target
+            && let Some(local) = target.declaration
+            && body.cfg.node_to_local.get(&node) == Some(&local)
+            && let Some(ty) = body
+                .type_name(body.results[&node])
+                .filter(|t| !t.is_empty())
+        {
+            body.local_types.insert(target.clone(), ty.to_owned());
+        }
     }
+    body
 }
