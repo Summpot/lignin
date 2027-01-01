@@ -144,7 +144,16 @@ type signatures through `ExternalSummaryProvider::type_shape`. An unresolved
 element type leaves nullness unknown. Explicit and inferred iteration types
 are available on the `IterationValue` instruction.
 
-Source and metadata signatures retain every overload, including optional and
+The workspace binds member reads and calls in operand order. It reads a
+field or property type in the scope of its declaration, then substitutes
+the constructed receiver's arguments along the inheritance chain.
+For example, the types of `map.Keys` and `map.Values` follow the two
+different type parameters of a dictionary. The same substitutions apply
+to formal parameters during overload selection and to the selected return
+type. Reference assemblies can supply public field and property types
+as well as the results of instance methods callable with no arguments.
+
+Enumeration signatures retain applicable overloads, including optional and
 variadic parameters. Synchronous enumeration uses parameterless methods.
 Async enumeration resolves the empty argument list, preferring normal
 invocation over expanded forms and complete argument lists over omitted
@@ -217,7 +226,7 @@ constants or fields of a partial type. Lookup observes block and file-scoped
 namespaces, aliases, `using static` and `global using`. It selects a unique
 method by declaring type, name, actual parameters and available type
 information. Explicit compiler bindings take precedence. Supply them for
-virtual dispatch, extension methods, generic substitutions and project
+virtual dispatch, extension methods, generic method inference and project
 references. Identity conversions take precedence over conversions through
 base classes and interfaces. A null literal excludes non-nullable value
 parameters. For two applicable reference targets, a one-way implicit

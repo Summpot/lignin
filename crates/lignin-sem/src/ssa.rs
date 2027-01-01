@@ -91,12 +91,13 @@ pub enum Symbol {
     External(String),
 }
 
-/// How a public instance member can be read or invoked without supplying
+/// How a member can be read or invoked without supplying
 /// arguments. The language frontend decides which forms participate in
 /// lookup and how to rank them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum MemberForm {
+    Field,
     Property,
     Parameterless,
     Optional,
@@ -109,6 +110,11 @@ pub enum MemberForm {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemberSignature<T = TypeRef> {
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "std::ops::Not::not")
+    )]
+    pub is_static: bool,
     pub form: MemberForm,
     pub result: T,
 }
@@ -366,9 +372,16 @@ impl SsaBody {
 
     /// An explicitly typed expression keeps its declared type, even if its
     /// current value is known to be null.
-    pub fn argument_type(&self, value: ValueId) -> Option<crate::cfg::ArgumentType<'_>> {
+    pub fn argument_type<'a>(
+        &'a self,
+        value: ValueId,
+        bindings: &'a Bindings,
+    ) -> Option<crate::cfg::ArgumentType<'a>> {
         use crate::cfg::ArgumentType;
-        if let Some(ty) = self.type_name(value).filter(|ty| !ty.is_empty()) {
+        if let Some(ty) = self
+            .type_name_in(value, bindings)
+            .filter(|ty| !ty.is_empty())
+        {
             return Some(ArgumentType::Named(ty));
         }
         let Definition::Instruction(site) = self.definitions.get(&self.canonical(value))? else {
@@ -378,13 +391,26 @@ impl SsaBody {
             .then_some(ArgumentType::Null)
     }
 
-    pub fn type_name(&self, mut value: ValueId) -> Option<&str> {
+    pub fn type_name(&self, value: ValueId) -> Option<&str> {
+        self.type_name_in(value, &self.bindings)
+    }
+
+    /// During binding, an earlier operand can already have a selected
+    /// member or call result even though the SSA still describes the
+    /// unbound syntax. Respect declared types along the entire copy chain.
+    pub fn type_name_in<'a>(
+        &'a self,
+        mut value: ValueId,
+        bindings: &'a Bindings,
+    ) -> Option<&'a str> {
         loop {
-            if let Some(name) = self
-                .origin(value)
-                .and_then(|id| self.bindings.type_names.get(&id))
-            {
-                return Some(name);
+            if let Some(origin) = self.origin(value) {
+                if let Some(name) = bindings.type_names.get(&origin) {
+                    return Some(name);
+                }
+                if let Some(element) = bindings.context.operations.elements.get(&origin) {
+                    return Some(&element.name);
+                }
             }
             let node = match self.definitions.get(&value)? {
                 Definition::Instruction(node) => node,

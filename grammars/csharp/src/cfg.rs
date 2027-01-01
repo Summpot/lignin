@@ -99,14 +99,14 @@ fn has_modifier(declaration: &Node, modifier: K) -> bool {
     }
     matches!(
         kind(declaration),
-        K::MemberDecl | K::TypeDecl | K::Parameter
+        K::MemberDecl | K::TypeDecl | K::Parameter | K::Accessor
     ) && declaration
         .child_at_slot(1, text)
         .as_ref()
         .is_some_and(|n| contains(n, modifier))
 }
 
-fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Field>) {
+fn fields_of(member: &Node, mut emit: impl FnMut(String, lignin_sem::ssa::Field)) {
     use lignin_sem::ssa::Field;
     let global = has_modifier(member, K::KwStatic) || has_modifier(member, K::KwConst);
     if let Some(event) = child(member, K::EventDecl).and_then(ast::EventDecl::cast)
@@ -117,13 +117,13 @@ fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Fiel
             ty: spelling(ty.syntax()),
             global,
         };
-        fields.insert(name.text(text).to_owned(), field.clone());
+        emit(name.text(text).to_owned(), field.clone());
         for var in children(event.syntax())
             .into_iter()
             .filter_map(ast::FieldVariable::cast)
         {
             if let Ok(name) = var.name() {
-                fields.insert(name.text(text).to_owned(), field.clone());
+                emit(name.text(text).to_owned(), field.clone());
             }
         }
     }
@@ -139,7 +139,7 @@ fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Fiel
             .filter_map(ast::FieldVariable::cast)
         {
             if let Ok(name) = var.name() {
-                fields.insert(
+                emit(
                     name.text(text).to_owned(),
                     Field {
                         ty: ty.clone(),
@@ -156,7 +156,7 @@ fn add_fields(member: &Node, fields: &mut BTreeMap<String, lignin_sem::ssa::Fiel
             .field_type()
             .map(|t| spelling(t.syntax()))
             .unwrap_or_default();
-        fields.insert(name.text(text).to_owned(), Field { ty, global });
+        emit(name.text(text).to_owned(), Field { ty, global });
     }
 }
 
@@ -191,8 +191,15 @@ pub(super) fn context(
                 sig.clone(),
                 Default::default(),
             );
-            context.operations =
-                project.bind_operations(&scope, &preliminary, &preliminary.bindings, None);
+            let mut bindings = lignin_sem::ssa::Bindings::default();
+            let types = types::Types {
+                project: &project,
+                provider: None,
+            };
+            for &node in preliminary.instructions.keys() {
+                types.bind(&scope, &preliminary, node, &mut bindings);
+            }
+            context.operations = bindings.context.operations;
         }
     }
     context
@@ -363,7 +370,9 @@ fn describe(body: &Node, known_owner: Option<&str>) -> lignin_sem::ssa::Function
                     .into_iter()
                     .filter(|n| kind(n) == K::MemberDecl)
                 {
-                    add_fields(&member, fields);
+                    fields_of(&member, |name, field| {
+                        fields.insert(name, field);
+                    });
                 }
             }
         }

@@ -1,14 +1,6 @@
 //! Bind the C# enumeration pattern and indexed element types.
-use super::{
-    source::{Project, Scope},
-    types::{Types, display},
-    *,
-};
-use lignin_sem::{
-    cfg::{BoundOperations, ElementType},
-    flow::ExternalSummaryProvider,
-    ssa::{Bindings, Definition, SsaBody, TypeRef},
-};
+use super::{source::Scope, types::Types, *};
+use lignin_sem::ssa::{Bindings, Definition, SsaBody, TypeRef};
 use std::collections::BTreeSet;
 
 impl Types<'_> {
@@ -34,18 +26,18 @@ impl Types<'_> {
                 "System.Collections.Generic.IEnumerable`1",
             )
         };
-        if let Some(enumerator) = self.member(collection, get) {
-            let mut next = self.member(&enumerator, advance)?;
+        if let Some(enumerator) = self.pattern(collection, get) {
+            let mut next = self.pattern(&enumerator, advance)?;
             let boolean =
                 |ty: &TypeRef| matches!(ty, TypeRef::Named(name,_) if name=="System.Boolean");
             if asynchronous {
-                let awaiter = self.member(&next, "GetAwaiter")?;
-                if !boolean(&self.member(&awaiter, "IsCompleted")?) {
+                let awaiter = self.pattern(&next, "GetAwaiter")?;
+                if !boolean(&self.pattern(&awaiter, "IsCompleted")?) {
                     return None;
                 }
-                next = self.member(&awaiter, "GetResult")?;
+                next = self.pattern(&awaiter, "GetResult")?;
             }
-            return boolean(&next).then(|| self.member(&enumerator, "Current"))?;
+            return boolean(&next).then(|| self.pattern(&enumerator, "Current"))?;
         }
         // An explicit implementation exposes its element only through the
         // unique constructed enumerable interface. Ambiguity is not a proof.
@@ -60,60 +52,38 @@ impl Types<'_> {
         }
         (elements.len() == 1).then(|| elements.pop_first().unwrap())
     }
-}
 
-pub(super) fn bind(
-    project: &Project,
-    scope: &Scope,
-    ssa: &SsaBody,
-    bindings: &Bindings,
-    provider: Option<&dyn ExternalSummaryProvider>,
-    operations: &mut BoundOperations,
-) {
-    let types = Types { project, provider };
-    for (&id, inst) in &ssa.instructions {
-        if !matches!(inst.op, Op::IterationValue | Op::IndexAddr) {
-            continue;
-        }
-        let Some(&site) = ssa.cfg.node_to_local.get(&id) else {
-            continue;
-        };
-        let element = if inst.op == Op::IndexAddr {
-            operators::operand_type(ssa, bindings, operations, inst.inputs[0])
-                .and_then(|ty| types.parse(scope, ty))
-                .and_then(|ty| match &ty {
-                    TypeRef::Array(_, rank) if inst.inputs.len() == rank + 1 => {
-                        types.element(&ty, false)
-                    }
-                    TypeRef::Named(name, _)
-                        if name == "System.String" && inst.inputs.len() == 2 =>
-                    {
-                        types.element(&ty, false)
-                    }
-                    _ => None,
-                })
+    pub(super) fn element_type(
+        &self,
+        scope: &Scope,
+        ssa: &SsaBody,
+        id: Id,
+        bindings: &Bindings,
+    ) -> Option<TypeRef> {
+        let inst = &ssa.instructions[&id];
+        if inst.op == Op::IndexAddr {
+            let ty = self.parse(scope, ssa.type_name_in(inst.inputs[0], bindings)?)?;
+            match &ty {
+                TypeRef::Array(_, rank) if inst.inputs.len() == rank + 1 => {
+                    self.element(&ty, false)
+                }
+                TypeRef::Named(name, _) if name == "System.String" && inst.inputs.len() == 2 => {
+                    self.element(&ty, false)
+                }
+                _ => None,
+            }
         } else if let Some(ty) = &inst.ty {
-            types.parse(scope, ty)
+            self.parse(scope, ty)
         } else {
-            let Some(Definition::Instruction(start)) = ssa.definitions.get(&inst.inputs[0]) else {
-                continue;
+            let Definition::Instruction(start) = ssa.definitions.get(&inst.inputs[0])? else {
+                return None;
             };
             let start = &ssa.instructions[start];
             let Op::IterationStart { asynchronous } = start.op else {
-                continue;
+                return None;
             };
-            operators::operand_type(ssa, bindings, operations, start.inputs[0])
-                .and_then(|ty| types.parse(scope, ty))
-                .and_then(|ty| types.element(&ty, asynchronous))
-        };
-        if let Some(ty) = element {
-            operations.elements.insert(
-                site,
-                ElementType {
-                    name: display(&ty),
-                    non_null: types.non_nullable_value(&ty),
-                },
-            );
+            let collection = self.parse(scope, ssa.type_name_in(start.inputs[0], bindings)?)?;
+            self.element(&collection, asynchronous)
         }
     }
 }

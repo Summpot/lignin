@@ -1506,6 +1506,101 @@ fn iteration_instantiates_the_pattern_across_files_and_handles_recursive_bases()
 }
 
 #[test]
+fn enumeration_uses_the_constructed_type_of_each_read_in_a_chain() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let defs = "namespace Model {
+        public class Cursor<T> { public T Current {get;} public bool MoveNext()=>false; }
+        public class Bag<T> { public Cursor<T> GetEnumerator() => new Cursor<T>(); }
+        public class Source<T> {
+            public Bag<T> Field;
+            public Bag<T> Property {get;}
+            public static Bag<T> Static => new Bag<T>();
+            public Bag<T> Call() => new Bag<T>();
+            public Bag<T> Pick(T value) => new Bag<T>();
+            public Bag<string> Pick(object value) => new Bag<string>();
+        }
+        public class Derived<T> : Source<T> {}
+        public class Box<T> { public Derived<T> Value {get;} }
+    }";
+    ws.add_file(VfsPath::new("Bag.cs"), RootKind::Workspace, lang, defs);
+    let client = ws.add_file(
+        VfsPath::new("Use.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Model; class C {
+            void A(Box<int> o) { foreach (var x in o.Value.Field) x.ToString(); }
+            void B(Box<string> o) { foreach (var x in o.Value.Property) x.ToString(); }
+            void C1(Box<int> o) { var xs = o.Value.Property; foreach (var x in xs) x.ToString(); }
+            void D(Box<int> o) { foreach (var x in o.Value.Call()) x.ToString(); }
+            void E() { foreach (var x in Source<int>.Static) x.ToString(); }
+            void F(Box<int> o, int arg) { foreach (var x in o.Value.Pick(arg)) x.ToString(); }
+            void G(Box<int> o, object arg) { foreach (var x in o.Value.Pick(arg)) x.ToString(); }
+        }",
+    );
+    let snap = ws.snapshot();
+    for (i, expected) in [
+        "System.Int32",
+        "System.String",
+        "System.Int32",
+        "System.Int32",
+        "System.Int32",
+        "System.Int32",
+        "System.String",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let a = snap.analyze_body(client, method(&snap, client, i)).unwrap();
+        let item = a
+            .ssa
+            .instructions
+            .values()
+            .find(|inst| inst.op == Opcode::IterationValue)
+            .unwrap();
+        assert_eq!(item.ty.as_deref(), Some(expected), "method {i}");
+        assert_eq!(
+            receiver(&a, "ToString"),
+            if expected == "System.String" {
+                Nullness::Maybe
+            } else {
+                Nullness::NonNull
+            }
+        );
+    }
+}
+
+#[test]
+fn a_member_edit_rebinds_the_iteration_in_unchanged_callers() {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<CsharpLanguage>().unwrap();
+    let source = "using Item = System.Int32; public class Source { public Item[] Values {get;} }";
+    let library = ws.add_file(VfsPath::new("Source.cs"), RootKind::Workspace, lang, source);
+    let client = ws.add_file(
+        VfsPath::new("Client.cs"),
+        RootKind::Workspace,
+        lang,
+        "using Item = System.String; class C {
+            void Run(Source data) {foreach(var x in data.Values) x.ToString();}
+        }",
+    );
+    let check = |snap: &WorkspaceSnapshot, expected| {
+        let body = snap.analyze_body(client, method(snap, client, 0)).unwrap();
+        assert_eq!(receiver(&body, "ToString"), expected);
+    };
+    let original = ws.snapshot();
+    check(&original, Nullness::NonNull);
+    let start = source.find("Int32").unwrap() as u32;
+    ws.edit_file(
+        library,
+        TextRange::new(TextSize(start), TextSize(start + 5)),
+        "String",
+    );
+    check(&ws.snapshot(), Nullness::Maybe);
+    check(&original, Nullness::NonNull);
+}
+
+#[test]
 fn enumeration_looks_up_each_partial_declaration_in_its_own_scope() {
     let mut ws = Workspace::new();
     let lang = ws.register::<CsharpLanguage>().unwrap();

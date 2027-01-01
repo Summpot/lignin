@@ -1,13 +1,7 @@
 //! Bind receiver conversions and user-defined operators from static types.
 //! Pattern tests (including "is null") are never overloadable.
-use super::{
-    source::{Project, Scope},
-    *,
-};
-use lignin_sem::{
-    cfg::{ArgumentType, BoundOperations, OperatorCall, ValueReceiver},
-    ssa::{Bindings, Definition, SsaBody, TypeRef, ValueId},
-};
+use super::{source::Project, *};
+use lignin_sem::{cfg::ValueReceiver, ssa::TypeRef};
 
 pub(super) fn candidate(kind: K) -> bool {
     matches!(
@@ -50,7 +44,7 @@ pub(super) fn name(decl: &ast::OperatorDecl) -> Option<&'static str> {
     metadata_name(op)
 }
 
-fn metadata_name(op: Binary) -> Option<&'static str> {
+pub(super) fn metadata_name(op: Binary) -> Option<&'static str> {
     Some(match op {
         Binary::Eq => "op_Equality",
         Binary::Ne => "op_Inequality",
@@ -73,55 +67,13 @@ fn metadata_name(op: Binary) -> Option<&'static str> {
     })
 }
 
-pub(super) fn operand_type<'a>(
-    ssa: &'a SsaBody,
-    bindings: &'a Bindings,
-    operations: &'a BoundOperations,
-    value: ValueId,
-) -> Option<&'a str> {
-    if let Some(ty) = ssa.type_name(value).filter(|ty| !ty.is_empty()) {
-        return Some(ty);
-    }
-    let value = ssa.canonical(value);
-    if let Some(origin) = ssa.origin(value) {
-        if let Some(ty) = bindings.type_names.get(&origin) {
-            return Some(ty);
-        }
-        if let Some(element) = operations.elements.get(&origin) {
-            return Some(&element.name);
-        }
-    }
-    let Definition::Instruction(site) = ssa.definitions.get(&value)? else {
-        return None;
-    };
-    let inst = &ssa.instructions[site];
-    if inst.op != Op::Load {
-        return None;
-    }
-    let name = match ssa.definitions.get(inst.inputs.first()?)? {
-        Definition::FieldAddr { field, .. } => field,
-        Definition::Instruction(addr) => {
-            let addr = &ssa.instructions[addr];
-            let Op::FieldAddr(name) = &addr.op else {
-                return None;
-            };
-            if ssa.type_name(addr.inputs[0])? != ssa.signature.owner {
-                return None;
-            }
-            name
-        }
-        _ => return None,
-    };
-    Some(&ssa.signature.fields.get(name)?.ty)
-}
-
 impl types::Types<'_> {
-    fn optional(&self, ty: &TypeRef) -> bool {
+    pub(super) fn optional(&self, ty: &TypeRef) -> bool {
         matches!(ty, TypeRef::Named(name, args) if name == "System.Nullable`1"
             && matches!(args.as_slice(), [t] if self.non_nullable_value(t)))
     }
 
-    fn receiver(&self, ty: &TypeRef, op: &Op) -> Option<ValueReceiver> {
+    pub(super) fn receiver(&self, ty: &TypeRef, op: &Op) -> Option<ValueReceiver> {
         if self.optional(ty) {
             return match op {
                 Op::FieldAddr(name) if name == "HasValue" => Some(ValueReceiver::Presence),
@@ -141,72 +93,5 @@ impl types::Types<'_> {
 impl Project {
     pub fn has_operators(&self) -> bool {
         self.shapes.values().any(types::Declaration::has_operators)
-    }
-
-    pub fn bind_operations(
-        &self,
-        scope: &Scope,
-        ssa: &SsaBody,
-        bindings: &Bindings,
-        provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
-    ) -> BoundOperations {
-        let mut result = BoundOperations::default();
-        let types = types::Types {
-            project: self,
-            provider,
-        };
-        iteration::bind(self, scope, ssa, bindings, provider, &mut result);
-        let operators = provider.is_some() || self.has_operators();
-        for (&id, inst) in &ssa.instructions {
-            let Some(&site) = ssa.cfg.node_to_local.get(&id) else {
-                continue;
-            };
-            let static_type =
-                |input| types.parse(scope, operand_type(ssa, bindings, &result, input)?);
-            if matches!(
-                inst.op,
-                Op::Call { receiver: true, .. }
-                    | Op::FieldAddr(_)
-                    | Op::IndexAddr
-                    | Op::MethodGroup
-                    | Op::IterationStart { .. }
-            ) {
-                if let Some(&input) = inst.inputs.first()
-                    && let Some(ty) = static_type(input)
-                    && let Some(receiver) = types.receiver(&ty, &inst.op)
-                {
-                    result.value_receivers.insert(site, receiver);
-                }
-            } else if matches!(inst.op, Op::Alloc { .. } | Op::Unknown)
-                && let Some(ty) = static_type(ssa.results[&id])
-                && types.optional(&ty)
-            {
-                result.optional_constructions.insert(site);
-            } else if operators && let Op::Binary(op) = inst.op {
-                let Some(name) = metadata_name(op) else {
-                    continue;
-                };
-                let [left, right] = inst.inputs.as_slice() else {
-                    continue;
-                };
-                let inputs = [*left, *right];
-                let null = inputs.map(|v| ssa.argument_type(v) == Some(ArgumentType::Null));
-                let owners = inputs
-                    .into_iter()
-                    .filter_map(static_type)
-                    .filter_map(|ty| types.operator_owner(ty, name, null))
-                    .collect::<std::collections::BTreeSet<_>>();
-                if !owners.is_empty() {
-                    result.operators.insert(
-                        site,
-                        OperatorCall {
-                            name: name.into(),
-                            owners,
-                        },
-                    );
-                }
-            }
-        }
-        result
     }
 }

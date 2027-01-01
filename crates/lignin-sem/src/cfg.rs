@@ -183,6 +183,14 @@ pub enum ArgumentConversion {
     Implicit,
 }
 
+/// A signature is written in the declaring body. When it belongs to a
+/// constructed type, the receiver is written at the call site.
+#[derive(Clone, Copy, Debug)]
+pub struct SignatureScope<'a> {
+    pub body: lignin_base::CanonicalAstId,
+    pub receiver: Option<(lignin_base::CanonicalAstId, &'a str)>,
+}
+
 /// Candidate declaring types in one scope. An implicit receiver can
 /// dispatch to a base class, but cannot supply an instance to an import.
 #[derive(Default)]
@@ -205,15 +213,16 @@ pub trait SourceIndex: Send + Sync {
         symbols: Option<&BTreeSet<String>>,
     ) -> BTreeMap<BoundaryId, BodyInfo>;
 
-    /// Resolve type-directed operations on the preliminary SSA before
-    /// lowering the bound body. Includes result types of bound invocations.
-    fn operations(
+    /// Bind operations in operand order. A member read can provide the
+    /// receiver type of the very next call, and conversely.
+    fn bind_operation(
         &self,
         caller: lignin_base::CanonicalAstId,
         ssa: &crate::ssa::SsaBody,
-        bindings: &crate::ssa::Bindings,
+        node: CfgNodeId,
+        bindings: &mut crate::ssa::Bindings,
         provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
-    ) -> BoundOperations;
+    );
 
     /// Return the owners visible at the first matching lexical scope. An
     /// unqualified call has no receiver type. Overload selection follows.
@@ -239,7 +248,7 @@ pub trait SourceIndex: Send + Sync {
     /// name must refer to the same type when used in another file.
     fn qualified_type(
         &self,
-        body: lignin_base::CanonicalAstId,
+        scope: SignatureScope<'_>,
         ty: &str,
         provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
     ) -> Option<String>;
@@ -248,9 +257,9 @@ pub trait SourceIndex: Send + Sync {
     /// conversion makes the candidate inapplicable.
     fn conversion(
         &self,
-        caller: lignin_base::CanonicalAstId,
+        caller: SignatureScope<'_>,
         actual: ArgumentType<'_>,
-        callee: lignin_base::CanonicalAstId,
+        callee: SignatureScope<'_>,
         formal: &str,
         provider: Option<&dyn crate::flow::ExternalSummaryProvider>,
     ) -> Option<ArgumentConversion>;

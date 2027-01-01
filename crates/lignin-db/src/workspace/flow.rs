@@ -10,7 +10,7 @@ use crate::{
 use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, LanguageId, LocalNodeIndex};
 use lignin_sem::{
     ArgumentMode, CfgNodeId as Node, Opcode,
-    cfg::{ArgumentConversion, ArgumentType, MemberLookup},
+    cfg::{ArgumentConversion, ArgumentType, MemberLookup, SignatureScope},
     flow::{
         Calls, ExternalSummaryProvider, FlowConfig, FlowResult, FunctionSummary, analyze,
         analyze_null_diagnostics,
@@ -77,9 +77,7 @@ impl Method {
 
 #[derive(Default)]
 struct StaticBindings {
-    operations: lignin_sem::cfg::BoundOperations,
     calls: BTreeMap<LocalNodeIndex, Option<Id>>,
-    members: BTreeMap<LocalNodeIndex, String>,
     groups: BTreeMap<LocalNodeIndex, Id>,
 }
 
@@ -571,12 +569,10 @@ impl Index {
             let plan = self.bind_calls(snap, method, bindings.clone(), &mut statics);
             // Binding uses the full syntax so overload selection can see the
             // arguments. Lower the selected invocations before evaluating them.
-            let mut changed = statics.operations != bindings.context.operations
+            let mut changed = plan.bindings.context != bindings.context
                 || !statics.calls.is_empty()
-                || !statics.members.is_empty()
                 || !statics.groups.is_empty();
-            bindings.context.operations = statics.operations;
-            bindings.context.static_members.extend(statics.members);
+            bindings.context = plan.bindings.context.clone();
             for (origin, target) in statics.groups {
                 bindings
                     .context
@@ -588,6 +584,11 @@ impl Index {
             // Keep the selected source symbol when removing a static receiver.
             for (origin, target) in statics.calls {
                 bindings.context.static_calls.insert(origin);
+                // Lowering a type-qualified call removes its receiver. Keep
+                // the result already instantiated with that type's arguments.
+                if let Some(ty) = plan.bindings.type_names.get(&origin) {
+                    bindings.type_names.insert(origin, ty.clone());
+                }
                 if let Some(target) = target {
                     bindings.symbols.insert(origin, Symbol::Source(target));
                 }
@@ -647,6 +648,7 @@ impl Index {
         let mut targets = BTreeMap::new();
         let mut resolved = BTreeMap::new();
         let caller = identity(*method.block.file_id(&snap.db), ssa.cfg.boundary_id);
+        let index = self.sources.get(&method.language);
         for (&site, inst) in &ssa.instructions {
             if matches!(inst.op, Opcode::Capture | Opcode::MethodGroup) {
                 let target = match inst.op {
@@ -692,16 +694,19 @@ impl Index {
                 continue;
             }
             if let Opcode::FieldAddr(name) = &inst.op
-                && let Some(index) = self.sources.get(&method.language)
+                && let Some(index) = index
                 && let Some(&origin) = ssa.cfg.node_to_local.get(&site)
                 && ssa.symbol(site).is_none()
                 && !bindings.context.static_members.contains_key(&origin)
                 && let Some(qualifier) = source_qualifier(ssa, inst.inputs[0])
                 && let Some(owner) = index.static_member(caller, &qualifier, name, provider)
             {
-                statics.members.insert(origin, owner);
+                bindings.context.static_members.insert(origin, owner);
             }
             if inst.op.arguments().is_none() {
+                if let Some(index) = index {
+                    index.bind_operation(caller, ssa, site, &mut bindings, provider);
+                }
                 continue;
             }
             let Some(&origin) = ssa.cfg.node_to_local.get(&site) else {
@@ -730,7 +735,8 @@ impl Index {
                 let source = match &symbol {
                     Some(Symbol::Source(t)) if self.methods.contains_key(t) => {
                         let sig = &self.methods[t].signature;
-                        order(ssa, site, sig, |_, _, _, _, _| true).map(|indices| (*t, indices))
+                        order(ssa, &bindings, site, sig, |_, _, _, _, _| true)
+                            .map(|indices| (*t, indices))
                     }
                     None if !bindings.context.static_calls.contains(&origin) => {
                         self.resolve(method.language, caller.file, ssa, site, &bindings, provider)
@@ -746,13 +752,32 @@ impl Index {
                     bindings.symbols.insert(origin, Symbol::Source(t));
                     bindings.argument_orders.insert(origin, order.clone());
                     let ty = &self.methods[&t].signature.return_type;
-                    if !ty.is_empty() {
-                        bindings.type_names.entry(origin).or_insert_with(|| {
-                            self.sources
-                                .get(&self.methods[&t].language)
-                                .and_then(|index| index.qualified_type(t, ty, provider))
-                                .unwrap_or_else(|| ty.clone())
-                        });
+                    if !ty.is_empty() && !bindings.type_names.contains_key(&origin) {
+                        let qualifier;
+                        let receiver = if matches!(inst.op, Opcode::Call { receiver: true, .. }) {
+                            let value = inst.inputs[0];
+                            qualifier = self.methods[&t]
+                                .signature
+                                .is_static
+                                .then(|| source_qualifier(ssa, value))
+                                .flatten();
+                            qualifier
+                                .as_deref()
+                                .or_else(|| ssa.type_name_in(value, &bindings))
+                                .map(|name| (caller, name))
+                        } else {
+                            None
+                        };
+                        let scope = SignatureScope { body: t, receiver };
+                        // An open or unavailable signature cannot be interpreted
+                        // as a new name in the caller's import scope.
+                        let result = match index {
+                            Some(i) => i.qualified_type(scope, ty, provider),
+                            None => Some(ty.clone()),
+                        };
+                        if let Some(result) = result {
+                            bindings.type_names.insert(origin, result);
+                        }
                     }
                     (source, None)
                 } else if let Some(symbol) = symbol {
@@ -789,9 +814,9 @@ impl Index {
             if let Some(s) = summary {
                 contracts.insert(site, s.clone());
             }
-        }
-        if let Some(index) = self.sources.get(&method.language) {
-            statics.operations = index.operations(caller, ssa, &bindings, provider);
+            if let Some(index) = index {
+                index.bind_operation(caller, ssa, site, &mut bindings, provider);
+            }
         }
         Plan {
             block: method.block,
@@ -840,11 +865,7 @@ impl Index {
             }
             | Opcode::FieldAddr(name) => {
                 let base = inst.inputs[0];
-                if let Some(ty) = ssa.type_name(base).or_else(|| {
-                    ssa.origin(ssa.canonical(base))
-                        .and_then(|origin| bindings.type_names.get(&origin))
-                        .map(String::as_str)
-                }) {
+                if let Some(ty) = ssa.type_name_in(base, bindings) {
                     (ty, name.as_str(), Some(false))
                 } else {
                     qualifier = source_qualifier(ssa, base)?;
@@ -866,6 +887,14 @@ impl Index {
                 }
         );
         let caller = identity(file, ssa.cfg.boundary_id);
+        let caller_scope = SignatureScope {
+            body: caller,
+            receiver: None,
+        };
+        let declaration = |body| SignatureScope {
+            body,
+            receiver: (!simple && operator.is_none()).then_some((caller, owner)),
+        };
         let source = self.sources.get(&language);
         let lookup = if let Some(operator) = operator {
             MemberLookup {
@@ -902,24 +931,28 @@ impl Index {
                     return None;
                 }
                 let mut conversions = BTreeMap::new();
-                let matches_type =
-                    |index, parameter, mode, actual: ArgumentType<'_>, formal: &str| {
-                        let Some(source) = source else {
-                            return actual == ArgumentType::Named(formal);
-                        };
-                        match source.conversion(caller, actual, t, formal, provider) {
-                            Some(ArgumentConversion::Identity) => true,
-                            Some(ArgumentConversion::Implicit) if mode == ArgumentMode::Value => {
-                                conversions.insert(index, parameter);
-                                true
-                            }
-                            _ => false,
-                        }
+                let matches_type = |index,
+                                    parameter,
+                                    mode,
+                                    actual: ArgumentType<'_>,
+                                    formal: &str| {
+                    let Some(source) = source else {
+                        return actual == ArgumentType::Named(formal);
                     };
+                    match source.conversion(caller_scope, actual, declaration(t), formal, provider)
+                    {
+                        Some(ArgumentConversion::Identity) => true,
+                        Some(ArgumentConversion::Implicit) if mode == ArgumentMode::Value => {
+                            conversions.insert(index, parameter);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
                 let order = if matches!(inst.op, Opcode::FieldAddr(_) | Opcode::Copy) {
                     ArgumentOrder::default()
                 } else {
-                    order(ssa, site, signature, matches_type)?
+                    order(ssa, bindings, site, signature, matches_type)?
                 };
                 Some((t, order, conversions))
             })
@@ -940,11 +973,23 @@ impl Index {
                     let Some(source) = source else { return false };
                     let a = &self.methods[target].signature.parameters[left].ty;
                     let b = &self.methods[other].signature.parameters[right].ty;
-                    match source.conversion(*target, ArgumentType::Named(a), *other, b, provider) {
+                    match source.conversion(
+                        declaration(*target),
+                        ArgumentType::Named(a),
+                        declaration(*other),
+                        b,
+                        provider,
+                    ) {
                         Some(ArgumentConversion::Identity) => {}
                         Some(ArgumentConversion::Implicit) => {
                             better |= source
-                                .conversion(*other, ArgumentType::Named(b), *target, a, provider)
+                                .conversion(
+                                    declaration(*other),
+                                    ArgumentType::Named(b),
+                                    declaration(*target),
+                                    a,
+                                    provider,
+                                )
                                 .is_none();
                         }
                         None => return false,
@@ -1054,6 +1099,7 @@ fn source_qualifier(ssa: &SsaBody, mut base: lignin_sem::ssa::ValueId) -> Option
 
 fn order(
     ssa: &SsaBody,
+    bindings: &Bindings,
     site: Node,
     sig: &FunctionSignature,
     mut matches_type: impl FnMut(usize, usize, ArgumentMode, ArgumentType<'_>, &str) -> bool,
@@ -1087,7 +1133,7 @@ fn order(
         if p.mode != args.get(i)?.mode || std::mem::replace(&mut used[i], true) {
             return None;
         }
-        if let Some(ty) = ssa.argument_type(inst.inputs[i + offset])
+        if let Some(ty) = ssa.argument_type(inst.inputs[i + offset], bindings)
             && !p.ty.is_empty()
             && !matches_type(i, formal, p.mode, ty, &p.ty)
         {

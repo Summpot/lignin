@@ -4,7 +4,7 @@ use super::*;
 use lignin_base::{BoundaryId, CanonicalAstId as Id, FileId, TextSize};
 use lignin_sem::{
     BodyInfo,
-    cfg::{MemberLookup, SourceIndex},
+    cfg::{MemberLookup, SignatureScope, SourceIndex},
     ssa::TypeRef,
 };
 use lignin_syntax::LigninFileTree;
@@ -104,6 +104,7 @@ impl Project {
         if scope.levels.is_empty() {
             scope.enter("");
         }
+        let owner = (kind(node) == K::TypeBody).then(|| Arc::new(scope.clone()));
         for item in children(node) {
             match kind(&item) {
                 K::UsingDirective => {
@@ -162,11 +163,16 @@ impl Project {
                     }
                 }
                 K::MemberDecl => {
-                    if let Some(ty) = self.shapes.get_mut(&scope.metadata_owner) {
-                        ty.member(&scope, &item);
+                    if let Some(owner) = &owner
+                        && let Some(ty) = self.shapes.get_mut(&scope.metadata_owner)
+                    {
+                        ty.member(owner, &item);
+                        let fields = self.fields.entry(scope.owner.clone()).or_default();
+                        fields_of(&item, |name, field| {
+                            ty.field(owner, &item, &name, &field);
+                            Arc::make_mut(fields).insert(name, field);
+                        });
                     }
-                    let fields = self.fields.entry(scope.owner.clone()).or_default();
-                    add_fields(&item, Arc::make_mut(fields));
                     if let Some(method) =
                         child(&item, K::MethodDecl).and_then(ast::MethodDecl::cast)
                         && let Ok(name) = method.name()
@@ -412,6 +418,27 @@ impl Project {
     }
 }
 
+impl types::Types<'_> {
+    fn signature_type(&self, scope: SignatureScope<'_>, spelling: &str) -> Option<TypeRef> {
+        let declaration = self.project.scopes.get(&scope.body)?;
+        let ty = self.parse(declaration, spelling)?;
+        let Some((caller, receiver)) = scope.receiver else {
+            return Some(ty);
+        };
+        if types::closed(&ty) {
+            return Some(ty);
+        }
+        let receiver = self.parse(self.project.scopes.get(&caller)?, receiver)?;
+        let arguments = self.hierarchy(&receiver).find_map(|base| match base {
+            TypeRef::Named(name, arguments) if name == declaration.metadata_owner => {
+                Some(arguments)
+            }
+            _ => None,
+        })?;
+        ty.substitute(&arguments)
+    }
+}
+
 impl SourceIndex for Project {
     fn collect(&mut self, file: FileId, tree: &LigninFileTree) {
         let mut scopes = Scopes::default();
@@ -454,14 +481,19 @@ impl SourceIndex for Project {
         bodies
     }
 
-    fn operations(
+    fn bind_operation(
         &self,
         caller: Id,
         ssa: &lignin_sem::ssa::SsaBody,
-        bindings: &lignin_sem::ssa::Bindings,
+        node: lignin_sem::CfgNodeId,
+        bindings: &mut lignin_sem::ssa::Bindings,
         provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
-    ) -> lignin_sem::cfg::BoundOperations {
-        self.bind_operations(&self.scopes[&caller], ssa, bindings, provider)
+    ) {
+        types::Types {
+            project: self,
+            provider,
+        }
+        .bind(&self.scopes[&caller], ssa, node, bindings)
     }
 
     fn owners(
@@ -538,7 +570,7 @@ impl SourceIndex for Project {
 
     fn qualified_type(
         &self,
-        body: Id,
+        scope: SignatureScope<'_>,
         ty: &str,
         provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
     ) -> Option<String> {
@@ -546,15 +578,15 @@ impl SourceIndex for Project {
             project: self,
             provider,
         };
-        let ty = types.parse(&self.scopes[&body], ty)?;
+        let ty = types.signature_type(scope, ty)?;
         types::closed(&ty).then(|| format!("global::{}", types::display(&ty)))
     }
 
     fn conversion(
         &self,
-        caller: Id,
+        caller: SignatureScope<'_>,
         actual: lignin_sem::cfg::ArgumentType<'_>,
-        callee: Id,
+        callee: SignatureScope<'_>,
         formal: &str,
         provider: Option<&dyn lignin_sem::flow::ExternalSummaryProvider>,
     ) -> Option<lignin_sem::cfg::ArgumentConversion> {
@@ -566,7 +598,7 @@ impl SourceIndex for Project {
             project: self,
             provider,
         };
-        let formal_ty = types.parse(&self.scopes[&callee], formal);
+        let formal_ty = types.signature_type(callee, formal);
         let actual = match actual {
             ArgumentType::Null => {
                 return (!formal_ty
@@ -577,7 +609,7 @@ impl SourceIndex for Project {
             ArgumentType::Named("[]") => return formal.ends_with("[]").then_some(Implicit),
             ArgumentType::Named(name) => name,
         };
-        let actual_ty = types.parse(&self.scopes[&caller], actual);
+        let actual_ty = types.signature_type(caller, actual);
         match (actual_ty, formal_ty) {
             (Some(from), Some(to)) if from == to => Some(Identity),
             (Some(from), Some(to))

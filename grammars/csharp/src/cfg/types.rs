@@ -1,24 +1,26 @@
 //! Resolve source and assembly types in their declaring scopes, preserving
 //! generic arguments along each inheritance edge.
+mod bind;
+
 use super::{
     source::{Project, Scope, qualify},
     *,
 };
 use lignin_sem::{
     flow::ExternalSummaryProvider,
-    ssa::{MemberForm, MemberSignature, TypeRef, TypeShape},
+    ssa::{MemberForm, TypeRef, TypeShape},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 // Different parts of a partial type can import different aliases. Resolve
 // each signature in the scope of the declaration that supplied it.
 struct Declared<T> {
-    scope: Scope,
+    scope: Arc<Scope>,
     value: T,
 }
 
 impl<T> Declared<T> {
-    fn new(scope: &Scope, value: T) -> Self {
+    fn new(scope: &Arc<Scope>, value: T) -> Self {
         Self {
             scope: scope.clone(),
             value,
@@ -26,11 +28,18 @@ impl<T> Declared<T> {
     }
 }
 
+struct Member {
+    public: bool,
+    is_static: bool,
+    form: MemberForm,
+    result: String,
+}
+
 pub(super) struct Declaration {
     pub(super) scope: Scope,
     pub(super) value_type: bool,
     interface: bool,
-    members: BTreeMap<String, Vec<MemberSignature<Declared<String>>>>,
+    members: BTreeMap<String, Vec<Declared<Member>>>,
     operators: BTreeMap<String, Vec<Declared<[String; 2]>>>,
     bases: Vec<Declared<String>>,
 }
@@ -69,10 +78,24 @@ pub(super) fn collect(project: &mut Project, scope: &mut Scope, ty: &Node) {
         members: BTreeMap::new(),
         operators: BTreeMap::new(),
     });
+    let declaring = Arc::new(scope.clone());
     entry
         .bases
-        .extend(bases.map(|base| Declared::new(scope, base)));
+        .extend(bases.map(|base| Declared::new(&declaring, base)));
 }
+
+// Applicable forms for a call with no supplied arguments, in order of
+// preference. A tie within one form is ambiguous.
+const EMPTY_CALL: &[MemberForm] = &[
+    MemberForm::Parameterless,
+    MemberForm::Optional,
+    MemberForm::Variadic {
+        optional_prefix: false,
+    },
+    MemberForm::Variadic {
+        optional_prefix: true,
+    },
+];
 
 fn method_form(params: &Node) -> Option<MemberForm> {
     let parameters = children(params);
@@ -96,7 +119,50 @@ impl Declaration {
         !self.operators.is_empty()
     }
 
-    pub fn member(&mut self, scope: &Scope, n: &Node) {
+    pub(super) fn field(
+        &mut self,
+        scope: &Arc<Scope>,
+        n: &Node,
+        name: &str,
+        field: &lignin_sem::ssa::Field,
+    ) {
+        let mut public =
+            !has_modifier(n, K::KwPrivate) && (self.interface || has_modifier(n, K::KwPublic));
+        let form = if let Some(property) = child(n, K::PropertyDecl) {
+            if child(&property, K::ExpressionGetter).is_none() {
+                let Some(getter) = child(&property, K::Accessors).and_then(|list| {
+                    children(&list)
+                        .into_iter()
+                        .filter_map(ast::Accessor::cast)
+                        .find(|a| a.name().is_ok_and(|t| t.text(text) == "get"))
+                }) else {
+                    return;
+                };
+                public &= ![K::KwPrivate, K::KwInternal, K::KwProtected]
+                    .into_iter()
+                    .any(|kw| has_modifier(getter.syntax(), kw));
+            }
+            MemberForm::Property
+        } else if child(n, K::FieldDecl).is_some() {
+            MemberForm::Field
+        } else {
+            return;
+        };
+        self.members
+            .entry(name.into())
+            .or_default()
+            .push(Declared::new(
+                scope,
+                Member {
+                    public,
+                    is_static: field.global,
+                    form,
+                    result: field.ty.clone(),
+                },
+            ));
+    }
+
+    pub(super) fn member(&mut self, scope: &Arc<Scope>, n: &Node) {
         if has_modifier(n, K::KwPrivate) || (!self.interface && !has_modifier(n, K::KwPublic)) {
             return;
         }
@@ -121,47 +187,21 @@ impl Declaration {
         if let Some(method) = child(n, K::MethodDecl).and_then(ast::MethodDecl::cast)
             && let (Ok(name), Ok(params), Ok(result)) =
                 (method.name(), method.params(), method.result())
-            && matches!(
-                name.text(text),
-                "GetEnumerator"
-                    | "GetAsyncEnumerator"
-                    | "MoveNext"
-                    | "MoveNextAsync"
-                    | "GetAwaiter"
-                    | "GetResult"
-            )
             && child(method.syntax(), K::TypeParams).is_none()
             && let Some(form) = method_form(params.syntax())
         {
             self.members
                 .entry(name.text(text).into())
                 .or_default()
-                .push(MemberSignature {
-                    form,
-                    result: Declared::new(scope, spelling(result.syntax())),
-                });
-        } else if let Some(property) = child(n, K::PropertyDecl).and_then(ast::PropertyDecl::cast)
-            && let Ok(name) = property.name()
-            && matches!(name.text(text), "Current" | "IsCompleted")
-            && let Ok(result) = property.field_type()
-            && (child(property.syntax(), K::ExpressionGetter).is_some()
-                || child(property.syntax(), K::Accessors).is_some_and(|list| {
-                    children(&list)
-                        .into_iter()
-                        .filter_map(ast::Accessor::cast)
-                        .any(|a| {
-                            !has_modifier(a.syntax(), K::KwPrivate)
-                                && a.name().is_ok_and(|t| t.text(text) == "get")
-                        })
-                }))
-        {
-            self.members
-                .entry(name.text(text).into())
-                .or_default()
-                .push(MemberSignature {
-                    form: MemberForm::Property,
-                    result: Declared::new(scope, spelling(result.syntax())),
-                });
+                .push(Declared::new(
+                    scope,
+                    Member {
+                        public: true,
+                        is_static: false,
+                        form,
+                        result: spelling(result.syntax()),
+                    },
+                ));
         }
     }
 }
@@ -525,25 +565,41 @@ impl Types<'_> {
             || self.metadata(name).is_some_and(|m| m.interface)
     }
 
-    pub(super) fn member(&self, ty: &TypeRef, member: &str) -> Option<TypeRef> {
+    pub(super) fn pattern(&self, ty: &TypeRef, member: &str) -> Option<TypeRef> {
         use MemberForm::*;
         // Synchronous enumeration and the awaiter pattern require genuinely
         // parameterless methods. Async enumeration uses overload resolution
         // with an empty argument list (including an optional cancellation token).
         let preference: &[MemberForm] = match member {
             "Current" | "IsCompleted" => &[Property],
-            "GetAsyncEnumerator" | "MoveNextAsync" => &[
-                Parameterless,
-                Optional,
-                Variadic {
-                    optional_prefix: false,
-                },
-                Variadic {
-                    optional_prefix: true,
-                },
-            ],
+            "GetAsyncEnumerator" | "MoveNextAsync" => EMPTY_CALL,
             _ => &[Parameterless],
         };
+        self.member(ty, member, false, preference, true)
+    }
+
+    pub(super) fn read(&self, ty: &TypeRef, name: &str, is_static: bool) -> Option<TypeRef> {
+        self.member(
+            ty,
+            name,
+            is_static,
+            &[MemberForm::Field, MemberForm::Property],
+            false,
+        )
+    }
+
+    pub(super) fn invoke(&self, ty: &TypeRef, name: &str) -> Option<TypeRef> {
+        self.member(ty, name, false, EMPTY_CALL, false)
+    }
+
+    fn member(
+        &self,
+        ty: &TypeRef,
+        member: &str,
+        is_static: bool,
+        preference: &[MemberForm],
+        pattern: bool,
+    ) -> Option<TypeRef> {
         // A class inherits instance members from its base class, not from
         // implemented interfaces. For an interface, visit its base interfaces
         // until a declaration hides further ancestors on that path.
@@ -561,12 +617,15 @@ impl Types<'_> {
             let before = candidates.len();
             if let Some(decl) = self.project.shapes.get(name) {
                 for signature in decl.members.get(member).into_iter().flatten() {
-                    if preference.contains(&signature.form) {
-                        let r = &signature.result;
+                    let item = &signature.value;
+                    if item.is_static == is_static
+                        && (!pattern || item.public)
+                        && preference.contains(&item.form)
+                    {
                         let ty = self
-                            .parse(&r.scope, &r.value)
+                            .parse(&signature.scope, &item.result)
                             .and_then(|t| t.substitute(args));
-                        candidates.push((signature.form, ty));
+                        candidates.push((item.form, ty));
                     }
                 }
             } else {
@@ -577,7 +636,7 @@ impl Types<'_> {
                     .into_iter()
                     .flatten()
                 {
-                    if preference.contains(&signature.form) {
+                    if signature.is_static == is_static && preference.contains(&signature.form) {
                         candidates.push((signature.form, signature.result.substitute(args)));
                     }
                 }
