@@ -425,7 +425,8 @@
   (node AsyncBlock "async" (? "move") (field body Block))
   (node GenBlock (tok IDENT "gen") (? "move") (field body Block))
   (node TryBlock (tok IDENT "try") (field body Block))
-  (node ClosureExpr (? "async") (? "move") (field params ClosureParams)
+  (node ClosureExpr (@boundary :mode erased :target body :anchor params)
+    (? "async") (? "move") (field params ClosureParams)
     (? (seq "->" (field result Type))) (field body Expr))
   (node ClosureParams
     (alt "||" (seq "|" (? (seq ClosureParam
