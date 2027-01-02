@@ -462,6 +462,7 @@
     "func" (field params ParamList) (? (field result FuncResult)))
 
   (node FuncLit
+    (@boundary :mode erased :target body :anchor params)
     "func" (field params ParamList) (? (field result FuncResult)) (? (field body Block)))
 
   (node StructType
