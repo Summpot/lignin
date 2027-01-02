@@ -38,6 +38,12 @@ members = [
     "grammars/embedded_template",
     "grammars/ql",
     "grammars/ql_dbscheme",
+    "grammars/ocaml",
+    "grammars/scala",
+    "grammars/haskell",
+    "grammars/verilog",
+    "grammars/agda",
+    "grammars/fluent",
     "crates/lignin-codegen",
     "crates/lignin-db",
     "crates/lignin-bundled",
@@ -121,6 +127,12 @@ lignin-lang-jsdoc = { path = "grammars/jsdoc" }
 lignin-lang-embedded_template = { path = "grammars/embedded_template" }
 lignin-lang-ql = { path = "grammars/ql" }
 lignin-lang-ql_dbscheme = { path = "grammars/ql_dbscheme" }
+lignin-lang-ocaml = { path = "grammars/ocaml" }
+lignin-lang-scala = { path = "grammars/scala" }
+lignin-lang-haskell = { path = "grammars/haskell" }
+lignin-lang-verilog = { path = "grammars/verilog" }
+lignin-lang-agda = { path = "grammars/agda" }
+lignin-lang-fluent = { path = "grammars/fluent" }
 lignin-codegen = { path = "crates/lignin-codegen" }
 lignin-db = { path = "crates/lignin-db" }
 lignin-bundled = { path = "crates/lignin-bundled" }
@@ -239,6 +251,36 @@ opt-level = 2
 overflow-checks = false
 
 [profile.dev.package.lignin-lang-ql_dbscheme]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-ocaml]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-scala]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-haskell]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-verilog]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-agda]
+debug = 0
+opt-level = 2
+overflow-checks = false
+
+[profile.dev.package.lignin-lang-fluent]
 debug = 0
 opt-level = 2
 overflow-checks = false

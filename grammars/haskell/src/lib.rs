@@ -1,0 +1,1 @@
+//! Haskell frontend for Lignin.

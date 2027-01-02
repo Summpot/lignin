@@ -1,0 +1,1 @@
+//! Scala frontend for Lignin.

@@ -1,0 +1,1 @@
+//! Agda frontend for Lignin.

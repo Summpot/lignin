@@ -1405,6 +1405,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-agda"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-bash"
 version = "0.1.0"
 dependencies = [
@@ -1478,6 +1490,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-fluent"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-go"
 version = "0.1.0"
 dependencies = [
@@ -1489,6 +1513,18 @@ dependencies = [
  "lignin-std",
  "lignin-syntax",
  "serde",
+]
+
+[[package]]
+name = "lignin-lang-haskell"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
 ]
 
 [[package]]
@@ -1570,6 +1606,18 @@ dependencies = [
  "lignin-base",
  "lignin-db",
  "lignin-grammar-ir",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-ocaml"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
  "lignin-ql",
  "lignin-sem",
  "lignin-std",
@@ -1664,6 +1712,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lignin-lang-scala"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
 name = "lignin-lang-tsx"
 version = "0.1.0"
 dependencies = [
@@ -1677,6 +1737,18 @@ dependencies = [
 
 [[package]]
 name = "lignin-lang-typescript"
+version = "0.1.0"
+dependencies = [
+ "lignin-base",
+ "lignin-db",
+ "lignin-ql",
+ "lignin-sem",
+ "lignin-std",
+ "lignin-syntax",
+]
+
+[[package]]
+name = "lignin-lang-verilog"
 version = "0.1.0"
 dependencies = [
  "lignin-base",
