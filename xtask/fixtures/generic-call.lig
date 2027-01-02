@@ -1,0 +1,23 @@
+;; A shared ambiguity in C#, TypeScript and C++ expressions. This fragment
+;; accepts a qualified generic call or a chain of comparisons.
+(grammar generic_call
+  (recovery-delimiters (OPEN CLOSE))
+  (lexer (mode default
+    (trivia WS #rx"[ \t]+" :kind space)
+    (trivia EOL #rx"[\r\n]+" :kind newline)
+    (token IDENT #rx"[a-zA-Z_][a-zA-Z_0-9]*")
+    (token LT "<") (token GT ">") (token DOT ".")
+    (token OPEN "(") (token CLOSE ")") (token COMMA ",") (token SEMI ";")))
+
+  (predicate TypePrefix IDENT (? TypeArgsPrefix) (* "." IDENT (? TypeArgsPrefix)))
+  (predicate TypeArgsPrefix "<" TypePrefix (* "," TypePrefix) ">")
+  (predicate GenericCallPrefix IDENT TypeArgsPrefix "(")
+
+  (node File (* Statement))
+  (choice Statement
+    (guard (matches GenericCallPrefix) GenericCall)
+    Comparison)
+  (node GenericCall (field callee IDENT) TypeArgs "(" (? IDENT) ")" ";")
+  (node TypeArgs "<" Type (* "," Type) ">")
+  (node Type IDENT (? TypeArgs) (* "." IDENT (? TypeArgs)))
+  (node Comparison IDENT (+ (seq (alt "<" ">") IDENT)) ";"))

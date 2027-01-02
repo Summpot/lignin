@@ -88,6 +88,7 @@ fn build_all_27_ops_module() -> LirModule {
         language_name: "verify27".into(),
         root_func: "main_fn".into(),
         mode_count: 3,
+        recovery_delimiters: vec![],
         has_lexical_asi: false,
         asi_token: 0,
         asi_triggers: vec![],
@@ -218,7 +219,6 @@ fn build_all_27_ops_module() -> LirModule {
                     LirStmt::LocalSet(
                         0,
                         LirExpr::LayoutCheck {
-                            metric: LirLayoutMetric::DualTab8,
                             misalign: LirMisalignPolicy::ConvergeTop,
                             close_on_table: Some(0),
                         },
@@ -316,22 +316,14 @@ fn build_all_27_ops_module() -> LirModule {
                         }],
                     },
                     // Group 6: RecoveryOp, RecoveryContains, BoundaryHook, EmitDiag
-                    LirStmt::RecoveryOp {
-                        op: RecoveryAction::Push,
-                        arg: Some(LirExpr::Const32(5)),
-                        layout_guard: true,
-                    },
+                    LirStmt::RecoveryOp(RecoveryAction::Push(5)),
                     LirStmt::LocalSet(
                         0,
                         LirExpr::RecoveryContains {
                             kind_expr: Box::new(LirExpr::Const32(5)),
                         },
                     ),
-                    LirStmt::RecoveryOp {
-                        op: RecoveryAction::Pop,
-                        arg: None,
-                        layout_guard: false,
-                    },
+                    LirStmt::RecoveryOp(RecoveryAction::Pop),
                     LirStmt::BoundaryHook {
                         op: BoundaryHookOp::Enter,
                         rule_id: 1,
@@ -409,8 +401,8 @@ fn build_layout_overflow_compiled() -> CompiledGrammarIr {
     let g = r#"(grammar layout_ovf
   (lexer
     (mode default
-      (trivia WS #rx"[ \t]+")
-      (trivia NL #rx"\r?\n" :newline true)
+      (trivia WS #rx"[ \t]+" :kind space)
+      (trivia NL #rx"\r?\n" :kind newline :newline true)
       (token IDENT #rx"[a-z]+")))
   (node Root (field tok IDENT)))"#;
     let ir = lignin_codegen::decode_codegen(g).expect("decode layout_ovf grammar");
@@ -425,6 +417,7 @@ fn build_layout_overflow_module() -> LirModule {
         language_name: "layout_ovf".into(),
         root_func: "f".into(),
         mode_count: 1,
+        recovery_delimiters: vec![],
         has_lexical_asi: false,
         asi_token: 0,
         asi_triggers: vec![],
@@ -481,6 +474,7 @@ fn build_misaligned_rollback_module() -> LirModule {
         language_name: "misalign_rb".into(),
         root_func: "f".into(),
         mode_count: 1,
+        recovery_delimiters: vec![],
         has_lexical_asi: false,
         asi_token: 0,
         asi_triggers: vec![],
@@ -521,7 +515,6 @@ fn build_misaligned_rollback_module() -> LirModule {
                 LirStmt::LocalSet(
                     0,
                     LirExpr::LayoutCheck {
-                        metric: LirLayoutMetric::DualTab8,
                         misalign: LirMisalignPolicy::ConvergeTop,
                         close_on_table: None,
                     },
@@ -627,7 +620,7 @@ fn editing_a_typedef_reclassifies_an_unchanged_function_body() {
     use lignin_base::{TextRange, TextSize};
     use lignin_syntax::BoundaryReuseCtx;
     let grammar = r#"(grammar declarations
-        (lexer (mode default (trivia WS #rx" +") (token ID #rx"[A-Za-z]+")
+        (lexer (mode default (trivia WS #rx" +" :kind space) (token ID #rx"[A-Za-z]+")
             (token LC "{") (token RC "}") (token STAR "*") (token SEMI ";")))
         (predicate Known (:param env symbols) (has env 1))
         (node File (bind ID 1) Function)
@@ -726,7 +719,7 @@ pub(super) fn verify_grammar_3targets(
         dummy!("lex_mode_set", |_: i32| {});
         dummy!("scan_cache_lookup", || -> i32 { 0 });
         dummy!("layout_enter", |_: i32, _: i32, _: i32| -> i32 { 0 });
-        dummy!("layout_check", |_: i32, _: i32, _: i32| -> i32 { 0 });
+        dummy!("layout_check", |_: i32, _: i32| -> i32 { 0 });
         dummy!("layout_exit", |_: i32| {});
         dummy!("recovery_op", |_: i32, _: i32, _: i32| {});
         dummy!("recovery_contains", |_: i32| -> i32 { 0 });
@@ -875,12 +868,84 @@ pub(super) fn verify_grammar_3targets(
     ok
 }
 
+fn verify_fragments(cases: &mut crate::aot_cases::Cases) {
+    use lignin_base::RuleId;
+    use lignin_syntax::HostRuntime;
+    let grammar = r#"(grammar custom
+        (recovery-delimiters (BEGIN END) (OPEN CLOSE))
+        (lexer (mode default (trivia WS #rx" +" :kind space)
+            (token BEGIN "begin") (token END "end") (token OPEN "open") (token CLOSE "close")
+            (token SEMI ";") (token ID #rx"[a-z_][a-z_0-9]*")))
+        (node File Block Tail)
+        (node Block (@recover :until (END) :consume true) BEGIN ID END)
+        (node Tail ID ";")
+        (node Prefix ID (? (guard (peek ";") ";"))))"#;
+    let lower = lignin_codegen::lower_source(grammar, None).unwrap();
+    let jit = compile_lir_jit(&lower.lir, Some(&lower.compiled)).unwrap();
+    let wasm = emit_wasm_module(&lower.lir, Some(&lower.compiled)).unwrap();
+    let source = "begin a bad begin open x close end end after;";
+    let fuel = HostRuntime::default_fuel(source.len());
+    let j = jit.run(source, fuel);
+    let (w, _) = run_wasm_module(&wasm, source, fuel, None).unwrap();
+    assert_eq!(j.diags.len(), 1, "{:?}", j.diags);
+    let label = "keyword_delimiters";
+    cases.push(
+        label,
+        &lower.lir,
+        &lower.compiled,
+        source,
+        fuel,
+        &j,
+        &w.rt,
+        &w.diags,
+    );
+    let rule = |name: &str| {
+        RuleId(
+            lower
+                .compiled
+                .rules
+                .iter()
+                .find(|r| r.name == name)
+                .unwrap()
+                .syntax_kind,
+        )
+    };
+    for (name, input, end) in [
+        ("Block", source, source.find(" after").unwrap()),
+        ("Prefix", "word next untouched", 4),
+    ] {
+        let entry = Default::default();
+        let id = rule(name);
+        let b = jit.run_boundary(id, input, &entry, HostRuntime::default_fuel(input.len()));
+        let wb = lignin_wasm::parser::run_boundary(&wasm, id, input, &entry).unwrap();
+        assert_eq!(b.new_end.0 as usize, end);
+        assert!(b.read_through.0 as usize >= end && (b.read_through.0 as usize) < input.len());
+        if name == "Prefix" {
+            assert_eq!(b.read_through.0, 9);
+        }
+        cases.boundary(label, id.0, input, &b, &wb);
+    }
+    let id = rule("Tail");
+    for (src, valid) in [
+        ("name;", true),
+        ("$?item;", true),
+        ("name", false),
+        ("name; extra", false),
+    ] {
+        let sigil = Default::default();
+        let j = jit.run_template_fragment(id, src, Some(&sigil));
+        let w = lignin_wasm::parser::run_template_fragment(&wasm, id, src, Some(&sigil));
+        assert_eq!(j.is_ok(), valid, "{src} {j:?}");
+        cases.template(label, id.0, src, format!("{j:?}"), format!("{w:?}"));
+    }
+}
+
 fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
     // Check the selected kinds as well as equality of all three event streams.
     // The failed candidate must undo its binding before the next guard. The
     // consumed '=' commits the second candidate even though its RHS is missing.
     let transaction = r#"(grammar transaction
-        (lexer (mode default (trivia WS #rx" +") (token ID #rx"[a-z]+")
+        (lexer (mode default (trivia WS #rx" +" :kind space) (token ID #rx"[a-z]+")
             (token ASSIGN "=") (token SEMI ";")))
         (predicate Known (:param env symbols) (has env 1))
         (predicate PlainHead (alt (seq (bind ID 1) "=" (cut) ID)
@@ -942,6 +1007,39 @@ fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
         );
     };
     check(
+        "layout_metrics",
+        r#"(grammar test
+        (lexer (virtual-token OPEN CLOSE END)
+           (mode default (trivia WS #rx"[ \t]+" :kind space) (trivia NL #rx"\n" :kind newline)
+            (token A "a") (token B "b") (token C "c")))
+        (node File A First B Second C)
+        (node First (@layout-block :metric dual-tab8 :open OPEN :close CLOSE) Line)
+        (node Second (@layout-block :metric col-1 :open OPEN :close CLOSE) Line)
+        (node Line A (virtual END :anchor before-trivia :when (at-layout-close))))"#,
+        "a\n\ta\nb\n\ta\nc",
+        &[("Line", 2)],
+        0,
+    );
+    check(
+        "mode_counted",
+        r##"(grammar test
+        (lexer (mode default (token R "r") (token HASH "#") (token QUOTE "'") (token X "x"))
+           (mode raw (token RAW (delimited :open #rx"r(#*)'" :close #rx"'$1"))))
+        (node File R HASH QUOTE X QUOTE HASH (with-lex-mode raw RAW)))"##,
+        "r#'x'#r#'x'#",
+        &[("File", 1)],
+        0,
+    );
+    check(
+        "unicode_categories",
+        r#"(grammar test (lexer (mode default
+        (token U #rx"\p{Lu}+") (token L #rx"\p{Ll}+") (token D #rx"\p{Nd}+") (token A #rx"\p{L}+")))
+        (node File U D L D A))"#,
+        "ΑΒ٣λ١中",
+        &[("File", 1)],
+        0,
+    );
+    check(
         "peg_transaction",
         transaction,
         "a; b=; c;",
@@ -950,14 +1048,14 @@ fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
     );
     check(
         "peg_typedef",
-        include_str!("../../examples/peg/typedef.lig"),
+        include_str!("../fixtures/typedef.lig"),
         "typedef int T; T *p; { int T; T *x; } T *y; t *z;",
         &[("Pointer", 2), ("Product", 2)],
         0,
     );
     check(
         "peg_generics",
-        include_str!("../../examples/peg/generic-call.lig"),
+        include_str!("../fixtures/generic-call.lig"),
         "f<A.B<C.D<E>,F>>(x); a < b > c;",
         &[("GenericCall", 1), ("Comparison", 1)],
         0,
@@ -1026,7 +1124,7 @@ fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
         (node File (+ (guard (matches Head) Pair)) A)
         (node Pair A B))"#;
     check("peg_required_guard", mandatory, "a", &[("Pair", 0)], 1);
-    let tsx = include_str!("../../examples/peg/tsx.lig");
+    let tsx = include_str!("../fixtures/tsx.lig");
     check(
         "peg_jsx",
         tsx,
@@ -1625,6 +1723,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     );
     // 2. All 27 instructions + ALL 7 SIMD primitives + br_table + Precede/ReshapeEvents + try rollback
     let mut synthetic = crate::aot_cases::Cases::default();
+    verify_fragments(&mut synthetic);
     verify_predicates(&mut synthetic);
     let raw = r#"(grammar raw (lexer (mode default (token BYTE #rx"."))) (node File (* BYTE)))"#;
     let byte_grammar = lower_grammar(
@@ -1724,7 +1823,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         let mode_g = r#"(grammar lexmode_test
   (lexer
     (mode default
-      (trivia WS #rx"[ \t]+")
+      (trivia WS #rx"[ \t]+" :kind space)
       (token SLASH "/")
       (token IDENT #rx"[a-z]+"))
     (mode regex :extends default
@@ -1743,6 +1842,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
             language_name: "rescan".into(),
             root_func: "f".into(),
             mode_count: 2,
+            recovery_delimiters: vec![],
             has_lexical_asi: false,
             asi_token: 0,
             asi_triggers: vec![],
@@ -1874,6 +1974,7 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
         language_name: "fuel_trap".into(),
         root_func: "f".into(),
         mode_count: 1,
+        recovery_delimiters: vec![],
         has_lexical_asi: false,
         asi_token: 0,
         asi_triggers: vec![],

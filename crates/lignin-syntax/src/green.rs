@@ -20,35 +20,7 @@ impl TokenFlags {
     pub const HAS_DYNAMIC_TEXT: u8 = 1 << 1;
 }
 
-/// Trivia kind stored in bits `29..32` of `TriviaData`.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TriviaKind {
-    Space = 0,
-    Newline = 1,
-    LineComment = 2,
-    BlockComment = 3,
-    BackslashCont = 4,
-    Shebang = 5,
-    Reserved0 = 6,
-    Reserved1 = 7,
-}
-
-impl TriviaKind {
-    #[inline]
-    pub const fn from_u8(v: u8) -> Self {
-        match v & 0x7 {
-            0 => Self::Space,
-            1 => Self::Newline,
-            2 => Self::LineComment,
-            3 => Self::BlockComment,
-            4 => Self::BackslashCont,
-            5 => Self::Shebang,
-            6 => Self::Reserved0,
-            _ => Self::Reserved1,
-        }
-    }
-}
+pub use lignin_base::TriviaKind;
 
 /// A 12-byte node header. The slot range starts at the preceding node's `slots_end`, or zero for
 /// the first node.

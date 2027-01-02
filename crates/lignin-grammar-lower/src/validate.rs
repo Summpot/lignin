@@ -8,6 +8,10 @@ use thiserror::Error;
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ValidationError {
+    #[error("grammar exceeds {0} capacity")]
+    Capacity(&'static str),
+    #[error("{0}")]
+    InvalidToken(String),
     #[error("[check 1: LL(1)] conflict in choice `{rule}` between branches")]
     Ll1Conflict { rule: String },
     #[error("[check 2: left-recursion] cycle detected involving rule `{rule}`")]
@@ -45,6 +49,10 @@ pub enum ValidationError {
 pub fn validate_surface_grammar(ir: &SurfaceGrammarIr) -> Result<(), Vec<ValidationError>> {
     let mut errors = Vec::new();
 
+    check_kinds(ir, &mut errors);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
     check_left_recursion(ir, &mut errors);
     check_lexer_modes(ir, &mut errors);
     check_virtual_and_layout(ir, &mut errors);
@@ -58,6 +66,100 @@ pub fn validate_surface_grammar(ir: &SurfaceGrammarIr) -> Result<(), Vec<Validat
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+fn check_kinds(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
+    let mut tokens = BTreeSet::new();
+    let mut real = BTreeSet::new();
+    let mut trivia_kinds = BTreeMap::new();
+    let mut modes = BTreeSet::new();
+    for lexer in &ir.lexers {
+        tokens.extend(&lexer.virtual_tokens);
+        for mode in &lexer.modes {
+            modes.insert(&mode.name);
+            real.extend(mode.tokens.iter().map(|t| &t.name));
+        }
+        for (t, trivia) in
+            lexer
+                .trivia
+                .iter()
+                .map(|t| (t, true))
+                .chain(lexer.modes.iter().flat_map(|m| {
+                    m.trivia
+                        .iter()
+                        .map(|t| (t, true))
+                        .chain(m.tokens.iter().map(|t| (t, false)))
+                }))
+        {
+            tokens.insert(&t.name);
+            if trivia_kinds
+                .insert(&t.name, t.trivia_kind)
+                .is_some_and(|kind| kind != t.trivia_kind)
+            {
+                errors.push(ValidationError::InvalidToken(format!(
+                    "inconsistent trivia kind for {}",
+                    t.name
+                )));
+            }
+            if t.trivia_kind.is_some() != trivia
+                || matches!(
+                    t.trivia_kind,
+                    Some(lignin_base::TriviaKind::Reserved0 | lignin_base::TriviaKind::Reserved1)
+                )
+            {
+                errors.push(ValidationError::InvalidToken(format!(
+                    "{}: trivia requires an explicit :kind, tokens forbid it",
+                    t.name
+                )));
+            }
+        }
+    }
+    if tokens.len() >= lignin_base::FIRST_RULE_KIND as usize {
+        errors.push(ValidationError::Capacity("token (511)"));
+    }
+    if modes.len() >= lignin_base::CHECKPOINT_FIELD_LIMIT {
+        errors.push(ValidationError::Capacity("lexer mode (1023)"));
+    }
+    let rules = ir.nodes.len() + ir.choices.len() + ir.pratts.len();
+    let operators: BTreeSet<_> = ir
+        .pratts
+        .iter()
+        .flat_map(|p| &p.precs)
+        .map(|p| &p.op_name)
+        .filter(|n| !n.is_empty())
+        .collect();
+    if rules + operators.len()
+        > (lignin_base::FIRST_RESERVED_KIND - lignin_base::FIRST_RULE_KIND) as usize
+    {
+        errors.push(ValidationError::Capacity("12-bit syntax kind"));
+    }
+    let mut opens = BTreeSet::new();
+    let mut closes = BTreeSet::new();
+    for (open, close) in &ir.recovery_delimiters {
+        closes.insert(close);
+        if !real.contains(open) || !real.contains(close) || !opens.insert(open) {
+            errors.push(ValidationError::InvalidToken(format!("invalid recovery delimiters ({open} {close}), expected real tokens and a unique opener")));
+        }
+    }
+    for kind in opens.intersection(&closes) {
+        errors.push(ValidationError::InvalidToken(format!(
+            "ambiguous recovery delimiter {kind}"
+        )));
+    }
+    for recovery in ir
+        .nodes
+        .iter()
+        .filter_map(|n| n.recover.as_ref())
+        .chain(ir.choices.iter().filter_map(|c| c.recover.as_ref()))
+    {
+        for name in &recovery.until {
+            if !tokens.contains(name) {
+                errors.push(ValidationError::InvalidToken(format!(
+                    "unknown recovery token {name}"
+                )));
+            }
+        }
     }
 }
 
@@ -334,60 +436,50 @@ fn check_lexer_modes(ir: &SurfaceGrammarIr, errors: &mut Vec<ValidationError>) {
             if let Some(parent) = &m.extends {
                 extends_map.insert(m.name.as_str(), parent.as_str());
             }
-            for t in m.trivia.iter().chain(m.tokens.iter()) {
-                if t.forbidden_stack_action {
-                    errors.push(ValidationError::LexerMode {
+        }
+        for t in lex.trivia.iter().chain(
+            lex.modes
+                .iter()
+                .flat_map(|m| m.trivia.iter().chain(&m.tokens)),
+        ) {
+            if t.forbidden_stack_action {
+                errors.push(ValidationError::LexerMode {
                         message: format!(
                             "token `{}` uses forbidden stateful stack action (:push/:pop/:switch); use parser-driven (with-lex-mode ...) instead",
                             t.name
                         ),
                     });
+            }
+            match &t.pattern {
+                TokenPattern::Literal(s) if s.is_empty() => {
+                    errors.push(ValidationError::LexerMode {
+                        message: format!("token `{}` matches an empty string", t.name),
+                    });
                 }
-                match &t.pattern {
-                    TokenPattern::Literal(s) if s.is_empty() => {
+                TokenPattern::Regex(rx) => match crate::regex_dfa::is_regex_nullable(rx) {
+                    Ok(false) => {}
+                    Ok(true) => errors.push(ValidationError::LexerMode {
+                        message: format!(
+                            "token {} has nullable zero-consumption regex {rx}",
+                            t.name
+                        ),
+                    }),
+                    Err(e) => errors.push(ValidationError::LexerMode {
+                        message: format!("token {}: {e}", t.name),
+                    }),
+                },
+                TokenPattern::Delimited {
+                    open,
+                    close,
+                    nested,
+                } => {
+                    if let Err(e) = crate::regex_dfa::lower_delimited(open, close, *nested) {
                         errors.push(ValidationError::LexerMode {
-                            message: format!("token `{}` matches an empty string", t.name),
+                            message: format!("token {}: {e}", t.name),
                         });
                     }
-                    TokenPattern::Regex(rx) => {
-                        if crate::regex_dfa::is_regex_nullable(rx).unwrap_or(false) {
-                            errors.push(ValidationError::LexerMode {
-                                message: format!(
-                                    "token `{}` has nullable zero-consumption regex `{rx}`",
-                                    t.name
-                                ),
-                            });
-                        }
-                    }
-                    TokenPattern::Delimited { open, close, .. } => {
-                        if open.is_empty() || close.is_empty() {
-                            errors.push(ValidationError::LexerMode {
-                                message: format!(
-                                    "delimited token `{}` has empty open/close pattern",
-                                    t.name
-                                ),
-                            });
-                        } else if close.contains("$1") && !open.contains('(') {
-                            errors.push(ValidationError::LexerMode {
-                                message: format!(
-                                    "delimited token `{}` uses `$1` backreference without capture group in :open",
-                                    t.name
-                                ),
-                            });
-                        }
-                    }
-                    _ => {}
                 }
-            }
-        }
-        for t in &lex.trivia {
-            if t.forbidden_stack_action {
-                errors.push(ValidationError::LexerMode {
-                    message: format!(
-                        "trivia `{}` uses forbidden stateful stack action (:push/:pop/:switch)",
-                        t.name
-                    ),
-                });
+                _ => {}
             }
         }
     }
@@ -1139,7 +1231,7 @@ mod tests {
                     TokenForm {
                         name: "EMPTY".into(),
                         pattern: TokenPattern::Literal("".into()),
-                        is_trivia: false,
+                        trivia_kind: None,
                         newline: false,
                         newline_if_contains: None,
                         forbidden_stack_action: true,
@@ -1147,7 +1239,7 @@ mod tests {
                     TokenForm {
                         name: "ID".into(),
                         pattern: TokenPattern::Regex("[a-z]+".into()),
-                        is_trivia: false,
+                        trivia_kind: None,
                         newline: false,
                         newline_if_contains: None,
                         forbidden_stack_action: false,

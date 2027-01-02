@@ -3,7 +3,7 @@ use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, RuleId, TextRange, Tex
 use lignin_grammar_ir::runtime::{HOST_SECTION, Lexer, ParserTables, TokenMeta};
 use lignin_std::{
     LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, check_layout_enter,
-    check_layout_next, visual_cols_dual,
+    check_layout_next, measure_layout_col,
 };
 use lignin_syntax::{
     BoundaryReuseCtx, BoundaryTable, HostRuntime, LayoutFlags, LigninFileTree, ScanCacheEntry,
@@ -34,9 +34,9 @@ pub struct WasmExecState {
     anchor_slots: BTreeMap<u16, Vec<usize>>,
     boundary_rules: Vec<lignin_base::BoundaryRule<String>>,
     non_erased_boundary_rules: Vec<u16>,
-    delim_open_kinds: Vec<u16>,
-    delim_close_kinds: Vec<u16>,
+    recovery_delimiters: Vec<(u16, u16)>,
     pos: usize,
+    read_through: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
     predicates: Vec<lignin_base::peg::Op>,
@@ -95,13 +95,13 @@ impl WasmExecState {
             anchor_slots: tables.anchor_slots,
             boundary_rules,
             non_erased_boundary_rules: tables.non_erased_boundary_rules,
-            delim_open_kinds: tables.delim_open_kinds,
-            delim_close_kinds: tables.delim_close_kinds,
+            recovery_delimiters: tables.recovery_delimiters,
             predicates: tables.predicates,
             tables: tables.tables,
             strings: tables.strings,
             static_kinds: tables.static_kinds,
             pos: 0,
+            read_through: 0,
             rt: HostRuntime::new(),
             diags: vec![],
             last_popped_col: None,
@@ -114,6 +114,7 @@ impl WasmExecState {
         self.source.clear();
         self.source.push_str(source);
         self.pos = 0;
+        self.read_through = 0;
         self.rt = HostRuntime::new().with_fuel(fuel);
         self.diags.clear();
         self.last_popped_col = None;
@@ -127,16 +128,51 @@ impl WasmExecState {
             )
         });
     }
-    pub fn finish(&mut self) -> LigninFileTree {
-        self.finish_tree(true)
+    fn restore_entry(&mut self, entry: &lignin_syntax::ParseBoundaryState) {
+        self.rt.prev_kind = entry.prev_kind;
+        self.rt.ctx_mask = entry.ctx_mask;
+        self.rt.lex_mode = entry.lex_mode.0;
+        self.rt.layout_stack.extend_from_slice(&entry.layout_stack);
+        self.rt
+            .layout_metrics
+            .extend_from_slice(&entry.layout_metrics);
     }
-    fn finish_tree(&mut self, whole_file: bool) -> LigninFileTree {
+
+    fn finish_boundary(&mut self) -> lignin_syntax::BoundaryReparseResult {
+        self.rt.report_trap(self.pos, &mut self.diags);
+        let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(
+            &self.source[..self.pos],
+            &self.rt.events,
+            &self.boundary_rules,
+        );
+        let built = TreeSink::build(
+            &self.source,
+            &self.rt.events,
+            TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
+        );
+        self.diags.extend(built.diagnostics);
+        lignin_syntax::BoundaryReparseResult {
+            new_end: TextSize(if self.rt.boundary_metas.is_empty() {
+                self.pos as u32
+            } else {
+                0
+            }),
+            exit_state: self.rt.snapshot_boundary_state(self.pos as u32),
+            read_through: TextSize(self.read_through as u32),
+            popped_col: self.last_popped_col,
+            subtree: built.subtree,
+            ast_ids: Arc::new(built.ast_ids),
+            has_member_write,
+            local_imports,
+            diagnostics: std::mem::take(&mut self.diags).into_boxed_slice(),
+        }
+    }
+
+    pub fn finish(&mut self) -> LigninFileTree {
         self.reuse = None;
         let st = self;
         st.rt.report_trap(st.pos, &mut st.diags);
-        if whole_file {
-            st.finish_trailing();
-        }
+        st.finish_trailing();
 
         if !st.rt.boundary_metas.is_empty() {
             let dv = TreeSink::build_dual_view(
@@ -342,7 +378,7 @@ impl WasmExecState {
             ));
         }
         if let Some(frame) = entered {
-            if !st.rt.layout_push(frame) {
+            if !st.rt.layout_push(frame, m as u8) {
                 return 0;
             }
             if (e.token_start as usize) > st.pos {
@@ -354,7 +390,7 @@ impl WasmExecState {
             0
         }
     }
-    fn layout_check(&mut self, m: i32, mp: i32, ct: i32) -> i32 {
+    fn layout_check(&mut self, mp: i32, ct: i32) -> i32 {
         let st = self;
         let e = st.peek_entry(0);
         if e.is_eof() && !e.is_virtual_asi() {
@@ -371,7 +407,7 @@ impl WasmExecState {
         }
         let slice = st.current_indent_slice();
         let (act, err) = check_layout_next(
-            decode_metric(m),
+            decode_metric(st.rt.layout_metric().into()),
             decode_misalign(mp),
             &st.rt.layout_stack,
             &slice,
@@ -394,49 +430,46 @@ impl WasmExecState {
     }
     fn layout_exit(&mut self, close_kind: i32) {
         let st = self;
-        if let Some(popped) = st.rt.layout_pop() {
-            st.last_popped_col = Some(popped.col_primary);
-            st.rt
-                .push_virtual_before_trivia(close_kind as u16, popped.col_primary);
-        }
+        st.last_popped_col = st.rt.layout_exit(close_kind as u16);
     }
     fn recovery_op(&mut self, tag: i32, arg: i32, lg: i32) {
         let st = self;
         match tag {
             0 => st.rt.recovery_push(arg as u16),
             1 => st.rt.recovery_pop(),
-            3 => {
-                let mut bal = 0i32;
+            2 => {
+                let mut bal = Vec::new();
                 let mut started_bogus = false;
                 while st.pos < st.source.len() {
                     let re = st.peek_entry(0);
                     if re.is_eof() {
                         break;
                     }
-                    let d = st.delimiter_delta(re.token_kind);
-                    if bal == 0 && (d < 0 || st.rt.recovery_contains(re.token_kind)) {
-                        break;
-                    }
+
                     if lg != 0
-                        && bal == 0
+                        && bal.is_empty()
                         && !st.rt.layout_stack.is_empty()
                         && re.has_preceding_newline()
                     {
                         let slice = st.current_indent_slice();
-                        let col = visual_cols_dual(&slice, 8).col_primary;
+                        let col =
+                            measure_layout_col(&slice, decode_metric(st.rt.layout_metric().into()))
+                                .col_primary;
                         if col <= st.rt.layout_second().col_primary {
                             break;
                         }
+                    }
+                    if !st
+                        .rt
+                        .recovery_advance(&st.recovery_delimiters, &mut bal, re.token_kind)
+                    {
+                        break;
                     }
                     if !started_bogus {
                         st.rt.start_node(0x0FFE, false, 0);
                         started_bogus = true;
                     }
-                    if d > 0 {
-                        bal += 1;
-                    } else if d < 0 && bal > 0 {
-                        bal -= 1;
-                    }
+
                     st.bump_token(None, false);
                 }
                 if started_bogus {
@@ -472,6 +505,9 @@ impl WasmExecState {
         ) else {
             return 0;
         };
+        self.read_through = self
+            .read_through
+            .max(reuse.skipped_read_through(end, self.source.len()));
         self.pos = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         1
@@ -503,16 +539,6 @@ impl WasmExecState {
         ));
     }
 
-    fn delimiter_delta(&self, kind: u16) -> i32 {
-        if self.delim_open_kinds.contains(&kind) {
-            1
-        } else if self.delim_close_kinds.contains(&kind) {
-            -1
-        } else {
-            0
-        }
-    }
-
     fn trivia_kind_of(&self, kind: u16) -> Option<TriviaKind> {
         let m = self
             .token_meta
@@ -521,14 +547,7 @@ impl WasmExecState {
         if !m.is_trivia {
             return None;
         }
-        Some(match m.trivia_kind {
-            1 => TriviaKind::Newline,
-            2 => TriviaKind::LineComment,
-            3 => TriviaKind::BlockComment,
-            4 => TriviaKind::BackslashCont,
-            5 => TriviaKind::Shebang,
-            _ => TriviaKind::Space,
-        })
+        Some(TriviaKind::from_u8(m.trivia_kind))
     }
 
     fn trivia_triggers_newline(&self, kind: u16, slice: &[u8]) -> bool {
@@ -578,7 +597,9 @@ impl WasmExecState {
         let mut indent_start = 0u32;
         let mut indent_len = 0u32;
         while cur < len {
-            let (k, end) = self.lexer.scan(&self.source, cur, mode);
+            let (k, end) =
+                self.lexer
+                    .scan_with_read(&self.source, cur, mode, &mut self.read_through);
             if let Some(tk) = self.trivia_kind_of(k) {
                 let slice = &self.source.as_bytes()[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
@@ -709,7 +730,9 @@ impl WasmExecState {
         let mode = self.rt.lex_mode;
         let limit = stop.min(self.source.len());
         while self.pos < limit {
-            let (k, end) = self.lexer.scan(&self.source, self.pos, mode);
+            let (k, end) =
+                self.lexer
+                    .scan_with_read(&self.source, self.pos, mode, &mut self.read_through);
             if let Some(tk) = self.trivia_kind_of(k) {
                 self.rt
                     .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -847,7 +870,12 @@ impl WasmExecState {
         if self.pos < self.source.len() {
             self.rt.start_node(0x0FFE, false, 0);
             while self.pos < self.source.len() {
-                let (k, end) = self.lexer.scan(&self.source, self.pos, self.rt.lex_mode);
+                let (k, end) = self.lexer.scan_with_read(
+                    &self.source,
+                    self.pos,
+                    self.rt.lex_mode,
+                    &mut self.read_through,
+                );
                 if let Some(tk) = self.trivia_kind_of(k) {
                     self.rt
                         .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -932,7 +960,7 @@ macro_rules! host_imports {
         $link!(lex_mode_set(mode: i32));
         $link!(scan_cache_lookup() -> i32);
         $link!(layout_enter(m: i32, r: i32, open_kind: i32) -> i32);
-        $link!(layout_check(m: i32, mp: i32, ct: i32) -> i32);
+        $link!(layout_check(mp: i32, ct: i32) -> i32);
         $link!(layout_exit(close_kind: i32));
         $link!(recovery_op(tag: i32, arg: i32, lg: i32));
         $link!(recovery_contains(k: i32) -> i32);
@@ -950,6 +978,72 @@ pub fn run_wasm_module(
     fuel: u64,
     reuse: Option<&BoundaryReuseCtx>,
 ) -> Result<(WasmExecState, LigninFileTree), String> {
+    let mut state = execute(wasm_bytes, source, fuel, reuse, RuleId(0), None)?;
+    let tree = state.finish();
+    Ok((state, tree))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_boundary(
+    wasm_bytes: &[u8],
+    rule: RuleId,
+    source: &str,
+    initial: &lignin_syntax::ParseBoundaryState,
+) -> Result<lignin_syntax::BoundaryReparseResult, String> {
+    Ok(execute(
+        wasm_bytes,
+        source,
+        HostRuntime::default_fuel(source.len()),
+        None,
+        rule,
+        Some(initial),
+    )?
+    .finish_boundary())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_template_fragment(
+    wasm_bytes: &[u8],
+    rule: RuleId,
+    snippet: &str,
+    sigil: Option<&lignin_std::TemplateSigil>,
+) -> Result<lignin_std::TemplateGreenArena, lignin_std::TemplateError> {
+    use lignin_std::TemplateError;
+    let tables = read_tables(wasm_bytes).map_err(|e| TemplateError { message: e.into() })?;
+    lignin_std::ast::parse_template_with(
+        snippet,
+        sigil,
+        |k| tables.static_kinds.get(&k).map(String::as_str),
+        |source| {
+            let tree = execute(
+                wasm_bytes,
+                source,
+                HostRuntime::default_fuel(source.len()),
+                None,
+                rule,
+                None,
+            )
+            .map_err(|e| TemplateError { message: e.into() })?
+            .finish();
+            if let Some(d) = tree.diagnostics.first() {
+                return Err(TemplateError {
+                    message: d.message.clone(),
+                });
+            }
+            Ok(tree.live_root)
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn execute(
+    wasm_bytes: &[u8],
+    source: &str,
+    fuel: u64,
+    reuse: Option<&BoundaryReuseCtx>,
+    rule: RuleId,
+    initial: Option<&lignin_syntax::ParseBoundaryState>,
+) -> Result<WasmExecState, String> {
     use wasmtime::{Caller, Engine, Linker, Module, Store};
     let mut cfg = wasmtime::Config::new();
     cfg.consume_fuel(true);
@@ -968,8 +1062,21 @@ pub fn run_wasm_module(
         .map_err(|e| e.to_string())?
         .sem_tables
         .ok_or("missing semantic tables")?;
-    let mut state = WasmExecState::new(read_tables(wasm_bytes)?, semantics.boundary_rules);
+    let tables = read_tables(wasm_bytes)?;
+    let name = if rule.0 == 0 {
+        "parse_root".to_string()
+    } else {
+        tables
+            .rule_exports
+            .get(&rule.0)
+            .ok_or("unknown fragment rule")?
+            .clone()
+    };
+    let mut state = WasmExecState::new(tables, semantics.boundary_rules);
     state.reset(source, fuel, reuse);
+    if let Some(initial) = initial {
+        state.restore_entry(initial);
+    }
     let mut store = Store::new(&engine, state);
     store
         .set_fuel(1_000_000u64.saturating_add(fuel.saturating_mul(512)))
@@ -977,13 +1084,17 @@ pub fn run_wasm_module(
     let inst = linker
         .instantiate(&mut store, &module)
         .map_err(|e| e.to_string())?;
+    if rule.0 != 0 {
+        inst.get_typed_func::<(), ()>(&mut store, "reset_parser")
+            .map_err(|e| e.to_string())?
+            .call(&mut store, ())
+            .map_err(|e| e.to_string())?;
+    }
     let entry = inst
-        .get_typed_func::<(), ()>(&mut store, "parse_root")
+        .get_typed_func::<(), ()>(&mut store, &name)
         .map_err(|e| e.to_string())?;
     entry.call(&mut store, ()).map_err(|e| e.to_string())?;
-    let mut state = store.into_data();
-    let tree = state.finish();
-    Ok((state, tree))
+    Ok(store.into_data())
 }
 
 #[cfg(target_arch = "wasm32")]

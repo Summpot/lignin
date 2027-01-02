@@ -16,6 +16,7 @@ pub struct CompiledGrammarIr {
     pub modes: Vec<CompiledMode>,
     pub mode_id_by_name: BTreeMap<String, u16>,
     pub asi: Option<CompiledAsi>,
+    pub recovery_delimiters: Vec<(u16, u16)>,
     pub predicates: CompiledPredicates,
     pub rules: Vec<CompiledRule>,
     pub node_schemas: Vec<CompiledNodeSchema>,
@@ -66,7 +67,6 @@ pub struct CompiledToken {
     pub has_newline: bool,
     pub newline_if_contains: Option<String>,
     pub static_text: Option<String>,
-    pub delimited: Option<CompiledDelimited>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +76,7 @@ pub struct CompiledMode {
     pub extends: Option<String>,
     pub dfa: CompiledDfa,
     pub token_kinds: Vec<u16>,
+    pub delimited: Vec<(u16, CompiledDelimited)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -95,6 +96,8 @@ pub struct CompiledDfa {
     /// Only edges that differ from the scalar's Unicode class. A long literal
     /// needs one exception per scalar, independent of the number of states.
     pub unicode_next: BTreeMap<(u16, char), u16>,
+    /// Only states that test general categories need the full product with XID.
+    pub category_next: BTreeMap<u16, [u16; 15]>,
     /// Token kind accepted by each state, or `u16::MAX` for a nonaccepting state.
     pub accept: Vec<u16>,
 }
@@ -104,6 +107,9 @@ impl CompiledDfa {
         use lignin_base::text::UnicodeClass;
         if let Some(&next) = self.unicode_next.get(&(state as u16, ch)) {
             return next;
+        }
+        if let Some(row) = self.category_next.get(&(state as u16)) {
+            return row[lignin_base::text::unicode_partition(ch)];
         }
         let other = self.non_ascii_next[state];
         if self.xid_start_next[state] == other && self.xid_continue_next[state] == other {
@@ -144,6 +150,13 @@ impl CompiledDfa {
             (None, self.xid_continue_next[state]),
         ]
         .into_iter()
+        .chain(
+            self.category_next
+                .get(&(state as u16))
+                .into_iter()
+                .flatten()
+                .map(|&edge| (None, edge)),
+        )
         .chain(
             self.unicode_next
                 .range((state as u16, char::MIN)..=(state as u16, char::MAX))
@@ -211,6 +224,14 @@ pub struct CompiledLayoutBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledRetry {
+    pub start_predicate: String,
+    pub after_item: usize,
+    pub end_predicate: String,
+    pub target: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledRule {
     pub param: Option<crate::RuleParam>,
     pub cut_after: Option<usize>,
@@ -229,7 +250,7 @@ pub struct CompiledRule {
     pub ctx_params: Vec<CompiledCtxParam>,
     pub validate_lhs: Option<CompiledValidateLhs>,
     pub cover_tables: Vec<Vec<u32>>,
-    pub soft_keyword: Option<(String, String, String)>,
+    pub retry: Option<CompiledRetry>,
     pub is_ctx_reset: bool,
     pub ctx_hazard_mask: u8,
     pub body: CompiledRuleBody,

@@ -1,9 +1,10 @@
 ;; Regular expression patterns, without host-language slash delimiters.
 ;; Whitespace is part of the pattern. A class has its own set of metacharacters.
 (grammar regex
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK))
   (lexer
     (mode default
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
       (token LPAREN "(")
       (token RPAREN ")")
       (token LBRACK "[")

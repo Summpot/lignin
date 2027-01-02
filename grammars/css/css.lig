@@ -1,12 +1,13 @@
 ;; CSS style rules, nested selectors, component values and at-rules.
 (grammar css
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t\f]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
-      (trivia LINE_COMMENT #rx"//[^\r\n]*")
+      (trivia WS #rx"[ \t\f]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
+      (trivia LINE_COMMENT #rx"//[^\r\n]*" :kind line-comment)
       (token LBRACE "{")
       (token RBRACE "}")
       (token LPAREN "(")

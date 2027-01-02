@@ -1,3 +1,4 @@
+mod categories;
 pub mod diag;
 pub mod id;
 pub mod interner;
@@ -64,11 +65,47 @@ impl<S> BoundaryRule<S> {
 /// Table-driven cover operations shared by the LIR emitters and the event sink.
 pub mod cover {
     pub const TABLE: u16 = 0x8000;
-    pub const PARAMETER_GROUP: u32 = 1;
-    pub const POSTFIX_LIST: u32 = 2;
+    pub const GROUP_LIST: u32 = 1;
+    pub const RETAG_PARENT_ON_SEPARATOR: u32 = 2;
     pub const ASSIGNMENT: u32 = 3;
     pub const LHS: u32 = 4;
-    pub const HEADER: u32 = 5;
+    pub const SEPARATED_FIELDS: u32 = 5;
     pub const MATCHING: u32 = 6;
     pub const RETAG: u32 = 7;
 }
+
+/// Trivia kind stored in bits `29..32` of `TriviaData`.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TriviaKind {
+    Space = 0,
+    Newline = 1,
+    LineComment = 2,
+    BlockComment = 3,
+    BackslashCont = 4,
+    Shebang = 5,
+    Reserved0 = 6,
+    Reserved1 = 7,
+}
+
+impl TriviaKind {
+    #[inline]
+    pub const fn from_u8(v: u8) -> Self {
+        match v & 0x7 {
+            0 => Self::Space,
+            1 => Self::Newline,
+            2 => Self::LineComment,
+            3 => Self::BlockComment,
+            4 => Self::BackslashCont,
+            5 => Self::Shebang,
+            6 => Self::Reserved0,
+            _ => Self::Reserved1,
+        }
+    }
+}
+
+/// Kind zero is EOF. Token kinds index the recovery bitmap and node kinds follow them.
+pub const FIRST_RULE_KIND: u16 = 512;
+/// Unknown token, bogus node and missing node occupy the last three 12-bit values.
+pub const FIRST_RESERVED_KIND: u16 = 0x0ffd;
+pub const CHECKPOINT_FIELD_LIMIT: usize = 1 << 10;

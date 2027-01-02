@@ -180,7 +180,7 @@ fn delimiter_filter_keeps_overlapping_unicode_and_empty_prefixes() {
         (3, lower_delimited("rx[", "]", false).unwrap()),
         (4, lower_delimited("「", "」", true).unwrap()),
     ];
-    let lexer = Lexer::new(vec![dfa.clone()], rules);
+    let lexer = Lexer::new(vec![dfa.clone()], vec![rules]);
     let source = "let「中「文」」rx[x]r#\"🦀\"#";
     let tokens = lexer.raw_tokens(source);
     let items = tokens
@@ -201,7 +201,7 @@ fn delimiter_filter_keeps_overlapping_unicode_and_empty_prefixes() {
     assert!(lexer.raw_tokens("").is_empty());
 
     let counted = lower_delimited("(#*)\"", "\"$1", false).unwrap();
-    let lexer = Lexer::new(vec![dfa], vec![(5, counted)]);
+    let lexer = Lexer::new(vec![dfa], vec![vec![(5, counted)]]);
     for text in ["\"a\"", "##\"a\"##"] {
         assert_eq!(lexer.scan(text, 0, 0), (5, text.len()));
     }
@@ -210,7 +210,7 @@ fn delimiter_filter_keeps_overlapping_unicode_and_empty_prefixes() {
 #[test]
 fn loaded_lexer_preserves_priorities_modes_and_numeric_separators() {
     let grammar = r#"(grammar test
-        (lexer (trivia WS #rx"[ \t]+")
+        (lexer (trivia WS #rx"[ \t]+" :kind space)
           (mode default (token NUM #rx"[0-9]+") (token SEP "_") (token KEY "if")
               (token NAME #rx"[a-z]+"))
           (mode inner :extends default (token NUM #rx"[0-9_]+") (token OTHER "if")))

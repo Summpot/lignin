@@ -121,10 +121,20 @@ pub enum PeekQuery {
 #[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RecoveryAction {
-    Push,
+    Push(u16),
     Pop,
-    Contains,
-    SkipBalanced,
+    SkipBalanced { layout_guard: bool },
+}
+
+impl RecoveryAction {
+    /// Numeric host call shared by native JIT and Wasm.
+    pub fn operands(self) -> (i32, i32, i32) {
+        match self {
+            Self::Push(kind) => (0, kind.into(), 0),
+            Self::Pop => (1, 0, 0),
+            Self::SkipBalanced { layout_guard } => (2, 0, layout_guard.into()),
+        }
+    }
 }
 
 #[cfg_attr(feature = "parser-cache", derive(serde::Serialize, serde::Deserialize))]
@@ -142,6 +152,7 @@ pub struct LirModule {
     pub language_name: String,
     pub root_func: String,
     pub mode_count: u16,
+    pub recovery_delimiters: Vec<(u16, u16)>,
     pub has_lexical_asi: bool,
     pub asi_token: u16,
     pub asi_triggers: Vec<u16>,
@@ -206,7 +217,6 @@ pub enum LirExpr {
     },
     /// Return 1 to continue the layout block or 0 to close it with `LayoutExit`.
     LayoutCheck {
-        metric: LirLayoutMetric,
         misalign: LirMisalignPolicy,
         close_on_table: Option<u32>,
     },
@@ -305,11 +315,7 @@ pub enum LirStmt {
         op_id: u16,
     },
     // 6. Recovery, diagnostics and boundaries
-    RecoveryOp {
-        op: RecoveryAction,
-        arg: Option<LirExpr>,
-        layout_guard: bool,
-    },
+    RecoveryOp(RecoveryAction),
     BoundaryHook {
         op: BoundaryHookOp,
         rule_id: u16,
@@ -322,6 +328,8 @@ pub enum LirStmt {
 
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum LirVerifyError {
+    #[error("invalid packed {0} ID or count: {1}")]
+    InvalidId(&'static str, usize),
     #[error("invalid PEG instruction or entry at {0}")]
     InvalidPredicate(u32),
     #[error("function `{func}` references out-of-bounds local {index}")]
@@ -377,6 +385,28 @@ pub fn group_switch_arms(arms: &[(u32, Vec<LirStmt>)]) -> Vec<(Vec<u32>, &[LirSt
 /// Checks index bounds, structured control flow and consistent `U32` and `U64` register types.
 pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyError>> {
     let mut errors = Vec::new();
+    if module.mode_count as usize >= lignin_base::CHECKPOINT_FIELD_LIMIT {
+        errors.push(LirVerifyError::InvalidId(
+            "mode",
+            module.mode_count as usize,
+        ));
+    }
+    let valid_token = |k: u16| (1..lignin_base::FIRST_RULE_KIND).contains(&k);
+    if module.has_lexical_asi && !valid_token(module.asi_token) {
+        errors.push(LirVerifyError::InvalidId("ASI", module.asi_token.into()));
+    }
+    for &kind in &module.asi_triggers {
+        if !valid_token(kind) {
+            errors.push(LirVerifyError::InvalidId("ASI trigger", kind.into()));
+        }
+    }
+    for &(open, close) in &module.recovery_delimiters {
+        for kind in [open, close] {
+            if !valid_token(kind) {
+                errors.push(LirVerifyError::InvalidId("recovery delimiter", kind.into()));
+            }
+        }
+    }
     for (i, op) in module.predicates.iter().enumerate() {
         if !op.valid(&module.predicates, module.strings.len()) {
             errors.push(LirVerifyError::InvalidPredicate(i as u32));
@@ -392,7 +422,15 @@ pub fn assert_lir_well_formed(module: &LirModule) -> Result<(), Vec<LirVerifyErr
     }
     let max_mode = module.mode_count.max(1);
     for f in &module.functions {
-        let mut local_types = Vec::with_capacity(f.params.len() + f.locals.len());
+        if f.rule_kind >= lignin_base::FIRST_RESERVED_KIND {
+            errors.push(LirVerifyError::InvalidId("rule", f.rule_kind.into()));
+        }
+        let count = f.params.len() + f.locals.len();
+        if count > u16::MAX as usize {
+            errors.push(LirVerifyError::InvalidId("local", count));
+            continue;
+        }
+        let mut local_types = Vec::with_capacity(count);
         local_types.extend_from_slice(&f.params);
         local_types.extend_from_slice(&f.locals);
         let mut active_labels = Vec::new();
@@ -430,6 +468,24 @@ fn verify_stmt(
     errors: &mut Vec<LirVerifyError>,
 ) {
     let local_limit = local_types.len() as u16;
+    match stmt {
+        LirStmt::RecoveryOp(RecoveryAction::Push(k))
+        | LirStmt::LayoutExit { close_kind: k }
+        | LirStmt::EmitVirtual { kind: k, .. }
+        | LirStmt::Bump {
+            expected_kind: Some(k),
+            ..
+        } if !(1..lignin_base::FIRST_RULE_KIND).contains(k) => {
+            errors.push(LirVerifyError::InvalidId("token", (*k).into()))
+        }
+        LirStmt::StartNode { kind: 0x0ffe, .. } => {}
+        LirStmt::StartNode { kind, .. } | LirStmt::Precede { kind, .. }
+            if *kind >= lignin_base::FIRST_RESERVED_KIND =>
+        {
+            errors.push(LirVerifyError::InvalidId("node", (*kind).into()))
+        }
+        _ => {}
+    }
     match stmt {
         LirStmt::LocalSet(idx, expr) => {
             let expr_ty = verify_expr(module, funcs, fname, local_types, max_mode, expr, errors);
@@ -667,9 +723,6 @@ fn verify_stmt(
                 });
             }
         }
-        LirStmt::RecoveryOp { arg: Some(e), .. } => {
-            verify_expr(module, funcs, fname, local_types, max_mode, e, errors);
-        }
         LirStmt::EmitDiag { msg_id, .. } => {
             if *msg_id as usize >= module.strings.len() {
                 errors.push(LirVerifyError::InvalidStringId {
@@ -691,6 +744,14 @@ fn verify_expr(
     expr: &LirExpr,
     errors: &mut Vec<LirVerifyError>,
 ) -> Option<LirType> {
+    if let LirExpr::LayoutEnter { open_kind, .. } = expr
+        && !(1..lignin_base::FIRST_RULE_KIND).contains(open_kind)
+    {
+        errors.push(LirVerifyError::InvalidId(
+            "layout token",
+            (*open_kind).into(),
+        ));
+    }
     match expr {
         LirExpr::Matches(id) => {
             if !matches!(

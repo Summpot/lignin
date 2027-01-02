@@ -1,11 +1,12 @@
 ;; JSON values, comments and newline-separated documents.
 (grammar json
+  (recovery-delimiters (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (mode default
-      (trivia WS #rx"[ \t]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia LINE_COMMENT #rx"//[^\r\n]*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia WS #rx"[ \t]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia LINE_COMMENT #rx"//[^\r\n]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token LBRACE "{")
       (token RBRACE "}")
       (token LBRACK "[")

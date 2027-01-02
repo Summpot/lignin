@@ -16,12 +16,12 @@ use cranelift_module::{FuncId, Linkage, Module};
 use lignin_base::{BoundaryId, Diagnostic, DiagnosticCode, Digest32, RuleId, TextRange, TextSize};
 use lignin_grammar_ir::{
     AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
-    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
+    LirType, LirVerifyError, PeekQuery, SimdScanOp, assert_lir_well_formed,
 };
 use lignin_std::{
     LayoutCheckOutcome, LayoutMetric, LayoutRule, MisalignPolicy, OwnedSemFactTables, SyntaxDriver,
     TemplateError, TemplateGreenArena, TemplateSigil, check_layout_enter, check_layout_next,
-    visual_cols_dual,
+    measure_layout_col,
 };
 use lignin_syntax::{
     BoundaryReparseResult, BoundaryReuseCtx, BoundaryTable, FlatEvent, HostRuntime, LayoutFlags,
@@ -58,9 +58,9 @@ pub struct JitExecState<'a> {
     anchor_slots: &'a BTreeMap<u16, Vec<usize>>,
     boundary_rules: &'a [lignin_base::BoundaryRule<String>],
     non_erased_boundary_rules: &'a [u16],
-    delim_open_kinds: &'a [u16],
-    delim_close_kinds: &'a [u16],
+    recovery_delimiters: &'a [(u16, u16)],
     pub pos: usize,
+    read_through: usize,
     pub rt: HostRuntime,
     pub diags: Vec<Diagnostic>,
     predicates: &'a [lignin_base::peg::Op],
@@ -110,6 +110,7 @@ impl<'a> JitExecState<'a> {
             rt.ctx_mask = es.ctx_mask;
             rt.prev_kind = es.prev_kind;
             rt.layout_stack.extend_from_slice(&es.layout_stack);
+            rt.layout_metrics.extend_from_slice(&es.layout_metrics);
         }
         Self {
             source,
@@ -124,9 +125,9 @@ impl<'a> JitExecState<'a> {
             anchor_slots: &module.anchor_slots,
             boundary_rules: &module.sem_fact_tables.boundary_rules,
             non_erased_boundary_rules: &module.non_erased_boundary_rules,
-            delim_open_kinds: &module.delim_open_kinds,
-            delim_close_kinds: &module.delim_close_kinds,
+            recovery_delimiters: &module.recovery_delimiters,
             pos: 0,
+            read_through: 0,
             rt,
             diags: Vec::new(),
             predicates: &module.predicates,
@@ -145,31 +146,13 @@ impl<'a> JitExecState<'a> {
         self.token_meta.get(kind as usize).and_then(|o| o.as_ref())
     }
 
-    #[inline]
-    fn delimiter_delta(&self, kind: u16) -> i32 {
-        if self.delim_open_kinds.contains(&kind) {
-            1
-        } else if self.delim_close_kinds.contains(&kind) {
-            -1
-        } else {
-            0
-        }
-    }
-
     #[inline(always)]
     fn trivia_kind_of(&self, kind: u16) -> Option<TriviaKind> {
         let m = self.meta_of(kind)?;
         if !m.is_trivia {
             return None;
         }
-        Some(match m.trivia_kind {
-            1 => TriviaKind::Newline,
-            2 => TriviaKind::LineComment,
-            3 => TriviaKind::BlockComment,
-            4 => TriviaKind::BackslashCont,
-            5 => TriviaKind::Shebang,
-            _ => TriviaKind::Space,
-        })
+        Some(TriviaKind::from_u8(m.trivia_kind))
     }
 
     #[inline(always)]
@@ -218,6 +201,7 @@ impl<'a> JitExecState<'a> {
             let b0 = self.bytes[cur];
             if mode == 0 && self.has_ws_trivia && (b0 == b' ' || b0 == b'\t') {
                 let end = simd::scan_ascii_ws(self.bytes, cur);
+                self.read_through = self.read_through.max(end);
                 if at_sol {
                     if indent_len == 0 {
                         indent_start = cur as u32;
@@ -228,24 +212,7 @@ impl<'a> JitExecState<'a> {
                 continue;
             }
             if mode == 0 && self.has_nl_trivia && b0 == b'\n' {
-                if self.has_lexical_asi && self.asi_triggers.contains(&prev_kind) {
-                    let entry = ScanCacheEntry {
-                        key_pos: pos as u32,
-                        key_mode: mode,
-                        key_prev_kind: prev_kind,
-                        token_kind: self.asi_token,
-                        layout_flags: LayoutFlags::IS_VIRTUAL_ASI,
-                        token_start: pos as u32,
-                        token_end: pos as u32,
-                        indent_start: 0,
-                        indent_len: 0,
-                        next_prev_kind: self.asi_token,
-                        _pad: 0,
-                    };
-                    self.rt.scan_cache_put(entry);
-                    self.last_scan = entry;
-                    return entry;
-                }
+                self.read_through = self.read_through.max(cur + 1);
                 has_prev_nl = true;
                 at_sol = true;
                 cur += 1;
@@ -253,7 +220,9 @@ impl<'a> JitExecState<'a> {
                 indent_len = 0;
                 continue;
             }
-            let (k, end) = self.lexer.scan(self.source, cur, mode);
+            let (k, end) =
+                self.lexer
+                    .scan_with_read(self.source, cur, mode, &mut self.read_through);
             if let Some(tk) = self.trivia_kind_of(k) {
                 let slice = &self.bytes[cur..end];
                 if self.trivia_triggers_newline(k, slice) {
@@ -393,7 +362,9 @@ impl<'a> JitExecState<'a> {
                 self.pos += 1;
                 continue;
             }
-            let (k, end) = self.lexer.scan(self.source, self.pos, mode);
+            let (k, end) =
+                self.lexer
+                    .scan_with_read(self.source, self.pos, mode, &mut self.read_through);
             if let Some(tk) = self.trivia_kind_of(k) {
                 self.rt
                     .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -442,6 +413,9 @@ impl<'a> JitExecState<'a> {
         ) else {
             return false;
         };
+        self.read_through = self
+            .read_through
+            .max(reuse.skipped_read_through(end, self.source.len()));
         self.pos = end;
         self.last_scan = ScanCacheEntry::EMPTY;
         true
@@ -556,7 +530,12 @@ impl<'a> JitExecState<'a> {
         if self.pos < self.bytes.len() {
             self.rt.start_node(0x0FFE, false, 0);
             while self.pos < self.bytes.len() {
-                let (k, end) = self.lexer.scan(self.source, self.pos, self.rt.lex_mode);
+                let (k, end) = self.lexer.scan_with_read(
+                    self.source,
+                    self.pos,
+                    self.rt.lex_mode,
+                    &mut self.read_through,
+                );
                 if let Some(tk) = self.trivia_kind_of(k) {
                     self.rt
                         .push_trivia(tk as u8, self.pos as u32, (end - self.pos) as u32);
@@ -847,7 +826,7 @@ extern "C" fn jit_layout_enter(
         ));
     }
     if let Some(frame) = entered {
-        if !st.rt.layout_push(frame) {
+        if !st.rt.layout_push(frame, metric_tag as u8) {
             return 0;
         }
         if (e.token_start as usize) > st.pos {
@@ -862,7 +841,6 @@ extern "C" fn jit_layout_enter(
 
 extern "C" fn jit_layout_check(
     ctx: *mut JitExecState<'_>,
-    metric_tag: u32,
     misalign_tag: u32,
     close_on_table: i32,
 ) -> u32 {
@@ -885,7 +863,7 @@ extern "C" fn jit_layout_check(
         .get(e.indent_start as usize..(e.indent_start + e.indent_len) as usize)
         .unwrap_or("");
     let (act, err) = check_layout_next(
-        decode_metric(metric_tag),
+        decode_metric(st.rt.layout_metric().into()),
         decode_misalign(misalign_tag),
         &st.rt.layout_stack,
         indent_slice,
@@ -909,11 +887,7 @@ extern "C" fn jit_layout_check(
 
 extern "C" fn jit_layout_exit(ctx: *mut JitExecState<'_>, close_kind: u32) {
     let st = unsafe { &mut *ctx };
-    if let Some(popped) = st.rt.layout_pop() {
-        st.last_popped_col = Some(popped.col_primary);
-        st.rt
-            .push_virtual_before_trivia(close_kind as u16, popped.col_primary);
-    }
+    st.last_popped_col = st.rt.layout_exit(close_kind as u16);
 }
 
 extern "C" fn jit_peek_flag(ctx: *mut JitExecState<'_>, la: u32, flag_mask: u32) -> u32 {
@@ -946,20 +920,17 @@ extern "C" fn jit_recovery_op(
     match op_tag {
         0 => st.rt.recovery_push(arg as u16),
         1 => st.rt.recovery_pop(),
-        3 => {
-            let mut bal = 0i32;
+        2 => {
+            let mut bal = Vec::new();
             let mut started_bogus = false;
             while st.pos < st.bytes.len() {
                 let re = st.peek_entry(0);
                 if re.is_eof() {
                     break;
                 }
-                let d = st.delimiter_delta(re.token_kind);
-                if bal == 0 && (d < 0 || st.rt.recovery_contains(re.token_kind)) {
-                    break;
-                }
+
                 if layout_guard != 0
-                    && bal == 0
+                    && bal.is_empty()
                     && !st.rt.layout_stack.is_empty()
                     && re.has_preceding_newline()
                 {
@@ -967,20 +938,24 @@ extern "C" fn jit_recovery_op(
                         .source
                         .get(re.indent_start as usize..(re.indent_start + re.indent_len) as usize)
                         .unwrap_or("");
-                    let col = visual_cols_dual(slice, 8).col_primary;
+                    let col =
+                        measure_layout_col(slice, decode_metric(st.rt.layout_metric().into()))
+                            .col_primary;
                     if col <= st.rt.layout_second().col_primary {
                         break;
                     }
+                }
+                if !st
+                    .rt
+                    .recovery_advance(st.recovery_delimiters, &mut bal, re.token_kind)
+                {
+                    break;
                 }
                 if !started_bogus {
                     st.rt.start_node(0x0FFE, false, 0);
                     started_bogus = true;
                 }
-                if d > 0 {
-                    bal += 1;
-                } else if d < 0 && bal > 0 {
-                    bal -= 1;
-                }
+
                 st.bump(None, false);
             }
             if started_bogus {
@@ -1179,7 +1154,7 @@ fn declare_host_funcs(
         )?,
         layout_check: decl(
             "jit_layout_check",
-            &[ptr_ty, types::I32, types::I32, types::I32],
+            &[ptr_ty, types::I32, types::I32],
             Some(types::I32),
         )?,
         layout_exit: decl("jit_layout_exit", &[ptr_ty, types::I32], None)?,
@@ -1246,8 +1221,7 @@ pub struct CraneliftJitModule {
     asi_triggers: Vec<u16>,
     anchor_slots: BTreeMap<u16, Vec<usize>>,
     non_erased_boundary_rules: Vec<u16>,
-    delim_open_kinds: Vec<u16>,
-    delim_close_kinds: Vec<u16>,
+    recovery_delimiters: Vec<(u16, u16)>,
     predicates: Vec<lignin_base::peg::Op>,
     tables: Vec<Vec<u32>>,
     strings: Vec<String>,
@@ -1526,8 +1500,7 @@ pub fn compile_with_tables(
         delimited,
         static_kinds: static_texts,
         non_erased_boundary_rules,
-        delim_open_kinds,
-        delim_close_kinds,
+        recovery_delimiters,
         anchor_slots,
         ..
     } = tables;
@@ -1539,7 +1512,7 @@ pub fn compile_with_tables(
         })
     };
     let has_ws_trivia = inline_trivia(0);
-    let has_nl_trivia = inline_trivia(1);
+    let has_nl_trivia = !lir.has_lexical_asi && inline_trivia(1);
     for (kind, meta) in tables.token_meta {
         let k = kind as usize;
         if k >= token_meta.len() {
@@ -1566,8 +1539,7 @@ pub fn compile_with_tables(
         asi_triggers: lir.asi_triggers.clone(),
         anchor_slots,
         non_erased_boundary_rules,
-        delim_open_kinds,
-        delim_close_kinds,
+        recovery_delimiters,
         predicates: lir.predicates.clone(),
         tables: lir.tables.clone(),
         strings: lir.strings.clone(),
@@ -2049,25 +2021,11 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                     .ins()
                     .call(self.host["reshape_events"], &[self.ctx_val, s32, op]);
             }
-            LirStmt::RecoveryOp {
-                op,
-                arg,
-                layout_guard,
-            } => {
-                let tag = match op {
-                    RecoveryAction::Push => 0,
-                    RecoveryAction::Pop => 1,
-                    RecoveryAction::Contains => 2,
-                    RecoveryAction::SkipBalanced => 3,
-                };
-                let t = self.i32_const(tag);
-                let a = if let Some(e) = arg {
-                    let v = self.emit_expr(e);
-                    self.coerce_int(v, types::I32)
-                } else {
-                    self.i32_const(0)
-                };
-                let lg = self.i32_const(*layout_guard as i64);
+            LirStmt::RecoveryOp(op) => {
+                let (tag, arg, guard) = op.operands();
+                let t = self.i32_const(tag.into());
+                let a = self.i32_const(arg.into());
+                let lg = self.i32_const(guard.into());
                 self.builder
                     .ins()
                     .call(self.host["recovery_op"], &[self.ctx_val, t, a, lg]);
@@ -2271,17 +2229,15 @@ impl<'a, 'b> FuncEmitter<'a, 'b> {
                 self.builder.inst_results(c)[0]
             }
             LirExpr::LayoutCheck {
-                metric,
                 misalign,
                 close_on_table,
             } => {
-                let m = self.i32_const(*metric as i64);
                 let mp = self.i32_const(*misalign as i64);
                 let ct = self.i32_const(close_on_table.map_or(-1, |t| t as i64));
                 let c = self
                     .builder
                     .ins()
-                    .call(self.host["layout_check"], &[self.ctx_val, m, mp, ct]);
+                    .call(self.host["layout_check"], &[self.ctx_val, mp, ct]);
                 self.builder.inst_results(c)[0]
             }
             LirExpr::Peek(PeekQuery::PreviousKind) => {
@@ -2494,6 +2450,7 @@ impl CraneliftJitModule {
             .unwrap_or((self.root_ptr, self.root_ret));
         self.invoke_fn_ptr(ptr, ret, &mut st);
 
+        st.rt.report_trap(st.pos, &mut st.diags);
         // A newly nested boundary or unconsumed suffix requires structural reparsing.
         let new_end = if st.rt.boundary_metas.is_empty() {
             TextSize(st.pos as u32)
@@ -2520,7 +2477,7 @@ impl CraneliftJitModule {
             ast_ids: Arc::new(built.ast_ids),
             new_end,
             exit_state,
-            read_through: TextSize(slice.len() as u32),
+            read_through: TextSize(st.read_through as u32),
             popped_col,
             has_member_write,
             local_imports,
@@ -2533,13 +2490,13 @@ impl CraneliftJitModule {
         rule_id: RuleId,
         snippet: &str,
         sigil: Option<&TemplateSigil>,
-        fuel: u64,
     ) -> Result<TemplateGreenArena, TemplateError> {
         lignin_std::ast::parse_template_with(
             snippet,
             sigil,
             |k| self.static_text(k),
             |rewritten| {
+                let fuel = HostRuntime::default_fuel(rewritten.len());
                 let mut st = JitExecState::new(rewritten, self, None, None, fuel);
                 let (ptr, ret) = if rule_id.0 == 0 {
                     (self.root_ptr, self.root_ret)
@@ -2547,15 +2504,23 @@ impl CraneliftJitModule {
                     self.rule_func_ptrs
                         .get(&rule_id.0)
                         .copied()
-                        .unwrap_or((self.root_ptr, self.root_ret))
+                        .ok_or_else(|| TemplateError {
+                            message: "unknown fragment rule".into(),
+                        })?
                 };
                 self.invoke_fn_ptr(ptr, ret, &mut st);
+                st.rt.report_trap(st.pos, &mut st.diags);
                 st.finish_trailing();
                 let built = TreeSink::build(
                     rewritten,
                     &st.rt.events,
                     TreeSinkConfig::simple(|_| None).with_contexts(&self.contexts),
                 );
+                if let Some(d) = st.diags.first().or_else(|| built.diagnostics.first()) {
+                    return Err(TemplateError {
+                        message: d.message.clone(),
+                    });
+                }
                 Ok(built.subtree)
             },
         )
@@ -2612,7 +2577,7 @@ impl SyntaxDriver for DynamicLigLanguage {
     }
 
     fn parse_file(&self, source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
-        let fuel = 1_000_000u64.saturating_add(128 * source.len() as u64);
+        let fuel = HostRuntime::default_fuel(source.len());
         let r = reuse.map(|ctx| (ctx.previous.boundaries.as_ref(), ctx.range.end.0, ctx.delta));
         self.jit.run_with_reuse(source, r, fuel).tree
     }
@@ -2623,7 +2588,7 @@ impl SyntaxDriver for DynamicLigLanguage {
         slice: &str,
         entry_state: &ParseBoundaryState,
     ) -> BoundaryReparseResult {
-        let fuel = 1_000_000u64.saturating_add(128 * slice.len() as u64);
+        let fuel = HostRuntime::default_fuel(slice.len());
         self.jit.run_boundary(rule_id, slice, entry_state, fuel)
     }
 
@@ -2633,9 +2598,7 @@ impl SyntaxDriver for DynamicLigLanguage {
         snippet: &str,
         sigil: Option<&TemplateSigil>,
     ) -> Result<TemplateGreenArena, TemplateError> {
-        let fuel = 1_000_000u64.saturating_add(128 * snippet.len() as u64);
-        self.jit
-            .run_template_fragment(rule_id, snippet, sigil, fuel)
+        self.jit.run_template_fragment(rule_id, snippet, sigil)
     }
 }
 
@@ -2651,6 +2614,7 @@ mod tests {
             language_name: "trap_rec".into(),
             root_func: "f".into(),
             mode_count: 1,
+            recovery_delimiters: vec![],
             has_lexical_asi: false,
             asi_token: 0,
             asi_triggers: vec![],
@@ -2677,6 +2641,7 @@ mod tests {
             language_name: "trap_layout".into(),
             root_func: "f".into(),
             mode_count: 1,
+            recovery_delimiters: vec![],
             has_lexical_asi: false,
             asi_token: 0,
             asi_triggers: vec![],

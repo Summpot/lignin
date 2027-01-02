@@ -98,6 +98,36 @@ pub fn scan_delimited(
     None
 }
 
+/// One literal or counted scanner, shared by emitted Rust and the table interpreters.
+pub struct Delimiter<'a> {
+    pub open: &'a [u8],
+    pub close: &'a [u8],
+    pub nested: bool,
+    pub count: u8,
+    pub minimum: usize,
+}
+
+impl Delimiter<'_> {
+    pub fn scan(&self, bytes: &[u8], pos: usize, read: &mut usize) -> Option<usize> {
+        if self.open.first().is_some_and(|b| Some(b) != bytes.get(pos)) {
+            return None;
+        }
+        let start = pos + self.open.len();
+        *read = (*read).max(start.min(bytes.len()));
+        if !bytes[pos..].starts_with(self.open) {
+            return None;
+        }
+        let (end, through) = if self.count == 0 {
+            let end = scan_delimited(bytes, start, self.open, self.close, self.nested);
+            (end, end.unwrap_or(bytes.len()))
+        } else {
+            scan_counted(bytes, start, self.count, self.minimum, self.close[0])
+        };
+        *read = (*read).max(through);
+        end
+    }
+}
+
 /// Count a repeated byte before the opening quote and require the same
 /// suffix on the closing quote. Also report the furthest offset examined.
 pub fn scan_counted(

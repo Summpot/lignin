@@ -171,14 +171,7 @@ fn is_virtual_token(kind: u16) -> bool {
     }
 }
 
-fn delimiter_delta(kind: u16) -> i32 {
-    match static_token_text(kind) {
-        Some("(" | "[" | "{") => 1,
-        Some(")" | "]" | "}") => -1,
-        _ => 0,
-    }
-}
-
+static RECOVERY_DELIMITERS: &[(u16,u16)] = &[];
 static CONTEXTS:&[(u16,u8,bool)]=&[];
 fn anchor_slots(owner:u16) -> Option<&'static [usize]> { match owner {
     _=>None, } }
@@ -230,14 +223,14 @@ impl<'a> ParseState<'a> {
         Self::new_with_cap(source, entry, source.len().max(256))
     }
     fn new_with_cap(source: &'a str, entry: Option<&ParseBoundaryState>, ev_cap: usize) -> Self {
-        let mut rt = HostRuntime::new();
+        let mut rt = HostRuntime::new().with_fuel(HostRuntime::default_fuel(source.len()));
         rt.events.reserve(ev_cap);
         let is_boundary_slice = entry.is_some();
         if let Some(e) = entry {
             rt.lex_mode = e.lex_mode.0;
             rt.ctx_mask = e.ctx_mask;
             rt.prev_kind = e.prev_kind;
-            rt.layout_stack.extend_from_slice(&e.layout_stack);
+            rt.layout_stack.extend_from_slice(&e.layout_stack); rt.layout_metrics.extend_from_slice(&e.layout_metrics);
         }
         Self {
             source,
@@ -400,7 +393,7 @@ impl<'a> ParseState<'a> {
             self.diags.push(Diagnostic::error(DiagnosticCode::PARSE_ERROR, msg, TextRange::new(TextSize(e.token_start), TextSize(e.token_end))));
         }
         if let Some(frame) = entered {
-            if !self.rt.layout_push(frame) { return 0; }
+            if !self.rt.layout_push(frame,metric as u8) { return 0; }
             if (e.token_start as usize) > self.pos { self.flush_trivia_until(e.token_start as usize); }
             self.rt.push_virtual_at_token(open_kind);
             return 1;
@@ -408,7 +401,7 @@ impl<'a> ParseState<'a> {
         0
     }
 
-    fn layout_check(&mut self, metric: LayoutMetric, policy: MisalignPolicy, close_on_table: Option<u32>) -> u32 {
+    fn layout_check(&mut self, policy: MisalignPolicy, close_on_table: Option<u32>) -> u32 {
         let e = self.peek_entry(0);
         if e.is_eof() && !e.is_virtual_asi() { return 0; }
         if let Some(tid) = close_on_table {
@@ -418,7 +411,7 @@ impl<'a> ParseState<'a> {
         let s = e.indent_start as usize;
         let l = e.indent_len as usize;
         let indent_slice = self.source.get(s..s + l).unwrap_or("");
-        let (act, err) = check_layout_next(metric, policy, &self.rt.layout_stack, indent_slice);
+        let metric=match self.rt.layout_metric() {1=>LayoutMetric::Col1,2=>LayoutMetric::ByteCol,_=>LayoutMetric::DualTab8}; let (act, err) = check_layout_next(metric, policy, &self.rt.layout_stack, indent_slice);
         if let Some(msg) = err {
             self.diags.push(Diagnostic::error(DiagnosticCode::PARSE_ERROR, msg, TextRange::new(TextSize(e.token_start), TextSize(e.token_end))));
         }
@@ -433,10 +426,7 @@ impl<'a> ParseState<'a> {
     }
 
     fn layout_exit(&mut self, close_kind: u16) {
-        if let Some(popped) = self.rt.layout_pop() {
-            self.last_popped_col = Some(popped.col_primary);
-            self.rt.push_virtual_before_trivia(close_kind, popped.col_primary);
-        }
+        self.last_popped_col=self.rt.layout_exit(close_kind);
     }
 
 
@@ -888,6 +878,7 @@ pub fn parse_boundary(rule_id: RuleId, slice: &str, entry_state: &ParseBoundaryS
         520 => parse_part(&mut st),
         _ => parse_template(&mut st),
     }
+    st.rt.report_trap(st.pos,&mut st.diags);
     let consumed_end = if st.rt.boundary_metas.is_empty() { TextSize(st.pos as u32) } else { TextSize(0) };
     let exit_state = st.rt.snapshot_boundary_state(st.pos as u32);
     let popped = st.last_popped_col;
@@ -924,10 +915,12 @@ pub fn parse_template_fragment(rule_id: RuleId, snippet: &str, sigil: Option<&Te
                 518 => parse_code(&mut st),
                 519 => parse_comment(&mut st),
                 520 => parse_part(&mut st),
-                _ => parse_template(&mut st),
+                _ => return Err(TemplateError {message:"unknown fragment rule".into()}),
             }
         }
-        Ok(finalize_tree(st, source).live_root)
+        let tree=finalize_tree(st,source);
+        if let Some(d)=tree.diagnostics.first(){return Err(TemplateError{message:d.message.clone()});}
+        Ok(tree.live_root)
     })
 }
 

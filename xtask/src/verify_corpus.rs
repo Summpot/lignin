@@ -31,7 +31,7 @@ pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
     );
 
     // Run a tiny temporary Go helper that validates every .go file under GOROOT/src with go/parser
-    let helper_dir = root.join("target/go_corpus_filter");
+    let helper_dir = crate::target_dir(root).join("go_corpus_filter");
     std::fs::create_dir_all(&helper_dir).expect_io(helper_dir.display());
     let helper_go = helper_dir.join("main.go");
     let helper_src = include_str!("../benchmarks/valid_go.go");

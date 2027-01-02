@@ -81,6 +81,7 @@ struct PendingVirtual {
     kind: u16,
     before_trivia: bool,
     threshold_col: u32,
+    metric: u8,
 }
 
 struct OpenFrame {
@@ -300,6 +301,7 @@ impl<'a> TreeSink<'a> {
                         kind: ev.kind() as u16,
                         before_trivia: ev.tag() == EventTag::VirtualBeforeTrivia,
                         threshold_col: ev.payload_b,
+                        metric: ev.payload_a as u8,
                     });
                 }
                 EventTag::Token => {
@@ -1052,7 +1054,7 @@ impl<'a> TreeSink<'a> {
                             let end_group = find_dedent_comment_end(
                                 &self.tmp_line_groups[g_idx..],
                                 v.threshold_col,
-                                self.source,
+                                v.metric,
                             );
                             let slice_end = if end_group == 0 {
                                 triv_cursor
@@ -1196,7 +1198,7 @@ impl<'a> TreeSink<'a> {
                     let end_group = find_dedent_comment_end(
                         &self.tmp_line_groups[g_idx..],
                         v.threshold_col,
-                        self.source,
+                        v.metric,
                     );
                     let slice_end = if end_group == 0 {
                         triv_cursor
@@ -1265,7 +1267,7 @@ impl<'a> TreeSink<'a> {
 struct TriviaLineGroup {
     end: usize,
     has_comment: bool,
-    comment_col_8: u32,
+    comment_cols: [u32; 3],
     is_inline_tail: bool,
 }
 
@@ -1278,9 +1280,9 @@ fn split_trivia_lines_into(
     groups.clear();
     let mut start = 0usize;
     let mut has_comment = false;
-    let mut col_8 = 0u32;
+    let mut cols = [0u32; 3];
     let mut line_has_non_ws = false;
-    let mut comment_col_8 = 0u32;
+    let mut comment_cols = [0u32; 3];
     let mut is_first_line = starts_after_real_token;
 
     for (i, t) in triv.iter().enumerate() {
@@ -1290,32 +1292,35 @@ fn split_trivia_lines_into(
                 groups.push(TriviaLineGroup {
                     end: i + 1,
                     has_comment,
-                    comment_col_8,
+                    comment_cols,
                     is_inline_tail: is_first_line,
                 });
                 is_first_line = false;
                 start = i + 1;
                 has_comment = false;
-                col_8 = 0;
+                cols = [0; 3];
                 line_has_non_ws = false;
-                comment_col_8 = 0;
+                comment_cols = [0; 3];
             }
             TriviaKind::LineComment | TriviaKind::BlockComment => {
                 if !line_has_non_ws {
-                    comment_col_8 = col_8;
+                    comment_cols = cols;
                     line_has_non_ws = true;
                 }
                 has_comment = true;
             }
             TriviaKind::Space => {
                 if !line_has_non_ws {
+                    // One trivia group may be tested against several nested dedents.
                     for b in s.bytes() {
-                        if b == b'\t' {
-                            col_8 = (col_8 / 8 + 1) * 8;
+                        cols[0] = if b == b'\t' {
+                            (cols[0] / 8 + 1) * 8
                         } else {
-                            col_8 += 1;
-                        }
+                            cols[0] + 1
+                        };
                     }
+                    cols[1] += s.chars().count() as u32;
+                    cols[2] += s.len() as u32;
                 }
             }
             _ => {
@@ -1327,26 +1332,22 @@ fn split_trivia_lines_into(
         groups.push(TriviaLineGroup {
             end: triv.len(),
             has_comment,
-            comment_col_8,
+            comment_cols,
             is_inline_tail: is_first_line,
         });
     }
 }
 
-/// Returns the exclusive end of the run of comments indented to at least `threshold_col_8`. Blank
+/// Returns the exclusive end of the run of comments indented to at least `threshold_col`. Blank
 /// lines may separate the comments.
-fn find_dedent_comment_end(
-    groups: &[TriviaLineGroup],
-    threshold_col_8: u32,
-    _source: &str,
-) -> usize {
+fn find_dedent_comment_end(groups: &[TriviaLineGroup], threshold_col: u32, metric: u8) -> usize {
     let mut last_comment_end = 0usize;
     for (i, g) in groups.iter().enumerate() {
         if g.is_inline_tail {
             continue;
         }
         if g.has_comment {
-            if g.comment_col_8 >= threshold_col_8 {
+            if g.comment_cols[metric as usize] >= threshold_col {
                 last_comment_end = i + 1;
             } else {
                 break;
@@ -1368,6 +1369,31 @@ mod tests {
             2 => Some(")"),
             _ => None,
         }
+    }
+
+    #[test]
+    fn each_dedent_uses_its_own_metric() {
+        let mut groups = Vec::new();
+        split_trivia_lines_into(
+            &[
+                PendingTrivia {
+                    kind: TriviaKind::Space,
+                    offset: 0,
+                    len: 3,
+                },
+                PendingTrivia {
+                    kind: TriviaKind::LineComment,
+                    offset: 3,
+                    len: 1,
+                },
+            ],
+            "\t\u{a0}#",
+            false,
+            &mut groups,
+        );
+        assert_eq!(find_dedent_comment_end(&groups, 4, 0), 1);
+        assert_eq!(find_dedent_comment_end(&groups, 3, 1), 0);
+        assert_eq!(find_dedent_comment_end(&groups, 3, 2), 1);
     }
 
     #[test]

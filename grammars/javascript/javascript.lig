@@ -1,12 +1,14 @@
 ;; ECMAScript modules, scripts and JSX.
 (grammar javascript
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t\f\x0b\u{00a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{200b}\u{202f}\u{205f}\u{2060}\u{3000}\u{feff}]+")
-      (trivia NEWLINE #rx"[\r\n\u{2028}\u{2029}]+" :newline true)
-      (trivia LINE_COMMENT #rx"(//|#!|<!--)[^\r\n\u{2028}\u{2029}]*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia WS #rx"[ \t\f\x0b\u{00a0}\u{1680}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{200b}\u{202f}\u{205f}\u{2060}\u{3000}\u{feff}]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n\u{2028}\u{2029}]+" :kind newline :newline true)
+      (trivia SHEBANG #rx"#![^\r\n]*" :kind shebang)
+      (trivia LINE_COMMENT #rx"(//|<!--)[^\r\n\u{2028}\u{2029}]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token KW_BREAK "break")
       (token KW_CASE "case")
       (token KW_CATCH "catch")
@@ -123,7 +125,7 @@
       (token JSX_OPEN #rx"\{")
       (token JSX_TEXT #rx"[^<{]+"))
     (mode jsx_attribute
-      (trivia ATTR_WS #rx"[ \t\f\r\n]+")
+      (trivia ATTR_WS #rx"[ \t\f\r\n]+" :kind space)
       (token ATTR_STRING #rx"\"[^\"]*\"|'[^']*'")
       (token ATTR_OPEN #rx"\{"))
     (mode line

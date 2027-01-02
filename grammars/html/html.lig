@@ -36,11 +36,11 @@
       (token NAME #rx"[a-zA-Z][^ \t\r\n\f<>/&=]*")
       (token OTHER #rx"[^a-zA-Z \t\r\n\f<>/&]+|/|&"))
     (mode attributes
-      (trivia ATTR_SPACE #rx"[ \t\r\n\f]+")
+      (trivia ATTR_SPACE #rx"[ \t\r\n\f]+" :kind space)
       (token EQUAL "=")
       (token ATTR_NAME #rx"[^ \t\r\n\f<>/=\"']+"))
     (mode value
-      (trivia VALUE_SPACE #rx"[ \t\r\n\f]+")
+      (trivia VALUE_SPACE #rx"[ \t\r\n\f]+" :kind space)
       (token QUOTED #rx"\"[^\"]*\"|'[^']*'")
       (token UNQUOTED #rx"[^ \t\r\n\f<>=\"'\x60]+"))
     (mode script

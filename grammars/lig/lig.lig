@@ -1,9 +1,10 @@
 ;; Lignin's bootstrap grammar (language 0) defines the .lig DSL using S-expressions.
 (grammar lig
+  (recovery-delimiters (LPAREN RPAREN))
   (lexer
     (mode default
-      (trivia WS      #rx"[ \t\r\n]+")
-      (trivia COMMENT #rx";[^\n]*")
+      (trivia WS      #rx"[ \t\r\n]+" :kind space)
+      (trivia COMMENT #rx";[^\n]*" :kind line-comment)
       (token LPAREN     "(")
       (token RPAREN     ")")
       (token KEYWORD    #rx":[a-zA-Z0-9_@.-]+")

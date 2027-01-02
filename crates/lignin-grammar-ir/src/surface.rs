@@ -10,6 +10,7 @@ pub struct SurfaceGrammarIr {
     pub imports: Vec<ImportForm>,
     pub lexers: Vec<LexerForm>,
     pub asi: Option<AsiForm>,
+    pub recovery_delimiters: Vec<(String, String)>,
     pub predicates: Vec<PredicateForm>,
     pub nodes: Vec<NodeForm>,
     pub choices: Vec<ChoiceForm>,
@@ -53,7 +54,7 @@ pub struct ModeForm {
 pub struct TokenForm {
     pub name: String,
     pub pattern: TokenPattern,
-    pub is_trivia: bool,
+    pub trivia_kind: Option<lignin_base::TriviaKind>,
     /// Whether this trivia always sets `has_preceding_newline`, as in `:newline true`.
     pub newline: bool,
     /// Set `has_preceding_newline` only when the trivia contains this substring, as in

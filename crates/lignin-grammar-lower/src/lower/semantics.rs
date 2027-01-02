@@ -24,6 +24,62 @@ pub(super) fn lower(
     };
     let mut trait_impls = Vec::new();
     for imp in &ir.trait_impls {
+        let target = schema(&imp.target_node)?;
+        let invalid = |msg: &str| {
+            LowerError::Semantic(format!("{} for {}: {msg}", imp.trait_name, imp.target_node))
+        };
+        let mut methods = std::collections::BTreeSet::new();
+        for method in &imp.methods {
+            if !methods.insert(method.name.as_str()) {
+                return Err(invalid("duplicate trait method"));
+            }
+            if !matches!(imp.trait_name.as_str(), "FunctionDecl" | "Branch") {
+                continue;
+            }
+            if !matches!(
+                (imp.trait_name.as_str(), method.name.as_str()),
+                ("FunctionDecl", "name" | "params" | "body")
+                    | ("Branch", "condition" | "consequence" | "cases" | "else")
+            ) {
+                return Err(invalid(&format!("unknown method {}", method.name)));
+            }
+            let field = method
+                .body_expr
+                .strip_prefix("(. self ")
+                .and_then(|s| s.strip_suffix(')'))
+                .and_then(|name| {
+                    target
+                        .fields
+                        .iter()
+                        .find(|f| f.name == name || f.rust_name == name)
+                })
+                .ok_or_else(|| {
+                    invalid(&format!(
+                        "{} requires a field projection, found {}",
+                        method.name, method.body_expr
+                    ))
+                })?;
+            if method.name != "name" && field.is_token {
+                return Err(invalid("expected a node projection"));
+            }
+        }
+        let requires = |name: &str| {
+            if methods.contains(name) {
+                Ok(())
+            } else {
+                Err(invalid(&format!("missing method {name}")))
+            }
+        };
+        match imp.trait_name.as_str() {
+            "Branch" if methods.contains("cases") == methods.contains("consequence") => {
+                return Err(invalid("expected exactly one of cases or consequence"));
+            }
+            "FunctionDecl" => {
+                requires("name")?;
+                requires("body")?;
+            }
+            _ => {}
+        }
         trait_impls.push(CompiledTraitImpl {
             trait_name: imp.trait_name.clone(),
             node_name: imp.target_node.clone(),

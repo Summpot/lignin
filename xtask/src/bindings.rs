@@ -142,7 +142,7 @@ pub fn declarations(root: &Path, verify: bool) -> io::Result<()> {
                     "{name} does not match the grammar schemas"
                 )));
             }
-        } else {
+        } else if !fs::read_to_string(&path).is_ok_and(|s| s.replace("\r\n", "\n") == content) {
             fs::write(path, content)?;
         }
     }

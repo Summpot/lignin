@@ -267,6 +267,7 @@ fn extend_grammar(
     base.name = dialect.name;
     base.imports = dialect.imports;
     base.asi = dialect.asi.or(base.asi);
+    base.recovery_delimiters.extend(dialect.recovery_delimiters);
     let mut omit: BTreeSet<_> = omit_tokens.iter().collect();
     for lexer in &mut base.lexers {
         for mode in &mut lexer.modes {

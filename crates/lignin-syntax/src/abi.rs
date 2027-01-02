@@ -391,95 +391,33 @@ pub struct BoundaryEventMeta {
     pub reused_idx: u32,
 }
 
-/// Cover grammar opcodes use the upper four bits for the mode and the lower 12 for the target
-/// `SyntaxKind`.
-pub const RESHAPE_MODE_RETAG: u16 = 0;
-pub const RESHAPE_MODE_PARAM_LIST: u16 = 1;
-pub const RESHAPE_MODE_UNWRAP_COND: u16 = 2;
-
-/// Reshapes a bounded range of events in place for a cover grammar.
+/// Retag a node without changing its children. Composite cover operations
+/// use the grammar's table instead of flags packed into a syntax kind.
 #[inline]
-pub fn reshape_events_slice(events: &mut [FlatEvent], start: usize, op_id: u16) {
-    let mode = op_id >> 12;
-    let target_kind = (op_id & 0x0FFF) as u32;
+pub fn reshape_events_slice(events: &mut [FlatEvent], start: usize, kind: u16) {
     if let Some(ev) = events.get_mut(start)
         && ev.tag() == EventTag::Start
     {
-        let tag_bits = ev.tag_and_kind & !FlatEvent::KIND_MASK;
-        ev.tag_and_kind = tag_bits | (target_kind & FlatEvent::KIND_MASK);
-    } else {
-        return;
-    }
-    match mode {
-        RESHAPE_MODE_PARAM_LIST => {
-            // Find matching Finish of `start` and mark direct child ParamItem slots uniformly
-            let mut depth = 0usize;
-            for ev in &mut events[start + 1..] {
-                match ev.tag() {
-                    EventTag::Start => {
-                        if depth == 0 {
-                            // Tag direct param entries with elevated param flag in extra bit 16
-                            ev.extra |= 1 << 16;
-                        }
-                        depth += 1;
-                    }
-                    EventTag::Finish => {
-                        if depth == 0 {
-                            break;
-                        }
-                        depth -= 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        RESHAPE_MODE_UNWRAP_COND => {
-            // If `start` wraps a single redundant inner Start/Finish pair, tombstone the inner wrapper
-            if let Some(inner_start_idx) = (start + 1..events.len()).find(|&i| {
-                !matches!(
-                    events[i].tag(),
-                    EventTag::Trivia | EventTag::Tombstone | EventTag::Empty
-                )
-            }) && events[inner_start_idx].tag() == EventTag::Start
-            {
-                let mut depth = 1usize;
-                let mut j = inner_start_idx + 1;
-                while j < events.len() && depth > 0 {
-                    match events[j].tag() {
-                        EventTag::Start => depth += 1,
-                        EventTag::Finish => depth -= 1,
-                        _ => {}
-                    }
-                    if depth > 0 {
-                        j += 1;
-                    }
-                }
-                if depth == 0 && j + 1 < events.len() && events[j + 1].tag() == EventTag::Finish {
-                    events[inner_start_idx] = FlatEvent::new(EventTag::Tombstone, 0, 0, 0, 0);
-                    events[j] = FlatEvent::new(EventTag::Tombstone, 0, 0, 0, 0);
-                }
-            }
-        }
-        _ => {}
+        ev.tag_and_kind = (ev.tag_and_kind & !FlatEvent::KIND_MASK) | u32::from(kind);
     }
 }
 
 /// Union these 512-bit recovery sets along the call stack for constant-time membership tests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RecoveryBitmap(pub [u64; 8]);
+pub struct RecoveryBitmap(pub [u64; lignin_base::FIRST_RULE_KIND as usize / 64]);
+
+const _: () = assert!(MAX_LAYOUT_DEPTH < lignin_base::CHECKPOINT_FIELD_LIMIT);
 
 impl RecoveryBitmap {
     #[inline]
     pub fn insert(&mut self, kind: u16) {
         let idx = (kind as usize) >> 6;
-        if idx < 8 {
-            self.0[idx] |= 1u64 << (kind & 63);
-        }
+        self.0[idx] |= 1u64 << (kind & 63);
     }
 
     #[inline]
     pub fn union_with(&mut self, other: &Self) {
-        for i in 0..8 {
+        for i in 0..self.0.len() {
             self.0[i] |= other.0[i];
         }
     }
@@ -487,7 +425,7 @@ impl RecoveryBitmap {
     #[inline]
     pub fn contains(&self, kind: u16) -> bool {
         let idx = (kind as usize) >> 6;
-        idx < 8 && (self.0[idx] & (1u64 << (kind & 63))) != 0
+        idx < self.0.len() && (self.0[idx] & (1u64 << (kind & 63))) != 0
     }
 }
 
@@ -504,6 +442,8 @@ pub struct HostRuntime {
     pub events: Vec<FlatEvent>,
     pub diags: Vec<FlatDiag>,
     pub layout_stack: Vec<LayoutFrame>,
+    /// Parallel stack of LayoutMetric tags, preserved across rule calls and reparses.
+    pub layout_metrics: Vec<u8>,
     pub lex_mode: u16,
     pub prev_kind: u16,
     pub ctx_mask: u8,
@@ -528,6 +468,7 @@ impl HostRuntime {
             events: Vec::with_capacity(256),
             diags: Vec::new(),
             layout_stack: Vec::new(),
+            layout_metrics: Vec::new(),
             lex_mode: 0,
             prev_kind: 0,
             ctx_mask: 0,
@@ -622,6 +563,10 @@ impl HostRuntime {
         Some(cp.rollback(self, diagnostics))
     }
 
+    pub fn default_fuel(len: usize) -> u64 {
+        1_000_000u64.saturating_add(128u64.saturating_mul(len as u64))
+    }
+
     pub fn with_fuel(mut self, fuel: u64) -> Self {
         self.fuel_rem = fuel;
         self
@@ -674,6 +619,7 @@ impl HostRuntime {
             ctx_mask: self.ctx_mask,
             prev_kind: self.prev_kind,
             layout_stack: self.layout_stack.iter().copied().collect(),
+            layout_metrics: self.layout_metrics.iter().copied().collect(),
         }
     }
 
@@ -805,6 +751,28 @@ impl HostRuntime {
     }
 
     #[inline]
+    pub fn recovery_advance(
+        &self,
+        pairs: &[(u16, u16)],
+        expected: &mut Vec<u16>,
+        kind: u16,
+    ) -> bool {
+        // Only a matching closer belongs to the skipped region. Preserve
+        // a mismatched closer for its caller, even during nested recovery.
+        if expected.is_empty() && self.recovery_contains(kind) {
+            return false;
+        }
+        if let Some(&(_, close)) = pairs.iter().find(|&&(open, _)| open == kind) {
+            expected.push(close);
+        } else if expected.last() == Some(&kind) {
+            expected.pop();
+        } else if pairs.iter().any(|&(_, close)| close == kind) {
+            return false;
+        }
+        true
+    }
+
+    #[inline]
     pub fn recovery_push(&mut self, kind: u16) {
         let mut bm = self.recovery_stack.last().copied().unwrap_or_default();
         bm.insert(kind);
@@ -922,17 +890,30 @@ impl HostRuntime {
     }
 
     #[inline]
-    pub fn layout_push(&mut self, frame: LayoutFrame) -> bool {
+    pub fn layout_metric(&self) -> u8 {
+        self.layout_metrics.last().copied().unwrap_or_default()
+    }
+
+    pub fn layout_push(&mut self, frame: LayoutFrame, metric: u8) -> bool {
         if self.layout_stack.len() >= MAX_LAYOUT_DEPTH {
             self.trap = Some(TrapCode::LayoutOverflow);
             return false;
         }
+        self.layout_metrics.push(metric);
         self.layout_stack.push(frame);
         true
     }
 
     #[inline]
+    pub fn layout_exit(&mut self, kind: u16) -> Option<u32> {
+        let col = self.layout_stack.last()?.col_primary;
+        self.push_virtual_before_trivia(kind, col);
+        self.layout_pop();
+        Some(col)
+    }
+
     pub fn layout_pop(&mut self) -> Option<LayoutFrame> {
+        self.layout_metrics.pop();
         self.layout_stack.pop()
     }
 
@@ -1001,7 +982,11 @@ impl HostRuntime {
         self.events.push(FlatEvent::new(
             EventTag::VirtualBeforeTrivia,
             kind as u32,
-            0,
+            if threshold_col == u32::MAX {
+                0
+            } else {
+                self.layout_metric() as u32
+            },
             threshold_col,
             0,
         ));
@@ -1087,6 +1072,7 @@ impl HostRuntime {
         self.prev_kind = cp.prev_kind();
         let len = cp.layout_stack_len() as usize;
         self.layout_stack.truncate(len);
+        self.layout_metrics.truncate(len);
         if len > 0 {
             self.layout_stack[len - 1] = cp.saved_layout_top;
         }
@@ -1144,10 +1130,13 @@ mod tests {
         let mut rt = HostRuntime::new();
         rt.lex_mode = 2;
         rt.prev_kind = 17;
-        rt.layout_push(LayoutFrame {
-            col_primary: 4,
-            col_secondary: 4,
-        });
+        rt.layout_push(
+            LayoutFrame {
+                col_primary: 4,
+                col_secondary: 4,
+            },
+            0,
+        );
         let cp = rt.checkpoint(12);
 
         // Simulate misaligned dedent converging stack top in-place inside `try`
@@ -1157,10 +1146,13 @@ mod tests {
             col_primary: 2,
             col_secondary: 2,
         });
-        rt.layout_push(LayoutFrame {
-            col_primary: 8,
-            col_secondary: 8,
-        });
+        rt.layout_push(
+            LayoutFrame {
+                col_primary: 8,
+                col_secondary: 8,
+            },
+            0,
+        );
         rt.push_token(1, 12, 3, false);
 
         let pos = rt.rollback(cp);
@@ -1251,4 +1243,15 @@ pub fn boundary_anchor<'a>(
         }
     }
     (0, b"__anon__".to_vec())
+}
+
+#[test]
+fn recovery_does_not_consume_a_mismatched_closer() {
+    let rt = HostRuntime::new();
+    let mut expected = Vec::new();
+    for kind in [1, 3] {
+        assert!(rt.recovery_advance(&[(1, 2), (3, 4)], &mut expected, kind));
+    }
+    assert!(!rt.recovery_advance(&[(1, 2), (3, 4)], &mut expected, 2));
+    assert_eq!(expected, [2, 4]);
 }

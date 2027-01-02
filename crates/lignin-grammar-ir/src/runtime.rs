@@ -4,7 +4,7 @@ mod semantics;
 use crate::{CompiledDelimited, CompiledDfa, CompiledGrammarIr, LirModule};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::BTreeMap;
-pub const HOST_SECTION: &str = "lignin.host.v9";
+pub const HOST_SECTION: &str = "lignin.host.v10";
 
 mod lexer;
 pub use lexer::Lexer;
@@ -27,14 +27,13 @@ pub struct ParserTables {
     pub contexts: Vec<(u16, u8, bool)>,
     pub mode_dfas: Vec<CompiledDfa>,
     pub token_meta: BTreeMap<u16, TokenMeta>,
-    pub delimited: Vec<(u16, CompiledDelimited)>,
+    pub delimited: Vec<Vec<(u16, CompiledDelimited)>>,
     pub has_lexical_asi: bool,
     pub asi_token: u16,
     pub asi_triggers: Vec<u16>,
     pub anchor_slots: BTreeMap<u16, Vec<usize>>,
     pub non_erased_boundary_rules: Vec<u16>,
-    pub delim_open_kinds: Vec<u16>,
-    pub delim_close_kinds: Vec<u16>,
+    pub recovery_delimiters: Vec<(u16, u16)>,
     pub tables: Vec<Vec<u32>>,
     pub strings: Vec<String>,
     pub static_kinds: BTreeMap<u16, String>,
@@ -47,17 +46,10 @@ impl ParserTables {
         let mut delimited = Vec::new();
         let mut static_kinds = BTreeMap::new();
         let mut non_erased_boundary_rules = Vec::new();
-        let mut delim_open_kinds = Vec::new();
-        let mut delim_close_kinds = Vec::new();
         let mode_dfas = if let Some(c) = compiled {
             for t in &c.tokens {
                 if let Some(st) = &t.static_text {
                     static_kinds.insert(t.kind, st.clone());
-                    if matches!(st.as_str(), "(" | "[" | "{") {
-                        delim_open_kinds.push(t.kind);
-                    } else if matches!(st.as_str(), ")" | "]" | "}") {
-                        delim_close_kinds.push(t.kind);
-                    }
                 }
                 let meta = TokenMeta {
                     kind: t.kind,
@@ -68,9 +60,6 @@ impl ParserTables {
                     newline_if_contains: t.newline_if_contains.clone(),
                     is_dynamic: t.static_text.is_none() && !t.is_trivia && !t.is_virtual,
                 };
-                if let Some(d) = &t.delimited {
-                    delimited.push((t.kind, d.clone()));
-                }
                 token_meta.insert(t.kind, meta);
             }
             for r in &c.rules {
@@ -80,6 +69,7 @@ impl ParserTables {
                     non_erased_boundary_rules.push(r.syntax_kind);
                 }
             }
+            delimited = c.modes.iter().map(|m| m.delimited.clone()).collect();
             c.modes.iter().map(|m| m.dfa.clone()).collect()
         } else {
             vec![]
@@ -112,8 +102,7 @@ impl ParserTables {
                 .map(|c| c.boundary_anchor_slots())
                 .unwrap_or_default(),
             non_erased_boundary_rules,
-            delim_open_kinds,
-            delim_close_kinds,
+            recovery_delimiters: lir.recovery_delimiters.clone(),
             tables: lir.tables.clone(),
             strings: lir.strings.clone(),
             static_kinds,
@@ -148,9 +137,22 @@ impl ParserTables {
         aligned.extend_from_slice(bytes);
         let host =
             rkyv::from_bytes::<Self, rkyv::rancor::Error>(&aligned).map_err(|e| e.to_string())?;
+        if host.delimited.len() != host.mode_dfas.len()
+            || host.delimited.iter().flatten().any(|(_, d)| {
+                d.close_quote.is_empty()
+                    || (d.count_char == 0 && d.open_prefix.is_empty())
+                    || (d.count_char != 0
+                        && (!d.count_char.is_ascii()
+                            || !d.close_quote.is_ascii()
+                            || d.close_quote.len() != 1))
+            })
+        {
+            return Err("invalid delimited token table".into());
+        }
         for dfa in &host.mode_dfas {
             let n = dfa.states.len();
             if n > u16::MAX as usize
+                || dfa.category_next.keys().any(|&s| s as usize >= n)
                 || dfa.accept.len() != n
                 || dfa.non_ascii_next.len() != n
                 || dfa.xid_start_next.len() != n
@@ -166,6 +168,7 @@ impl ParserTables {
                     .chain(&dfa.non_ascii_next)
                     .chain(&dfa.xid_start_next)
                     .chain(&dfa.xid_continue_next)
+                    .chain(dfa.category_next.values().flatten())
                     .chain(dfa.unicode_next.values())
                     .any(|&v| v != u16::MAX && v as usize >= n)
             {

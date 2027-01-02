@@ -1,0 +1,22 @@
+;; C declaration fragments. The ordinary identifier namespace contains
+;; typedef names (1) and object names (0). The most recent declaration wins.
+(grammar typedef_demo
+  (recovery-delimiters (OPEN CLOSE))
+  (lexer (mode default
+    (trivia WS #rx"[ \t]+" :kind space)
+    (trivia EOL #rx"[\r\n]+" :kind newline)
+    (token TYPEDEF "typedef") (token INT "int")
+    (token IDENT #rx"[a-zA-Z_][a-zA-Z_0-9]*")
+    (token STAR "*") (token SEMI ";")
+    (token OPEN "{") (token CLOSE "}")))
+
+  (predicate TypeName (:param env symbols) (has env 1) IDENT)
+  (node File (* (Statement (symbols))))
+  (choice Statement (:param names symbols)
+    (guard (matches TypeName names) Pointer)
+    Alias Object Product Block)
+  (node Alias "typedef" "int" (field name (bind IDENT 1)) ";")
+  (node Object "int" (field name (bind IDENT 0)) ";")
+  (node Pointer (field type IDENT) "*" (field name (bind IDENT 0)) ";")
+  (node Product (field left IDENT) "*" (field right IDENT) ";")
+  (node Block (@symbol-scope) "{" (* (Statement (symbols))) "}"))
