@@ -76,6 +76,7 @@ impl Types<'_> {
                 name,
                 receiver: true,
                 arguments,
+                ..
             } if arguments.is_empty()
                 && !bindings.type_names.contains_key(&site)
                 && !bindings.symbols.contains_key(&site) =>
@@ -93,6 +94,15 @@ impl Types<'_> {
                 .type_names
                 .entry(site)
                 .or_insert_with(|| format!("global::{}", display(&ty)));
+        }
+        if let Op::IterationStart {
+            asynchronous: false,
+            ..
+        } = inst.op
+            && let Some(ty) = ssa.type_name_in(inst.inputs[0], bindings)
+            && self.indexed_iteration(scope, ty)
+        {
+            bindings.context.operations.indexed_iterations.insert(site);
         }
         if matches!(inst.op, Op::IterationValue | Op::IndexAddr)
             && let Some(ty) = self.element_type(scope, ssa, id, bindings)
@@ -116,13 +126,29 @@ impl Types<'_> {
         ) {
             if let Some(&input) = inst.inputs.first()
                 && let Some(ty) = static_type(input)
-                && let Some(receiver) = self.receiver(&ty, &inst.op)
             {
-                bindings
-                    .context
-                    .operations
-                    .value_receivers
-                    .insert(site, receiver);
+                if let Some(receiver) = self.receiver(&ty, &inst.op) {
+                    bindings
+                        .context
+                        .operations
+                        .value_receivers
+                        .insert(site, receiver);
+                }
+                if let Op::Call {
+                    name,
+                    is_delegate: true,
+                    ..
+                } = &inst.op
+                    && name == "Invoke"
+                    && self.classes(ty).any(|(owner, _)| {
+                        self.project
+                            .shapes
+                            .get(&owner)
+                            .is_some_and(|decl| self.project.declares(&decl.scope.owner, name))
+                    })
+                {
+                    bindings.context.operations.member_calls.insert(site);
+                }
             }
         } else if matches!(inst.op, Op::Alloc { .. } | Op::Unknown)
             && let Some(ty) = static_type(ssa.results[&id])

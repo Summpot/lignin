@@ -123,6 +123,10 @@ pub struct ScopeLanguageConfig {
     pub skip_class_lex_for_nested_fn: bool,
     pub module_assignments: bool,
     pub ignored_binding: Option<&'static str>,
+    /// Validate names supplied by text-based assignment and guard policies.
+    pub is_identifier: fn(&str) -> bool,
+    /// Delimiter between plain references in a binding list. None permits one name.
+    pub binding_separator: Option<&'static str>,
     pub parse_assignment: fn(crate::AssignmentSite) -> Option<crate::Assignment>,
     pub rhs_hint: fn(&str) -> UnresolvedTypeHint,
     pub auto_deref_wrappers: &'static [crate::types::WrapperKind],
@@ -142,6 +146,8 @@ impl ScopeLanguageConfig {
         skip_class_lex_for_nested_fn: false,
         module_assignments: false,
         ignored_binding: None,
+        is_identifier: crate::driver::identifier,
+        binding_separator: Some(","),
         parse_assignment: |site| {
             Some(crate::Assignment {
                 lhs: site.lhs,

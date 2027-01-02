@@ -222,8 +222,19 @@ fn foreach_stmt(cfg: &mut CfgBuilder<'_>, stmt: &ast::ForeachStmt) {
     let source = stmt
         .source()
         .map_or(V::Unknown, |v| expression(cfg, v.syntax()));
-    let Some(start) = cfg.fallible(n, Inst::new(Op::IterationStart { asynchronous }, [source]))
-    else {
+    let indexed = cfg
+        .local(n)
+        .is_some_and(|id| cfg.context.operations.indexed_iterations.contains(&id));
+    let Some(start) = cfg.fallible(
+        n,
+        Inst::new(
+            Op::IterationStart {
+                asynchronous,
+                indexed,
+            },
+            [source],
+        ),
+    ) else {
         cfg.leave_scope(scope);
         return;
     };

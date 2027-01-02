@@ -49,7 +49,10 @@ impl Selection {
     }
 
     fn parse(&mut self, source: &str) -> LigninFileTree {
-        let mut tree = parse_view(&self.view, source, false);
+        self.with_diagnostics(parse_view(&self.view, source, false))
+    }
+
+    fn with_diagnostics(&mut self, mut tree: LigninFileTree) -> LigninFileTree {
         if !self.errors.is_empty() {
             self.errors.extend_from_slice(&tree.diagnostics);
             self.errors.sort_by_key(|e| e.range.start.0);
@@ -187,6 +190,9 @@ impl CsharpPreprocessor {
                     range,
                 ))
             };
+            if matches!(keyword, "else" | "endif") && !arg.is_empty() {
+                error("unexpected text after conditional compilation directive");
+            }
             let mut test = |group| {
                 let value = Expr::evaluate(arg, |name| {
                     Truth::constant(
@@ -196,9 +202,13 @@ impl CsharpPreprocessor {
                             .unwrap_or_else(|| symbols.contains(name)),
                     )
                 });
-                let Some(Truth::Known(value, _)) = value else {
-                    error("invalid conditional compilation expression");
-                    return false;
+                let value = match value {
+                    Ok(Truth::Known(value, _)) => value,
+                    Ok(Truth::Unknown(_)) => unreachable!("all project symbols have a value"),
+                    Err(message) => {
+                        error(message);
+                        return false;
+                    }
                 };
                 // A written alternative can be unreachable under *all*
                 // configurations, for example the body of #if false.
@@ -298,25 +308,37 @@ impl lignin_sem::PreprocessSourceHook for CsharpPreprocessor {
     }
 }
 
+/// The grammar mode requested before any configuration selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CsharpSourceView {
+    /// Literal `#if false` bodies are disabled.
+    Source,
+    /// Include syntactically complete alternatives even under `#if false`.
+    Written,
+}
+
 /// A source parse may need to select a configuration to join split syntax.
 #[derive(Clone, Debug)]
 pub struct CsharpSourceParse {
     pub tree: LigninFileTree,
+    pub view: CsharpSourceView,
     /// True if one or more conditional groups were resolved using file-local
     /// symbols. Other alternatives in those groups are only present as trivia.
     pub used_configuration: bool,
+    /// Original half-open UTF-8 byte ranges replaced by the file-local
+    /// configuration. Correlated groups may require selecting the entire file.
+    pub configured_ranges: Vec<Range<usize>>,
+}
+
+/// Recover split constructs while keeping independent source alternatives.
+pub fn parse_csharp_view(source: &str) -> CsharpSourceParse {
+    parse_source_view(source, CsharpSourceView::Source)
 }
 
 /// Parse syntactically complete alternatives, including code under `#if false`.
 /// Check `used_configuration` even if there are no syntax diagnostics.
 pub fn parse_csharp_written(source: &str) -> CsharpSourceParse {
-    if !source.contains('#') {
-        return CsharpSourceParse {
-            tree: parse_file(source),
-            used_configuration: false,
-        };
-    }
-    parse_source_view(source, true, parse_view(source, source, true))
+    parse_source_view(source, CsharpSourceView::Written)
 }
 
 fn parse_view(view: &str, source: &str, written: bool) -> LigninFileTree {
@@ -347,20 +369,23 @@ fn directive(line: &str) -> (&str, &str) {
 
 /// A conditional can split an expression, signature or unmatched brace. Select a complete
 /// configuration for that group only, preserving independent alternatives elsewhere.
-pub(super) fn parse_source_view(
-    source: &str,
-    written: bool,
-    original: LigninFileTree,
-) -> CsharpSourceParse {
-    match resolve_split_syntax(source, written, &original) {
-        Some(tree) => CsharpSourceParse {
-            tree,
-            used_configuration: true,
-        },
-        None => CsharpSourceParse {
-            tree: original,
-            used_configuration: false,
-        },
+fn parse_source_view(source: &str, view: CsharpSourceView) -> CsharpSourceParse {
+    let written = view == CsharpSourceView::Written;
+    let mut tree = parse_view(source, source, written && source.contains('#'));
+    let mut configured_ranges = Vec::new();
+    if source.contains('#') {
+        let mut selection = CsharpPreprocessor::default().select(source);
+        if !selection.errors.is_empty() {
+            tree = selection.with_diagnostics(tree);
+        } else if let Some(recovered) = resolve_split_syntax(source, written, &tree, &selection) {
+            (tree, configured_ranges) = recovered;
+        }
+    }
+    CsharpSourceParse {
+        tree,
+        view,
+        used_configuration: !configured_ranges.is_empty(),
+        configured_ranges,
     }
 }
 
@@ -368,27 +393,24 @@ fn resolve_split_syntax(
     source: &str,
     written: bool,
     original: &LigninFileTree,
-) -> Option<LigninFileTree> {
+    selection: &Selection,
+) -> Option<(LigninFileTree, Vec<Range<usize>>)> {
     let split = |tree: &LigninFileTree| {
         let tail = source
             .get(tree.diagnostics.first()?.range.start.0 as usize..)?
             .trim_start();
         let at = source.len() - tail.len();
-        let line = tail.lines().next()?;
+        let line = tail.split(NEWLINES).next()?;
         (line.starts_with('#') && matches!(directive(line).0, "if" | "elif" | "else" | "endif"))
             .then_some(at)
     };
     let mut at = split(original)?;
-    let selection = CsharpPreprocessor::default().select(source);
-    if !selection.errors.is_empty() {
-        return None;
-    }
     let mut view = source.to_owned();
     // Each pass must resolve a previously unselected group.
-    let mut resolved = BTreeSet::new();
+    let mut resolved = BTreeMap::new();
     loop {
         let (group, active_parent) = selection.groups.iter().find(|(r, _)| r.contains(&at))?;
-        if !resolved.insert(group.start) {
+        if resolved.insert(group.start, group.clone()).is_some() {
             break;
         }
         if *active_parent {
@@ -397,11 +419,14 @@ fn resolve_split_syntax(
             // In the source view an inactive parent is still visible. Resolve the
             // nested group independently so its shared body keeps its delimiters.
             let nested = CsharpPreprocessor::default().select(&source[group.clone()]);
+            if !nested.errors.is_empty() {
+                break;
+            }
             view.replace_range(group.clone(), &nested.view);
         }
         let tree = parse_view(&view, source, written);
         if tree.diagnostics.is_empty() && !tree.is_incomplete() {
-            return Some(tree);
+            return Some((tree, resolved.into_values().collect()));
         }
         let Some(next) = split(&tree) else { break };
         if next == at {
@@ -411,7 +436,8 @@ fn resolve_split_syntax(
     }
     // Correlated groups may open and close a single block in separate directives.
     let tree = parse_view(&selection.view, source, written);
-    (tree.diagnostics.is_empty() && !tree.is_incomplete()).then_some(tree)
+    (tree.diagnostics.is_empty() && !tree.is_incomplete())
+        .then(|| (tree, std::iter::once(0..source.len()).collect()))
 }
 
 fn mask(source: &str, view: &mut [u8], mut start: usize, end: usize) {
@@ -567,7 +593,8 @@ fn satisfy<'a>(
             let value = Expr::evaluate(expr, |name| match values.get(name) {
                 Some(&value) => Truth::Known(value, BTreeSet::from([name])),
                 None => Truth::Unknown(name),
-            })?;
+            })
+            .ok()?;
             result = result.logical(value.negate(!expected), false);
         }
         match result {
@@ -597,16 +624,19 @@ fn satisfy<'a>(
 struct Expr<'a, F> {
     rest: &'a str,
     symbol: F,
+    error: &'static str,
 }
 
 impl<'a, F: Fn(&'a str) -> Truth<'a>> Expr<'a, F> {
-    fn evaluate(input: &'a str, symbol: F) -> Option<Truth<'a>> {
+    fn evaluate(input: &'a str, symbol: F) -> Result<Truth<'a>, &'static str> {
         let mut expr = Self {
             rest: input,
             symbol,
+            error: "invalid conditional compilation expression",
         };
-        let result = expr.or(0)?;
-        expr.rest.trim().is_empty().then_some(result)
+        expr.or(0)
+            .filter(|_| expr.rest.trim().is_empty())
+            .ok_or(expr.error)
     }
 
     fn eat(&mut self, s: &str) -> bool {
@@ -655,6 +685,7 @@ impl<'a, F: Fn(&'a str) -> Truth<'a>> Expr<'a, F> {
         }
         let value = if self.eat("(") {
             if depth >= 128 {
+                self.error = "conditional compilation expression exceeds 128 nested parentheses";
                 return None;
             }
             let value = self.or(depth + 1)?;

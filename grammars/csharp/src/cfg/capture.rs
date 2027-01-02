@@ -295,7 +295,7 @@ fn sources(n: &Node, path: &[Member], out: &mut Vec<(String, Vec<Member>)>) {
                 sources(value, path, out);
             } else if let Some((Member::Field(name), rest)) = path.split_first() {
                 for (i, (label, value)) in items.iter().enumerate() {
-                    if label.as_ref() == Some(name) || *name == format!("Item{}", i + 1) {
+                    if label.as_ref() == Some(name) || *name == tuple::field(i) {
                         sources(value, rest, out);
                     }
                 }

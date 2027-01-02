@@ -50,11 +50,7 @@ pub enum Member {
 }
 
 impl Member {
-    pub(super) fn tuple(index: usize) -> Self {
-        Self::Field(format!("Item{}", index + 1))
-    }
-
-    /// Named tuple elements and ItemN denote the same storage, including
+    /// A tuple field and its alias denote the same storage, including
     /// when a write reaches the element through a ref or a captured path.
     pub(super) fn storage(
         &self,
@@ -64,9 +60,9 @@ impl Member {
         if let AbstractLoc::Tuple { shape, .. } = object
             && let Self::Field(name) = self
             && let crate::Opcode::Tuple(names) = &body.instructions[&shape].op
-            && let Some(index) = names.iter().position(|label| label.as_ref() == Some(name))
+            && let Some((field, _)) = names.iter().find(|(_, label)| label.as_ref() == Some(name))
         {
-            return std::borrow::Cow::Owned(Self::tuple(index));
+            return std::borrow::Cow::Owned(Self::Field(field.clone()));
         }
         std::borrow::Cow::Borrowed(self)
     }

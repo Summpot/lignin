@@ -4,6 +4,23 @@ use lignin_sem::ssa::{Bindings, Definition, SsaBody, TypeRef};
 use std::collections::BTreeSet;
 
 impl Types<'_> {
+    pub(super) fn indexed_iteration(&self, scope: &Scope, ty: &str) -> bool {
+        // The array rank is sufficient even when its element type is unavailable.
+        if let Some((_, rank)) = ty
+            .trim_end_matches('?')
+            .strip_suffix(']')
+            .and_then(|s| s.rsplit_once('['))
+            && rank.chars().all(|c| c == ',')
+        {
+            return true;
+        }
+        match self.parse(scope, ty) {
+            Some(TypeRef::Array(..)) => true,
+            Some(TypeRef::Named(name, _)) => name == "System.String",
+            _ => false,
+        }
+    }
+
     fn element(&self, collection: &TypeRef, asynchronous: bool) -> Option<TypeRef> {
         if !asynchronous {
             if let TypeRef::Array(element, _) = collection {
@@ -79,7 +96,7 @@ impl Types<'_> {
                 return None;
             };
             let start = &ssa.instructions[start];
-            let Op::IterationStart { asynchronous } = start.op else {
+            let Op::IterationStart { asynchronous, .. } = start.op else {
                 return None;
             };
             let collection = self.parse(scope, ssa.type_name_in(start.inputs[0], bindings)?)?;

@@ -403,9 +403,10 @@ impl<'a> CfgBuilder<'a> {
                     self.stored_members.insert(place.name.clone());
                 }
                 Op::Tuple(names) => {
-                    self.stored_members.extend(names.iter().flatten().cloned());
-                    self.stored_members
-                        .extend((1..=names.len()).map(|i| format!("Item{i}")));
+                    for (field, alias) in names {
+                        self.stored_members.insert(field.clone());
+                        self.stored_members.extend(alias.iter().cloned());
+                    }
                 }
                 _ => {}
             }
@@ -493,7 +494,7 @@ impl<'a> CfgBuilder<'a> {
         name: String,
         arguments: Vec<CallArgument>,
     ) -> Operand {
-        self.invoke_with_callback(n, receiver, name, arguments, None)
+        self.invoke_with_callback(n, receiver, name, arguments, None, false)
     }
 
     /// Snapshot a possible delegate field before arguments can overwrite it.
@@ -515,10 +516,13 @@ impl<'a> CfgBuilder<'a> {
         name: String,
         arguments: Vec<CallArgument>,
         callback: Option<Operand>,
+        is_delegate: bool,
     ) -> Operand {
         let has_receiver = receiver.is_some();
+        debug_assert!(!is_delegate || has_receiver);
         self.call(n, receiver, arguments, callback, |arguments| Op::Call {
             receiver: has_receiver,
+            is_delegate,
             name,
             arguments,
         })

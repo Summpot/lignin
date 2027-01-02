@@ -345,7 +345,7 @@ impl Project {
         None
     }
 
-    fn declares(&self, owner: &str, name: &str) -> bool {
+    pub(super) fn declares(&self, owner: &str, name: &str) -> bool {
         self.members
             .get(owner)
             .is_some_and(|m| m.contains_key(name))

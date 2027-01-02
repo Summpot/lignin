@@ -1,9 +1,9 @@
 use lignin_lang_csharp::{
-    CsharpPreprocessor,
+    CsharpLanguage, CsharpPreprocessor, CsharpSourceView,
     ast::{self, static_token_text as text},
-    parse_csharp, parse_csharp_written,
+    parse_csharp, parse_csharp_view, parse_csharp_written,
 };
-use lignin_std::AstNode;
+use lignin_std::{AstNode, StaticSyntaxLanguage};
 use lignin_syntax::{LigninFileTree, SyntaxNode};
 
 fn valid(source: &str, tree: &LigninFileTree) {
@@ -288,10 +288,23 @@ fn project_symbols_are_scoped_and_inactive_text_cannot_mask_a_directive() {
 #[test]
 fn source_and_configuration_views_preserve_split_headers_and_other_conditionals() {
     let src = "class C {\n#if A\nvoid M(int x)\n#else\nvoid M(string x)\n#endif\n{\n#if B\nYes();\n#else\nNo();\n#endif\n#if false\nDisabled();\n#endif\n}\n}";
-    let source = parse_csharp(src);
-    valid(src, &source);
-    assert_eq!(calls(&source), ["Yes", "No"]);
+    for raw in [parse_csharp(src), CsharpLanguage::parse_file(src, None)] {
+        assert_eq!(raw.live_root.text(text), src);
+        assert!(!raw.diagnostics.is_empty());
+    }
+    let source = parse_csharp_view(src);
+    valid(src, &source.tree);
+    assert_eq!(source.view, CsharpSourceView::Source);
+    assert!(source.used_configuration);
+    assert_eq!(source.configured_ranges.len(), 1);
+    assert_eq!(
+        source.configured_ranges[0],
+        src.find("#if A").unwrap()..src.find("\n{").unwrap()
+    );
+    assert_eq!(calls(&source.tree), ["Yes", "No"]);
     let written = parse_csharp_written(src);
+    assert_eq!(written.view, CsharpSourceView::Written);
+    assert_eq!(written.configured_ranges, source.configured_ranges);
     assert!(written.used_configuration);
     valid(src, &written.tree);
     assert_eq!(calls(&written.tree), ["Yes", "No", "Disabled"]);
@@ -322,6 +335,10 @@ fn written_parse_reports_selection_only_when_it_recovered_split_syntax() {
     assert_eq!(calls(&parsed.tree), ["Receive"]);
 
     let complete = "#if false\nHidden();\n#else\nVisible();\n#endif";
+    let source = parse_csharp_view(complete);
+    assert!(!source.used_configuration);
+    assert!(source.configured_ranges.is_empty());
+    assert_eq!(calls(&source.tree), ["Visible"]);
     let parsed = parse_csharp_written(complete);
     assert!(!parsed.used_configuration);
     valid(complete, &parsed.tree);
@@ -357,6 +374,7 @@ fn incomplete_directives_and_nested_bodies_keep_original_byte_offsets() {
         let prefix = &src[..end];
         for tree in [
             parse_csharp(prefix),
+            parse_csharp_view(prefix).tree,
             parse_csharp_written(prefix).tree,
             spring.parse(prefix),
             CsharpPreprocessor::default().parse(prefix),
@@ -388,6 +406,8 @@ fn malformed_conditional_compilation_reports_original_offsets() {
         "#else\n",
         "#if (DEBUG || )\nA();\n#endif",
         "#if X\n#else\n#elif Y\n#endif",
+        "#if X\n#else junk\n#endif",
+        "#if X\n#endif junk",
     ] {
         let t = CsharpPreprocessor::default().parse(s);
         assert!(!t.diagnostics.is_empty(), "{s}");
@@ -403,6 +423,35 @@ fn malformed_conditional_compilation_reports_original_offsets() {
         "{:?}",
         t.diagnostics
     );
+}
+
+#[test]
+fn conditional_expression_limit_is_diagnosed_in_every_preprocessed_view() {
+    let source = |depth| {
+        format!(
+            "// 中文\r\n#if {}true{}\r\nOk();\r\n#endif",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        )
+    };
+    let limit = source(128);
+    let pp = CsharpPreprocessor::default();
+    valid(&limit, &pp.parse(&limit));
+    let deep = source(129);
+    for tree in [
+        pp.parse(&deep),
+        parse_csharp_view(&deep).tree,
+        parse_csharp_written(&deep).tree,
+    ] {
+        assert_eq!(tree.live_root.text(text), deep);
+        let error = tree
+            .diagnostics
+            .iter()
+            .find(|d| d.message.contains("128 nested parentheses"))
+            .unwrap();
+        assert_eq!(error.range.start.0 as usize, deep.find("#if").unwrap());
+        assert_eq!(error.range.end.0 as usize, deep.find("\r\nOk").unwrap());
+    }
 }
 
 #[test]
