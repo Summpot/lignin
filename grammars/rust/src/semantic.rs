@@ -1,26 +1,8 @@
 use crate::{ast::SyntaxKind, generated::parser_lir::raw_tokens};
 use lignin_sem::{
-    BuiltinScope, CfgSyntaxKinds, EdgeLabel::*, ImportSite, ParsedImport, ScopeLanguageConfig,
-    WrapperKind,
+    BuiltinScope, EdgeLabel::*, ImportSite, ParsedImport, ScopeLanguageConfig, WrapperKind,
 };
 use lignin_std::RawSyntaxKind;
-
-pub(super) fn cfg_kinds() -> CfgSyntaxKinds {
-    use SyntaxKind::*;
-    CfgSyntaxKinds {
-        case_kinds: vec![MatchArm as u16],
-        else_token_kinds: vec![KwElse as u16],
-        break_token_kinds: vec![KwBreak as u16],
-        continue_token_kinds: vec![KwContinue as u16],
-        stmt_kinds: vec![
-            ExprStmt as u16,
-            LetStmt as u16,
-            CallExpr as u16,
-            MacroStmt as u16,
-        ],
-        ..CfgSyntaxKinds::from_sem_tables(&crate::sem_tables::SEM_FACT_TABLES)
-    }
-}
 
 pub(super) const SCOPE: ScopeLanguageConfig = ScopeLanguageConfig {
     language_name: crate::sem_tables::SEM_FACT_TABLES.language_name,
