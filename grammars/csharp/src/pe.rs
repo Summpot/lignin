@@ -386,6 +386,7 @@ fn read(meta: &Metadata<'_>) -> cildec::Result<Vec<PeMethod>> {
                 name: name.into(),
                 constructor: ctor,
                 is_static: !sig.has_this,
+                nullable_receiver: false,
                 overridable: method.flags & (VIRTUAL | FINAL) == VIRTUAL,
                 fields: Default::default(),
                 return_type: names.type_(&sig.return_type.type_),
