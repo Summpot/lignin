@@ -124,9 +124,9 @@ pub enum Opcode {
         safe: bool,
     },
     TypeTest(String),
-    /// Ordered elements with optional source-level names.
-    Tuple(Vec<Option<String>>),
-    TupleElement(usize),
+    /// Ordered storage names and optional source-level aliases.
+    Tuple(Vec<(String, Option<String>)>),
+    TupleElement(String),
     FieldAddr(String),
     IndexAddr,
     /// Take a lexical address, or freeze the field/index address in input zero.
@@ -141,6 +141,8 @@ pub enum Opcode {
     Call {
         name: String,
         receiver: bool,
+        /// The receiver itself is invoked as a callable value.
+        is_delegate: bool,
         arguments: Vec<CfgArgument>,
     },
     Alloc {
@@ -169,6 +171,8 @@ pub enum Opcode {
     MonitorExit,
     IterationStart {
         asynchronous: bool,
+        /// Only a null source can fail. Advancing, reading and ending cannot throw.
+        indexed: bool,
     },
     IterationNext {
         asynchronous: bool,

@@ -6,7 +6,10 @@ pub use generated::{ast, sem_tables};
 mod bodies;
 pub use bodies::{CsharpBody, CsharpDeclaration, executable_bodies};
 mod preprocessor;
-pub use preprocessor::{CsharpPreprocessor, CsharpSourceParse, parse_csharp_written};
+pub use preprocessor::{
+    CsharpPreprocessor, CsharpSourceParse, CsharpSourceView, parse_csharp_view,
+    parse_csharp_written,
+};
 
 #[cfg(feature = "sem")]
 mod cfg;
@@ -14,8 +17,10 @@ mod cfg;
 pub mod pe;
 
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
-use lignin_syntax::{BoundaryReuseCtx, LigninFileTree};
+use lignin_syntax::LigninFileTree;
 
+/// The syntax driver always uses the generated grammar, including for incremental
+/// parses. Use [`parse_csharp_view`] to opt into split-directive recovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CsharpLanguage;
 
@@ -25,14 +30,6 @@ impl StaticSyntaxLanguage for CsharpLanguage {
     const EXTENSIONS: &'static [&'static str] = &["cs", "csx"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
-
-    fn parse_file(source: &str, reuse: Option<&BoundaryReuseCtx>) -> LigninFileTree {
-        let tree = match reuse {
-            Some(r) => (Self::PARSER.parse_file_with_reuse)(source, r),
-            None => (Self::PARSER.parse_file)(source),
-        };
-        preprocessor::parse_source_view(source, false, tree).tree
-    }
 }
 
 #[cfg(feature = "sem")]
@@ -67,10 +64,12 @@ impl lignin_ql::StaticQueryLanguage for CsharpLanguage {
     };
 }
 
+/// Raw generated syntax. No configuration is selected to repair split syntax.
 pub fn parse_csharp(source: &str) -> LigninFileTree {
     CsharpLanguage::parse_file(source, None)
 }
 
+/// The typed root of the raw generated parse.
 pub fn parse_csharp_root(source: &str) -> Option<ast::CompilationUnit> {
     CsharpLanguage::parse_root(source)
 }

@@ -241,6 +241,7 @@ pub struct Assignment {
     pub context_manager: bool,
 }
 
+/// Default for languages with alphabetic names, digits and underscores.
 pub fn identifier(s: &str) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c == '_' || c.is_alphabetic())
@@ -248,8 +249,13 @@ pub fn identifier(s: &str) -> bool {
 }
 
 impl Assignment {
-    fn member_field(&self, tables: &OwnedSemFactTables, kind: u16, slot: u16) -> Option<&str> {
-        tables.boundary_rules.iter().find_map(|rule| {
+    fn member_field(
+        &self,
+        driver: &TableDrivenSemanticDriver,
+        kind: u16,
+        slot: u16,
+    ) -> Option<&str> {
+        driver.tables.boundary_rules.iter().find_map(|rule| {
             let lignin_base::BoundaryRule::MemberWrite {
                 kind: owner,
                 slot: lhs,
@@ -263,7 +269,8 @@ impl Assignment {
                 return None;
             }
             let (target, field) = self.lhs.split_once(*separator)?;
-            (target.trim() == receiver && identifier(field.trim())).then_some(field.trim())
+            (target.trim() == receiver && (driver.scope_config.is_identifier)(field.trim()))
+                .then_some(field.trim())
         })
     }
 }
@@ -386,6 +393,62 @@ impl TableDrivenSemanticDriver {
         })
     }
 
+    /// Match the normalized target against whole grammar-selected references in
+    /// source order. Reject the entire list if a member, index or other expression
+    /// leaves unmatched text, so its receiver cannot become a declaration.
+    fn assignment_targets(
+        &self,
+        arena: &GreenArena,
+        node: NodeId,
+        lhs_slot: u16,
+        write: &Assignment,
+    ) -> Option<Vec<(NodeId, String)>> {
+        if write.binding == AssignmentBinding::Existing {
+            return None;
+        }
+        let DecodedSlot::LocalNode(lhs) = arena.node_slots(node).get(lhs_slot as usize)?.decode()
+        else {
+            return None;
+        };
+        let mut rest = write.lhs.trim();
+        let mut targets = Vec::new();
+        let mut work = vec![NodeId(lhs)];
+        while let Some(n) = work.pop() {
+            let kind = arena.nodes[n.0 as usize].kind;
+            let slot = self.tables.scope_rules.iter().find_map(|r| match r.action {
+                OwnedScopeAction::Reference { name_slot, .. } if r.node_kind == kind => {
+                    Some(name_slot)
+                }
+                _ => None,
+            });
+            if let Some(slot) = slot {
+                let name = text_at_slot(arena, n, slot as usize, &self.tokens)?;
+                if !(self.scope_config.is_identifier)(&name) {
+                    return None;
+                }
+                if !targets.is_empty() {
+                    rest = rest
+                        .strip_prefix(self.scope_config.binding_separator?)?
+                        .trim_start();
+                }
+                rest = rest.strip_prefix(&name)?.trim_start();
+                targets.push((n, name));
+            } else {
+                work.extend(
+                    arena
+                        .node_slots(n)
+                        .iter()
+                        .rev()
+                        .filter_map(|s| match s.decode() {
+                            DecodedSlot::LocalNode(child) => Some(NodeId(child)),
+                            _ => None,
+                        }),
+                );
+            }
+        }
+        rest.is_empty().then_some(targets)
+    }
+
     fn module_values(
         &self,
         ctx: &SemanticBuildCtx<'_>,
@@ -409,39 +472,14 @@ impl TableDrivenSemanticDriver {
             let Some(write) = self.assignment(arena, node, lhs_slot, rhs_slot) else {
                 continue;
             };
-            if write.binding == AssignmentBinding::Existing
-                || !write.lhs.split(',').all(|n| identifier(n.trim()))
-            {
-                continue;
-            }
-            let Some(DecodedSlot::LocalNode(lhs)) = arena
-                .node_slots(node)
-                .get(lhs_slot as usize)
-                .map(|s| s.decode())
-            else {
+            let Some(targets) = self.assignment_targets(arena, node, lhs_slot, &write) else {
                 continue;
             };
-            let mut work = vec![NodeId(lhs)];
-            while let Some(n) = work.pop() {
-                let k = arena.nodes[n.0 as usize].kind;
-                if let Some(slot) = self.tables.scope_rules.iter().find_map(|r| match r.action {
-                    OwnedScopeAction::Reference { name_slot, .. } if r.node_kind == k => {
-                        Some(name_slot)
-                    }
-                    _ => None,
-                }) && let Some(name) = text_at_slot(arena, n, slot as usize, &self.tokens)
-                    && let Some(local) = ctx.ast_ids.local_of(n)
-                {
+            for (n, name) in targets {
+                if let Some(local) = ctx.ast_ids.local_of(n) {
                     names.push((
                         ctx.interner.intern(&name),
                         CanonicalAstId::new(ctx.file_id, ctx.boundary_id, local),
-                    ));
-                } else {
-                    work.extend(arena.node_slots(n).iter().rev().filter_map(
-                        |s| match s.decode() {
-                            DecodedSlot::LocalNode(id) => Some(NodeId(id)),
-                            _ => None,
-                        },
                     ));
                 }
             }
@@ -764,7 +802,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                 }
                 if let OwnedTypingAction::AssignFlow { lhs_slot, rhs_slot } = &rule.action
                     && let Some(write) = self.assignment(arena, nid, *lhs_slot, *rhs_slot)
-                    && let Some(field) = write.member_field(&self.tables, hdr.kind, *lhs_slot)
+                    && let Some(field) = write.member_field(self, hdr.kind, *lhs_slot)
                     && let Some(local) = ctx.ast_ids.local_of(nid)
                 {
                     contributions.push(UnresolvedAttrContribution {
@@ -825,6 +863,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
         boundary: &GreenSubtree,
     ) -> BodyScopeGraph {
         let mut graph = ScopeGraph::new();
+        let identifier = self.scope_config.is_identifier;
         let skip_class = self.scope_config.skip_class_lex_for_nested_fn;
         let entry_port = graph.new_tagged_scope(ScopeTag::Function);
         let mut stub_entry_scopes = BTreeMap::new();
@@ -1166,9 +1205,7 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                         } else {
                             node_scope
                         };
-                        has_member_write |= write
-                            .member_field(&self.tables, hdr.kind, *lhs_slot)
-                            .is_some();
+                        has_member_write |= write.member_field(self, hdr.kind, *lhs_slot).is_some();
                         if identifier(write.lhs.trim())
                             && let Some(local) = ctx.ast_ids.local_of(nid)
                         {
@@ -1183,34 +1220,12 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                                 },
                             );
                         }
-                        if write.binding == AssignmentBinding::Existing
-                            || !write.lhs.split(',').all(|name| identifier(name.trim()))
-                        {
-                            continue;
-                        }
-                        let Some(DecodedSlot::LocalNode(lhs)) = arena
-                            .node_slots(nid)
-                            .get(*lhs_slot as usize)
-                            .map(|s| s.decode())
+                        let Some(targets) = self.assignment_targets(arena, nid, *lhs_slot, &write)
                         else {
                             continue;
                         };
-                        let mut names = vec![NodeId(lhs)];
-                        while let Some(node) = names.pop() {
-                            let kind = arena.nodes[node.0 as usize].kind;
-                            if let Some(slot) =
-                                self.tables.scope_rules.iter().find_map(|r| match r.action {
-                                    OwnedScopeAction::Reference { name_slot, .. }
-                                        if r.node_kind == kind =>
-                                    {
-                                        Some(name_slot)
-                                    }
-                                    _ => None,
-                                })
-                                && let Some(name) =
-                                    text_at_slot(arena, node, slot as usize, &self.tokens)
-                                && let Some(local) = ctx.ast_ids.local_of(node)
-                            {
+                        for (node, name) in targets {
+                            if let Some(local) = ctx.ast_ids.local_of(node) {
                                 let symbol = ctx.interner.intern(&name);
                                 if self.scope_config.ignored_binding != Some(name.as_str())
                                     && !name_jumps.contains_key(&symbol)
@@ -1232,13 +1247,6 @@ impl SemanticDriver for TableDrivenSemanticDriver {
                                         },
                                     );
                                 }
-                            } else {
-                                names.extend(arena.node_slots(node).iter().rev().filter_map(|s| {
-                                    match s.decode() {
-                                        DecodedSlot::LocalNode(child) => Some(NodeId(child)),
-                                        _ => None,
-                                    }
-                                }));
                             }
                         }
                     }
@@ -1329,6 +1337,81 @@ mod tests {
     use lignin_std::{StaticScopeAction, StaticTypingAction};
     use lignin_std::{StaticScopeRule, StaticTypingRule};
     use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
+
+    #[test]
+    fn module_and_local_targets_match_the_configured_reference_list() {
+        let tables = StaticSemFactTables {
+            language_name: "test",
+            boundary_rules: &[],
+            trait_impls: &[],
+            scope_rules: &[StaticScopeRule {
+                name: "reference",
+                node_kind: 3,
+                action: StaticScopeAction::Reference {
+                    name_slot: 0,
+                    namespace: "Value",
+                },
+            }],
+            typing_rules: &[StaticTypingRule {
+                name: "assignment",
+                node_kind: 1,
+                action: StaticTypingAction::AssignFlow {
+                    lhs_slot: 0,
+                    rhs_slot: 1,
+                },
+            }],
+        };
+        let drv = TableDrivenSemanticDriver::new(
+            Arc::new(OwnedSemFactTables::from_static(&tables, "")),
+            ScopeLanguageConfig {
+                module_assignments: true,
+                is_identifier: |s| s.strip_prefix('$').is_some_and(identifier),
+                binding_separator: Some("|"),
+                parse_assignment: |site| {
+                    Some(Assignment {
+                        lhs: site.lhs,
+                        rhs: site.rhs,
+                        binding: AssignmentBinding::Local,
+                        ..Default::default()
+                    })
+                },
+                ..ScopeLanguageConfig::DEFAULT
+            },
+            TokenText::Static(|_| None),
+        );
+        for (src, count) in [
+            ("$a|$b=1", 2),
+            ("$a.$b=1", 0),
+            ("$a,$b=1", 0),
+            ("$a|$1=1", 0),
+        ] {
+            let mut rt = HostRuntime::new();
+            rt.start_node(1, false, 0);
+            rt.start_node(2, false, 0);
+            for offset in [0, 3] {
+                if offset > 0 {
+                    rt.push_token(21, 2, 1, true);
+                }
+                rt.start_node(3, false, 0);
+                rt.push_token(20, offset, 2, true);
+                rt.finish_node();
+            }
+            rt.finish_node();
+            rt.push_token(22, 5, 2, true);
+            rt.finish_node();
+            let tree = TreeSink::build(src, &rt.events, TreeSinkConfig::simple(|_| None));
+            let ctx = SemanticBuildCtx {
+                file_id: FileId(1),
+                boundary_id: BoundaryId::ROOT,
+                ast_ids: &tree.ast_ids,
+                interner: &ConcurrentInterner::new(),
+            };
+            let module = drv.extract_module_interface(&ctx, &tree.subtree);
+            let body = drv.build_body_scope_graph(&ctx, &tree.subtree);
+            assert_eq!(module.exports.len(), count, "{src}");
+            assert_eq!(body.graph.decls.len(), count, "{src}");
+        }
+    }
 
     #[test]
     fn table_driven_driver_extracts_decls_refs_local_imports_and_typed_summary() {
@@ -1428,7 +1511,7 @@ mod tests {
         assert!(body.has_member_write);
         assert_eq!(body.local_imports.len(), 1);
         assert_eq!(&*body.local_imports[0].specifier, "os");
-        assert!(body.graph.decls.len() >= 1);
+        assert!(!body.graph.decls.is_empty());
         assert_eq!(body.graph.refs.len(), 1);
         let res = body
             .graph

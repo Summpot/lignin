@@ -492,6 +492,13 @@ fn delegate_parameters_have_the_same_receiver_in_cfg_and_ssa() {
     let ssa = bodies[0].ssa();
     assert_eq!(cfg.instructions, ssa.cfg.instructions);
     let invoke = call(&ssa, "Invoke");
+    assert!(matches!(
+        ssa.instructions[&invoke].op,
+        Opcode::Call {
+            is_delegate: true,
+            ..
+        }
+    ));
     let receiver = ssa.instructions[&invoke].inputs[0];
     assert_eq!(ssa.canonical(receiver), ssa.parameters[0]);
     let facts = ssa.analyze(&Calls::new());
@@ -501,6 +508,32 @@ fn delegate_parameters_have_the_same_receiver_in_cfg_and_ssa() {
             .invokes
             .contains(&AccessPath::new(Target::Argument(0)))
     );
+}
+
+#[test]
+fn invocation_and_iteration_flags_follow_csharp_binding() {
+    let b = bodies(
+        "class C {
+        void Run(C obj, Action action, string s, System.String t, int[,] array, Items items) {
+            obj.Invoke(); action.Invoke();
+            foreach(var x in s) {} foreach(var x in t) {} foreach(var x in array) {}
+            foreach(var x in items) {} await foreach(var x in array) {}
+        }
+        void Invoke() {}
+    }",
+    )
+    .remove(0);
+    let mut calls = Vec::new();
+    let mut loops = Vec::new();
+    for inst in b.instructions.values() {
+        match &inst.op {
+            Opcode::Call { is_delegate, .. } => calls.push(*is_delegate),
+            Opcode::IterationStart { indexed, .. } => loops.push(*indexed),
+            _ => {}
+        }
+    }
+    assert_eq!(calls, [false, true]);
+    assert_eq!(loops, [true, true, true, false, false]);
 }
 
 #[test]

@@ -4,12 +4,17 @@ Choose the source view according to the analysis.
 
 | Rust entry point | Code represented by syntax nodes |
 |---|---|
-| `parse_csharp` | Complete source alternatives, with literal `#if false` bodies preserved as disabled text |
-| `parse_csharp_written` | Complete alternatives including `#if false`, with configuration selection reported in the result |
+| `parse_csharp`, `CsharpLanguage::parse_file` | Raw generated syntax. Literal `#if false` bodies are disabled text. Split constructs can produce syntax errors. |
+| `parse_csharp_view` | Source alternatives with explicit recovery for split constructs |
+| `parse_csharp_written` | Written alternatives including `#if false`, with the same recovery |
 | `CsharpPreprocessor::new(symbols).parse` | One active configuration, including file-local `#define` and `#undef` |
 
-All three views preserve original UTF-8 bytes and line breaks. When
-directives split a signature, expression or delimiter pair, a single tree
+All views preserve original UTF-8 bytes and line breaks. The syntax driver
+uses the generated parser for both fresh and incremental parses.
+`parse_csharp_root` exposes its typed root. None of these raw entry points
+selects a configuration to repair syntax or validates preprocessor expressions.
+
+When directives split a signature, expression or delimiter pair, a single tree
 may require choosing a complete configuration for that group. Use an
 explicit symbol set for control flow and run once per project configuration.
 An edit to a directive can invalidate a body whose own text is unchanged.
@@ -18,21 +23,32 @@ In a source view, alternatives share a continuation. A conditional
 explicit configuration also resolves correlations between separate
 directives that test the same symbol.
 
-`parse_csharp_written` returns a `CsharpSourceParse`. Its `used_configuration`
-flag is true when recovery selected an alternative using file-local symbols,
-even if the resulting tree has no errors. For a two-version comparison, if
+`parse_csharp_view` and `parse_csharp_written` return a `CsharpSourceParse`.
+Its `view` records the requested `CsharpSourceView` mode. Recovery starts with
+an empty project symbol set and honors file-local definitions. The
+`used_configuration` flag is true when recovery selected alternatives, even
+if the resulting tree has no errors. `configured_ranges` gives the half-open
+UTF-8 byte ranges of the selected groups, or the whole file when correlated
+groups required a single configuration. Failed recovery retains the original
+syntax and diagnostics. For a two-version comparison, if
 either side required selection, mark the comparison as partial and parse
 both versions with the same `CsharpPreprocessor` settings. Check diagnostics
 and completeness on both trees as well.
 
 ```rust
-use lignin_lang_csharp::parse_csharp_written;
+use lignin_lang_csharp::{parse_csharp_view, parse_csharp_written};
 
 let source = "#if false\nclass Hidden {}\n#else\nclass Visible {}\n#endif";
 let parsed = parse_csharp_written(source);
 assert!(!parsed.used_configuration);
 assert!(parsed.tree.diagnostics.is_empty());
 assert!(!parsed.tree.is_incomplete());
+
+let split = "class C {\n#if A\nvoid M(int x)\n#else\nvoid M(string x)\n#endif\n{}\n}";
+let parsed = parse_csharp_view(split);
+assert!(parsed.used_configuration);
+assert_eq!(parsed.configured_ranges.len(), 1);
+assert!(parsed.tree.diagnostics.is_empty());
 ```
 
 For checks that must see disabled syntax even when delimiters span branches,
@@ -56,6 +72,10 @@ let remaining = CsharpPreprocessor::new(["A"]).visit_written_branches(source, |t
 assert_eq!(views, 2);
 assert!(remaining.is_empty());
 ```
+
+The two recovery APIs and the project preprocessor report malformed
+conditionals at the original directive. Conditional expressions allow up to
+128 nested pairs of parentheses. An additional level produces a diagnostic.
 
 A call-depth error reports the original failing call. Recovery can continue
 after a delimiter, so an intact sibling declaration can still be analyzed.

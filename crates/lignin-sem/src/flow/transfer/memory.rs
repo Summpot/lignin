@@ -73,10 +73,10 @@ impl Engine<'_> {
             let Op::Tuple(names) = &self.body.instructions[&shape].op else {
                 continue;
             };
-            for i in 0..names.len() {
+            for (field, _) in names {
                 let mut cell = Cell {
                     object,
-                    member: Member::tuple(i),
+                    member: Member::Field(field.clone()),
                 };
                 let element = s.heap.get(&cell).cloned();
                 cell.object = copy;

@@ -300,8 +300,8 @@ impl<'a> Engine<'a> {
         inst: &Instruction<ValueId>,
         receiver: &Value,
     ) -> Option<BTreeSet<AccessPath>> {
-        if !matches!(&inst.op, Op::Call { receiver: true, name, arguments }
-            if (name == "Invoke" || name.is_empty()) && !arguments.is_empty())
+        if !matches!(&inst.op, Op::Call { is_delegate: true, arguments, .. }
+            if !arguments.is_empty())
             || receiver.points_to.is_empty()
         {
             return None;
@@ -370,6 +370,7 @@ impl<'a> Engine<'a> {
         if let Op::Call {
             receiver: true,
             name,
+            is_delegate,
             ..
         } = &inst.op
             && let Some(base) = s.values.get(&inst.inputs[0])
@@ -385,7 +386,7 @@ impl<'a> Engine<'a> {
             for loc in &base.points_to {
                 if let Some(paths) = s.paths.get(loc) {
                     let stored = original.is_some_and(|v| !v.points_to.contains(loc));
-                    if name == "Invoke" || name.is_empty() || stored {
+                    if *is_delegate || stored {
                         self.result.summary.invokes.extend(paths.iter().cloned());
                     } else if summary.is_none() {
                         // A member call can be a delegate-valued field on the
@@ -726,19 +727,6 @@ impl<'a> Engine<'a> {
         true
     }
 
-    fn indexed_iteration(&self, node: Node) -> bool {
-        let start = &self.body.instructions[&node];
-        matches!(
-            start.op,
-            Op::IterationStart {
-                asynchronous: false
-            }
-        ) && self
-            .body
-            .type_name(start.inputs[0])
-            .is_some_and(|ty| ty.ends_with(']') || matches!(ty, "string" | "System.String"))
-    }
-
     /// The normal edge observes the same inputs and dereference. A field
     /// access on a known non-null object cannot take its null-fault edge.
     pub fn infallible(&self, s: &State, node: Node) -> bool {
@@ -763,9 +751,9 @@ impl<'a> Engine<'a> {
             }
             Op::MonitorEnter => non_null(inst.inputs[0]),
             Op::MethodGroup => inst.inputs.first().is_none_or(|&v| non_null(v)),
-            Op::IterationStart { .. } => self.indexed_iteration(node) && non_null(inst.inputs[0]),
+            Op::IterationStart { indexed, .. } => indexed && non_null(inst.inputs[0]),
             Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
-                matches!(self.body.definitions[&inst.inputs[0]], Definition::Instruction(start) if self.indexed_iteration(start))
+                self.body.is_indexed_iterator(inst.inputs[0])
             }
             _ => false,
         }
@@ -929,7 +917,7 @@ impl<'a> Engine<'a> {
             Op::RefRead(_) | Op::RefStore | Op::RefWriteBack => {
                 self.indirect(s, node, inst, &inputs)
             }
-            Op::Tuple(_) => {
+            Op::Tuple(names) => {
                 let mut value = derive(&inputs);
                 let object = AbstractLoc::Tuple {
                     site: node,
@@ -937,18 +925,20 @@ impl<'a> Engine<'a> {
                 };
                 s.fresh(object);
                 value.points_to.insert(object);
-                for (i, element) in inputs.iter().enumerate() {
+                for ((field, _), element) in names.iter().zip(&inputs) {
                     s.heap.insert(
                         Cell {
                             object,
-                            member: Member::tuple(i),
+                            member: Member::Field(field.clone()),
                         },
                         HeapValue::new(element.clone()),
                     );
                 }
                 value
             }
-            Op::TupleElement(index) => self.project(s, id, &inputs[0], &Member::tuple(*index)),
+            Op::TupleElement(field) => {
+                self.project(s, id, &inputs[0], &Member::Field(field.clone()))
+            }
             Op::CallbackTarget(name) => {
                 let member = self.body.symbol(node).map_or_else(
                     || Member::Field(name.clone()),
@@ -1017,9 +1007,9 @@ impl<'a> Engine<'a> {
                 Value::default()
             }
             Op::MonitorExit => Value::default(),
-            Op::IterationStart { .. } => {
+            Op::IterationStart { indexed, .. } => {
                 if self
-                    .dereference(s, node, args[0], exception, !self.indexed_iteration(node))
+                    .dereference(s, node, args[0], exception, !indexed)
                     .is_none()
                 {
                     return false;
@@ -1029,12 +1019,7 @@ impl<'a> Engine<'a> {
                 iterator
             }
             Op::IterationNext { .. } | Op::IterationValue | Op::IterationEnd { .. } => {
-                // Array and string iteration uses a bounds-checked index.
-                // User enumerators can throw while advancing, reading or disposing.
-                if exception
-                    && let Definition::Instruction(start) = self.body.definitions[&args[0]]
-                    && self.indexed_iteration(start)
-                {
+                if exception && self.body.is_indexed_iterator(args[0]) {
                     return false;
                 }
                 let mut value = derive(&inputs);

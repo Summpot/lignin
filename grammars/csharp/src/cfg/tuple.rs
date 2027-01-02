@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) fn field(index: usize) -> String {
+    format!("Item{}", index + 1)
+}
+
 fn items(n: &Node) -> impl Iterator<Item = (Option<String>, Node)> {
     children(n)
         .into_iter()
@@ -27,7 +31,8 @@ pub(super) fn named_items(n: &Node) -> impl Iterator<Item = (Option<String>, Nod
 
 pub(super) fn literal(cfg: &mut CfgBuilder<'_>, n: &Node) -> V {
     let (names, values): (Vec<_>, Vec<_>) = named_items(n)
-        .map(|(name, value)| (name, expression(cfg, &value)))
+        .enumerate()
+        .map(|(i, (name, value))| ((field(i), name), expression(cfg, &value)))
         .unzip();
     cfg.value(n, Op::Tuple(names), values)
 }
@@ -36,10 +41,16 @@ pub(super) fn convert(cfg: &mut CfgBuilder<'_>, ty: &Node, value: V) -> V {
     let names: Vec<_> = children(ty)
         .into_iter()
         .filter_map(ast::TupleElement::cast)
-        .map(|element| element.name().map(|name| name.text(text).to_owned()))
+        .enumerate()
+        .map(|(i, element)| {
+            (
+                field(i),
+                element.name().map(|name| name.text(text).to_owned()),
+            )
+        })
         .collect();
     let elements: Vec<_> = (0..names.len())
-        .map(|i| cfg.value(ty, Op::TupleElement(i), [value.clone()]))
+        .map(|i| cfg.value(ty, Op::TupleElement(field(i)), [value.clone()]))
         .collect();
     cfg.value(ty, Op::Tuple(names), elements)
 }
@@ -81,7 +92,7 @@ fn extract(
     match target {
         Target::Nested(parts) => {
             for (i, part) in parts.into_iter().enumerate() {
-                let element = cfg.value(n, Op::TupleElement(i), [v.clone()]);
+                let element = cfg.value(n, Op::TupleElement(field(i)), [v.clone()]);
                 extract(cfg, n, part, element, out);
             }
         }
@@ -117,7 +128,7 @@ pub(super) fn declare(cfg: &mut CfgBuilder<'_>, pattern: &Node, value: V) {
         for item in n.children_with_tokens(text) {
             match item {
                 SyntaxElement::Node(inner) if kind(&inner) == K::Designation => {
-                    let part = cfg.value(root, Op::TupleElement(*index), [value.clone()]);
+                    let part = cfg.value(root, Op::TupleElement(field(*index)), [value.clone()]);
                     *index += 1;
                     declare(cfg, &inner, part);
                 }
@@ -126,7 +137,8 @@ pub(super) fn declare(cfg: &mut CfgBuilder<'_>, pattern: &Node, value: V) {
                     let name = tok.text(text);
                     if name != "_" {
                         let dest = cfg.declare(root, name.to_owned());
-                        let part = cfg.value(root, Op::TupleElement(*index), [value.clone()]);
+                        let part =
+                            cfg.value(root, Op::TupleElement(field(*index)), [value.clone()]);
                         cfg.assign(root, dest, part);
                     }
                     *index += 1;

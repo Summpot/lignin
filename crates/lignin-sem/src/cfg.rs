@@ -68,6 +68,10 @@ pub struct BoundOperations {
     pub operators: BTreeMap<LocalNodeIndex, OperatorCall>,
     /// Bound type of an iteration variable or an indexed element.
     pub elements: BTreeMap<LocalNodeIndex, ElementType>,
+    /// Loops lowered to non-throwing indexed access after the source null check.
+    pub indexed_iterations: BTreeSet<LocalNodeIndex>,
+    /// Calls whose apparent callable receiver resolves to an ordinary member.
+    pub member_calls: BTreeSet<LocalNodeIndex>,
     /// Direct value accesses have storage even when the value has no payload.
     pub value_receivers: BTreeMap<LocalNodeIndex, ValueReceiver>,
     /// Optional construction either wraps its input or creates an absent
@@ -882,10 +886,7 @@ impl SyntaxCfgBuilder<'_> {
         in_conditional: bool,
     ) -> Option<CfgNodeId> {
         for ch in self.child_nodes(nid) {
-            match self.build_node(ch, cur, in_conditional) {
-                Some(next) => cur = next,
-                None => return None,
-            }
+            cur = self.build_node(ch, cur, in_conditional)?;
         }
         Some(cur)
     }

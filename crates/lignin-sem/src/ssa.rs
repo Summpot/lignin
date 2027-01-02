@@ -391,6 +391,11 @@ impl SsaBody {
             .then_some(ArgumentType::Null)
     }
 
+    pub(crate) fn is_indexed_iterator(&self, value: ValueId) -> bool {
+        matches!(self.definitions[&value], Definition::Instruction(start)
+            if matches!(self.instructions[&start].op, Opcode::IterationStart { indexed: true, .. }))
+    }
+
     pub fn type_name(&self, value: ValueId) -> Option<&str> {
         self.type_name_in(value, &self.bindings)
     }

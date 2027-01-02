@@ -37,6 +37,115 @@ fn calls(body: &SsaBody) -> Vec<CfgNodeId> {
 }
 
 #[test]
+fn ordinary_names_do_not_imply_invocation_or_infallible_iteration() {
+    use lignin_sem::{
+        CfgInstruction as Inst,
+        flow::{AccessPath, Member},
+    };
+    let body = build(|b, root| {
+        for ty in ["string", "System.String", "Array[]"] {
+            let mut source = Inst::new(Opcode::Copy, [Operand::Receiver]);
+            source.ty = Some(ty.into());
+            let source = b.emit(root, source).unwrap();
+            let start = b
+                .fallible(
+                    root,
+                    Inst::new(
+                        Opcode::IterationStart {
+                            asynchronous: false,
+                            indexed: false,
+                        },
+                        [Operand::Result(source)],
+                    ),
+                )
+                .unwrap();
+            for op in [
+                Opcode::IterationNext {
+                    asynchronous: false,
+                },
+                Opcode::IterationValue,
+                Opcode::IterationEnd {
+                    asynchronous: false,
+                },
+            ] {
+                b.fallible(root, Inst::new(op, [Operand::Result(start)]));
+            }
+        }
+        for name in ["Invoke", ""] {
+            b.invoke(root, Some(Operand::Receiver), name.into(), vec![]);
+        }
+    });
+    let result = body.analyze(&Calls::new());
+    let mut iterations = 0;
+    for (&site, inst) in &body.instructions {
+        if matches!(
+            inst.op,
+            Opcode::IterationStart { .. }
+                | Opcode::IterationNext { .. }
+                | Opcode::IterationValue
+                | Opcode::IterationEnd { .. }
+        ) {
+            iterations += 1;
+            assert!(
+                result
+                    .feasible_edges
+                    .contains(&(site, body.cfg.exception_exit.unwrap()))
+            );
+        }
+    }
+    assert_eq!(iterations, 12);
+    assert_eq!(
+        result.summary.invokes,
+        ["Invoke", ""]
+            .map(|name| AccessPath {
+                root: Target::Receiver,
+                members: vec![Member::Field(name.into())]
+            })
+            .into()
+    );
+}
+
+#[test]
+fn only_delegate_calls_project_the_receivers_argument_contract() {
+    use lignin_sem::{CallArgument, flow::AccessPath};
+    for (name, is_delegate) in [("Invoke", false), ("", false), ("run", true)] {
+        let mut contracts = Calls::new();
+        let body = build(|b, root| {
+            let target = b.method_group(root, None);
+            let Operand::Result(site) = target else {
+                unreachable!()
+            };
+            contracts.insert(site, FunctionSummary::default());
+            let argument = CallArgument {
+                info: CfgArgument {
+                    syntax: LocalNodeIndex(0),
+                    name: None,
+                    mode: Default::default(),
+                },
+                value: Operand::Receiver,
+                write: None,
+            };
+            b.invoke_with_callback(
+                root,
+                Some(target),
+                name.into(),
+                vec![argument],
+                None,
+                is_delegate,
+            );
+        });
+        let result = body.analyze(&contracts);
+        assert_eq!(
+            result
+                .summary
+                .invokes
+                .contains(&AccessPath::new(Target::Receiver)),
+            !is_delegate
+        );
+    }
+}
+
+#[test]
 fn named_and_default_arguments_project_only_supplied_operands() {
     use Target::{Argument, Receiver, Result};
     use lignin_sem::flow::{AccessPath, CallEvent, Conditional, Event};

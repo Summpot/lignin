@@ -3,6 +3,12 @@
 //! Parentheses and arguments start independent chains.
 use super::*;
 
+enum Receiver {
+    None,
+    Member,
+    Delegate,
+}
+
 enum Step {
     Evaluate(Node),
     Unary(Node, Unary),
@@ -18,7 +24,7 @@ enum Step {
         site: Node,
         first_argument: usize,
         name: String,
-        receiver: bool,
+        receiver: Receiver,
         callback: Option<V>,
     },
     Argument(ast::Argument),
@@ -125,9 +131,10 @@ impl Evaluation {
                     receiver,
                     callback,
                 } => {
-                    let receiver = receiver.then(|| self.pop());
+                    let is_delegate = matches!(receiver, Receiver::Delegate);
+                    let receiver = (!matches!(receiver, Receiver::None)).then(|| self.pop());
                     let args = self.arguments.split_off(first_argument);
-                    cfg.invoke_with_callback(&site, receiver, name, args, callback)
+                    cfg.invoke_with_callback(&site, receiver, name, args, callback, is_delegate)
                 }
                 Step::Argument(arg) => {
                     self.argument(cfg, arg);
@@ -292,9 +299,19 @@ impl Evaluation {
                 );
             }
 
-            let receiver = !site.is_some_and(|id| cfg.context.static_calls.contains(&id));
-            self.invoke(n, &args, name.clone(), receiver, None);
-            if receiver {
+            if site.is_some_and(|id| cfg.context.static_calls.contains(&id)) {
+                self.invoke(n, &args, name, Receiver::None, None);
+            } else {
+                // Unresolved Invoke may dispatch a delegate. A declared method
+                // of that name on an ordinary receiver takes precedence.
+                let receiver = if name == "Invoke"
+                    && !site.is_some_and(|id| cfg.context.operations.member_calls.contains(&id))
+                {
+                    Receiver::Delegate
+                } else {
+                    Receiver::Member
+                };
+                self.invoke(n, &args, name.clone(), receiver, None);
                 self.work.push(Step::Callback(callee.clone(), name));
                 self.receiver(cfg, &callee, base);
             }
@@ -315,13 +332,13 @@ impl Evaluation {
                     || cfg.context.captures.contains_key(&name)
                     || site.is_some_and(|id| cfg.context.value_calls.contains(&id)))
             {
-                self.invoke(n, &args, "Invoke".into(), true, None);
+                self.invoke(n, &args, "Invoke".into(), Receiver::Delegate, None);
                 self.work.push(Step::Evaluate(callee));
             } else {
-                self.invoke(n, &args, name, false, callback);
+                self.invoke(n, &args, name, Receiver::None, callback);
             }
         } else {
-            self.invoke(n, &args, String::new(), true, None);
+            self.invoke(n, &args, String::new(), Receiver::Delegate, None);
             self.work.push(Step::Chain(callee));
         }
     }
@@ -331,7 +348,7 @@ impl Evaluation {
         site: Node,
         args: &ast::CallArgs,
         name: String,
-        receiver: bool,
+        receiver: Receiver,
         callback: Option<V>,
     ) {
         self.work.push(Step::Invoke {
