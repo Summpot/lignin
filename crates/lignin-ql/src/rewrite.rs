@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use lignin_base::{BoundaryId, CanonicalAstId, DeclId, FileId, LocalNodeIndex, NodeId, RuleId};
 use lignin_sem::{ExpansionMap, Namespace};
+use lignin_std::ast::TemplateHole;
 use lignin_std::{RewriteDriver, SyntaxDriver, TemplateSigil};
 use lignin_syntax::{
     DecodedSlot, GreenArena, GreenSubtree, LocalAstIdMap, NodeHeader, NodeOrigin, OverlayBuilder,
@@ -252,12 +253,10 @@ fn template_slots(
     syntax: &dyn SyntaxDriver,
     body: &str,
     sigil: &TemplateSigil,
-) -> BTreeMap<usize, SlotRewriteMeta> {
+    holes: &[TemplateHole<'_>],
+) -> Result<(RuleId, BTreeMap<usize, SlotRewriteMeta>), RewriteError> {
     let rules = syntax.rewrite_syntax();
-    let mut guards = BTreeMap::new();
-    if rules.slots.is_empty() {
-        return guards;
-    }
+    let mut failure = None;
     // Parse before interpolation. The same capture can occur in an argument,
     // a callee and the right operand of a subtraction in one template.
     for rule in rules
@@ -267,20 +266,43 @@ fn template_slots(
         .chain(rules.entries.iter().copied())
         .chain([0])
     {
-        let Ok(template) = syntax.parse_template_fragment(RuleId(rule), body, Some(sigil)) else {
-            continue;
+        let rule = RuleId(rule);
+        let mut template = match syntax.parse_template_fragment(rule, body, Some(sigil)) {
+            Ok(template) => template,
+            Err(err) => {
+                failure = Some(err.message);
+                continue;
+            }
         };
         let root = template.root;
-        if root.header().has_error()
-            || root.header().is_incomplete()
-            || template.meta_var_slots.is_empty()
-        {
+        if root.header().has_error() || root.header().is_incomplete() {
             continue;
         }
+        // Drivers must account for each occurrence, including repeated names.
+        template
+            .meta_var_slots
+            .sort_unstable_by_key(|&(start, _)| start);
+        if !template
+            .meta_var_slots
+            .iter()
+            .map(|s| s.0)
+            .eq(holes.iter().map(|h| h.range.start))
+        {
+            failure = Some("fragment did not resolve every template variable exactly once".into());
+            continue;
+        }
+        let mut guards = BTreeMap::new();
         for &(start, node) in &template.meta_var_slots {
-            let Some((parent, slot)) = find_parent_and_slot(&root.arena, root.node, node) else {
+            // A whole-fragment capture has no enclosing operator.
+            if node == root.node {
                 continue;
-            };
+            }
+            let (parent, slot) =
+                find_parent_and_slot(&root.arena, root.node, node).ok_or_else(|| {
+                    RewriteError::Template(
+                        format!("unreachable template variable at byte {start}").into(),
+                    )
+                })?;
             let kind = root.arena.nodes[parent.0 as usize].kind;
             if let Some(&(_, _, min_bp, ctx_mask)) = rules
                 .slots
@@ -290,9 +312,11 @@ fn template_slots(
                 guards.insert(start, SlotRewriteMeta { min_bp, ctx_mask });
             }
         }
-        break;
+        return Ok((rule, guards));
     }
-    guards
+    Err(RewriteError::Template(failure.unwrap_or_else(|| {
+        "could not parse a complete template fragment".into()
+    })))
 }
 
 pub fn render_native_template(
@@ -307,49 +331,82 @@ pub fn render_native_template(
     if holes.is_empty() {
         return Ok(body.to_owned());
     }
-    let guards = template_slots(syntax, body, sigil);
-    Ok(interpolate(body, &holes, bindings, |range, value| {
-        let Some(&slot) = guards.get(&range.start) else {
-            return false;
+    let (rule, guards) = template_slots(syntax, body, sigil, &holes)?;
+    let rendered = interpolate(body, &holes, bindings, |left, range, value| {
+        let line = left.rsplit('\n').next().unwrap_or_default();
+        let newline = match check_newline_hazard(syntax, line, value, false) {
+            NewlineGuardResult::Safe => false,
+            NewlineGuardResult::WrapInParens => true,
+            NewlineGuardResult::Reject(msg) => return Err(RewriteError::NewlineHazard(msg)),
         };
-        parse_expression(syntax, value).is_some_and(|(child, bp)| {
-            let right = &body[range.end..];
-            needs_parens(bp, child.header().ctx_hazard_mask(), slot)
-                || needs_token_separator(syntax, &body[..range.start], value)
-                || needs_token_separator(syntax, value, right)
-        })
-    }))
+        if let Some(&slot) = guards.get(&range.start) {
+            let (child, bp) = parse_expression(syntax, value).ok_or_else(|| {
+                RewriteError::Template(
+                    format!(
+                        "expected an expression for template variable at byte {}",
+                        range.start
+                    )
+                    .into(),
+                )
+            })?;
+            if needs_parens(bp, child.header().ctx_hazard_mask(), slot) {
+                return Ok(true);
+            }
+        }
+        Ok(newline
+            || needs_token_separator(syntax, left, value)
+            || needs_token_separator(syntax, value, &body[range.end..]))
+    })?;
+    // A valid placeholder can expand to text that is illegal in this position.
+    let expanded = syntax
+        .parse_template_fragment(rule, &rendered, None)
+        .map_err(|e| RewriteError::Template(e.message))?
+        .root;
+    if expanded.header().has_error()
+        || expanded.header().is_incomplete()
+        || expanded.text(|kind| syntax.static_token_text(kind)).trim() != rendered.trim()
+    {
+        return Err(RewriteError::Template(
+            "invalid expanded template fragment".into(),
+        ));
+    }
+    Ok(rendered)
 }
 
 fn interpolate(
     body: &str,
-    holes: &[lignin_std::ast::TemplateHole<'_>],
+    holes: &[TemplateHole<'_>],
     bindings: &BTreeMap<String, String>,
-    wrap: impl Fn(&std::ops::Range<usize>, &str) -> bool,
-) -> String {
+    wrap: impl Fn(&str, &std::ops::Range<usize>, &str) -> Result<bool, RewriteError>,
+) -> Result<String, RewriteError> {
     let mut out = String::with_capacity(body.len());
     let mut offset = 0;
     for hole in holes {
         out.push_str(&body[offset..hole.range.start]);
         let name = hole.name.strip_prefix('?').unwrap_or(hole.name);
-        if let Some(val) = bindings
+        let val = bindings
             .get(&format!("?{name}"))
             .or_else(|| bindings.get(name))
-        {
-            if wrap(&hole.range, val) {
-                out.push('(');
-                out.push_str(val);
-                out.push(')');
-            } else {
-                out.push_str(val);
-            }
+            .ok_or_else(|| {
+                RewriteError::Template(
+                    format!(
+                        "unbound template variable ?{name} at byte {}",
+                        hole.range.start
+                    )
+                    .into(),
+                )
+            })?;
+        if wrap(&out, &hole.range, val)? {
+            out.push('(');
+            out.push_str(val);
+            out.push(')');
         } else {
-            out.push_str(&body[hole.range.clone()]);
+            out.push_str(val);
         }
         offset = hole.range.end;
     }
     out.push_str(&body[offset..]);
-    out
+    Ok(out)
 }
 
 /// Produces a unified diff.
@@ -663,9 +720,12 @@ pub fn build_rewrite_plan_from_engine(
              -> Result<GreenSubtree, RewriteError> {
                 let parse_snippet = |text: &str| build_synthetic_text_node(text, 0x0fe1, 0x0fe0);
                 Ok(match tpl {
-                    TemplateSpec::Var(v) => {
-                        parse_snippet(str_bindings.get(v).map_or(v.as_str(), String::as_str))
+                    TemplateSpec::Var(v) if v.starts_with('?') => {
+                        parse_snippet(str_bindings.get(v).ok_or_else(|| {
+                            RewriteError::Template(format!("unbound template variable {v}").into())
+                        })?)
                     }
+                    TemplateSpec::Var(literal) => parse_snippet(literal),
                     TemplateSpec::Native { sigil, body, .. } => {
                         let syntax = resolve_syntax(target.file)
                             .ok_or(RewriteError::TargetNotFound(target))?;
@@ -1588,7 +1648,10 @@ mod tests {
             ),
         ] {
             let holes = sigil.holes(body).unwrap();
-            assert_eq!(interpolate(body, &holes, &b, |_, _| false), expected);
+            assert_eq!(
+                interpolate(body, &holes, &b, |_, _, _| Ok(false)).unwrap(),
+                expected
+            );
         }
 
         let diff = generate_unified_diff("a.go", "line1\nold\nline3\n", "line1\nnew\nline3\n");

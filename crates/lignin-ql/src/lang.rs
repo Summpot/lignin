@@ -223,16 +223,20 @@ fn skip_ws(bytes: &[u8], pos: &mut usize) {
 
 fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
     skip_ws(bytes, pos);
+    let start = *pos;
     let b = *bytes
         .get(*pos)
         .ok_or_else(|| "unexpected EOF".to_string())?;
+    if b == b')' {
+        return Err(format!("unmatched `)` at byte {start} in .ligq"));
+    }
     if b == b'(' {
         *pos += 1;
         let mut items = Vec::new();
         loop {
             skip_ws(bytes, pos);
             if *pos >= bytes.len() {
-                return Err("unclosed `(` in .ligq".into());
+                return Err(format!("unclosed `(` at byte {start} in .ligq"));
             }
             if bytes[*pos] == b')' {
                 *pos += 1;
@@ -253,10 +257,9 @@ fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
                 break;
             }
             if ch == '\\' {
-                let esc = src[*pos..]
-                    .chars()
-                    .next()
-                    .ok_or_else(|| "unterminated escape in string literal in .ligq".to_string())?;
+                let esc = src[*pos..].chars().next().ok_or_else(|| {
+                    format!("unterminated escape in string literal at byte {start} in .ligq")
+                })?;
                 *pos += esc.len_utf8();
                 match esc {
                     '"' => out.push('"'),
@@ -274,11 +277,12 @@ fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
             }
         }
         if !closed {
-            return Err("unterminated string literal in .ligq".into());
+            return Err(format!(
+                "unterminated string literal at byte {start} in .ligq"
+            ));
         }
         Ok(Sx::Str(out))
     } else {
-        let start = *pos;
         while *pos < bytes.len()
             && !matches!(
                 bytes[*pos],
@@ -286,6 +290,9 @@ fn read_one(src: &str, bytes: &[u8], pos: &mut usize) -> Result<Sx, String> {
             )
         {
             *pos += 1;
+        }
+        if *pos <= start {
+            return Err(format!("empty atom at byte {start} in .ligq"));
         }
         Ok(Sx::Atom(src[start..*pos].to_string()))
     }
@@ -1202,6 +1209,31 @@ fn parse_term(sx: &Sx) -> Term {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unmatched_closing_parens_at_their_byte_offset() {
+        for (src, offset) in [
+            (")", 0),
+            ("())", 2),
+            (") (match ?x (CallExpr))", 0),
+            ("(名) ; )\n)", 10),
+        ] {
+            assert_eq!(
+                parse_ligq(src).unwrap_err(),
+                format!("unmatched `)` at byte {offset} in .ligq")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_forms_and_malformed_imports() {
+        for src in ["(", "(query (", "\"abc", "\"abc\\"] {
+            assert!(read_sx(src).is_err(), "{src:?}");
+        }
+        let err =
+            parse_ligq_with_resolver(r#"(import "bad")"#, &|_| Some("())".into())).unwrap_err();
+        assert!(err.contains("unmatched `)` at byte 2"), "{err}");
+    }
 
     #[test]
     fn parse_ligq_adds_incomplete_guard_by_default() {

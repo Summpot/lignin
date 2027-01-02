@@ -156,12 +156,15 @@ impl TemplateSigil {
             };
             offset = name_start + len + self.close.len();
             let name = rest[..len].trim();
-            if !name.is_empty() {
-                holes.push(TemplateHole {
-                    range: start..offset,
-                    name,
+            if name.is_empty() {
+                return Err(TemplateError {
+                    message: format!("empty template variable at byte {start}").into(),
                 });
             }
+            holes.push(TemplateHole {
+                range: start..offset,
+                name,
+            });
         }
         Ok(holes)
     }
@@ -219,20 +222,76 @@ pub fn parse_template_with<'s>(
             message: "template does not match the entire rule fragment".into(),
         });
     }
-    let mut slots = Vec::new();
+    let mut slots = Vec::with_capacity(placeholders.len());
     let arena = &root.arena;
-    for ni in 0..arena.nodes.len() {
-        let nid = NodeId(ni as u32);
+    // Only tokens reachable from this fragment can supply a placeholder.
+    let mut pending = vec![root.node];
+    while let Some(nid) = pending.pop() {
         for sl in arena.node_slots(nid) {
-            if let DecodedSlot::LocalToken(ti) = sl.decode()
-                && let Some(&start) = placeholders.get(arena.token_str(ti, static_text))
-            {
-                slots.push((start, nid));
+            match sl.decode() {
+                DecodedSlot::LocalNode(child) => pending.push(NodeId(child)),
+                DecodedSlot::LocalToken(ti) => {
+                    if let Some(start) = placeholders.remove(arena.token_str(ti, static_text)) {
+                        slots.push((start, nid));
+                    }
+                }
+                _ => {}
             }
         }
+    }
+    if let Some(start) = placeholders.values().min() {
+        return Err(TemplateError {
+            message: format!("template variable at byte {start} did not match a whole token")
+                .into(),
+        });
     }
     Ok(TemplateGreenArena {
         root,
         meta_var_slots: slots.into_boxed_slice(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lignin_syntax::{HostRuntime, TreeSink, TreeSinkConfig};
+
+    #[test]
+    fn template_variables_must_each_occupy_a_whole_token() {
+        let parse = |snippet: &str| {
+            parse_template_with(
+                snippet,
+                Some(&TemplateSigil::default()),
+                |_| None,
+                |source| {
+                    let mut rt = HostRuntime::new();
+                    rt.start_node(1, false, 0);
+                    let mut start = 0;
+                    for token in source.split_inclusive(' ') {
+                        let len = token.trim_end().len() as u32;
+                        rt.push_token(2, start, len, true);
+                        start += len;
+                        if token.ends_with(' ') {
+                            rt.push_token(3, start, 1, true);
+                            start += 1;
+                        }
+                    }
+                    rt.finish_node();
+                    Ok(
+                        TreeSink::build(source, &rt.events, TreeSinkConfig::simple(|_| None))
+                            .subtree,
+                    )
+                },
+            )
+        };
+        let complete = parse("$?x $?x").unwrap();
+        assert_eq!(
+            &*complete.meta_var_slots,
+            &[(0, complete.root.node), (4, complete.root.node)]
+        );
+        for (src, offset) in [("a$?x", 1), ("$?x a$?x", 5), ("$?", 0)] {
+            let err = parse(src).unwrap_err();
+            assert!(err.message.contains(&format!("byte {offset}")), "{err:?}");
+        }
+    }
 }

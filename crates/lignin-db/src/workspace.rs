@@ -1599,25 +1599,24 @@ impl Workspace {
         tables: Arc<lignin_std::OwnedSemFactTables>,
         schema: BTreeMap<u16, (String, Vec<(String, usize)>)>,
     ) -> Result<LanguageId, String> {
-        // Only a static frontend supplies the policy for its grammar. Another
-        // dynamic instance with the same grammar name cannot take its place.
-        let profile = self
+        // All frontend policies depend on the exact grammar, including its kind IDs.
+        let matching = self
             .languages
             .id(&LanguageKey::frontend(&tables.language_name))
-            .map(|id| &self.languages[&id]);
-        let config = profile
+            .map(|id| &self.languages[&id])
+            .filter(|lang| {
+                let hash = lang.syntax.digest();
+                // A Wasm driver's digest covers the pack. Its semantic tables identify the grammar.
+                hash == syntax.digest() || tables.grammar_hash_hex == format!("{hash:x}")
+            });
+        let config = matching
             .and_then(|lang| lang.semantic.as_ref())
             .map(|sem| *sem.scope_config())
             .unwrap_or(lignin_sem::ScopeLanguageConfig::DEFAULT);
-        let projection = profile
+        let projection = matching
             .and_then(|lang| lang.facts.as_ref())
             .map(|facts| facts.projection_config())
             .unwrap_or_default();
-        let matching = profile.filter(|lang| {
-            let hash = lang.syntax.digest();
-            // A Wasm driver's digest covers the pack. Its semantic tables identify the grammar.
-            hash == syntax.digest() || tables.grammar_hash_hex == format!("{hash:x}")
-        });
         let cfg_kinds = matching
             .map(|lang| lang.cfg_kinds.clone())
             .unwrap_or_else(|| lignin_sem::CfgSyntaxKinds::from_owned(&tables));
@@ -1635,8 +1634,8 @@ impl Workspace {
                     tables, syntax, schema, projection,
                 ))),
                 cfg_kinds,
-                typing: profile.and_then(|lang| lang.typing),
-                project: profile.map_or(&crate::SingleFileProject as _, |lang| lang.project),
+                typing: matching.and_then(|lang| lang.typing),
+                project: matching.map_or(&crate::SingleFileProject as _, |lang| lang.project),
             },
         )
     }

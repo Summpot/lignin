@@ -7,6 +7,7 @@ use std::process::Command;
 use lignin_base::{
     BoundaryId, CanonicalAstId, ConcurrentInterner, DeclId, FileId, LocalNodeIndex, SessionAstId,
 };
+use lignin_db::{RootKind, StaticWorkspaceLanguage, VfsPath, Workspace};
 use lignin_lang_go::{GoLanguage, ast as go_ast, parse_go};
 use lignin_lang_python::{PythonLanguage, ast as py_ast, parse_python};
 use lignin_ql::{
@@ -16,11 +17,12 @@ use lignin_ql::{
     SlotRewriteMeta, SourceEncodingGuard, StaticQueryLanguage, check_newline_hazard,
     execute_rewrite_plan, load_slice_into_engine, needs_parens, needs_token_separator, parse_ligq,
     plan_active_predicates, pred_key, project_cfg_facts, reindent_snippet, reindent_to_frame,
+    render_native_template,
 };
 use lignin_sem::{
     BodyCfg, CfgEdge, CfgEdgeKind, CfgNodeId, SemanticBuildCtx, StaticSemanticLanguage,
 };
-use lignin_std::StaticSyntaxAdapter;
+use lignin_std::{StaticSyntaxAdapter, TemplateSigil};
 use lignin_syntax::{GreenSubtree, LocalAstIdMap, NodeOrigin, RewriteOriginMap};
 use smallvec::smallvec;
 
@@ -479,6 +481,50 @@ fn gate5_python_real_tree_projection_and_may_leak_cases() {
     );
 }
 
+fn rewrite_source<L: StaticWorkspaceLanguage>(path: &str, src: &str, rule: &str) -> String {
+    let mut ws = Workspace::new();
+    let lang = ws.register::<L>().unwrap();
+    let file = ws.add_file(VfsPath::new(path), RootKind::Workspace, lang, src);
+    let program = parse_ligq(rule).unwrap();
+    let changes =
+        lignin_db::rewrite::plan(&mut ws, &[(file, path.into(), lang)], &program).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].file, file);
+    changes[0].text.to_string()
+}
+
+#[test]
+fn gate7_rejects_unresolved_or_unsafe_template_fragments() {
+    let go = StaticSyntaxAdapter::<GoLanguage>::default();
+    let render = |body: &str, value: &str| {
+        render_native_template(
+            &go,
+            body,
+            &TemplateSigil::default(),
+            &BTreeMap::from([("?x".into(), value.into())]),
+        )
+    };
+    for (body, value) in [
+        ("$?x * (", "a + b"),
+        ("prefix$?x", "a + b"),
+        (r#"f($?x, "$?x")"#, "a + b"),
+        ("$?missing * 2", "a + b"),
+        ("$?x * 2", "a +"),
+        ("f($?x)", ")"),
+    ] {
+        let result = render(body, value);
+        assert!(
+            matches!(result, Err(RewriteError::Template(_))),
+            "{body} with {value:?}: {result:?}"
+        );
+    }
+    assert!(matches!(
+        render("return $?x", "\nx"),
+        Err(RewriteError::NewlineHazard(_))
+    ));
+    assert_eq!(render("$?x - $?x", "a - b").unwrap(), "a - b - (a - b)");
+}
+
 #[test]
 fn gate7_codemod_four_guards_and_external_parse_checks() {
     // Guard 1: Go `if (T{}) {}` and `if (x == T{}) {}` ctx hazard + precedence
@@ -591,9 +637,22 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
     ));
 
     // Rewritten Go code passes real `gofmt -e` when available on PATH
-    let rewritten_go =
-        "package main\n\ntype T struct{}\n\nfunc f(x T) {\n\tif (x == T{}) {\n\t\treturn\n\t}\n}\n";
-    let reparsed = parse_go(rewritten_go);
+    let rewritten_go = rewrite_source::<GoLanguage>(
+        "main.go",
+        "package main\n\ntype T struct{}\n\nfunc f(x T) {\n\tif empty(x) {\n\t\treturn\n\t}\n}\n",
+        r#"(rewrite empty (when (match ?n (CallExpr callee: "empty" args: (?x))))
+              (replace ?n (go-expr "$?x == T{}")))"#,
+    );
+    assert_eq!(
+        rewritten_go,
+        "package main\n\ntype T struct{}\n\nfunc f(x T) {\n\tif (x == T{}) {\n\t\treturn\n\t}\n}\n"
+    );
+    let reparsed = parse_go(&rewritten_go);
+    assert!(
+        reparsed.diagnostics.is_empty(),
+        "{:?}",
+        reparsed.diagnostics
+    );
     assert_eq!(
         reparsed.live_root.text(go_ast::static_token_text),
         rewritten_go
@@ -618,8 +677,14 @@ fn gate7_codemod_four_guards_and_external_parse_checks() {
     }
 
     // Rewritten Python code passes real `python -c "import ast; ..."` when available on PATH
-    let rewritten_py = "def h():\n    s = \"col0\"\n    return s\n";
-    let reparsed_py = parse_python(rewritten_py);
+    let rewritten_py = rewrite_source::<PythonLanguage>(
+        "example.py",
+        "def h():\n    s = identity(\"col0\")\n    return s\n",
+        r#"(rewrite unwrap (when (match ?n (CallExpr callee: "identity" args: (?x))))
+              (replace ?n (python-expr "$?x")))"#,
+    );
+    assert_eq!(rewritten_py, "def h():\n    s = \"col0\"\n    return s\n");
+    let reparsed_py = parse_python(&rewritten_py);
     assert_eq!(
         reparsed_py.live_root.text(py_ast::static_token_text),
         rewritten_py

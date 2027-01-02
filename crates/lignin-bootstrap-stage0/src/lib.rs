@@ -124,6 +124,9 @@ impl<'a> Reader<'a> {
             .bytes
             .get(self.pos)
             .ok_or_else(|| "unexpected EOF".to_string())?;
+        if b == b')' {
+            return Err(format!("unmatched `)` at byte {start}"));
+        }
         if b == b'(' {
             self.pos += 1;
             let mut items = Vec::new();
@@ -165,6 +168,9 @@ impl<'a> Reader<'a> {
             }
             self.pos += 1;
         }
+        if self.pos <= start {
+            return Err(format!("empty atom at byte {start}"));
+        }
         let text = &self.src[start..self.pos];
         let kind = if text == "true" {
             RawSExprKind::Bool(true)
@@ -201,7 +207,7 @@ impl<'a> Reader<'a> {
                 let esc = *self
                     .bytes
                     .get(self.pos)
-                    .ok_or_else(|| "unterminated escape".to_string())?;
+                    .ok_or_else(|| format!("unterminated escape in string at byte {start}"))?;
                 self.pos += 1;
                 match esc {
                     b'n' => out.push('\n'),
@@ -345,6 +351,36 @@ pub fn compile_stage0_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unmatched_closing_parens_at_their_byte_offset() {
+        for (src, offset) in [
+            (")", 0),
+            ("())", 2),
+            (") (grammar x)", 0),
+            ("(名) ; )\n)", 10),
+        ] {
+            assert_eq!(
+                read_sexprs(src).unwrap_err(),
+                format!("unmatched `)` at byte {offset}")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_forms() {
+        for src in [
+            "(",
+            "(x (",
+            "\"abc",
+            "\"abc\\",
+            "#rx",
+            "#rx\"abc",
+            "#rx##\"abc\"#",
+        ] {
+            assert!(read_sexprs(src).is_err(), "{src:?}");
+        }
+    }
 
     #[test]
     fn reads_utf8_strings_and_escapes() {
