@@ -2173,6 +2173,20 @@ export class JavascriptMemberDecl {
     node(): AstNodeHandle;
 }
 
+export class JavascriptMemberBody {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptMemberBody;
+    node(): AstNodeHandle;
+    body(): JavascriptBlock;
+}
+
+export class JavascriptFieldInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): JavascriptFieldInitializer;
+    node(): AstNodeHandle;
+    value(): JavascriptExpr;
+}
+
 export class JavascriptClassMember {
     private constructor();
     static cast(node: AstNodeHandle): JavascriptClassMember;
@@ -5782,6 +5796,20 @@ export class TypescriptMemberDecl {
     node(): AstNodeHandle;
 }
 
+export class TypescriptMemberBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptMemberBody;
+    node(): AstNodeHandle;
+    body(): TypescriptBlock;
+}
+
+export class TypescriptFieldInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): TypescriptFieldInitializer;
+    node(): AstNodeHandle;
+    value(): TypescriptExpr;
+}
+
 export class TypescriptClassMember {
     private constructor();
     static cast(node: AstNodeHandle): TypescriptClassMember;
@@ -7124,6 +7152,20 @@ export class TsxMemberDecl {
     node(): AstNodeHandle;
 }
 
+export class TsxMemberBody {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxMemberBody;
+    node(): AstNodeHandle;
+    body(): TsxBlock;
+}
+
+export class TsxFieldInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): TsxFieldInitializer;
+    node(): AstNodeHandle;
+    value(): TsxExpr;
+}
+
 export class TsxClassMember {
     private constructor();
     static cast(node: AstNodeHandle): TsxClassMember;
@@ -8239,6 +8281,8 @@ export class CGroupedFunction {
     private constructor();
     static cast(node: AstNodeHandle): CGroupedFunction;
     node(): AstNodeHandle;
+    declarator(): CGroupedDeclarator;
+    params(): CParamList;
     body(): CBlock;
 }
 
@@ -9173,6 +9217,8 @@ export class CppGroupedFunction {
     private constructor();
     static cast(node: AstNodeHandle): CppGroupedFunction;
     node(): AstNodeHandle;
+    declarator(): CppGroupedDeclarator;
+    params(): CppParamList;
     body(): CppBlock;
 }
 
@@ -10055,6 +10101,7 @@ export class CppInitializers {
     private constructor();
     static cast(node: AstNodeHandle): CppInitializers;
     node(): AstNodeHandle;
+    body(): CppBlock;
 }
 
 export class CppMemberInit {
