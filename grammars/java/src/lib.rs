@@ -1,5 +1,9 @@
 //! Java frontend for Lignin.
 
+mod bodies;
+pub use bodies::{JavaBody, JavaDeclaration, executable_bodies};
+#[cfg(feature = "sem")]
+mod cfg;
 #[cfg(feature = "workspace")]
 mod project;
 #[cfg(feature = "sem")]
@@ -32,7 +36,12 @@ impl lignin_sem::StaticSemanticLanguage for JavaLanguage {
     const SCOPE: lignin_sem::ScopeLanguageConfig = semantic::SCOPE;
 
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
-        semantic::cfg_kinds()
+        lignin_sem::CfgSyntaxKinds {
+            lower_body: Some(cfg::lower),
+            signatures: Some(cfg::signatures),
+            source_index: Some(cfg::source_index),
+            ..semantic::cfg_kinds()
+        }
     }
 }
 

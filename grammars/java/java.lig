@@ -267,8 +267,9 @@
     "{" (field members (* Member)) "}")
   (choice Member
     (guard (peek "static" "{") StaticInitializer)
-    Block EmptyStmt Declaration)
-  (node StaticInitializer "static" (field body Block))
+    InstanceInitializer EmptyStmt Declaration)
+  (node InstanceInitializer (@boundary :mode erased :target body) (field body Block))
+  (node StaticInitializer (@boundary :mode erased :target body) "static" (field body Block))
   (node GenericConstructor TypeParams ConstructorDecl)
   (node ConstructorDecl
     (@boundary :mode erased :target body :anchor (name params))
@@ -432,7 +433,7 @@
   (node RightShiftTail ">" (guard (is-joint-with-prev) ">") (field rhs (Expr :min-bp 121)))
   (node InstanceOfTail "instanceof" (field pattern Pattern))
   (node ConditionalTail "?" (field then Expr) ":" (field other Expr))
-  (node LambdaTail "->" (field body (alt Block Expr)))
+  (node LambdaTail (@boundary :mode erased :target body) "->" (field body (alt Block Expr)))
 
   (impl ParamDecl :for Param (fn name () :ret Identifier (. self name)))
   (impl FunctionDecl :for MethodDecl
