@@ -537,7 +537,7 @@ fn emit_universal_trait_impl(
         "FunctionDecl" => {
             emit_symbol_decl_if_needed(out, node, name_f, emitted_symbol_decl);
             let params_f = find_method_field(ti, schema, "params");
-            let body_f = find_method_field(ti, schema, "body");
+            let body_f = find_method_field(ti, schema, "body").expect("validated function body");
             let _ = writeln!(out, "impl utraits::FunctionDecl for {node} {{");
             let _ = writeln!(out, "    fn param_nodes(&self) -> Vec<SyntaxNode> {{");
             if let Some(pf) = params_f {
@@ -551,11 +551,7 @@ fn emit_universal_trait_impl(
             }
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "    fn body_node(&self) -> Option<SyntaxNode> {{");
-            if let Some(bf) = body_f {
-                let _ = writeln!(out, "        {}", emit_node_slot_expr(bf));
-            } else {
-                let _ = writeln!(out, "        None");
-            }
+            let _ = writeln!(out, "        {}", emit_node_slot_expr(body_f));
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "}}");
             let _ = writeln!(out);
@@ -669,13 +665,11 @@ fn emit_universal_trait_impl(
             let _ = writeln!(out);
         }
         "Branch" => {
-            let cond_f = find_method_field(ti, schema, "cond")
-                .or_else(|| find_method_field(ti, schema, "condition"));
-            let then_f = find_method_field(ti, schema, "then")
-                .or_else(|| find_method_field(ti, schema, "consequence"))
-                .or_else(|| find_method_field(ti, schema, "body"));
-            let else_f = find_method_field(ti, schema, "else")
-                .or_else(|| find_method_field(ti, schema, "else_body"));
+            let cond_f = find_method_field(ti, schema, "condition");
+            let then_f = find_method_field(ti, schema, "consequence")
+                .or_else(|| find_method_field(ti, schema, "cases"))
+                .expect("validated branch projection");
+            let else_f = find_method_field(ti, schema, "else");
             let _ = writeln!(out, "impl utraits::Branch for {node} {{");
             let _ = writeln!(out, "    fn condition_node(&self) -> Option<SyntaxNode> {{");
             if let Some(cf) = cond_f {
@@ -688,16 +682,12 @@ fn emit_universal_trait_impl(
                 out,
                 "    fn then_branch(&self) -> SyntaxResult<SyntaxNode> {{"
             );
-            if let Some(tf) = then_f {
-                let expr = emit_node_slot_expr(tf);
-                let _ = writeln!(
-                    out,
-                    "        {expr}.ok_or(SyntaxError::MissingRequiredChild {{ slot: {} }})",
-                    tf.slot_index
-                );
-            } else {
-                let _ = writeln!(out, "        Ok(self.0.clone())");
-            }
+            let expr = emit_node_slot_expr(then_f);
+            let _ = writeln!(
+                out,
+                "        {expr}.ok_or(SyntaxError::MissingRequiredChild {{ slot: {} }})",
+                then_f.slot_index
+            );
             let _ = writeln!(out, "    }}");
             let _ = writeln!(out, "    fn else_branch(&self) -> Option<SyntaxNode> {{");
             if let Some(ef) = else_f {

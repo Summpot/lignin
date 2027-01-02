@@ -1,12 +1,13 @@
 ;; Java compilation units and statement fragments.
 (grammar java
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END_LIST)
     (mode default
-      (trivia WS #rx"[ \t\f]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia LINE_COMMENT #rx"//[^\r\n]*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia WS #rx"[ \t\f]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia LINE_COMMENT #rx"//[^\r\n]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token KW_ABSTRACT "abstract")
       (token KW_ASSERT "assert")
       (token KW_BOOLEAN "boolean")

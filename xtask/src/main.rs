@@ -58,6 +58,12 @@ fn read_source(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).expect_io(path.display())
 }
 
+fn target_dir(root: &std::path::Path) -> std::path::PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(|dir| root.join(dir))
+        .unwrap_or_else(|| root.join("target"))
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -81,7 +87,7 @@ fn main() {
     match cmd {
         "-h" | "--help" => println!("{HELP}"),
         "bootstrap" => {
-            let out_dir = root.join("target/bootstrap/stage0");
+            let out_dir = target_dir(&root).join("bootstrap/stage0");
             lignin_bootstrap_stage0::compile_stage0_to_dir(&grammar_path, &out_dir)
                 .unwrap_or_else(|e| panic!("Stage 0 bootstrap failed: {e}"));
             println!("Stage 0 wrote Rust files to {}", out_dir.display());
@@ -96,9 +102,9 @@ fn main() {
             bindings::declarations(&root, false).expect("generate host type declarations");
         }
         "verify-fixpoint" => {
-            let s0_dir = root.join("target/bootstrap/stage0");
-            let s1_dir = root.join("target/bootstrap/stage1");
-            let s2_dir = root.join("target/bootstrap/stage2");
+            let s0_dir = target_dir(&root).join("bootstrap/stage0");
+            let s1_dir = target_dir(&root).join("bootstrap/stage1");
+            let s2_dir = target_dir(&root).join("bootstrap/stage2");
 
             // Stage 0 must reuse form decoding, DFA construction and FIRST/FOLLOW analysis.
             let stage0_src = read_source(root.join("crates/lignin-bootstrap-stage0/src/lib.rs"));
@@ -157,7 +163,7 @@ fn main() {
             );
             for name in packages.iter().filter(|name| name.as_str() != "lig") {
                 let (gpath, gdir) = grammar_paths(&root, name);
-                let tmp_dir = root.join(format!("target/bootstrap/verify_{name}"));
+                let tmp_dir = target_dir(&root).join(format!("bootstrap/verify_{name}"));
                 lignin_codegen::compile_codegen_to_dir(&gpath, &tmp_dir)
                     .unwrap_or_else(|e| panic!("codegen verify failed for {name}: {e}"));
                 let mut matches = true;
@@ -205,8 +211,8 @@ fn main() {
   (lexer
     (virtual-token INDENT DEDENT NEWLINE)
     (mode default
-      (trivia WS #rx"[ \t]+" )
-      (trivia PHYS_NL #rx"\r?\n" :newline true)
+      (trivia WS #rx"[ \t]+" :kind space )
+      (trivia PHYS_NL #rx"\r?\n" :kind newline :newline true)
       (token IDENT #rx"[a-zA-Z_][a-zA-Z0-9_]*")
       (token COLON ":")
       (token SEMI ";")

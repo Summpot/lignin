@@ -1,14 +1,15 @@
 ;; The declaration and expression grammars share an ordinary identifier
 ;; namespace. Class 1 is a typedef, class 0 is a shadowing value.
 (grammar c
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t\f\u{000b}]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia SPLICE #rx"\\\r?\n")
-      (trivia LINE_COMMENT #rx"//([^\r\n]|\\\r?\n)*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia WS #rx"[ \t\f\u{000b}]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia SPLICE #rx"\\\r?\n" :kind backslash-cont)
+      (trivia LINE_COMMENT #rx"//([^\r\n]|\\\r?\n)*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token PP_OFF #rx"#[ \t]*if[ \t]+0[ \t]*(//[^\r\n]*)?")
       (token DIRECTIVE #rx"#([^\r\n]|\\\r?\n|/\*([^*]|\*+[^*/])*\*+/)*")
       (token KW_AUTO "auto")
@@ -123,7 +124,7 @@
       (token SHR ">>")
       (token ARROW "->"))
     (mode disabled
-      (trivia IGNORED_NEWLINE #rx"[\r\n]+" :newline true)
+      (trivia IGNORED_NEWLINE #rx"[\r\n]+" :kind newline :newline true)
       (token IGNORED_IF #rx"[ \t]*#[ \t]*if(def|ndef)?[^\r\n]*")
       (token IGNORED_ELSE #rx"[ \t]*#[ \t]*el(se|if)[^\r\n]*")
       (token IGNORED_END #rx"[ \t]*#[ \t]*endif[^\r\n]*")

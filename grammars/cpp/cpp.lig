@@ -1,6 +1,7 @@
 ;; Build on C's declarators, statement forms and precedence. Splitting
 ;; '>>' lets the innermost template consume exactly one closing bracket.
 (grammar cpp
+  (recovery-delimiters (RAW_OPEN RAW_CLOSE))
   (extends "../c/c.lig" :omit-tokens (SHR))
   (lexer
     (mode default

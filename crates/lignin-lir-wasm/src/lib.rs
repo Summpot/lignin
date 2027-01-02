@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use lignin_grammar_ir::{
     AluOp, BoundaryHookOp, CmpOp, CompiledGrammarIr, LexModeAction, LirExpr, LirModule, LirStmt,
-    LirType, LirVerifyError, PeekQuery, RecoveryAction, SimdScanOp, assert_lir_well_formed,
+    LirType, LirVerifyError, PeekQuery, SimdScanOp, assert_lir_well_formed,
 };
 use lignin_std::OwnedSemFactTables;
 use thiserror::Error;
@@ -152,7 +152,7 @@ pub fn emit_wasm_module(
         ),
         (
             "layout_check",
-            &[ValType::I32, ValType::I32, ValType::I32],
+            &[ValType::I32, ValType::I32],
             &[ValType::I32],
         ),
         ("layout_exit", &[ValType::I32], &[]),
@@ -1201,26 +1201,11 @@ impl<'a> WasmEmitter<'a> {
                 self.func
                     .instruction(&Instruction::Call(self.host["reshape_events"]));
             }
-            LirStmt::RecoveryOp {
-                op,
-                arg,
-                layout_guard,
-            } => {
-                let tag = match op {
-                    RecoveryAction::Push => 0,
-                    RecoveryAction::Pop => 1,
-                    RecoveryAction::Contains => 2,
-                    RecoveryAction::SkipBalanced => 3,
-                };
-                self.func.instruction(&Instruction::I32Const(tag));
-                if let Some(e) = arg {
-                    let t = self.emit_expr(e);
-                    self.coerce(t, LirType::U32);
-                } else {
-                    self.func.instruction(&Instruction::I32Const(0));
+            LirStmt::RecoveryOp(op) => {
+                let (tag, arg, guard) = op.operands();
+                for value in [tag, arg, guard] {
+                    self.func.instruction(&Instruction::I32Const(value));
                 }
-                self.func
-                    .instruction(&Instruction::I32Const(*layout_guard as i32));
                 self.func
                     .instruction(&Instruction::Call(self.host["recovery_op"]));
                 invalidate_kind(self.func);
@@ -1509,12 +1494,9 @@ impl<'a> WasmEmitter<'a> {
                 LirType::U32
             }
             LirExpr::LayoutCheck {
-                metric,
                 misalign,
                 close_on_table,
             } => {
-                self.func
-                    .instruction(&Instruction::I32Const(*metric as i32));
                 self.func
                     .instruction(&Instruction::I32Const(*misalign as i32));
                 self.func.instruction(&Instruction::I32Const(
@@ -1644,6 +1626,7 @@ mod tests {
             language_name: "demo".into(),
             root_func: "parse_root".into(),
             mode_count: 1,
+            recovery_delimiters: vec![],
             has_lexical_asi: false,
             asi_token: 0,
             asi_triggers: vec![],

@@ -168,16 +168,11 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // Match delimiter pairs for `RecoveryAction::SkipBalanced`.
-    let _ = writeln!(out, "fn delimiter_delta(kind: u16) -> i32 {{");
-    let _ = writeln!(out, "    match static_token_text(kind) {{");
-    let _ = writeln!(out, "        Some(\"(\" | \"[\" | \"{{\") => 1,");
-    let _ = writeln!(out, "        Some(\")\" | \"]\" | \"}}\") => -1,");
-    let _ = writeln!(out, "        _ => 0,");
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "}}");
-    let _ = writeln!(out);
-
+    let _ = writeln!(
+        out,
+        "static RECOVERY_DELIMITERS: &[(u16,u16)] = &{:?};",
+        lir.recovery_delimiters
+    );
     let _ = writeln!(
         out,
         "static CONTEXTS:&[(u16,u8,bool)]=&{:?};",
@@ -216,84 +211,29 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
 
     // Match raw tokens with counted or nested delimiters.
-    let has_delimited = compiled.tokens.iter().any(|t| t.delimited.is_some());
-    if has_delimited {
-        let _ = writeln!(
-            out,
-            "fn try_lex_delimited(bytes: &[u8], pos: usize, read: &std::cell::Cell<usize>) -> Option<(u16, usize)> {{"
-        );
-        let prefix_limit = compiled
-            .tokens
-            .iter()
-            .filter_map(|t| t.delimited.as_ref())
-            .map(|d| d.open_prefix.len().max(d.close_quote.len()))
-            .max()
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            "    read.set(read.get().max((pos + {prefix_limit}).min(bytes.len())));"
-        );
-        for dt in &compiled.tokens {
-            if let Some(d) = &dt.delimited {
-                let pfx = d.open_prefix.as_bytes();
-                let close_bytes = d.close_quote.as_bytes();
-                let cch = d.count_char;
-                let min_c = d.min_count;
-                let _ = writeln!(out, "    if bytes[pos..].starts_with(&{pfx:?}) {{");
-                let start = pfx.len();
-                if cch == 0 {
-                    let _ = writeln!(
-                        out,
-                        "        let end = simd::scan_delimited(bytes, pos + {start}, &{pfx:?}, &{close_bytes:?}, {});",
-                        d.nested
-                    );
-                    let _ = writeln!(out, "        let through = end.unwrap_or(bytes.len());");
-                } else {
-                    let q = close_bytes.first().copied().unwrap_or(b'"');
-                    let _ = writeln!(
-                        out,
-                        "        let (end, through) = simd::scan_counted(bytes, pos + {start}, {cch}, {min_c}, {q});"
-                    );
-                }
-                let _ = writeln!(out, "        read.set(read.get().max(through));");
-                let _ = writeln!(
-                    out,
-                    "        if let Some(end) = end {{ return Some(({}, end)); }}",
-                    dt.kind
-                );
-                let _ = writeln!(out, "    }}");
-            }
-        }
-
-        let _ = writeln!(out, "    None");
-        let _ = writeln!(out, "}}");
-        let _ = writeln!(out);
-    }
-
-    // Both parser lookahead and raw token readers use this entry point.
-    // A standalone lexer needs no parser stack, event arena or scan cache.
     out.push_str("#[inline(always)]\nfn raw_scan_at(source: &str, pos: usize, mode: u16, read: &std::cell::Cell<usize>) -> (u16, usize) {\n");
-    if has_delimited {
-        // A counted delimiter can have an empty fixed prefix. Only filter
-        // by the first byte when every delimiter has one.
-        let starts = compiled
-            .tokens
-            .iter()
-            .filter_map(|t| t.delimited.as_ref())
-            .map(|d| d.open_prefix.as_bytes().first().copied())
-            .collect::<Option<std::collections::BTreeSet<_>>>();
-        out.push_str("    if ");
-        if let Some(bytes) = starts {
-            let pat = bytes
-                .iter()
-                .map(u8::to_string)
-                .collect::<Vec<_>>()
-                .join(" | ");
-            let _ = write!(out, "matches!(source.as_bytes()[pos], {pat}) && ");
+    for mode in &compiled.modes {
+        if mode.delimited.is_empty() {
+            continue;
         }
-        out.push_str(
-            "let Some(hit) = try_lex_delimited(source.as_bytes(), pos, read) { return hit; }\n",
-        );
+        let _ = writeln!(out, "    if mode == {} {{", mode.id);
+        out.push_str("        let mut through=read.get();\n");
+        for (kind, d) in &mode.delimited {
+            let _ = writeln!(
+                out,
+                "        let scanner=simd::Delimiter {{open:&{:?},close:&{:?},count:{},minimum:{},nested:{}}};",
+                d.open_prefix.as_bytes(),
+                d.close_quote.as_bytes(),
+                d.count_char,
+                d.min_count,
+                d.nested
+            );
+            let _ = writeln!(
+                out,
+                "        if let Some(end)=scanner.scan(source.as_bytes(),pos,&mut through) {{ read.set(through); return ({kind},end); }}"
+            );
+        }
+        out.push_str("        read.set(through);\n    }\n");
     }
     if has_multi_mode {
         out.push_str("    let (acc, end, through) = dfa_step_mode(mode, source, pos);\n");
@@ -406,7 +346,10 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         out,
         "    fn new_with_cap(source: &'a str, entry: Option<&ParseBoundaryState>, ev_cap: usize) -> Self {{"
     );
-    let _ = writeln!(out, "        let mut rt = HostRuntime::new();");
+    let _ = writeln!(
+        out,
+        "        let mut rt = HostRuntime::new().with_fuel(HostRuntime::default_fuel(source.len()));"
+    );
     let _ = writeln!(out, "        rt.events.reserve(ev_cap);");
     let _ = writeln!(out, "        let is_boundary_slice = entry.is_some();");
     let _ = writeln!(out, "        if let Some(e) = entry {{");
@@ -415,7 +358,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "            rt.prev_kind = e.prev_kind;");
     let _ = writeln!(
         out,
-        "            rt.layout_stack.extend_from_slice(&e.layout_stack);"
+        "            rt.layout_stack.extend_from_slice(&e.layout_stack); rt.layout_metrics.extend_from_slice(&e.layout_metrics);"
     );
     let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "        Self {{");
@@ -453,7 +396,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         })
     };
     let inline_ws = inline_trivia(0);
-    let inline_nl = inline_trivia(1);
+    let inline_nl = !has_lex_asi && inline_trivia(1);
 
     let _ = writeln!(out, "    #[inline(always)]");
     let _ = writeln!(
@@ -481,7 +424,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
         let _ = writeln!(out, "                if _b == b' ' || _b == b'\\t' {{");
         let _ = writeln!(
             out,
-            "                    let end = simd::scan_ascii_ws(self.bytes, cur);"
+            "                    let end = simd::scan_ascii_ws(self.bytes, cur); self.read_through.set(self.read_through.get().max(end));"
         );
         let _ = writeln!(out, "                    if at_sol {{");
         let _ = writeln!(
@@ -503,7 +446,10 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
             out,
             "            if mode == 0 && self.bytes[cur] == b'\\n' {{"
         );
-        let _ = writeln!(out, "                has_prev_nl = true;");
+        let _ = writeln!(
+            out,
+            "                self.read_through.set(self.read_through.get().max(cur+1)); has_prev_nl = true;"
+        );
         let _ = writeln!(out, "                at_sol = true;");
         let _ = writeln!(out, "                indent_start = (cur + 1) as u32;");
         let _ = writeln!(out, "                indent_len = 0;");
@@ -800,7 +746,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out, "        if let Some(frame) = entered {{");
     let _ = writeln!(
         out,
-        "            if !self.rt.layout_push(frame) {{ return 0; }}"
+        "            if !self.rt.layout_push(frame,metric as u8) {{ return 0; }}"
     );
     let _ = writeln!(
         out,
@@ -815,7 +761,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
 
     let _ = writeln!(
         out,
-        "    fn layout_check(&mut self, metric: LayoutMetric, policy: MisalignPolicy, close_on_table: Option<u32>) -> u32 {{"
+        "    fn layout_check(&mut self, policy: MisalignPolicy, close_on_table: Option<u32>) -> u32 {{"
     );
     let _ = writeln!(out, "        let e = self.peek_entry(0);");
     let _ = writeln!(
@@ -837,7 +783,7 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     );
     let _ = writeln!(
         out,
-        "        let (act, err) = check_layout_next(metric, policy, &self.rt.layout_stack, indent_slice);"
+        "        let metric=match self.rt.layout_metric() {{1=>LayoutMetric::Col1,2=>LayoutMetric::ByteCol,_=>LayoutMetric::DualTab8}}; let (act, err) = check_layout_next(metric, policy, &self.rt.layout_stack, indent_slice);"
     );
     let _ = writeln!(out, "        if let Some(msg) = err {{");
     let _ = writeln!(
@@ -860,16 +806,10 @@ pub fn emit_parser_lir(lir: &LirModule, compiled: &CompiledGrammarIr) -> String 
     let _ = writeln!(out);
 
     let _ = writeln!(out, "    fn layout_exit(&mut self, close_kind: u16) {{");
-    let _ = writeln!(out, "        if let Some(popped) = self.rt.layout_pop() {{");
     let _ = writeln!(
         out,
-        "            self.last_popped_col = Some(popped.col_primary);"
+        "        self.last_popped_col=self.rt.layout_exit(close_kind);"
     );
-    let _ = writeln!(
-        out,
-        "            self.rt.push_virtual_before_trivia(close_kind, popped.col_primary);"
-    );
-    let _ = writeln!(out, "        }}");
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out);
 
@@ -1328,6 +1268,7 @@ pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
     }
     let _ = writeln!(out, "        _ => {}(&mut st),", lir.root_func);
     let _ = writeln!(out, "    }}");
+    out.push_str("    st.rt.report_trap(st.pos,&mut st.diags);\n");
     // A block stops at the same cursor as exit_boundary. Only a file owns trailing EOF trivia.
     let _ = writeln!(
         out,
@@ -1392,10 +1333,13 @@ pub(crate) fn parse_lexed(lexed: &str, source: &str) -> LigninFileTree {
             );
         }
     }
-    let _ = writeln!(out, "                _ => {}(&mut st),", lir.root_func);
+    out.push_str("                _ => return Err(TemplateError {message:\"unknown fragment rule\".into()}),\n");
     let _ = writeln!(out, "            }}");
     let _ = writeln!(out, "        }}");
-    let _ = writeln!(out, "        Ok(finalize_tree(st, source).live_root)");
+    out.push_str(r#"        let tree=finalize_tree(st,source);
+        if let Some(d)=tree.diagnostics.first(){return Err(TemplateError{message:d.message.clone()});}
+        Ok(tree.live_root)
+"#);
     let _ = writeln!(out, "    }})");
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
@@ -1488,6 +1432,13 @@ fn emit_dfa_tables(out: &mut String, pfx: &str, dfa: &lignin_grammar_ir::Compile
         );
         for (&(st, ch), &next) in &dfa.unicode_next {
             let _ = writeln!(out, "        ({st}, {ch:?}) => {},", value(next));
+        }
+        for (&st, row) in &dfa.category_next {
+            let _ = writeln!(
+                out,
+                "        ({st}, _) => {:?}[lignin_base::text::unicode_partition(ch)],",
+                row.map(value)
+            );
         }
         if has_xid {
             let _ = writeln!(
@@ -1943,42 +1894,26 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                 "{pad}if let Some(pos) = st.rt.rollback_branch(_local_{checkpoint_local}, &mut st.diags) {{ st.pos = pos; st.list.take_if(|t| t.rolled_back(&st.rt)); }}"
             );
         }
-        LirStmt::RecoveryOp {
-            op,
-            arg,
-            layout_guard,
-        } => match op {
-            RecoveryAction::Push => {
-                if let Some(e) = arg {
-                    let ex = emit_expr(e, ctx);
-                    let _ = writeln!(out, "{pad}st.rt.recovery_push(({ex}) as u16);");
-                }
+        LirStmt::RecoveryOp(op) => match op {
+            RecoveryAction::Push(kind) => {
+                let _ = writeln!(out, "{pad}st.rt.recovery_push({kind});");
             }
             RecoveryAction::Pop => {
                 let _ = writeln!(out, "{pad}st.rt.recovery_pop();");
             }
-            RecoveryAction::Contains => {}
-            RecoveryAction::SkipBalanced => {
+            RecoveryAction::SkipBalanced { layout_guard } => {
                 // Balance nested delimiters and wrap skipped input in an error node. Leave the
                 // enclosing delimiter for its owner.
                 let _ = writeln!(out, "{pad}{{");
-                let _ = writeln!(out, "{pad}    let mut _bal = 0i32;");
+                let _ = writeln!(out, "{pad}    let mut _bal = Vec::new();");
                 let _ = writeln!(out, "{pad}    let mut _started_bogus = false;");
                 let _ = writeln!(out, "{pad}    while st.pos < st.bytes.len() {{");
                 let _ = writeln!(out, "{pad}        let _re = st.peek_entry(0);");
                 let _ = writeln!(out, "{pad}        if _re.is_eof() {{ break; }}");
-                let _ = writeln!(
-                    out,
-                    "{pad}        let _d = delimiter_delta(_re.token_kind);"
-                );
-                let _ = writeln!(
-                    out,
-                    "{pad}        if _bal == 0 && (_d < 0 || st.rt.recovery_contains(_re.token_kind)) {{ break; }}"
-                );
                 if *layout_guard {
                     let _ = writeln!(
                         out,
-                        "{pad}        if _bal == 0 && !st.rt.layout_stack.is_empty() && _re.has_preceding_newline() {{"
+                        "{pad}        if _bal.is_empty() && !st.rt.layout_stack.is_empty() && _re.has_preceding_newline() {{"
                     );
                     let _ = writeln!(
                         out,
@@ -1986,7 +1921,7 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                     );
                     let _ = writeln!(
                         out,
-                        "{pad}            let _col = lignin_std::visual_cols_dual(st.source.get(_s.._s+_l).unwrap_or(\"\"), 8).col_primary;"
+                        "{pad}            let _col = lignin_std::measure_layout_col(st.source.get(_s.._s+_l).unwrap_or(\"\"), match st.rt.layout_metric() {{1=>LayoutMetric::Col1,2=>LayoutMetric::ByteCol,_=>LayoutMetric::DualTab8}}).col_primary;"
                     );
                     let _ = writeln!(
                         out,
@@ -1996,11 +1931,11 @@ fn emit_stmt(out: &mut String, stmt: &LirStmt, indent: usize, ctx: &EmitCtx<'_>)
                 }
                 let _ = writeln!(
                     out,
-                    "{pad}        if !_started_bogus {{ st.rt.start_node(0x0FFE, false, 0); _started_bogus = true; }}"
+                    "{pad}        if !st.rt.recovery_advance(RECOVERY_DELIMITERS,&mut _bal,_re.token_kind) {{ break; }}"
                 );
                 let _ = writeln!(
                     out,
-                    "{pad}        if _d > 0 {{ _bal += 1; }} else if _d < 0 && _bal > 0 {{ _bal -= 1; }}"
+                    "{pad}        if !_started_bogus {{ st.rt.start_node(0x0FFE, false, 0); _started_bogus = true; }}"
                 );
                 let _ = writeln!(out, "{pad}        st.bump(None, false);");
                 let _ = writeln!(out, "{pad}    }}");
@@ -2095,12 +2030,10 @@ fn emit_expr(expr: &LirExpr, ctx: &EmitCtx<'_>) -> String {
             emit_rule(*rule)
         ),
         LirExpr::LayoutCheck {
-            metric,
             misalign,
             close_on_table,
         } => format!(
-            "st.layout_check({}, {}, {close_on_table:?})",
-            emit_metric(*metric),
+            "st.layout_check({}, {close_on_table:?})",
             emit_misalign(*misalign)
         ),
         LirExpr::Const32(v) => format!("{v}u32"),
@@ -2301,7 +2234,6 @@ fn stmt_list_used_locals(stmts: &[LirStmt]) -> std::collections::BTreeSet<u16> {
                 LirStmt::ReshapeEvents { start_local, .. } => {
                     set.insert(*start_local);
                 }
-                LirStmt::RecoveryOp { arg: Some(e), .. } => visit_expr(e, set),
                 _ => {}
             }
         }

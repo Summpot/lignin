@@ -71,8 +71,50 @@ impl Cases {
         );
     }
 
+    pub fn boundary(
+        &mut self,
+        label: &str,
+        rule: u16,
+        source: &str,
+        jit: &lignin_syntax::BoundaryReparseResult,
+        wasm: &lignin_syntax::BoundaryReparseResult,
+    ) {
+        let snapshot = |b: &lignin_syntax::BoundaryReparseResult| {
+            format!(
+                "{:?}",
+                (
+                    &b.subtree,
+                    b.new_end,
+                    b.read_through,
+                    &b.exit_state,
+                    b.popped_col,
+                    b.has_member_write,
+                    &b.local_imports,
+                    &b.diagnostics
+                )
+            )
+        };
+        let expected = snapshot(jit);
+        assert_same(label, "Wasm boundary", &expected, &snapshot(wasm));
+        self.expected.push((format!("{label}/boundary"), expected));
+        let _ = writeln!(
+            self.calls,
+            r#"let b={label}::parser::parse_boundary(lignin_base::RuleId({rule}),{source:?},&Default::default());
+            println!("{{:?}}",(&b.subtree,b.new_end,b.read_through,&b.exit_state,b.popped_col,b.has_member_write,&b.local_imports,&b.diagnostics));"#
+        );
+    }
+
+    pub fn template(&mut self, label: &str, rule: u16, source: &str, jit: String, wasm: String) {
+        assert_same(label, "Wasm template", &jit, &wasm);
+        self.expected.push((format!("{label}/template"), jit));
+        let _ = writeln!(
+            self.calls,
+            r#"println!("{{:?}}",{label}::parser::parse_template_fragment(lignin_base::RuleId({rule}),{source:?},Some(&Default::default())));"#
+        );
+    }
+
     pub fn verify(&self, root: &Path) -> io::Result<()> {
-        let dir = root.join("target/lir-aot");
+        let dir = crate::target_dir(root).join("lir-aot");
         fs::create_dir_all(dir.join("src"))?;
         fs::write(
             dir.join("Cargo.toml"),
@@ -88,7 +130,11 @@ lignin-std = { path = "../../crates/lignin-std" }
 lignin-syntax = { path = "../../crates/lignin-syntax" }
 [profile.dev]
 debug = 0
-"#,
+"#
+            .replace(
+                "../../crates",
+                &root.join("crates").to_string_lossy().replace('\\', "/"),
+            ),
         )?;
         fs::write(
             dir.join("src/main.rs"),
@@ -96,7 +142,7 @@ debug = 0
         )?;
         let output = Command::new("cargo")
             .current_dir(dir)
-            .args(["run", "--offline", "--quiet", "--target-dir", "out"])
+            .args(["run", "--offline", "--quiet"])
             .output()?;
         if !output.status.success() {
             return Err(io::Error::other(

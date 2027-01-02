@@ -250,6 +250,14 @@ pub enum UnicodeClass {
     Other,
 }
 
+/// Product of the three XID classes with Other, Lu, Ll, other letters and Nd.
+/// The first three indices are the default transitions for XID-only lexers.
+pub fn unicode_partition(ch: char) -> usize {
+    let runs = crate::categories::CATEGORY_RUNS;
+    let i = runs.partition_point(|entry| entry >> 3 <= ch as u32);
+    (runs[i - 1] as usize & 7) * 3 + UnicodeClass::of(ch) as usize
+}
+
 impl UnicodeClass {
     pub fn of(ch: char) -> Self {
         if unicode_ident::is_xid_start(ch) {

@@ -1,16 +1,17 @@
 ;; PHP with inline HTML. Keywords are ASCII case insensitive. In member
 ;; names, named arguments and qualified paths they can also name symbols.
 (grammar php
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t\f]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
+      (trivia WS #rx"[ \t\f]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
       ;; A PHP closing tag ends a line comment even before a newline. Keep
       ;; the tag visible to statement termination and the switch back to HTML.
-      (trivia LINE_COMMENT #rx"(//|#[^\[?\r\n]|#\?+[^?>\r\n])([^?\r\n]|\?+[^?>\r\n])*\?*|#\?*")
+      (trivia LINE_COMMENT #rx"(//|#[^\[?\r\n]|#\?+[^?>\r\n])([^?\r\n]|\?+[^?>\r\n])*\?*|#\?*" :kind line-comment)
       (token COMMENT_CLOSE #rx"(//|#[^\[?\r\n]|#\?+[^?>\r\n])([^?\r\n]|\?+[^?>\r\n])*\?+>|#\?+>")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token KW_ABSTRACT #rx"[aA][bB][sS][tT][rR][aA][cC][tT]")
       (token KW_AND #rx"[aA][nN][dD]")
       (token KW_AS #rx"[aA][sS]")
@@ -159,7 +160,7 @@
       (token STRING_BRACE #rx"\{")
       (token STRING_DOLLAR #rx"\$"))
     (mode heredoc
-      (trivia INDENT #rx"[ \t]+")
+      (trivia INDENT #rx"[ \t]+" :kind space)
       (token DOC_NAME #rx"([a-zA-Z_]|[^\x00-\x7f])([a-zA-Z_0-9]|[^\x00-\x7f])*")
       (token DOC_NL #rx"\r\n|\n|\r")
       (token DOC_SINGLE #rx"'")

@@ -431,6 +431,9 @@ impl<T: std::borrow::Borrow<BoundaryTable>> Tier2ReuseIndex<T> {
         rt.lex_mode = entry.exit_state.lex_mode.0;
         rt.ctx_mask = entry.exit_state.ctx_mask;
         rt.prev_kind = entry.exit_state.prev_kind;
+        rt.layout_metrics.clear();
+        rt.layout_metrics
+            .extend_from_slice(&entry.exit_state.layout_metrics);
         rt.layout_stack.clear();
         rt.layout_stack
             .extend_from_slice(&entry.exit_state.layout_stack);

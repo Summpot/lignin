@@ -1,13 +1,14 @@
 ;; Keep contextual keywords as identifiers. Their role depends on whether
 ;; the parser is reading a declaration, a query, a pattern or an expression.
 (grammar csharp
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[\t\f \u{000b}\u{00a0}\u{feff}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{3000}]+")
-      (trivia NEWLINE #rx"[\r\n\u{0085}\u{2028}\u{2029}]+" :newline true)
-      (trivia LINE_COMMENT #rx"//[^\r\n\u{0085}\u{2028}\u{2029}]*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
+      (trivia WS #rx"[\t\f \u{000b}\u{00a0}\u{feff}\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\u{3000}]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n\u{0085}\u{2028}\u{2029}]+" :kind newline :newline true)
+      (trivia LINE_COMMENT #rx"//[^\r\n\u{0085}\u{2028}\u{2029}]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
       (token PP_FALSE #rx"#[ \t]*if[ \t]+false[ \t]*(//[^\r\n\u{0085}\u{2028}\u{2029}]*)?")
       (token PP_IF #rx"#[ \t]*if[^\r\n\u{0085}\u{2028}\u{2029}]*")
       (token PP_ELIF #rx"#[ \t]*elif[^\r\n\u{0085}\u{2028}\u{2029}]*")
@@ -140,7 +141,7 @@
     ;; Skipped text ends at a directive even inside an unfinished literal.
     ;; Nested directives still determine which #else or #endif is a sibling.
     (mode disabled
-      (trivia SKIPPED_NEWLINE #rx"[\r\n\u{0085}\u{2028}\u{2029}]+" :newline true)
+      (trivia SKIPPED_NEWLINE #rx"[\r\n\u{0085}\u{2028}\u{2029}]+" :kind newline :newline true)
       (token SKIPPED_IF #rx"[ \t\u{00a0}]*#[ \t]*if[^\r\n\u{0085}\u{2028}\u{2029}]*")
       (token SKIPPED_ALT #rx"[ \t\u{00a0}]*#[ \t]*el(se|if)[^\r\n\u{0085}\u{2028}\u{2029}]*")
       (token SKIPPED_END #rx"[ \t\u{00a0}]*#[ \t]*endif[^\r\n\u{0085}\u{2028}\u{2029}]*")

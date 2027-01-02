@@ -37,6 +37,18 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
                 decode_top_form(item, ir)?;
             }
         }
+        "recovery-delimiters" => {
+            for pair in rest {
+                let invalid = || DecodeError::new(pair.span(), "expected (OPEN CLOSE) token names");
+                let [open, close] = pair.as_list().ok_or_else(invalid)? else {
+                    return Err(invalid());
+                };
+                ir.recovery_delimiters.push((
+                    open.as_symbol().ok_or_else(invalid)?.into(),
+                    close.as_symbol().ok_or_else(invalid)?.into(),
+                ));
+            }
+        }
         "asi" => {
             ir.asi = Some(decode_asi(form, rest)?);
         }
@@ -260,27 +272,35 @@ fn decode_token_inner<V: SExprView>(
         if l.first().and_then(|v| v.as_symbol()) == Some("delimited") {
             let mut open = None;
             let mut close = None;
-            let mut nested = false;
-            let mut j = 1;
-            while j < l.len() {
-                match l[j].as_keyword() {
-                    Some(":open") => {
-                        if let Some(v) = l.get(j + 1) {
-                            open = v.as_regex().or_else(|| v.as_string()).map(str::to_string);
-                        }
-                        j += 2;
+            let mut nested = None;
+            for option in l[1..].chunks(2) {
+                let [key, value] = option else {
+                    return Err(DecodeError::new(
+                        option[0].span(),
+                        "expected delimiter option value",
+                    ));
+                };
+                let pattern = || {
+                    value
+                        .as_regex()
+                        .or_else(|| value.as_string())
+                        .map(str::to_string)
+                        .ok_or_else(|| DecodeError::new(value.span(), "expected delimiter pattern"))
+                };
+                match key.as_keyword() {
+                    Some(":open") if open.is_none() => open = Some(pattern()?),
+                    Some(":close") if close.is_none() => close = Some(pattern()?),
+                    Some(":nested") if nested.is_none() => {
+                        nested = Some(value.as_bool().ok_or_else(|| {
+                            DecodeError::new(value.span(), "expected boolean :nested")
+                        })?)
                     }
-                    Some(":close") => {
-                        if let Some(v) = l.get(j + 1) {
-                            close = v.as_regex().or_else(|| v.as_string()).map(str::to_string);
-                        }
-                        j += 2;
+                    _ => {
+                        return Err(DecodeError::new(
+                            key.span(),
+                            "unknown or duplicate delimiter option",
+                        ));
                     }
-                    Some(":nested") => {
-                        nested = l.get(j + 1).and_then(|v| v.as_bool()).unwrap_or(true);
-                        j += 2;
-                    }
-                    _ => j += 1,
                 }
             }
             TokenPattern::Delimited {
@@ -290,7 +310,7 @@ fn decode_token_inner<V: SExprView>(
                 close: close.ok_or_else(|| {
                     DecodeError::new(pat_expr.span(), "delimited requires :close pattern")
                 })?,
-                nested,
+                nested: nested.unwrap_or(false),
             }
         } else {
             return Err(DecodeError::new(
@@ -305,12 +325,32 @@ fn decode_token_inner<V: SExprView>(
         ));
     };
 
+    let mut trivia_kind = None;
     let mut newline = false;
     let mut newline_if_contains = None;
     let mut forbidden_stack_action = false;
     let mut i = 2;
     while i < rest.len() {
         match rest[i].as_keyword() {
+            Some(":kind") => {
+                use lignin_base::TriviaKind;
+                if !is_trivia || trivia_kind.is_some() {
+                    return Err(DecodeError::new(
+                        rest[i].span(),
+                        "expected one :kind on trivia only",
+                    ));
+                }
+                trivia_kind = Some(match rest.get(i + 1).and_then(|v| v.as_symbol()) {
+                    Some("space") => TriviaKind::Space,
+                    Some("newline") => TriviaKind::Newline,
+                    Some("line-comment") => TriviaKind::LineComment,
+                    Some("block-comment") => TriviaKind::BlockComment,
+                    Some("backslash-cont") => TriviaKind::BackslashCont,
+                    Some("shebang") => TriviaKind::Shebang,
+                    _ => return Err(DecodeError::new(rest[i].span(), "unknown trivia :kind")),
+                });
+                i += 2;
+            }
             Some(":newline") => {
                 newline = rest.get(i + 1).and_then(|v| v.as_bool()).unwrap_or(true);
                 i += 2;
@@ -332,7 +372,7 @@ fn decode_token_inner<V: SExprView>(
     Ok(TokenForm {
         name,
         pattern,
-        is_trivia,
+        trivia_kind,
         newline,
         newline_if_contains,
         forbidden_stack_action,
@@ -367,13 +407,7 @@ fn decode_asi<V: SExprView>(form: &V, rest: &[V]) -> Result<AsiForm, DecodeError
                 i += 2;
             }
             Some(":triggers") => {
-                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
-                    for item in list {
-                        if let Some(s) = item.as_symbol() {
-                            triggers.push(s.to_string());
-                        }
-                    }
-                }
+                triggers = token_names(&rest[i..])?;
                 i += 2;
             }
             _ => i += 1,
@@ -434,13 +468,7 @@ fn decode_layout_block<V: SExprView>(
                 i += 2;
             }
             Some(":close-on") => {
-                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
-                    for item in list {
-                        if let Some(s) = item.as_symbol() {
-                            close_on.push(s.to_string());
-                        }
-                    }
-                }
+                close_on = token_names(&rest[i..])?;
                 i += 2;
             }
             Some(":open") => {
@@ -655,7 +683,7 @@ fn decode_node<V: SExprView>(form: &V, rest: &[V]) -> Result<NodeForm, DecodeErr
                     continue;
                 }
                 Some("@recover") => {
-                    recover = Some(decode_recover(&list[1..]));
+                    recover = Some(decode_recover(&list[1..])?);
                     continue;
                 }
                 Some("@cover") => {
@@ -735,7 +763,7 @@ fn decode_choice<V: SExprView>(form: &V, rest: &[V]) -> Result<ChoiceForm, Decod
                     continue;
                 }
                 Some("@recover") => {
-                    recover = Some(decode_recover(&list[1..]));
+                    recover = Some(decode_recover(&list[1..])?);
                     continue;
                 }
                 _ => {}
@@ -846,7 +874,7 @@ fn check_operator_predicate<V: SExprView>(
         Some("after") if args.len() == 1 && args[0].as_symbol().is_some() => Ok(()),
         Some("peek")
             if !args.is_empty()
-                && args.len() <= u8::MAX as usize
+                && args.len() <= 256
                 && args
                     .iter()
                     .all(|arg| arg.as_string().is_some() || arg.as_symbol().is_some()) =>
@@ -1289,20 +1317,28 @@ fn decode_boundary<V: SExprView>(form: &V, rest: &[V]) -> Result<BoundaryAnnotat
     })
 }
 
-fn decode_recover<V: SExprView>(rest: &[V]) -> RecoverAnnotation {
+fn token_names<V: SExprView>(args: &[V]) -> Result<Vec<String>, DecodeError> {
+    let list = args
+        .get(1)
+        .and_then(|v| v.as_list())
+        .ok_or_else(|| DecodeError::new(args[0].span(), "expected list of tokens"))?;
+    list.iter()
+        .map(|t| {
+            t.as_symbol()
+                .map(str::to_owned)
+                .ok_or_else(|| DecodeError::new(t.span(), "expected token name"))
+        })
+        .collect()
+}
+
+fn decode_recover<V: SExprView>(rest: &[V]) -> Result<RecoverAnnotation, DecodeError> {
     let mut until = Vec::new();
     let mut consume = false;
     let mut i = 0;
     while i < rest.len() {
         match rest[i].as_keyword() {
             Some(":until") => {
-                if let Some(list) = rest.get(i + 1).and_then(|v| v.as_list()) {
-                    for u in list {
-                        if let Some(s) = u.as_symbol() {
-                            until.push(s.to_string());
-                        }
-                    }
-                }
+                until = token_names(&rest[i..])?;
                 i += 2;
             }
             Some(":consume") => {
@@ -1312,7 +1348,7 @@ fn decode_recover<V: SExprView>(rest: &[V]) -> RecoverAnnotation {
             _ => i += 1,
         }
     }
-    RecoverAnnotation { until, consume }
+    Ok(RecoverAnnotation { until, consume })
 }
 
 fn decode_validate_lhs<V: SExprView>(rest: &[V]) -> ValidateLhsAnnotation {

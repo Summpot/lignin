@@ -1,13 +1,15 @@
 ;; Ruby expression and statement grammar.
 (grammar ruby
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t\f]+")
-      (trivia CONT #rx"\\\r?\n")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia LINE_COMMENT #rx"#[^\r\n]*")
-      (trivia BLOCK_COMMENT #rx"=begin([^=]|=([^e]|e([^n]|n[^d])))*=end[^\r\n]*" :newline-if-contains "\n")
+      (trivia WS #rx"[ \t\f]+" :kind space)
+      (trivia SHEBANG #rx"#![^\r\n]*" :kind shebang)
+      (trivia CONT #rx"\\\r?\n" :kind backslash-cont)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia LINE_COMMENT #rx"#[^\r\n]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"=begin([^=]|=([^e]|e([^n]|n[^d])))*=end[^\r\n]*" :kind block-comment :newline-if-contains "\n")
       (token KW_ALIAS "alias")
       (token KW_AND "and")
       (token KW_BEGIN "begin")
@@ -114,7 +116,7 @@
       (token PERCENT_OPEN #rx"%[qQwWiIrsx]")
       (token DOC_OPEN #rx"<<[~-]"))
     (mode method
-      (trivia METHOD_WS #rx"[ \t\r\n]+")
+      (trivia METHOD_WS #rx"[ \t\r\n]+" :kind space)
       (token DEF_NAME #rx"[_\p{XID_Start}][_\p{XID_Continue}]*[?!=]?|\[\]=?|[+\-~]@?|!=|!~|===?|=~|<=>|[<>]=?|<<|>>|\*\*|\.\.|[!*/%&|^\x60]"))
     (mode string
       (token END_STRING #rx"\"")
@@ -128,7 +130,7 @@
     (mode character
       (token CHAR #rx"\\(u\{[a-fA-F0-9]+\}|u[a-fA-F0-9]+|x[a-fA-F0-9]+|[0-7]+|([MC]-\\?)+.|.)|[^ \t\r\n]"))
     (mode delimiter
-      (trivia SPACE #rx"[ \t\r\n]+")
+      (trivia SPACE #rx"[ \t\r\n]+" :kind space)
       (token OPEN_ROUND #rx"\(")
       (token OPEN_SQUARE #rx"\[")
       (token OPEN_BRACE #rx"\{")
@@ -158,13 +160,13 @@
     (mode quoted_label
       (token DOC_LABEL #rx"[^'\"\x60\r\n]+"))
     (mode continuation :extends default
-      (trivia DOC_WS #rx"[ \t]+")
+      (trivia DOC_WS #rx"[ \t]+" :kind space)
       (token DOC_COMMA #rx",")
       (token DOC_CLOSE #rx"\)")
       (token DOC_DOT #rx"\.")
       (token DOC_NL #rx"[\r\n]+"))
     (mode document
-      (trivia INDENT #rx"[ \t]+")
+      (trivia INDENT #rx"[ \t]+" :kind space)
       (token DOC_LINE #rx"[^ \t\r\n][^\r\n]*")
       (token DOC_BREAK #rx"[\r\n]+")))
 

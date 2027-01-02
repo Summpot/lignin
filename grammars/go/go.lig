@@ -1,5 +1,6 @@
 ;; Lignin grammar for Go 1.22 and later
 (grammar go
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (asi :mode lexical
        :token SEMI
        :triggers (IDENT INT FLOAT RUNE STRING RAW_STRING
@@ -7,10 +8,10 @@
                   INC DEC RPAREN RBRACK RBRACE))
   (lexer
     (mode default
-      (trivia WS            #rx"[ \t]+")
-      (trivia LINE_COMMENT  #rx"//[^\r\n]*")
-      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :newline-if-contains "\n")
-      (trivia NEWLINE       #rx"\r?\n" :newline true)
+      (trivia WS            #rx"[ \t]+" :kind space)
+      (trivia LINE_COMMENT  #rx"//[^\r\n]*" :kind line-comment)
+      (trivia BLOCK_COMMENT #rx"/\*([^*]|\*+[^*/])*\*+/" :kind block-comment :newline-if-contains "\n")
+      (trivia NEWLINE       #rx"\r?\n" :kind newline :newline true)
 
       ;; All 25 Go keywords
       (token KW_BREAK       "break")
@@ -150,7 +151,7 @@
     (? "~") (field first TypeExpr) (* (seq "|" (? "~") TypeExpr)))
 
   (node ParamList
-    (@cover parameter-group ParamItem ParamName QualifiedType NamedParamList UnnamedTypeParamList)
+    (@cover group-list items ParamItem ParamName QualifiedType NamedParamList UnnamedTypeParamList)
     (@recover :until (RPAREN) :consume false)
     "(" (field items (* (seq ParamItem (? ",")))) ")")
 
@@ -253,7 +254,7 @@
     (field label IDENT) ":" (? (field stmt Stmt)))
 
   (node IfStmt
-    (@cover header init ";" cond required)
+    (@cover separated-fields init ";" cond required)
     "if"
     (? (field init HeaderSimpleOrExpr)) (? ";")
     (? (field cond HeaderSimpleOrExpr))
@@ -261,7 +262,7 @@
     (? (seq "else" (field else-branch (alt IfStmt Block)))))
 
   (node ForStmt
-    (@cover header init ";" cond post "range")
+    (@cover separated-fields init ";" cond post "range")
     "for"
     (? (field init ForHeader)) (? ";")
     (? (field cond ForHeader)) (? ";")
@@ -272,7 +273,7 @@
   (node RangeClause "range" (field iter (Expr :no-struct-lit true)))
 
   (node SwitchStmt
-    (@cover header init ";" cond optional "type")
+    (@cover separated-fields init ";" cond optional "type")
     "switch"
     (? (field init HeaderSimpleOrExpr)) (? ";")
     (? (field cond HeaderSimpleOrExpr))
@@ -413,7 +414,7 @@
     (field arg TypeOrExpr) (? "..."))
 
   (node IndexOrTypeArgs
-    (@cover postfix-list IndexOrTypeArgsExpr "," IndexListExpr)
+    (@cover retag-parent-on-separator IndexOrTypeArgsExpr "," IndexListExpr)
     "[" (* (seq IndexOrSliceItem (? ","))) "]")
 
   (node IndexOrSliceItem

@@ -104,19 +104,20 @@ impl ParserInstance {
         reuse: Option<&BoundaryReuseCtx>,
         finish: impl FnOnce(&mut WasmExecState) -> T,
     ) -> Result<T, JsValue> {
-        let budget = 1_000_000 + 128 * source.len() as u64;
+        let budget = HostRuntime::default_fuel(source.len());
         {
             let mut slot = self.state.borrow_mut();
             let st = slot.as_mut().ok_or("reentrant parsing")?;
             st.reset(source, budget, reuse);
             if let Some(initial) = initial {
-                st.rt.prev_kind = initial.prev_kind;
-                st.rt.ctx_mask = initial.ctx_mask;
-                st.rt.lex_mode = initial.lex_mode.0;
-                st.rt.layout_stack.extend_from_slice(&initial.layout_stack);
+                st.restore_entry(initial);
             }
         }
-        Reflect::set(&self.fuel, &"value".into(), &(budget * 16).into())?;
+        Reflect::set(
+            &self.fuel,
+            &"value".into(),
+            &(1_000_000u64.saturating_add(budget.saturating_mul(512))).into(),
+        )?;
         let fragment;
         let entry = if rule.0 == 0 {
             &self.entry
@@ -283,45 +284,30 @@ impl SyntaxDriver for JsParser {
         slice: &str,
         entry: &ParseBoundaryState,
     ) -> BoundaryReparseResult {
-        let parsed = self.instance().and_then(|instance| {
-            instance.run(slice, rule_id, Some(entry), None, |st| {
-                let (has_member_write, local_imports) = lignin_syntax::scan_boundary_meta(
-                    &slice[..st.pos],
-                    &st.rt.events,
-                    &st.boundary_rules,
-                );
-                let exit = st.rt.snapshot_boundary_state(st.pos as u32);
-                let popped = st.last_popped_col;
-                (
-                    st.finish_tree(false),
-                    exit,
-                    popped,
-                    has_member_write,
-                    local_imports,
+        self.instance()
+            .and_then(|instance| {
+                instance.run(
+                    slice,
+                    rule_id,
+                    Some(entry),
+                    None,
+                    WasmExecState::finish_boundary,
                 )
             })
-        });
-        let (tree, exit_state, popped_col, has_member_write, local_imports) = parsed
             .unwrap_or_else(|_| {
-                (
-                    failed_parse(slice),
-                    entry.clone(),
-                    None,
-                    false,
-                    Box::new([]),
-                )
-            });
-        BoundaryReparseResult {
-            new_end: tree.live_root.text_len(),
-            subtree: tree.live_root,
-            ast_ids: tree.skeleton_ast_ids,
-            exit_state,
-            read_through: TextSize(slice.len() as u32),
-            popped_col,
-            has_member_write,
-            local_imports,
-            diagnostics: tree.diagnostics.to_vec().into_boxed_slice(),
-        }
+                let tree = failed_parse(slice);
+                BoundaryReparseResult {
+                    new_end: TextSize(0),
+                    subtree: tree.live_root,
+                    ast_ids: tree.skeleton_ast_ids,
+                    exit_state: entry.clone(),
+                    read_through: TextSize(0),
+                    popped_col: None,
+                    has_member_write: false,
+                    local_imports: Box::new([]),
+                    diagnostics: tree.diagnostics.to_vec().into_boxed_slice(),
+                }
+            })
     }
 
     fn parse_template_fragment(
@@ -340,8 +326,13 @@ impl SyntaxDriver for JsParser {
                     .and_then(|instance| {
                         instance.run(source, rule_id, None, None, WasmExecState::finish)
                     })
-                    .map_err(|_| TemplateError {
-                        message: "language pack rejected fragment".into(),
+                    .map_err(|e| TemplateError {
+                        message: if e.as_string().as_deref() == Some("missing parser rule") {
+                            "unknown fragment rule"
+                        } else {
+                            "language pack rejected fragment"
+                        }
+                        .into(),
                     })?;
                 if let Some(d) = tree.diagnostics.first() {
                     return Err(TemplateError {

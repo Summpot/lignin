@@ -7,9 +7,9 @@ use lignin_grammar_ir::{
     CompiledGrammarIr, CompiledLayoutBlock, CompiledNodeField, CompiledNodeSchema,
     CompiledPrattPrec, CompiledRule, CompiledRuleBody, CompiledRuleKind, CompiledSeqItem,
     CompiledToken, CompiledValidateLhs, FieldCardinality, LayoutRuleKind, LexModeAction, LirExpr,
-    LirFunction, LirLayoutMetric, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType,
-    MisalignKind, PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SurfaceGrammarIr,
-    TemplateForm, TokenPattern, assert_lir_well_formed,
+    LirFunction, LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType, MisalignKind,
+    PeekPat, PeekQuery, PrattFixity, RecoveryAction, RuleItem, SurfaceGrammarIr, TemplateForm,
+    TokenPattern, assert_lir_well_formed,
 };
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -24,6 +24,8 @@ use crate::validate::{ValidationError, validate_surface_grammar};
 
 #[derive(Clone, Debug, Error)]
 pub enum LowerError {
+    #[error("template recursion in {0}: expansion depth exceeds 64")]
+    TemplateRecursion(String),
     #[error("invalid PEG predicate: {0}")]
     Predicate(String),
     #[error("validation failed: {}", lignin_base::diag::format_errors(.0))]
@@ -53,6 +55,17 @@ pub enum LowerError {
 pub struct LowerOutput {
     pub compiled: CompiledGrammarIr,
     pub lir: LirModule,
+}
+
+fn allocate_kind(next: &mut u16) -> Result<u16, LowerError> {
+    if *next >= lignin_base::FIRST_RESERVED_KIND {
+        return Err(LowerError::Validation(vec![ValidationError::Capacity(
+            "12-bit syntax kind",
+        )]));
+    }
+    let kind = *next;
+    *next += 1;
+    Ok(kind)
 }
 
 pub fn lower_grammar(
@@ -125,46 +138,22 @@ pub fn lower_grammar(
         next_kind += 1;
         token_kind_by_name.insert(tf.name.clone(), kind);
 
-        let trivia_kind = if tf.is_trivia {
-            guess_trivia_kind(&tf.name)
+        let trivia_kind = tf.trivia_kind.map_or(0, |k| k as u8);
+        let static_text = if let TokenPattern::Literal(lit) = &tf.pattern {
+            literal_to_kind.entry(lit.clone()).or_insert(kind);
+            Some(lit.clone())
         } else {
-            0
+            None
         };
-
-        let mut static_text = None;
-        let mut delimited = None;
-
-        match &tf.pattern {
-            TokenPattern::Literal(lit) => {
-                static_text = Some(lit.clone());
-                literal_to_kind.entry(lit.clone()).or_insert(kind);
-            }
-            TokenPattern::Regex(_) => {}
-            TokenPattern::Delimited {
-                open,
-                close,
-                nested,
-            } => {
-                delimited =
-                    Some(
-                        lower_delimited(open, close, *nested).map_err(|m| LowerError::Regex {
-                            token: tf.name.clone(),
-                            message: m,
-                        })?,
-                    );
-            }
-        }
-
         tokens.push(CompiledToken {
             kind,
             name: tf.name.clone(),
-            is_trivia: tf.is_trivia,
+            is_trivia: tf.trivia_kind.is_some(),
             is_virtual: false,
             trivia_kind,
             has_newline: tf.newline,
             newline_if_contains: tf.newline_if_contains.clone(),
             static_text,
-            delimited,
         });
     }
 
@@ -188,7 +177,6 @@ pub fn lower_grammar(
                 has_newline: false,
                 newline_if_contains: None,
                 static_text: None,
-                delimited: None,
             });
         }
     }
@@ -198,12 +186,8 @@ pub fn lower_grammar(
 
     // Compile the top-level automatic semicolon insertion rule, as used by Go.
     let asi = ir.asi.as_ref().map(|a| CompiledAsi {
-        token_kind: token_kind_by_name.get(&a.token).copied().unwrap_or(0),
-        triggers: a
-            .triggers
-            .iter()
-            .filter_map(|t| token_kind_by_name.get(t).copied())
-            .collect(),
+        token_kind: token_kind_by_name[&a.token],
+        triggers: a.triggers.iter().map(|t| token_kind_by_name[t]).collect(),
     });
 
     // Index parameterized templates for conditional expansion with `when-ct`.
@@ -212,7 +196,7 @@ pub fn lower_grammar(
 
     // Start node, choice, Pratt and operator kinds at 512 to keep them distinct from tokens.
     let mut rule_kind_by_name: BTreeMap<String, u16> = BTreeMap::new();
-    let mut next_rule_kind = 512u16;
+    let mut next_rule_kind = lignin_base::FIRST_RULE_KIND;
     for n in &ir.nodes {
         rule_kind_by_name.insert(n.name.clone(), next_rule_kind);
         next_rule_kind += 1;
@@ -360,12 +344,7 @@ pub fn lower_grammar(
         let recover_until = n
             .recover
             .as_ref()
-            .map(|r| {
-                r.until
-                    .iter()
-                    .filter_map(|t| token_kind_by_name.get(t).copied())
-                    .collect()
-            })
+            .map(|r| r.until.iter().map(|t| token_kind_by_name[t]).collect())
             .unwrap_or_default();
         let recover_consume = n.recover.as_ref().is_some_and(|r| r.consume);
 
@@ -382,13 +361,9 @@ pub fn lower_grammar(
         let layout_block = n.layout_block.as_ref().map(|lb| CompiledLayoutBlock {
             metric: lb.metric,
             rule: lb.rule,
-            close_on: lb
-                .close_on
-                .iter()
-                .filter_map(|t| token_kind_by_name.get(t).copied())
-                .collect(),
-            open_kind: token_kind_by_name.get(&lb.open).copied().unwrap_or(0),
-            close_kind: token_kind_by_name.get(&lb.close).copied().unwrap_or(0),
+            close_on: lb.close_on.iter().map(|t| token_kind_by_name[t]).collect(),
+            open_kind: token_kind_by_name[&lb.open],
+            close_kind: token_kind_by_name[&lb.close],
             on_misalign: lb.on_misalign,
         });
 
@@ -445,7 +420,7 @@ pub fn lower_grammar(
             ctx_params,
             validate_lhs,
             cover_tables: Vec::new(),
-            soft_keyword: None,
+            retry: None,
             is_ctx_reset,
             ctx_hazard_mask,
             body: CompiledRuleBody::Sequence(seq_items),
@@ -500,12 +475,7 @@ pub fn lower_grammar(
         let recover_until = c
             .recover
             .as_ref()
-            .map(|r| {
-                r.until
-                    .iter()
-                    .filter_map(|t| token_kind_by_name.get(t).copied())
-                    .collect()
-            })
+            .map(|r| r.until.iter().map(|t| token_kind_by_name[t]).collect())
             .unwrap_or_default();
         let recover_consume = c.recover.as_ref().is_some_and(|r| r.consume);
         let ctx_params = lower_ctx_params(&c.ctx_params, &ctx_bit_by_name);
@@ -528,7 +498,7 @@ pub fn lower_grammar(
             ctx_params,
             validate_lhs: None,
             cover_tables: Vec::new(),
-            soft_keyword: None,
+            retry: None,
             is_ctx_reset: false,
             ctx_hazard_mask: 0,
             body: CompiledRuleBody::Choice(branches),
@@ -774,7 +744,7 @@ pub fn lower_grammar(
             ctx_params,
             validate_lhs: None,
             cover_tables: Vec::new(),
-            soft_keyword: None,
+            retry: None,
             is_ctx_reset: false,
             ctx_hazard_mask: 0,
             body: CompiledRuleBody::Pratt {
@@ -812,11 +782,12 @@ pub fn lower_grammar(
         &tokens,
     )?;
     for r in &rules {
-        if let Some((_, _, name)) = &r.soft_keyword
-            && params.contains_key(name.as_str())
+        if let Some(retry) = &r.retry
+            && params.contains_key(retry.target.as_str())
         {
             return Err(LowerError::Predicate(format!(
-                "soft keyword rule {name} requires an argument"
+                "retry rule {} requires an argument",
+                retry.target
             )));
         }
     }
@@ -1002,6 +973,11 @@ pub fn lower_grammar(
         grammar_hash_hex,
         tokens,
         virtual_tokens,
+        recovery_delimiters: ir
+            .recovery_delimiters
+            .iter()
+            .map(|(a, b)| (token_kind_by_name[a], token_kind_by_name[b]))
+            .collect(),
         token_kind_by_name,
         modes,
         mode_id_by_name,
@@ -1053,6 +1029,7 @@ fn compile_modes(
     for name in names {
         let mut builder = DfaBuilder::new();
         let mut token_kinds = Vec::new();
+        let mut delimited = Vec::new();
         // Token kinds are dense and start at one. Only the first definition
         // of a kind in the inheritance chain contributes to this mode.
         let mut seen = vec![false; kinds.len() + 1];
@@ -1073,7 +1050,21 @@ fn compile_modes(
                             message,
                         })?
                 }
-                TokenPattern::Delimited { .. } => {}
+                TokenPattern::Delimited {
+                    open,
+                    close,
+                    nested,
+                } => {
+                    delimited.push((
+                        kind,
+                        lower_delimited(open, close, *nested).map_err(|message| {
+                            LowerError::Regex {
+                                token: t.name.clone(),
+                                message,
+                            }
+                        })?,
+                    ));
+                }
             }
             token_kinds.push(kind);
             Ok(())
@@ -1121,6 +1112,7 @@ fn compile_modes(
                 message,
             })?,
             token_kinds,
+            delimited,
         });
     }
     Ok(modes)
@@ -1149,11 +1141,22 @@ fn mark_ctx_hazard(
     ctx_bit_by_name: &BTreeMap<String, u8>,
     out: &mut BTreeMap<String, u8>,
 ) {
-    for (cname, &bit) in ctx_bit_by_name {
-        if cond.contains("(not ") && cond.contains(cname.as_str()) {
-            *out.entry(target_node.to_string()).or_insert(0) |= 1u8 << bit;
+    fn inspect(cond: &str, negated: bool, bits: &BTreeMap<String, u8>) -> u8 {
+        let cond = cond.trim();
+        let inner = cond
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(cond);
+        match split_top_sexpr_args(inner).as_slice() {
+            ["not", arg] => inspect(arg, !negated, bits),
+            ["and" | "or", args @ ..] => args
+                .iter()
+                .fold(0, |mask, arg| mask | inspect(arg, negated, bits)),
+            [name] if negated => bits.get(*name).map_or(0, |bit| 1 << bit),
+            _ => 0,
         }
     }
+    *out.entry(target_node.to_string()).or_default() |= inspect(cond, false, ctx_bit_by_name);
 }
 
 fn item_resets_ctx(item: &CompiledSeqItem) -> bool {
@@ -1519,10 +1522,7 @@ fn lower_rule_item(
     depth: usize,
 ) -> Result<CompiledSeqItem, LowerError> {
     if depth > 64 {
-        return Err(LowerError::UnknownLiteral {
-            rule: rule_name.to_string(),
-            literal: "template expansion depth exceeded".to_string(),
-        });
+        return Err(LowerError::TemplateRecursion(rule_name.into()));
     }
     match item {
         RuleItem::Literal(lit) => {
@@ -1579,7 +1579,7 @@ fn lower_rule_item(
                 templates,
                 next_aux_kind,
                 required,
-                depth + 1,
+                depth,
             )?;
             Ok(CompiledSeqItem::Field {
                 name: name.clone(),
@@ -1599,14 +1599,13 @@ fn lower_rule_item(
                 templates,
                 next_aux_kind,
                 false,
-                depth + 1,
+                depth,
             )?;
             // Give an optional sequence with multiple items or a leading delimiter its own child
             // slot. Later fields then keep the same indices when the group is absent.
             match compiled_inner {
                 CompiledSeqItem::Seq(items) if items.len() > 1 => {
-                    let group_kind = *next_aux_kind;
-                    *next_aux_kind += 1;
+                    let group_kind = allocate_kind(next_aux_kind)?;
                     Ok(CompiledSeqItem::OptionalGroup { group_kind, items })
                 }
                 CompiledSeqItem::Seq(mut items) if items.len() == 1 => {
@@ -1616,8 +1615,7 @@ fn lower_rule_item(
             }
         }
         RuleItem::RepeatZero(inner) => {
-            let list_kind = *next_aux_kind;
-            *next_aux_kind += 1;
+            let list_kind = allocate_kind(next_aux_kind)?;
             Ok(CompiledSeqItem::RepeatZero {
                 item: Box::new(lower_rule_item(
                     rule_name,
@@ -1631,14 +1629,13 @@ fn lower_rule_item(
                     templates,
                     next_aux_kind,
                     false,
-                    depth + 1,
+                    depth,
                 )?),
                 list_kind,
             })
         }
         RuleItem::RepeatOne(inner) => {
-            let list_kind = *next_aux_kind;
-            *next_aux_kind += 1;
+            let list_kind = allocate_kind(next_aux_kind)?;
             Ok(CompiledSeqItem::RepeatOne {
                 item: Box::new(lower_rule_item(
                     rule_name,
@@ -1652,7 +1649,7 @@ fn lower_rule_item(
                     templates,
                     next_aux_kind,
                     true,
-                    depth + 1,
+                    depth,
                 )?),
                 list_kind,
             })
@@ -1672,7 +1669,7 @@ fn lower_rule_item(
                     templates,
                     next_aux_kind,
                     required,
-                    depth + 1,
+                    depth,
                 )?);
             }
             Ok(CompiledSeqItem::Seq(out))
@@ -1692,13 +1689,13 @@ fn lower_rule_item(
                     templates,
                     next_aux_kind,
                     false,
-                    depth + 1,
+                    depth,
                 )?);
             }
             Ok(CompiledSeqItem::Alt(out))
         }
         RuleItem::WithLexMode { mode, items } => {
-            let mode_id = mode_ids.get(mode).copied().unwrap_or(0);
+            let mode_id = mode_ids[mode];
             let mut out = Vec::with_capacity(items.len());
             for sub in items {
                 out.push(lower_rule_item(
@@ -1713,7 +1710,7 @@ fn lower_rule_item(
                     templates,
                     next_aux_kind,
                     required,
-                    depth + 1,
+                    depth,
                 )?);
             }
             Ok(CompiledSeqItem::WithLexMode {
@@ -1752,7 +1749,7 @@ fn lower_rule_item(
                 templates,
                 next_aux_kind,
                 false,
-                depth + 1,
+                depth,
             )?;
             Ok(CompiledSeqItem::Guard {
                 pred: pred.clone(),
@@ -2220,7 +2217,6 @@ struct LirEmitCtx<'a> {
     compiled: &'a CompiledGrammarIr,
     direct_pratt: BTreeSet<&'a str>,
     recovering_list: Option<u16>,
-    guard_metric: LirLayoutMetric,
     ctx_bits: &'a BTreeMap<String, u8>,
     strings: Vec<String>,
     tables: Vec<Vec<u32>>,
@@ -2371,6 +2367,7 @@ impl<'a> LirEmitCtx<'a> {
                 &self.compiled.token_kind_by_name,
                 &self.compiled.tokens,
                 &mut self.strings,
+                &mut self.predicate_error,
             );
         }
         if let Some(name) = trimmed
@@ -2378,6 +2375,7 @@ impl<'a> LirEmitCtx<'a> {
             .and_then(|s| s.strip_suffix(')'))
         {
             let Some(&kind) = self.compiled.token_kind_by_name.get(name.trim()) else {
+                self.predicate_error = Some(format!("unknown after token {name}"));
                 return LirExpr::Const32(0);
             };
             return LirExpr::Cmp(
@@ -2408,7 +2406,6 @@ impl<'a> LirEmitCtx<'a> {
             return LirExpr::Cmp(
                 CmpOp::Eq,
                 Box::new(LirExpr::LayoutCheck {
-                    metric: self.guard_metric,
                     misalign: LirMisalignPolicy::ErrorOnly,
                     close_on_table: None,
                 }),
@@ -2487,8 +2484,7 @@ fn lower_covers(
                     .iter()
                     .position(|s| s.name == base)
                     .ok_or_else(|| invalid(base))?;
-                let kind = *next;
-                *next += 1;
+                let kind = allocate_kind(next)?;
                 kinds.insert(name.to_owned(), kind);
                 let mut concrete = schemas[original].clone();
                 concrete.name = name.to_owned();
@@ -2523,20 +2519,35 @@ fn lower_covers(
                     .ok_or_else(|| invalid(&format!("unknown rule {s}")))
             };
             match names.as_slice() {
-                ["parameter-group", item, ident, ty, named, unnamed] => {
+                ["group-list", field, item, ident, ty, named, unnamed] => {
+                    let named = variant(&node.name, named, true)?;
+                    let unnamed = variant(&node.name, unnamed, true)?;
+                    let slot = schemas
+                        .iter()
+                        .find(|s| s.name == node.name)
+                        .and_then(|s| {
+                            s.fields.iter().find(|f| {
+                                f.name == *field
+                                    && f.sub_slot_index.is_none()
+                                    && f.cardinality == FieldCardinality::List
+                            })
+                        })
+                        .ok_or_else(|| invalid("group-list requires a direct list field"))?
+                        .slot_index;
                     r.cover_tables.push(vec![
-                        PARAMETER_GROUP,
+                        GROUP_LIST,
+                        slot as u32,
                         rule(item)?,
                         rule(ident)?,
                         rule(ty)?,
-                        variant(&node.name, named, true)?,
-                        variant(&node.name, unnamed, true)?,
+                        named,
+                        unnamed,
                     ]);
                 }
-                ["postfix-list", base, sep, list] => {
+                ["retag-parent-on-separator", base, sep, list] => {
                     let target = variant(base, list, false)?;
                     r.cover_tables.push(vec![
-                        POSTFIX_LIST,
+                        RETAG_PARENT_ON_SEPARATOR,
                         kinds[*base] as u32,
                         token(sep)?,
                         target,
@@ -2612,7 +2623,7 @@ fn lower_covers(
                     }
                     r.cover_tables.push(op);
                 }
-                ["header", init, sep, cond, mode, exceptions @ ..] => {
+                ["separated-fields", init, sep, cond, mode, exceptions @ ..] => {
                     let schema = schemas
                         .iter_mut()
                         .find(|s| s.name == node.name)
@@ -2649,7 +2660,7 @@ fn lower_covers(
                             .cardinality = FieldCardinality::Required;
                     }
                     let mut table = vec![
-                        HEADER,
+                        SEPARATED_FIELDS,
                         start,
                         token(sep)?,
                         u32::from(*mode == "required"),
@@ -2685,11 +2696,26 @@ fn lower_covers(
                     r.cover_tables.push(op);
                     assign = true;
                 }
-                ["soft-keyword", kw, delimiter, target] => {
+                ["retry", start, after, end, target] => {
                     rule(target)?;
-                    token(delimiter)?;
-                    r.soft_keyword =
-                        Some((kw.to_string(), delimiter.to_string(), target.to_string()));
+                    let after_item = after
+                        .parse::<usize>()
+                        .map_err(|_| invalid("expected item index"))?;
+                    if r.retry.is_some()
+                        || r.layout_block.is_some()
+                        || r.boundary_target.is_some()
+                        || !matches!(&r.body, CompiledRuleBody::Sequence(items) if (1..=items.len()).contains(&after_item))
+                    {
+                        return Err(invalid(
+                            "retry needs one valid checkpoint in a non-boundary sequence without layout",
+                        ));
+                    }
+                    r.retry = Some(lignin_grammar_ir::compiled::CompiledRetry {
+                        start_predicate: start.to_string(),
+                        after_item,
+                        end_predicate: end.to_string(),
+                        target: target.to_string(),
+                    });
                 }
                 _ => return Err(invalid(&format!("invalid cover operation {args:?}"))),
             }
@@ -2757,13 +2783,6 @@ fn build_parser_lir(
     compiled: &CompiledGrammarIr,
     ctx_bits: &BTreeMap<String, u8>,
 ) -> Result<LirModule, LowerError> {
-    // Guards and virtual tokens can query layout outside the rule that
-    // opens a block. Use the grammar's declared metric for these queries.
-    let guard_metric = compiled
-        .rules
-        .iter()
-        .find_map(|r| r.layout_block.as_ref().map(|b| b.metric))
-        .unwrap_or_default();
     let mut ctx = LirEmitCtx {
         compiled,
         direct_pratt: compiled
@@ -2777,7 +2796,6 @@ fn build_parser_lir(
             .map(|r| r.name.as_str())
             .collect(),
         recovering_list: None,
-        guard_metric: guard_metric.into(),
         ctx_bits,
         strings: compiled.predicates.strings.clone(),
         tables: Vec::new(),
@@ -2803,11 +2821,7 @@ fn build_parser_lir(
         let has_recover = !r.recover_until.is_empty();
         if has_recover {
             for &rk in &r.recover_until {
-                body.push(LirStmt::RecoveryOp {
-                    op: RecoveryAction::Push,
-                    arg: Some(LirExpr::Const32(rk as u32)),
-                    layout_guard: r.layout_block.is_some(),
-                });
+                body.push(LirStmt::RecoveryOp(RecoveryAction::Push(rk)));
             }
         }
 
@@ -2817,11 +2831,7 @@ fn build_parser_lir(
             cleanup.push(LirStmt::Action(Action::CloseScope));
         }
         for _ in &r.recover_until {
-            cleanup.push(LirStmt::RecoveryOp {
-                op: RecoveryAction::Pop,
-                arg: None,
-                layout_guard: r.layout_block.is_some(),
-            });
+            cleanup.push(LirStmt::RecoveryOp(RecoveryAction::Pop));
         }
         match &r.body {
             CompiledRuleBody::Sequence(items) => {
@@ -2835,16 +2845,13 @@ fn build_parser_lir(
                     locals.push(LirType::U32);
                     body.push(LirStmt::LocalSet(mark, LirExpr::EventMark));
                 }
-                let soft = r.soft_keyword.as_ref().map(|(kw, delimiter, target)| {
+                let retry_dispatch = r.retry.as_ref().map(|retry| {
                     let matched = locals.len() as u16;
                     locals.extend([LirType::U32, LirType::U32]);
                     let cp = matched + 1;
                     body.push(LirStmt::LocalSet(
                         matched,
-                        LirExpr::Peek(PeekQuery::TextEq {
-                            lookahead: 0,
-                            str_id: ctx.intern_str(kw),
-                        }),
+                        ctx.lower_ctx_cond(&format!("(matches {})", retry.start_predicate)),
                     ));
                     body.push(LirStmt::If {
                         cond: LirExpr::LocalGet(matched),
@@ -2854,25 +2861,18 @@ fn build_parser_lir(
                     LirStmt::If {
                         cond: LirExpr::AndThen(
                             Box::new(LirExpr::LocalGet(matched)),
-                            Box::new(LirExpr::AndThen(
-                                Box::new(LirExpr::Peek(PeekQuery::TextEq {
-                                    lookahead: 0,
-                                    str_id: ctx.intern_str(delimiter),
-                                })),
-                                Box::new(LirExpr::Peek(PeekQuery::LayoutFlag {
-                                    lookahead: 1,
-                                    flag_mask: 1,
-                                })),
-                            )),
+                            Box::new(
+                                ctx.lower_ctx_cond(&format!("(matches {})", retry.end_predicate)),
+                            ),
                         ),
                         then_body: {
-                            let mut retry = vec![LirStmt::Rollback {
+                            let mut fallback = vec![LirStmt::Rollback {
                                 checkpoint_local: cp,
                             }];
-                            retry.extend_from_slice(&cleanup);
-                            retry.push(ctx.call(target, None));
-                            retry.push(LirStmt::Return(None));
-                            retry
+                            fallback.extend_from_slice(&cleanup);
+                            fallback.push(ctx.call(&retry.target, None));
+                            fallback.push(LirStmt::Return(None));
+                            fallback
                         },
                         else_body: vec![LirStmt::If {
                             cond: LirExpr::LocalGet(matched),
@@ -2917,7 +2917,6 @@ fn build_parser_lir(
                         }
                         emit_layout_seq_item(
                             it,
-                            metric,
                             misalign,
                             close_on_table,
                             &mut inner_body,
@@ -2992,11 +2991,9 @@ fn build_parser_lir(
                                             "unexpected input before closing delimiter",
                                         ),
                                     },
-                                    LirStmt::RecoveryOp {
-                                        op: RecoveryAction::SkipBalanced,
-                                        arg: None,
-                                        layout_guard: false,
-                                    },
+                                    LirStmt::RecoveryOp(RecoveryAction::SkipBalanced {
+                                        layout_guard: true,
+                                    }),
                                 ],
                             });
                         }
@@ -3004,8 +3001,8 @@ fn build_parser_lir(
                         if r.cut_after == Some(idx + 1) {
                             body.push(LirStmt::Action(Action::Cut));
                         }
-                        if idx == 0
-                            && let Some(dispatch) = &soft
+                        if r.retry.as_ref().is_some_and(|r| r.after_item == idx + 1)
+                            && let Some(dispatch) = &retry_dispatch
                         {
                             body.push(dispatch.clone());
                         }
@@ -3327,6 +3324,11 @@ fn build_parser_lir(
         (false, 0, Vec::new())
     };
 
+    if ctx.tables.len() > lignin_base::cover::TABLE as usize {
+        return Err(LowerError::Validation(vec![ValidationError::Capacity(
+            "LIR table",
+        )]));
+    }
     if let Some(message) = ctx.predicate_error {
         return Err(LowerError::Predicate(message));
     }
@@ -3335,6 +3337,7 @@ fn build_parser_lir(
         language_name: compiled.language_name.clone(),
         root_func,
         mode_count: compiled.modes.len() as u16,
+        recovery_delimiters: compiled.recovery_delimiters.clone(),
         has_lexical_asi,
         asi_token,
         asi_triggers,
@@ -3501,6 +3504,7 @@ fn emit_choice_branches(
                     &ctx.compiled.token_kind_by_name,
                     &ctx.compiled.tokens,
                     &mut ctx.strings,
+                    &mut ctx.predicate_error,
                 );
                 if let Some(cc) = &b.ctx_cond {
                     cond = combine_guard(AluOp::And, cond, ctx.lower_ctx_cond(cc));
@@ -3549,6 +3553,7 @@ fn emit_choice_branches(
                 &ctx.compiled.token_kind_by_name,
                 &ctx.compiled.tokens,
                 &mut ctx.strings,
+                &mut ctx.predicate_error,
             );
             dispatch.push(LirStmt::If {
                 cond,
@@ -3569,7 +3574,6 @@ fn emit_choice_branches(
 #[allow(clippy::too_many_arguments)]
 fn emit_layout_seq_item(
     item: &CompiledSeqItem,
-    metric: LirLayoutMetric,
     misalign: LirMisalignPolicy,
     close_on_table: Option<u32>,
     body: &mut Vec<LirStmt>,
@@ -3578,7 +3582,7 @@ fn emit_layout_seq_item(
 ) {
     match item {
         CompiledSeqItem::Field { item, .. } => {
-            emit_layout_seq_item(item, metric, misalign, close_on_table, body, locals, ctx);
+            emit_layout_seq_item(item, misalign, close_on_table, body, locals, ctx);
         }
         CompiledSeqItem::RepeatOne { item, list_kind }
         | CompiledSeqItem::RepeatZero { item, list_kind } => {
@@ -3594,7 +3598,6 @@ fn emit_layout_seq_item(
                 label: lbl,
                 body: vec![LirStmt::If {
                     cond: LirExpr::LayoutCheck {
-                        metric,
                         misalign,
                         close_on_table,
                     },
@@ -3954,14 +3957,22 @@ fn build_peek_cond_from(
     token_kind_by_name: &BTreeMap<String, u16>,
     tokens: &[CompiledToken],
     strings: &mut Vec<String>,
+    error: &mut Option<String>,
 ) -> LirExpr {
+    if pats.len() + base_la as usize > 256 {
+        *error = Some("peek exceeds 256 tokens".into());
+        return LirExpr::Const32(0);
+    }
     let mut cond: Option<LirExpr> = None;
     for (i, pat) in pats.iter().enumerate() {
         let la = base_la + i as u8;
         let term = match pat {
             PeekPat::Wildcard => continue,
             PeekPat::TokenKind(name) => {
-                let tk = token_kind_by_name.get(name).copied().unwrap_or(0);
+                let Some(&tk) = token_kind_by_name.get(name) else {
+                    *error = Some(format!("unknown peek token {}", name));
+                    return LirExpr::Const32(0);
+                };
                 LirExpr::Cmp(
                     CmpOp::Eq,
                     Box::new(LirExpr::Peek(PeekQuery::Kind { lookahead: la })),
@@ -3980,7 +3991,7 @@ fn build_peek_cond_from(
                         Box::new(LirExpr::Const32(tk as u32)),
                     )
                 } else {
-                    // Match Python's soft keywords `match`, `case` and `type` by token text.
+                    // A contextual keyword has no dedicated token kind.
                     let sid = if let Some(p) = strings.iter().position(|x| x == lit) {
                         p as u32
                     } else {
@@ -3995,7 +4006,10 @@ fn build_peek_cond_from(
                 }
             }
             PeekPat::TokText { kind, text } => {
-                let tk = token_kind_by_name.get(kind).copied().unwrap_or(0);
+                let Some(&tk) = token_kind_by_name.get(kind) else {
+                    *error = Some(format!("unknown peek token {}", kind));
+                    return LirExpr::Const32(0);
+                };
                 let sid = if let Some(p) = strings.iter().position(|x| x == text) {
                     p as u32
                 } else {
@@ -4022,21 +4036,6 @@ fn build_peek_cond_from(
         });
     }
     cond.unwrap_or(LirExpr::Const32(1))
-}
-
-fn guess_trivia_kind(name: &str) -> u8 {
-    let upper = name.to_ascii_uppercase();
-    if upper.contains("COMMENT") {
-        if upper.contains("BLOCK") {
-            3 // TriviaKind::BlockComment
-        } else {
-            2 // TriviaKind::LineComment
-        }
-    } else if upper.contains("NEWLINE") || upper.contains("NL") {
-        1 // TriviaKind::Newline
-    } else {
-        0 // TriviaKind::Space
-    }
 }
 
 /// Keep the surface field name intact for queries. The same accessor is
@@ -4123,7 +4122,6 @@ pub fn to_snake_case(s: &str) -> String {
 #[test]
 fn only_read_only_guards_can_be_skipped() {
     let check = LirExpr::LayoutCheck {
-        metric: LirLayoutMetric::DualTab8,
         misalign: LirMisalignPolicy::ConvergeTop,
         close_on_table: None,
     };
@@ -4133,4 +4131,17 @@ fn only_read_only_guards_can_be_skipped() {
         combine_guard(AluOp::And, LirExpr::Const32(0), nested),
         LirExpr::Alu(AluOp::And, ..)
     ));
+}
+
+#[test]
+fn hazard_mask_tracks_negative_polarity_of_exact_context_symbols() {
+    let bits = BTreeMap::from([("ctx".into(), 0), ("ctx_long".into(), 1)]);
+    let mut hazards = BTreeMap::new();
+    mark_ctx_hazard(
+        r#"(and ctx (or (not ctx_long) (not (peek "ctx"))) (not (not ctx)))"#,
+        "Node",
+        &bits,
+        &mut hazards,
+    );
+    assert_eq!(hazards["Node"], 2);
 }

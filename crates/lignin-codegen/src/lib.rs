@@ -236,7 +236,13 @@ pub fn compile_codegen_to_dir(input_path: &Path, out_dir: &Path) -> Result<(), S
         if std::fs::read(&path).is_ok_and(|bytes| bytes == source.as_bytes()) {
             continue;
         }
-        std::fs::write(&path, source).map_err(|e| io_error(path.display(), e))?;
+        // A compiler or editor may still have the previous file mapped.
+        // Publish complete files without trying to truncate a live mapping.
+        let temp = out_dir.join(format!(".{name}.{}.tmp", std::process::id()));
+        if let Err(e) = std::fs::write(&temp, source).and_then(|_| std::fs::rename(&temp, &path)) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(io_error(path.display(), e));
+        }
     }
     Ok(())
 }

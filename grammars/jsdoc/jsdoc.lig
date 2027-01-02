@@ -1,13 +1,14 @@
 ;; JSDoc comments with typed tags, inline links and fenced examples.
 (grammar jsdoc
+  (recovery-delimiters (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (mode default
       (token EMPTY_DOC "/**/")
       (token OPEN "/**")
       (token CLOSE "*/")
-      (trivia WS #rx"[ \t\f]+")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
-      (trivia STAR "*")
+      (trivia WS #rx"[ \t\f]+" :kind space)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
+      (trivia STAR "*" :kind space)
       (token PARAM_TAG_NAME #rx"@(arg|argument|param|property|prop)")
       (token NAMED_TAG_NAME #rx"@(access|alias|api|augments|borrows|callback|constructor|event|exports|external|extends|fires|function|import|member|mixes|name|namespace|satisfies|typedef)")
       (token TYPE_TAG_NAME #rx"@(returns?|this|throws?|type|yields?)")

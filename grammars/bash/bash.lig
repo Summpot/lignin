@@ -2,12 +2,14 @@
 ;; concatenate only across a joint token boundary. Quoted and unquoted
 ;; expansions share the same tree rules but resume their own lexer mode.
 (grammar bash
+  (recovery-delimiters (LPAREN RPAREN) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
     (mode default
-      (trivia WS #rx"[ \t]+")
-      (trivia CONT #rx"\\\r?\n")
-      (trivia NEWLINE #rx"[\r\n]+" :newline true)
+      (trivia WS #rx"[ \t]+" :kind space)
+      (trivia SHEBANG #rx"#![^\r\n]*" :kind shebang)
+      (trivia CONT #rx"\\\r?\n" :kind backslash-cont)
+      (trivia NEWLINE #rx"[\r\n]+" :kind newline :newline true)
       (token KW_FUNCTION "function")
       (token KW_IF "if")
       (token KW_THEN "then")
@@ -81,7 +83,7 @@
       (token P_CMD #rx"\$\(")
       (token P_CALC #rx"\$\(\("))
     (mode arithmetic
-      (trivia A_WS #rx"[ \t\r\n]+")
+      (trivia A_WS #rx"[ \t\r\n]+" :kind space)
       (token A_NAME #rx"[a-zA-Z_][a-zA-Z_0-9]*")
       (token NUMBER #rx"[0-9][0-9a-zA-Z_#]*")
       (token A_QUOTE #rx"\"")
@@ -111,7 +113,7 @@
       (token A_CMD #rx"\$\(")
       (token A_CALC #rx"\$\(\("))
     (mode label
-      (trivia LABEL_WS #rx"[ \t]+")
+      (trivia LABEL_WS #rx"[ \t]+" :kind space)
       (token LABEL #rx"[^ \t\r\n'\"\\<>|;&()]+")
       (token LABEL_QUOTE #rx"['\"]")
       (token LABEL_ESCAPE #rx"\\")
@@ -119,11 +121,11 @@
     (mode literal_label
       (token LITERAL_LABEL #rx"[^'\"\r\n]+"))
     (mode continuation
-      (trivia DOC_WS #rx"[ \t]+")
+      (trivia DOC_WS #rx"[ \t]+" :kind space)
       (token NEXT_HEREDOC #rx"[0-9]*<<-?")
       (token DOC_NL #rx"\r\n|\n|\r"))
     (mode document
-      (trivia TABS #rx"\t+")
+      (trivia TABS #rx"\t+" :kind space)
       (token DOC_LINE #rx"[^\t\r\n][^\r\n]*")
       (token DOC_BREAK #rx"\r\n|\n|\r")))
 

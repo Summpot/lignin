@@ -65,16 +65,18 @@ fn mark_error(events: &mut [FlatEvent], at: usize, code: u32) {
     events[0].payload_b = t.payload_a;
 }
 
-fn parameter_group(
+fn group_list(
     events: &mut [FlatEvent],
+    slot: usize,
     item: u32,
     ident: u32,
     ty: u32,
     named: u32,
     unnamed: u32,
 ) {
-    let Some(list) =
-        children(events).find(|&i| events[i].is_list() && events[i].tag() == EventTag::Start)
+    let Some(list) = children(events)
+        .nth(slot)
+        .filter(|&i| events[i].is_list() && events[i].tag() == EventTag::Start)
     else {
         return;
     };
@@ -82,7 +84,8 @@ fn parameter_group(
     let mut invalid = None;
     let mut has_names = false;
     let mut i = list + 1;
-    while i < events.len() {
+    let list_end = end(events, list);
+    while i < list_end {
         if events[i].tag() != EventTag::Start {
             i += 1;
             continue;
@@ -236,7 +239,7 @@ fn assignment(
 
 /// Header slots are init, separator, condition and optionally separator, post.
 /// Only the first expression moves. Its internal forward-parent offsets stay relative.
-fn header(
+fn separated_fields(
     events: &mut [FlatEvent],
     start: usize,
     separator: u32,
@@ -379,7 +382,14 @@ impl HostRuntime {
                     mark_error(events, at, FlatEvent::EXTRA_MISMATCH);
                 }
             }
-            [HEADER, slot, sep, required, post, ref exceptions @ ..] => header(
+            [
+                SEPARATED_FIELDS,
+                slot,
+                sep,
+                required,
+                post,
+                ref exceptions @ ..,
+            ] => separated_fields(
                 events,
                 slot as usize,
                 sep,
@@ -387,10 +397,10 @@ impl HostRuntime {
                 post != 0,
                 exceptions,
             ),
-            [PARAMETER_GROUP, item, ident, ty, named, unnamed] => {
-                parameter_group(events, item, ident, ty, named, unnamed)
+            [GROUP_LIST, slot, item, ident, ty, named, unnamed] => {
+                group_list(events, slot as usize, item, ident, ty, named, unnamed)
             }
-            [POSTFIX_LIST, wrapper, sep, target] => {
+            [RETAG_PARENT_ON_SEPARATOR, wrapper, sep, target] => {
                 if let Some(parent) = before.last_mut()
                     && parent.tag() == EventTag::Start
                     && parent.kind() == wrapper

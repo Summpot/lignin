@@ -1,13 +1,15 @@
 ;; Lignin grammar for Python 3.12 through 3.14
 (grammar python
+  (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     ;; Zero-width virtual tokens have no entries in the Stage 1 DFA transition tables.
     (virtual-token INDENT DEDENT NEWLINE)
     (mode default
-      (trivia WS      #rx"[ \t\f]+")
-      (trivia COMMENT #rx"#[^\r\n]*")
-      (trivia CONT    #rx"\\\r?\n")
-      (trivia PHYS_NL #rx"\r?\n" :newline true)
+      (trivia WS      #rx"[ \t\f]+" :kind space)
+      (trivia SHEBANG #rx"#![^\r\n]*" :kind shebang)
+      (trivia COMMENT #rx"#[^\r\n]*" :kind line-comment)
+      (trivia CONT    #rx"\\\r?\n" :kind backslash-cont)
+      (trivia PHYS_NL #rx"\r?\n" :kind newline :newline true)
 
       ;; The soft keywords `match`, `case` and `type` remain IDENT tokens.
       (token KW_ASYNC    "async")
@@ -372,8 +374,10 @@
   (node AssertStmt
     "assert" (field test Expr) (? (seq "," Expr)) (py-stmt-end))
 
+  (predicate MatchKeyword (tok IDENT "match"))
+  (predicate SuiteStart ":" (has-preceding-newline))
   (node SimpleOrAssignStmt
-    (@cover soft-keyword "match" ":" MatchStmt)
+    (@cover retry MatchKeyword "1" SuiteStart MatchStmt)
     (@cover assignment AssignStmt ExprStmt ExprList ":" "=" "+=" "-=" "*=" "/=" "//=" "%=" "**=" "&=" "|=" "^=" "<<=" ">>=" "@=")
     (@validate-lhs :field lhs :allowed (NameExpr AttrExpr SubscriptExpr ParenExpr ListExpr StarExpr)
       :nested (ParenExpr ParenInner ListExpr ListInner DisplayItems StarExpr))

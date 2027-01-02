@@ -91,6 +91,7 @@ pub struct ParseBoundaryState {
     pub ctx_mask: u8,
     pub prev_kind: u16,
     pub layout_stack: SmallVec<[LayoutFrame; 4]>,
+    pub layout_metrics: SmallVec<[u8; 4]>,
 }
 
 /// How a block ends.

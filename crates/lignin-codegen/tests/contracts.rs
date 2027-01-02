@@ -94,8 +94,9 @@ fn layout_queries_use_the_declared_column_metric() {
             (+ Line))
         (node Line A (virtual END :anchor before-trivia :when (at-layout-close))))"#;
     let (_, parser, _) = compile_codegen(source).unwrap();
-    assert!(parser.contains("layout_check(LayoutMetric::Col1"));
-    assert!(!parser.contains("LayoutMetric::DualTab8"));
+    assert!(parser.contains("layout_enter(LayoutMetric::Col1"));
+    assert!(parser.contains("self.rt.layout_metric()"));
+    assert!(parser.contains("layout_check(MisalignPolicy::ErrorOnly"));
 }
 
 #[test]
@@ -199,6 +200,10 @@ fn check_projection_types() {
     );
     check(
         "(node FuncDef (field name A)) (impl FunctionDecl :for FuncDef (fn name () :ret Identifier (. self name)))",
+        Some("missing method body"),
+    );
+    check(
+        "(node FuncDef (field name A) (field body Block)) (node Block B) (impl FunctionDecl :for FuncDef (fn name () :ret Identifier (. self name)) (fn body () :ret Block (. self body)))",
         None,
     );
 }
@@ -875,4 +880,118 @@ fn matching_names_require_consistent_paths() {
         "(node File (@cover matching start end exact) (field start Name) (field end B)) (node Name A)",
         Some("expected token paths or two matching node paths"),
     );
+}
+
+#[test]
+fn rejects_unresolved_token_references_and_invalid_trivia() {
+    for (body, message) in [
+        (
+            "(node File (@recover :until (MISSING)) A)",
+            "unknown recovery token",
+        ),
+        (
+            "(node File (@recover :until (A 4)) A)",
+            "expected token name",
+        ),
+        ("(node File (guard (peek MISSING) A))", "unknown peek token"),
+        (
+            "(choice File (guard (peek (tok MISSING \"a\")) A))",
+            "unknown peek token",
+        ),
+        (
+            "(asi :token UNKNOWN :triggers (A)) (node File A)",
+            "undeclared token",
+        ),
+        (
+            "(asi :token B :triggers (UNKNOWN)) (node File A)",
+            "undeclared token",
+        ),
+        (
+            "(recovery-delimiters (A A)) (node File A)",
+            "ambiguous recovery",
+        ),
+        (
+            "(recovery-delimiters (A UNKNOWN)) (node File A)",
+            "invalid recovery",
+        ),
+        ("(lexer (trivia WS \" \")) (node File A)", "explicit :kind"),
+        (
+            "(lexer (trivia WS \" \" :kind bogus)) (node File A)",
+            "unknown trivia",
+        ),
+        (
+            r#"(lexer (token T (delimited :open "x(##*)q" :close "q$1"))) (node File A)"#,
+            "expected prefix",
+        ),
+    ] {
+        check(body, Some(message));
+    }
+}
+
+#[test]
+fn rejects_oversized_grammars_before_packing() {
+    for (count, decl, message) in [
+        (512, "(virtual-token V#)", "token (511)"),
+        (1024, "(mode M#)", "lexer mode (1023)"),
+        (3582, "(node N#)", "12-bit syntax kind"),
+    ] {
+        let body: String = (0..count)
+            .map(|i| decl.replace('#', &i.to_string()))
+            .collect();
+        let body = if decl.starts_with("(node") {
+            body
+        } else {
+            format!("(lexer {body})")
+        };
+        let result = lignin_codegen::lower_source(&format!("(grammar huge {body})"), None);
+        assert!(
+            result.err().is_some_and(|s| s.contains(message)),
+            "{message}"
+        );
+    }
+    let body = "(* A)".repeat(3581);
+    let src = format!("(grammar huge (lexer (token A \"a\")) (node File {body}))");
+    assert!(
+        lignin_codegen::lower_source(&src, None)
+            .err()
+            .unwrap()
+            .contains("12-bit syntax kind")
+    );
+}
+
+#[test]
+fn misleading_trivia_names_never_control_classification() {
+    let source = r##"(grammar trivia (lexer (mode default (trivia BLOCK_COMMENT " " :kind space)
+       (trivia WS "#!" :kind shebang) (token A "a"))) (node File A))"##;
+    let out = lignin_codegen::lower_source(source, None).unwrap();
+    assert_eq!(out.compiled.tokens[0].trivia_kind, 0);
+    assert_eq!(out.compiled.tokens[1].trivia_kind, 5);
+}
+
+#[test]
+fn operator_and_choice_peek_share_the_full_u8_lookahead_range() {
+    for count in [256, 257] {
+        let peek = "A ".repeat(count);
+        for body in [
+            format!("(choice File (guard (peek {peek}) A))"),
+            format!("(pratt File (atom A) (prec (infix 10 :when (peek {peek}) Join B)))"),
+        ] {
+            let source = format!(r#"(grammar demo (lexer (token A "a") (token B "b")) {body})"#);
+            assert_eq!(
+                lignin_codegen::decode_codegen(&source).is_ok(),
+                count == 256
+            );
+        }
+    }
+}
+
+#[test]
+fn template_depth_is_reported_as_recursion() {
+    let mut grammar = String::from(r#"(grammar demo (lexer (token A "a")) (node File (T0))"#);
+    for i in 0..65 {
+        grammar.push_str(&format!("(template T{i} () (T{}))", i + 1));
+    }
+    grammar.push_str("(template T65 () A))");
+    let err = lignin_codegen::lower_source(&grammar, None).err().unwrap();
+    assert!(err.contains("template recursion"), "{err}");
 }

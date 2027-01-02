@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
-use lignin_base::text::UnicodeClass;
+use lignin_base::text::{UnicodeClass, unicode_partition};
 use lignin_grammar_ir::{CompiledDelimited, CompiledDfa};
 
 #[derive(Debug)]
@@ -22,9 +22,7 @@ enum RegexAst {
 #[derive(Debug, Default)]
 struct ByteSet {
     ascii: u128,
-    non_ascii: bool,
-    xid_start: bool,
-    xid_continue: bool,
+    classes: u16,
     specific: BTreeMap<char, bool>,
 }
 
@@ -32,9 +30,7 @@ impl ByteSet {
     fn all() -> Self {
         Self {
             ascii: u128::MAX,
-            non_ascii: true,
-            xid_start: true,
-            xid_continue: true,
+            classes: 0x7fff,
             specific: BTreeMap::new(),
         }
     }
@@ -54,12 +50,8 @@ impl ByteSet {
         set
     }
 
-    fn contains_class(&self, class: UnicodeClass) -> bool {
-        match class {
-            UnicodeClass::XidStart => self.xid_start,
-            UnicodeClass::XidContinue => self.xid_continue,
-            UnicodeClass::Other => self.non_ascii,
-        }
+    fn contains_class(&self, class: usize) -> bool {
+        self.classes & (1 << class) != 0
     }
 
     fn add_range(&mut self, lo: u8, hi: u8) {
@@ -67,7 +59,7 @@ impl ByteSet {
     }
 
     fn single_ascii(&self) -> Option<u8> {
-        if self.non_ascii || self.xid_start || self.xid_continue || !self.specific.is_empty() {
+        if self.classes != 0 || !self.specific.is_empty() {
             return None;
         }
         self.ascii
@@ -77,9 +69,7 @@ impl ByteSet {
 
     fn negate(&mut self) {
         self.ascii = !self.ascii;
-        self.non_ascii = !self.non_ascii;
-        self.xid_start = !self.xid_start;
-        self.xid_continue = !self.xid_continue;
+        self.classes ^= 0x7fff;
         for value in self.specific.values_mut() {
             *value = !*value;
         }
@@ -88,18 +78,16 @@ impl ByteSet {
     fn union_with(&mut self, other: Self) {
         // Class items are either a single scalar or a class without scalar overrides.
         // Inserting a literal must not rebuild the map of all preceding literals.
-        if other.non_ascii || other.xid_start || other.xid_continue {
+        if other.classes != 0 {
             self.specific
-                .retain(|&ch, _| !other.contains_class(UnicodeClass::of(ch)));
+                .retain(|&ch, _| !other.contains_class(unicode_partition(ch)));
         }
         for (ch, yes) in other.specific {
             debug_assert!(yes);
             self.specific.insert(ch, true);
         }
         self.ascii |= other.ascii;
-        self.non_ascii |= other.non_ascii;
-        self.xid_start |= other.xid_start;
-        self.xid_continue |= other.xid_continue;
+        self.classes |= other.classes;
     }
 }
 
@@ -180,6 +168,12 @@ impl<'a> RegexParser<'a> {
             .bump()
             .ok_or_else(|| "unexpected end of regex".to_string())?;
         match b {
+            b'*' | b'+' | b'?' => {
+                return Err("quantifier requires a preceding, unquantified atom".into());
+            }
+            b'{' if self.peek().is_some_and(|c| c.is_ascii_digit() || c == b',') => {
+                return Err("unsupported counted quantifier".into());
+            }
             b'(' => {
                 let inner = self.parse_alt()?;
                 if self.bump() != Some(b')') {
@@ -254,31 +248,41 @@ impl<'a> RegexParser<'a> {
                         .ok_or("unclosed Unicode property")?;
                 let prop = &self.src[start..end];
                 self.pos = end + 1;
+                // The XID bits repeat in each three-bit general-category group.
                 match prop {
-                    "XID_Start" | "L" | "Lu" | "Ll" => {
+                    "XID_Start" => {
                         s.add_range(b'a', b'z');
                         s.add_range(b'A', b'Z');
-                        s.xid_start = true;
+                        s.classes = 0o11111;
                     }
                     "XID_Continue" => {
                         s.add_range(b'a', b'z');
                         s.add_range(b'A', b'Z');
                         s.add_range(b'0', b'9');
                         s.add_byte(b'_');
-                        s.xid_start = true;
-                        s.xid_continue = true;
+                        s.classes = 0o33333;
+                    }
+                    "L" => {
+                        s.add_range(b'a', b'z');
+                        s.add_range(b'A', b'Z');
+                        s.classes = 0o07770;
+                    }
+                    "Lu" => {
+                        s.add_range(b'A', b'Z');
+                        s.classes = 0o00070;
+                    }
+                    "Ll" => {
+                        s.add_range(b'a', b'z');
+                        s.classes = 0o00700;
                     }
                     "Nd" => {
                         s.add_range(b'0', b'9');
-                        s.xid_continue = true;
+                        s.classes = 0o70000;
                     }
-                    _ => {
-                        s.non_ascii = true;
-                        s.xid_start = true;
-                        s.xid_continue = true;
-                    }
+                    _ => return Err(format!("unsupported Unicode property {prop}")),
                 }
             }
+            b'p' | b'P' => return Err("expected supported Unicode property \\p{...}".into()),
             b'u' if self.peek() == Some(b'{') => {
                 self.bump();
                 let start = self.pos;
@@ -500,7 +504,10 @@ impl DfaBuilder {
             // Group explicit Unicode literals by scalar. Only class edges
             // can contribute further targets to a group. In particular,
             // a choice of N distinct literals must not rescan N edges each.
-            edges.retain(|(set, _)| set.non_ascii || set.xid_start || set.xid_continue);
+            edges.retain(|(set, _)| set.classes != 0);
+            let categories = edges
+                .iter()
+                .any(|(s, _)| s.classes != (s.classes & 7) * 0o11111);
             let mut transition = |class, exact: &[(char, Option<usize>)]| {
                 for &(set, target) in &edges {
                     if set.contains_class(class)
@@ -516,21 +523,31 @@ impl DfaBuilder {
                     .extend(exact.iter().filter_map(|&(_, target)| target));
                 subsets.intern()
             };
-            let other = transition(UnicodeClass::Other, &[])?;
-            let start = transition(UnicodeClass::XidStart, &[])?;
-            let cont = transition(UnicodeClass::XidContinue, &[])?;
-            dfa.non_ascii_next.push(other);
-            dfa.xid_start_next.push(start);
-            dfa.xid_continue_next.push(cont);
+            let mut row = [u16::MAX; 15];
+            for (i, next) in row
+                .iter_mut()
+                .enumerate()
+                .take(if categories { 15 } else { 3 })
+            {
+                *next = transition(i, &[])?;
+            }
+            if categories {
+                dfa.category_next.insert(state, row);
+            }
+            dfa.non_ascii_next.push(row[UnicodeClass::Other as usize]);
+            dfa.xid_start_next
+                .push(row[UnicodeClass::XidStart as usize]);
+            dfa.xid_continue_next
+                .push(row[UnicodeClass::XidContinue as usize]);
             specific.sort_unstable_by_key(|&(ch, _)| ch);
             for group in specific.chunk_by(|a, b| a.0 == b.0) {
                 let ch = group[0].0;
-                let class = UnicodeClass::of(ch);
-                let default = match class {
-                    UnicodeClass::Other => other,
-                    UnicodeClass::XidStart => start,
-                    UnicodeClass::XidContinue => cont,
+                let class = if categories {
+                    unicode_partition(ch)
+                } else {
+                    UnicodeClass::of(ch) as usize
                 };
+                let default = row[class];
                 let next = transition(class, group)?;
                 if next != default {
                     dfa.unicode_next.insert((state, ch), next);
@@ -648,42 +665,42 @@ pub fn is_regex_nullable(pattern: &str) -> Result<bool, String> {
 
 /// Compiles counted delimiters like `(#+)`, `(#*)` and `(=*)` and nested ones like `/* ... */`.
 pub fn lower_delimited(open: &str, close: &str, nested: bool) -> Result<CompiledDelimited, String> {
-    if let Some(lparen) = open.find('(')
-        && let Some(rparen_rel) = open[lparen..].find(')')
-    {
-        let group = &open[lparen + 1..lparen + rparen_rel];
-        let count_char = group.as_bytes().first().copied().unwrap_or(b'#');
-        let min_count = if group.ends_with('+') { 1 } else { 0 };
-        let prefix = open[..lparen].to_string();
-        let after_paren = &open[lparen + rparen_rel + 1..];
-        let close_quote = if close.contains("$1") {
-            let before_ref = close.split("$1").next().unwrap_or("");
-            if before_ref.is_empty() {
-                after_paren.to_string()
-            } else {
-                before_ref.to_string()
-            }
-        } else if close.starts_with('"') {
-            "\"".to_string()
-        } else {
-            close.to_string()
-        };
-        Ok(CompiledDelimited {
-            open_prefix: prefix,
-            close_quote,
-            count_char,
-            min_count,
-            nested,
-        })
-    } else {
-        Ok(CompiledDelimited {
-            open_prefix: open.to_string(),
-            close_quote: close.replace("$1", ""),
-            count_char: 0,
-            min_count: 0,
-            nested,
-        })
+    if open.is_empty() || close.is_empty() {
+        return Err("delimiters cannot be empty".into());
     }
+    let invalid = || {
+        "expected prefix(byte*|byte+)quote and quote$1 with distinct, literal ASCII bytes and no nesting".to_string()
+    };
+    let (prefix, quote, count_char, min_count) =
+        if let Some((prefix, suffix)) = open.split_once('(') {
+            let [count, repeat, b')', quote] = *suffix.as_bytes() else {
+                return Err(invalid());
+            };
+            if nested
+                || !matches!(repeat, b'*' | b'+')
+                || count == quote
+                || !count.is_ascii_graphic()
+                || !quote.is_ascii_graphic()
+                || b"()[]{}.*+?|^$\\".contains(&count)
+                || prefix.contains(['(', ')', '$'])
+                || close.as_bytes() != [quote, b'$', b'1']
+            {
+                return Err(invalid());
+            }
+            (prefix, &close[..1], count, usize::from(repeat == b'+'))
+        } else {
+            if open.contains([')', '$']) || close.contains('$') || (nested && open == close) {
+                return Err(invalid());
+            }
+            (open, close, 0, 0)
+        };
+    Ok(CompiledDelimited {
+        open_prefix: prefix.into(),
+        close_quote: quote.into(),
+        count_char,
+        min_count,
+        nested,
+    })
 }
 
 #[cfg(test)]
@@ -809,6 +826,60 @@ mod tests {
             assert_eq!(
                 run_dfa(&dfa, &format!("{ch}z")),
                 (ch != '\u{301}').then_some((3, len))
+            );
+        }
+    }
+
+    #[test]
+    fn exact_general_categories_and_xid_intersections() {
+        for (prop, yes, no) in [
+            ("Lu", "AΩЖ", "aδ中Ⅳ"),
+            ("Ll", "aδß", "AΩ中Ⅰ"),
+            ("L", "aΩǅ中", "Ⅳ٣\u{301}"),
+            ("Nd", "0٣३", "²Ⅳ_\u{301}"),
+            ("XID_Start", "aΩⅣ", "0_٣\u{301}"),
+            ("XID_Continue", "a_0٣\u{301}", "!🍎"),
+        ] {
+            let mut b = DfaBuilder::new();
+            b.add_regex(&format!(r"\p{{{prop}}}"), 0, 1).unwrap();
+            b.add_regex(&format!(r"[^\p{{{prop}}}]"), 1, 2).unwrap();
+            let d = b.build().unwrap();
+            for c in yes.chars().chain(no.chars()) {
+                assert_eq!(
+                    run_dfa(&d, &c.to_string()),
+                    Some((if yes.contains(c) { 1 } else { 2 }, c.len_utf8())),
+                    "{prop} {c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_properties_quantifiers_and_delimiter_shapes() {
+        for pattern in [
+            r"\p{Bogus}",
+            r"\p",
+            r"\P{Nd}",
+            "*x",
+            "a**",
+            "a+?",
+            "a{2,1}",
+            "a{1}",
+        ] {
+            assert!(is_regex_nullable(pattern).is_err(), "{pattern}");
+        }
+        for (open, close, nested) in [
+            ("r(##*)q", "q$1", false),
+            ("r(#*)q", "x$1", false),
+            ("x", "q$1", false),
+            ("r(λ*)q", "q$1", false),
+            ("r(#*)q", "q$1x", false),
+            ("r(#*)q", "q$1", true),
+            ("r(#*)", "q$1", false),
+        ] {
+            assert!(
+                lower_delimited(open, close, nested).is_err(),
+                "{open} {close}"
             );
         }
     }

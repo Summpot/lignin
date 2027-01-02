@@ -23,7 +23,7 @@ pub fn build(
     output: &Path,
     grammar: &Path,
 ) -> io::Result<()> {
-    let work = root.join(format!("target/bootstrap/compiler{stage}"));
+    let work = crate::target_dir(root).join(format!("bootstrap/compiler{stage}"));
     let generated = work.join("grammars/lig/src/generated");
     fs::create_dir_all(&generated)?;
     fs::create_dir_all(work.join("src"))?;
@@ -86,7 +86,8 @@ debug = 0
         if line.starts_with("lignin-lang-lig =") || line.starts_with("lignin-codegen =") {
             manifest.push_str(line);
         } else {
-            manifest.push_str(&line.replace("path = \"crates/", "path = \"../../../crates/"));
+            let crates = root.join("crates").to_string_lossy().replace('\\', "/");
+            manifest.push_str(&line.replace("path = \"crates/", &format!("path = \"{crates}/")));
         }
         manifest.push('\n');
     }
@@ -94,7 +95,7 @@ debug = 0
     fs::write(work.join("src/main.rs"), DRIVER)?;
     let status = Command::new("cargo")
         .current_dir(&work)
-        .args(["run", "--offline", "--quiet", "--target-dir", "out", "--"])
+        .args(["run", "--offline", "--quiet", "--"])
         .arg(grammar)
         .arg(output)
         .status()?;

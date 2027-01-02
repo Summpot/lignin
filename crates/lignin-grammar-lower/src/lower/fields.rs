@@ -111,10 +111,7 @@ pub(super) fn normalize(
                 _ => continue,
             }
             let name = field_name(&schema.name, field, kinds);
-            let syntax_kind = *next;
-            *next = next
-                .checked_add(1)
-                .ok_or_else(|| LowerError::Cover("too many field kinds".into()))?;
+            let syntax_kind = super::allocate_kind(next)?;
             kinds.insert(name.clone(), syntax_kind);
             field.cardinality = if optional {
                 FieldCardinality::Optional
@@ -158,7 +155,7 @@ pub(super) fn normalize(
                     ctx_params: rule.ctx_params.clone(),
                     validate_lhs: None,
                     cover_tables: Vec::new(),
-                    soft_keyword: None,
+                    retry: None,
                     is_ctx_reset: body.iter().any(item_resets_ctx),
                     ctx_hazard_mask: 0,
                     body: CompiledRuleBody::Sequence(body),
