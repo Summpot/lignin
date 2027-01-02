@@ -8,6 +8,8 @@ mod signature;
 #[cfg(feature = "workspace")]
 mod typing;
 
+mod bodies;
+pub use bodies::{GoBody, GoDeclaration, executable_bodies};
 pub mod generated;
 pub use generated::{ast, sem_tables};
 #[cfg(feature = "sem")]
