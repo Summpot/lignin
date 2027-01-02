@@ -10,6 +10,8 @@ mod typing;
 
 pub mod generated;
 pub use generated::{ast, sem_tables};
+mod bodies;
+pub use bodies::{PythonBody, PythonDeclaration, executable_bodies};
 pub mod typeshed;
 pub use typeshed::embedded_typeshed_stubs;
 #[cfg(feature = "sem")]
@@ -41,7 +43,12 @@ impl lignin_sem::StaticSemanticLanguage for PythonLanguage {
     const SEM_TABLES: &'static lignin_std::StaticSemFactTables = &sem_tables::SEM_FACT_TABLES;
 
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
-        cfg::cfg_kinds()
+        lignin_sem::CfgSyntaxKinds {
+            lower_body: Some(cfg::lower),
+            signatures: Some(cfg::signatures),
+            source_index: Some(cfg::source_index),
+            ..cfg::cfg_kinds()
+        }
     }
 
     const SCOPE: lignin_sem::ScopeLanguageConfig = semantic::SCOPE;

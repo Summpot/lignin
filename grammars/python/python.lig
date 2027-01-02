@@ -610,6 +610,7 @@
            ExprList))))
 
   (node LambdaExpr
+    (@boundary :mode erased :target body)
     (@binding-power 4)
     "lambda" (* LambdaParam) ":" (field body Expr))
 
