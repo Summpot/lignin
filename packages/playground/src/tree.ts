@@ -123,6 +123,23 @@ export function makeTree(raw: Raw, text: string) {
   return { items, marks, issues, locate, lines, point, byRow };
 }
 export type Tree = ReturnType<typeof makeTree>;
+
+// Copy the complete branch, independent of filtering, folding and virtualization.
+export function formatTree(items: Item[], tokens: boolean, root = 0): string {
+  const lines: string[] = [];
+  const stack = [[root, 0]];
+  while (stack.length) {
+    const [id, depth] = stack.pop()!;
+    const item = items[id];
+    if (!item || (item.token && !tokens)) continue;
+    const field = item.field ? item.field + ': ' : '';
+    const sample = item.sample ? ' ' + JSON.stringify(item.sample) : '';
+    lines.push('  '.repeat(depth) + field + item.kind + ' [' + item.range + ']' + sample);
+    for (let i = item.children.length - 1; i >= 0; i--) stack.push([item.children[i], depth + 1]);
+  }
+  return lines.join('\n');
+}
+
 export function innermost(items: Item[], from: number, to: number, tokens: boolean) {
   let answer = 0;
   for (const item of items) {

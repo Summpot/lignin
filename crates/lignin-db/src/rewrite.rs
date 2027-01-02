@@ -43,7 +43,7 @@ fn binding(snap: &WorkspaceSnapshot, id: CanonicalAstId) -> Option<String> {
         arena: root.arena.clone(),
         node: ids.node_of(id.local)?,
     };
-    Some(sub.text(text).trim().to_owned())
+    Some(lignin_ql::rewrite::capture_text(&sub, &*syntax))
 }
 
 fn rewrite_file(

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sample, names } from '../packages/playground/src/samples.ts';
 import { initialState, reduce, isRunning } from '../packages/playground/src/model.ts';
-import { makeTree, marksFor, positions, innermost } from '../packages/playground/src/tree.ts';
+import { formatTree, makeTree, marksFor, positions, innermost } from '../packages/playground/src/tree.ts';
 import { runInNewContext } from 'node:vm';
 const read = (path) => readFileSync('packages/playground/' + path, 'utf8');
 const load = async (path) => {
@@ -61,6 +61,10 @@ for (const lang of Object.keys(names))
       const rewritten = JSON.parse(full.query(rewrite)).rewritten;
       assert.equal(typeof rewritten, 'string');
       assert.notEqual(rewritten, text);
+      if (lang === 'rust') assert.equal(rewritten, text.replace(/([xy]: i32)/g, 'pub $1'));
+      if (lang === 'typescript') assert.equal(rewritten, text.replace('value: T', 'readonly value: T'));
+      if (lang === 'cpp') assert.equal(rewritten, text.replace('T identity', 'constexpr T identity'));
+      if (lang === 'ql_dbscheme') assert.equal(rewritten, '#indexed\n' + text);
       const preview = new mod.Document(lang, rewritten);
       try {
         assert.deepEqual(JSON.parse(preview.inspect()).diagnostics, []);
@@ -107,6 +111,53 @@ for (const lang of Object.keys(names))
       full.free();
     }
   });
+
+test('a structural capture must occupy a whole token and produce a complete fragment', () => {
+  const { text, rewrite } = sample('rust');
+  const doc = new shared.Document('rust', text);
+  try {
+    for (const body of ['pub$?node', 'pub $?node /* $?node */', 'pub $?node :', 'pub $?node (']) {
+      assert.throws(() => doc.query(rewrite.replace('pub $?node', body)), /invalid rewrite template/);
+    }
+    assert.equal(JSON.parse(doc.inspect()).diagnostics.length, 0);
+  } finally {
+    doc.free();
+  }
+});
+
+test('tree text preserves fields, coordinates and escaped snippets, with optional tokens', () => {
+  const text = '{\n  "文": true\n}';
+  const doc = new shared.Document('json', text);
+  try {
+    const { items } = makeTree(JSON.parse(doc.inspect()), text);
+    const pair = items.find((n) => n.kind === 'Pair');
+    assert.equal(
+      formatTree(items, false),
+      [
+        'Document [1:1 – 3:2]',
+        '  value: Object [1:1 – 3:2]',
+        '    members: Members [2:3 – 2:12] "\\"文\\": true"',
+        '      first: Pair [2:3 – 2:12] "\\"文\\": true"',
+        '        value: BooleanValue [2:8 – 2:12] "true"',
+      ].join('\n'),
+    );
+    assert.equal(
+      formatTree(items, true, pair.id),
+      [
+        'first: Pair [2:3 – 2:12] "\\"文\\": true"',
+        '  key: STRING [2:3 – 2:6] "\\"文\\""',
+        '  COLON [2:6 – 2:7] ":"',
+        '  value: BooleanValue [2:8 – 2:12] "true"',
+        '    value: TRUE [2:8 – 2:12] "true"',
+      ].join('\n'),
+    );
+    assert.equal(formatTree(items, false, pair.children[0]), '');
+    assert.equal(formatTree([], true), '');
+  } finally {
+    doc.free();
+  }
+});
+
 test('ASCII byte offsets and line starts map directly to editor positions', () => {
   const source = 'one\n\n' + 'a'.repeat(1_048_576) + '\n';
   const { at, lines, locate, point } = positions(source);

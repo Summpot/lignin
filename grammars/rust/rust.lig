@@ -143,6 +143,7 @@
   (rewrite-entry Item)
   (rewrite-entry Type)
   (rewrite-entry Pattern)
+  (rewrite-entry StructField)
 
   (template comma-paren ()
     (alt "," (virtual END :anchor before-trivia :when (peek RPAREN))))

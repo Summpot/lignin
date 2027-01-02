@@ -8,6 +8,58 @@ test.afterEach(async ({ page }) => {
 });
 
 for (const mode of ['static', 'offline']) {
+  test(mode + ' • copy the full tree or a focused subtree, including hidden descendants', async ({
+    page,
+    context,
+  }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+    await page.goto(mode === 'offline' ? offline : '/');
+    await page.locator('.language select').selectOption('json');
+    const tree = page.getByRole('tree');
+    const copy = page.getByRole('button', { name: '复制语法树' });
+    const clipboard = () => page.evaluate(async () => (await navigator.clipboard.readText()).replace(/\r\n/g, '\n'));
+    await expect(tree.locator('.current .kind')).toHaveText('Pair');
+    await expect(copy).toHaveAttribute('title', /复制选中的子树/);
+    await page.getByPlaceholder('查找节点').fill('Pair');
+    await expect(tree.getByText('NullValue')).toHaveCount(0);
+    await copy.click();
+    await expect(copy).toHaveAttribute('title', '已复制');
+    const full = await clipboard();
+    expect(full).toMatch(/^Document \[1:1 – 6:2\]\n  value: Object /);
+    expect(full).toContain('\n        value: NullValue [5:15 – 5:19] "null"');
+    expect(full).not.toContain('key: STRING');
+    expect(full.split('\n')).toHaveLength(Number(await page.locator('.tree-title .count').textContent()));
+
+    await page.getByRole('checkbox', { name: '词法单元' }).check();
+    await tree.locator('.current .kind').click();
+    await expect(tree).toBeFocused();
+    await tree.press('ControlOrMeta+c');
+    await expect.poll(clipboard).toBe(
+      [
+        'first: Pair [2:3 – 2:21] "\\"message\\": \\"你好 🌿\\""',
+        '  key: STRING [2:3 – 2:12] "\\"message\\""',
+        '  COLON [2:12 – 2:13] ":"',
+        '  value: StringValue [2:14 – 2:21] "\\"你好 🌿\\""',
+        '    value: STRING [2:14 – 2:21] "\\"你好 🌿\\""',
+      ].join('\n'),
+    );
+    await expect(tree).toBeFocused();
+    await page.locator('.source .cm-content').press('ControlOrMeta+a');
+    await page.keyboard.press('ControlOrMeta+c');
+    await expect.poll(clipboard).toMatch(/^\{\n  "message": "你好 🌿"/);
+
+    await page.locator('.locale select').selectOption('en');
+    const english = page.getByRole('button', { name: 'Copy tree' });
+    await expect(english).toHaveAttribute('title', /selected subtree/);
+    if (mode === 'offline') {
+      await page.evaluate(() => Object.defineProperty(navigator.clipboard, 'writeText', { value: undefined }));
+    }
+    await english.click();
+    await expect(english).toHaveAttribute('title', 'Copied');
+    await expect.poll(clipboard).toContain('\n        key: STRING [2:3 – 2:12] "\\"message\\""');
+    await expect(english).toBeFocused();
+  });
+
   test(mode + ' • lazy loading, selections, queries and read-only rewrites', async ({ page }) => {
     const network: string[] = [];
     page.on('request', (request) => {
@@ -61,6 +113,22 @@ for (const mode of ['static', 'offline']) {
     await expect(diff.locator('.cm-chunkButtons')).toHaveCount(0);
     if (mode === 'offline') expect(network).toEqual([]);
     else expect(wasm()).toEqual(['/wasm/syntax/python/engine_bg.wasm', '/wasm/workspace/all/engine_bg.wasm']);
+  });
+
+  test(mode + ' • declaration rewrites preview the complete captured syntax', async ({ page }) => {
+    await page.goto(mode === 'offline' ? offline : '/');
+    await page.getByRole('button', { name: '改写', exact: true }).click();
+    for (const [language, expected] of [
+      ['typescript', 'readonly value: T;'],
+      ['rust', 'pub x: i32,'],
+      ['cpp', 'constexpr T identity(T x)'],
+      ['ql_dbscheme', '#indexed'],
+    ]) {
+      await page.locator('.language select').selectOption(language);
+      await page.locator('.run').click();
+      await expect(page.locator('.diff .cm-content')).toContainText(expected);
+      await expect(page.locator('.source .cm-content')).not.toContainText(expected);
+    }
   });
 
   test(mode + ' • script and data samples run in their own language', async ({ page }) => {
@@ -134,6 +202,89 @@ for (const mode of ['static', 'offline']) {
     }
   });
 }
+
+for (const colorScheme of ['light', 'dark'] as const) {
+  test(colorScheme + ' • selection is uniform on the head line and over tree marks', async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await page.goto('/');
+    await page.locator('.language select').selectOption('rust');
+    const tree = page.getByRole('tree');
+    const editor = page.locator('.source .cm-editor');
+    const source = editor.locator('.cm-content');
+    const active = source.locator('.cm-activeLine');
+    const mark = source.locator('.cm-tree-span').first();
+    const transparent = 'rgba(0, 0, 0, 0)';
+    const selection = colorScheme === 'light' ? 'rgb(182, 234, 213)' : 'rgb(39, 95, 79)';
+    await tree.getByText('StructItem', { exact: true }).click();
+    await expect(tree).toBeFocused();
+    await expect(mark).not.toHaveCSS('background-color', transparent);
+    await expect(mark).not.toHaveCSS('box-shadow', 'none');
+
+    async function checkSelection(head: string) {
+      await expect(source).toBeFocused();
+      await expect(active).toHaveText(head);
+      await expect(active).toHaveCSS('background-color', transparent);
+      await expect(mark).toHaveCSS('box-shadow', 'none');
+      await expect(mark).toHaveCSS('background-color', transparent);
+      await expect.poll(() => editor.evaluate((el, color) => {
+        const line = el.querySelector('.cm-activeLine')!.getBoundingClientRect();
+        const y = line.top + line.height / 2;
+        const rects = [...el.querySelectorAll('.cm-selectionBackground')];
+        return rects.every((rect) => getComputedStyle(rect).backgroundColor === color) && rects.some((rect) => {
+          const box = rect.getBoundingClientRect();
+          return box.width > 0 && box.top <= y && y < box.bottom;
+        });
+      }, selection)).toBe(true);
+    }
+
+    const first = 'pub struct Point {';
+    await source.press('ControlOrMeta+Home');
+    await expect(active).not.toHaveCSS('background-color', transparent);
+    await source.press('Shift+End');
+    await checkSelection(first);
+    await source.press('End');
+    await source.press('Shift+Home');
+    await checkSelection(first);
+    await source.press('ControlOrMeta+a');
+    await checkSelection('}');
+    await source.press('ControlOrMeta+End');
+    await source.press('ControlOrMeta+Shift+Home');
+    await checkSelection(first);
+    const top = (await source.locator('.cm-line').first().boundingBox())!;
+    const bottom = (await source.locator('.cm-line').last().boundingBox())!;
+    await page.mouse.move(bottom.x + 25, bottom.y + bottom.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(top.x + 13, top.y + top.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await checkSelection(first);
+    await source.press('ArrowLeft');
+    await expect(active).not.toHaveCSS('background-color', transparent);
+    await expect(mark).not.toHaveCSS('box-shadow', 'none');
+    await tree.locator('.current .kind').click();
+    await tree.press('ArrowDown');
+    await expect(tree).toBeFocused();
+    await expect(mark).not.toHaveCSS('background-color', transparent);
+
+    const rule = page.locator('.ligq');
+    await rule.locator('.cm-content').press('ControlOrMeta+a');
+    await expect(rule.locator('.cm-activeLine')).toHaveCSS('background-color', transparent);
+    await expect(rule.locator('.cm-selectionBackground').first()).toHaveCSS('background-color', selection);
+  });
+}
+
+test('a denied tree copy reports the failure and leaves the source alone', async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('.tree-row.current .kind')).toHaveText('CallExpr');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+    document.execCommand = () => false;
+  });
+  const copy = page.getByRole('button', { name: '复制语法树' });
+  await copy.click();
+  await expect(page.getByRole('alert')).toContainText('无法复制语法树');
+  await expect(copy).toBeFocused();
+  await expect(page.locator('.source .cm-selectionBackground')).toHaveCount(0);
+});
 
 test('switching locale translates the editor and results without losing drafts or undo', async ({ page }) => {
   await page.goto('/');
@@ -221,6 +372,7 @@ test('stage popovers show the focused or hovered measurement without moving the 
   const tip = bar.getByRole('tooltip');
   await expect(tip).toHaveCount(0);
   await expect(stages).toHaveCount(3);
+  await expect(page.getByRole('button', { name: '复制语法树' })).toBeDisabled();
   const before = (await bar.boundingBox())!;
   const diagnostics = (await page.locator('.source .diagnostics').boundingBox())!;
   const gap = diagnostics.x - before.x - before.width;
@@ -481,6 +633,7 @@ test('cancel a pending query and retry after a transient load error', async ({ p
   await context.route('**/workspace/all/engine.js', (route) => route.abort(), { times: 1 });
   await run.click();
   await expect(page.getByRole('alert')).toContainText('无法初始化分析引擎');
+  await expect(page.getByRole('button', { name: '复制语法树' })).toBeDisabled();
   await page.getByRole('combobox', { name: '界面语言' }).selectOption('en');
   await expect(page.getByRole('alert')).toContainText('Could not start the analysis engine');
   await page.getByRole('button', { name: 'Retry' }).click();

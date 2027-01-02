@@ -42,9 +42,10 @@ import { useAnalysis } from './useAnalysis';
 import { getLocale, locales, setLocale, type Locale } from './paraglide/runtime.js';
 import { m } from './paraglide/messages.js';
 import { localeNames } from './i18n';
+import { copyShortcut, copyText, mac } from './clipboard';
 
 const empty: Item[] = [];
-const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+type CopyTarget = 'source' | 'tree';
 
 function Divider({
   horizontal = false,
@@ -98,8 +99,8 @@ export default function App() {
   const [locale, setUiLocale] = useState(getLocale);
   const [grammarOpen, setGrammarOpen] = useState(false);
   const [dark, setDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches);
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState(false);
+  const [copied, setCopied] = useState<CopyTarget | null>(null);
+  const [copyError, setCopyError] = useState<CopyTarget | null>(null);
   const [left, setLeft] = useState(50);
   const [top, setTop] = useState(58);
   const editor = useRef<EditorHandle>(null);
@@ -110,7 +111,7 @@ export default function App() {
   }, [locale]);
   useEffect(() => {
     if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
+    const timer = setTimeout(() => setCopied(null), 1500);
     return () => clearTimeout(timer);
   }, [copied]);
 
@@ -130,14 +131,15 @@ export default function App() {
     setUiLocale(next);
   }
   function open(language: Lang) {
-    setCopied(false);
-    setCopyError(false);
+    setCopied(null);
+    setCopyError(null);
     dispatch({ type: 'open', lang: language });
   }
   function pick(item: Item, focus = false) {
     if (job) return;
     dispatch({ type: 'select', span: item, node: item.id });
-    editor.current?.reveal(item, { focus });
+    // Tree navigation uses the node mark. A result jump selects editable text.
+    editor.current?.reveal(item, { cursorOnly: !focus, focus });
     if (window.matchMedia('(max-width: 760px)').matches) dispatch({ type: 'page', page: 'source' });
   }
   function jump(span: Span) {
@@ -149,14 +151,12 @@ export default function App() {
   function run() {
     dispatch({ type: running ? 'stop' : 'run' });
   }
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(draft.text);
-      setCopied(true);
-      setCopyError(false);
-    } catch {
+  async function copy(target: CopyTarget, text: string) {
+    const ok = await copyText(text);
+    setCopied(ok ? target : null);
+    setCopyError(ok ? null : target);
+    if (!ok && target === 'source') {
       editor.current?.reveal({ from: 0, to: draft.text.length }, { focus: true });
-      setCopyError(true);
     }
   }
 
@@ -263,8 +263,8 @@ export default function App() {
       )}
       {copyError && (
         <div className="banner" role="alert">
-          {m.copy_failed({ shortcut: mac ? '⌘+C' : 'Ctrl+C' })}
-          <button onClick={() => setCopyError(false)}>{m.close()}</button>
+          {copyError === 'tree' ? m.copy_tree_failed() : m.copy_failed({ shortcut: copyShortcut })}
+          <button onClick={() => setCopyError(null)}>{m.close()}</button>
         </div>
       )}
       <main style={{ '--left': left + '%', '--top': top + '%' } as CSSProperties}>
@@ -296,11 +296,11 @@ export default function App() {
               </button>
               <button
                 className="icon"
-                title={copied ? m.copied() : m.copy_source()}
+                title={copied === 'source' ? m.copied() : m.copy_source()}
                 aria-label={m.copy_source()}
-                onClick={copy}
+                onClick={() => copy('source', draft.text)}
               >
-                {copied ? <Check size={16} /> : <Copy size={16} />}
+                {copied === 'source' ? <Check size={16} /> : <Copy size={16} />}
               </button>
             </div>
             <Editor
@@ -376,6 +376,8 @@ export default function App() {
             items={tree?.items ?? empty}
             active={active}
             onPick={pick}
+            copied={copied === 'tree'}
+            onCopy={job ? undefined : (text) => copy('tree', text)}
             tokens={tokens}
             onTokens={(value) => dispatch({ type: 'tokens', value })}
           />

@@ -592,12 +592,12 @@ strong {
   border-left-color: var(--accent);
   border-left-width: 1.75px;
 }
-.editor .cm-activeLine,
-.editor .cm-activeLineGutter {
+.editor .cm-editor .cm-activeLine,
+.editor .cm-editor .cm-activeLineGutter {
   background: transparent;
 }
-.editor .cm-focused .cm-activeLine,
-.editor .cm-focused .cm-activeLineGutter {
+.editor .cm-focused:not(.cm-hasSelection) .cm-activeLine,
+.editor .cm-focused:not(.cm-hasSelection) .cm-activeLineGutter {
   background: var(--active);
   color: var(--text);
 }
@@ -608,12 +608,12 @@ strong {
 .editor .cm-focused .cm-selectionBackground {
   background: var(--mark) !important;
 }
-.editor .cm-tree-span {
+.editor .cm-editor:not(.cm-hasSelection) .cm-tree-span {
   background: var(--tint);
   box-shadow: inset 0 -1px var(--focus);
   border-radius: 2px;
 }
-.editor .cm-focused .cm-tree-span {
+.editor .cm-focused:not(.cm-hasSelection) .cm-tree-span {
   background: color-mix(in srgb, var(--mark) 42%, transparent);
 }
 .editor .cm-tooltip,
@@ -763,6 +763,13 @@ strong {
 .toolbar-right {
   gap: 14px;
   min-width: 0;
+}
+.tree-actions {
+  display: flex;
+  gap: 2px;
+}
+.tree-actions .lucide-check {
+  color: var(--accent);
 }
 .filter {
   border: 1px solid var(--line);

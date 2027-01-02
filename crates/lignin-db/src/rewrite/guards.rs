@@ -1,10 +1,10 @@
 use super::TargetFile;
 use crate::{DatalogSession, WorkspaceSnapshot, materialize_body_scope_graph};
-use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, ScopeId, SymbolId};
+use lignin_base::{BoundaryId, CanonicalAstId, FileId, LocalNodeIndex, NodeId, ScopeId, SymbolId};
 use lignin_ql::{FactValue, RewriteAction, RewritePlan, SlotRewriteMeta};
 use lignin_sem::{BodyScopeGraph, Namespace, ScopeTag};
 use lignin_std::SyntaxDriver;
-use lignin_syntax::{GreenSubtree, LocalAstIdMap, NodeOrigin};
+use lignin_syntax::{DecodedSlot, GreenSubtree, LocalAstIdMap, NodeOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn slot_guards(
@@ -115,6 +115,7 @@ impl Origins {
     ) {
         let map = &result.origin_map;
         let (offsets, _) = crate::workspace::node_offsets(&result.compacted, 0, syntax, |_| 0);
+        let mut original_offsets = None;
         let mut rows = Vec::new();
         for (origin, node) in map.origins.iter().zip(&result.ast_ids.local_to_node) {
             let old = match origin {
@@ -139,6 +140,52 @@ impl Origins {
                 offset: offsets[node.0 as usize],
                 kind,
             });
+            // A text replacement has only a root origin, even when it wraps
+            // the entire old declaration. Keep the offsets of its descendants
+            // if the captured source occurs verbatim and unambiguously.
+            if !matches!(origin, NodeOrigin::ReplacedFrom { .. }) {
+                continue;
+            }
+            let capture = |root: &GreenSubtree, node| {
+                let sub = GreenSubtree {
+                    arena: root.arena.clone(),
+                    node,
+                };
+                lignin_ql::rewrite::capture_text(&sub, syntax)
+            };
+            let source = capture(original, old_node);
+            if source.is_empty() {
+                continue;
+            }
+            let replacement = capture(&result.compacted, *node);
+            let mut matches = replacement.match_indices(&source);
+            let Some((prefix, _)) = matches.next() else {
+                continue;
+            };
+            if matches.next().is_some() {
+                continue;
+            }
+            let before = original_offsets.get_or_insert_with(|| {
+                crate::workspace::node_offsets(original, 0, syntax, |_| 0).0
+            });
+            let start = offsets[node.0 as usize] + prefix as u32;
+            let mut pending = vec![old_node];
+            while let Some(parent) = pending.pop() {
+                for slot in original.arena.node_slots(parent) {
+                    if let DecodedSlot::LocalNode(child) = slot.decode()
+                        && let Some(local) = ids.local_of(NodeId(child))
+                    {
+                        pending.push(NodeId(child));
+                        rows.push(OriginLocation {
+                            old: CanonicalAstId::new(file, map.boundary_id, local),
+                            offset: start
+                                + before[child as usize]
+                                    .saturating_sub(before[old_node.0 as usize]),
+                            kind: original.arena.nodes[child as usize].kind,
+                        });
+                    }
+                }
+            }
         }
         for &(from, to) in &map.renamed_boundaries {
             self.migrated.insert((file, from), to);

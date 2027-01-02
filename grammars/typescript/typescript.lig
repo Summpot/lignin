@@ -21,6 +21,7 @@
     (rule keyword IDENT ExportList))
 
   (rewrite-entry Type)
+  (rewrite-entry TypeMember)
 
   ;; Probe the delimiter before parsing a type argument list or typed arrow.
   ;; Nested groups can contain expressions, function types and mapped types.

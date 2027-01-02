@@ -828,6 +828,37 @@ fn project_component_assigns_units_and_redirects_imports() {
 }
 
 #[test]
+fn wrapping_a_declaration_preserves_its_parameters_but_changing_a_binding_fails() {
+    let p = Project::new();
+    let source = "template<typename T>\n/* keep once */ T identity(T x) {\n    return x;\n}\n";
+    p.put("generic.cpp", source);
+    let rewrite = |body: &str| {
+        p.put(
+            "wrap.ligq",
+            format!(r#"(rewrite wrap (when (match ?f (cpp::FuncDecl))) (replace ?f "{body}"))"#),
+        );
+        p.run(&["rewrite", "wrap.ligq", "generic.cpp", "--apply"])
+    };
+    let bad = rewrite("constexpr T identity(T y) { return x; }");
+    assert!(!bad.status.success(), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("binding changed for x"),
+        "{bad:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("generic.cpp")).unwrap(),
+        source
+    );
+
+    let result = rewrite("constexpr $?f");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(p.0.join("generic.cpp")).unwrap(),
+        source.replace("T identity", "constexpr T identity")
+    );
+}
+
+#[test]
 fn rewrite_compares_origins_and_refuses_incomplete_output() {
     let p = Project::new();
     let src = "def choose(x, y):\n    return x\n";

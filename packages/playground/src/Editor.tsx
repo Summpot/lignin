@@ -74,6 +74,10 @@ export default function Editor(props: EditorProps) {
           history(),
           highlightActiveLineGutter(),
           drawSelection(),
+          // The selection layer sits behind the line and span decorations.
+          EditorView.editorAttributes.compute(['selection'], ({ selection }) => ({
+            class: selection.ranges.some((range) => !range.empty) ? 'cm-hasSelection' : '',
+          })),
           bracketMatching(),
           highlightActiveLine(),
           highlightSelectionMatches(),

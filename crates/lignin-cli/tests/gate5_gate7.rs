@@ -518,6 +518,7 @@ fn gate7_rejects_unresolved_or_unsafe_template_fragments() {
         (r#"f($?x, "$?x")"#, "a + b"),
         ("$?missing * 2", "a + b"),
         ("$?x * 2", "a +"),
+        ("$?x * 2", "return y"),
         ("f($?x)", ")"),
     ] {
         let result = render(body, value);
@@ -531,6 +532,37 @@ fn gate7_rejects_unresolved_or_unsafe_template_fragments() {
         Err(RewriteError::NewlineHazard(_))
     ));
     assert_eq!(render("$?x - $?x", "a - b").unwrap(), "a - b - (a - b)");
+}
+
+#[test]
+fn gate7_mixed_fragments_preserve_literal_capture_text_and_expression_slots() {
+    let mut ws = Workspace::new();
+    let rust = lignin_bundled::LANGUAGES
+        .iter()
+        .find(|l| l.name == "rust")
+        .unwrap();
+    let lang = (rust.register)(&mut ws).unwrap();
+    let syntax = &*ws.languages()[&lang].syntax;
+    let bindings = BTreeMap::from([
+        ("?field".into(), "x: /* $?literal */ i32".into()),
+        ("?n".into(), "a + b".into()),
+    ]);
+    let render = |body| render_native_template(syntax, body, &TemplateSigil::default(), &bindings);
+    assert_eq!(
+        render("struct S { pub $?field, y: [i32; $?n * 2] }").unwrap(),
+        "struct S { pub x: /* $?literal */ i32, y: [i32; (a + b) * 2] }"
+    );
+    for body in [
+        "pub$?field",
+        "pub $?field /* $?field */",
+        "pub $?field :",
+        r#"pub "$?field""#,
+    ] {
+        assert!(
+            matches!(render(body), Err(RewriteError::Template(_))),
+            "{body}"
+        );
+    }
 }
 
 #[test]

@@ -249,11 +249,117 @@ pub fn parse_expression(syntax: &dyn SyntaxDriver, source: &str) -> Option<(Gree
     None
 }
 
-fn template_slots(
+fn binding<'a>(
+    hole: &TemplateHole<'_>,
+    bindings: &'a BTreeMap<String, String>,
+) -> Result<&'a str, RewriteError> {
+    let name = hole.name.strip_prefix('?').unwrap_or(hole.name);
+    bindings
+        .get(&format!("?{name}"))
+        .or_else(|| bindings.get(name))
+        .map(String::as_str)
+        .ok_or_else(|| {
+            RewriteError::Template(
+                format!(
+                    "unbound template variable ?{name} at byte {}",
+                    hole.range.start
+                )
+                .into(),
+            )
+        })
+}
+
+fn complete_fragment(
+    syntax: &dyn SyntaxDriver,
+    rule: RuleId,
+    source: &str,
+) -> Result<(), RewriteError> {
+    let root = syntax
+        .parse_template_fragment(rule, source, None)
+        .map_err(|e| RewriteError::Template(e.message))?
+        .root;
+    if root.header().has_error()
+        || root.header().is_incomplete()
+        || root.text(|kind| syntax.static_token_text(kind)).trim() != source.trim()
+    {
+        return Err(RewriteError::Template(
+            "invalid expanded template fragment".into(),
+        ));
+    }
+    Ok(())
+}
+
+// A field with a required type cannot be represented by an identifier.
+// Inline only independently parsed non-expression fragments. Keep operator
+// slots tied to their original template offsets.
+fn template_probe(
     syntax: &dyn SyntaxDriver,
     body: &str,
     sigil: &TemplateSigil,
     holes: &[TemplateHole<'_>],
+    bindings: &BTreeMap<String, String>,
+) -> Result<(String, TemplateSigil, BTreeMap<usize, usize>), RewriteError> {
+    let rules = syntax.rewrite_syntax();
+    // Text inside a capture is literal, even if it contains the template sigil.
+    let mut open = sigil.open.to_string();
+    while bindings.values().any(|s| s.contains(&open)) {
+        open.push('_');
+    }
+    let mut probe = String::with_capacity(body.len());
+    let mut slots = BTreeMap::new();
+    let mut offset = 0;
+    for hole in holes {
+        probe.push_str(&body[offset..hole.range.start]);
+        let value = binding(hole, bindings)?;
+        if !value.is_empty()
+            && value.trim() == value
+            && parse_expression(syntax, value).is_none()
+            && rules
+                .entries
+                .iter()
+                .any(|&r| complete_fragment(syntax, RuleId(r), value).is_ok())
+        {
+            probe.push_str(value);
+        } else {
+            slots.insert(probe.len(), hole.range.start);
+            probe.push_str(&open);
+            probe.push_str(&body[hole.range.start + sigil.open.len()..hole.range.end]);
+        }
+        offset = hole.range.end;
+    }
+    probe.push_str(&body[offset..]);
+    if slots.len() != holes.len() {
+        // Check the original holes before a multi-token capture can change
+        // lexing. A variable in a string, comment or identifier isn't a splice.
+        let mut masked = body.to_owned();
+        for hole in holes {
+            masked.replace_range(hole.range.clone(), &"x".repeat(hole.range.len()));
+        }
+        let mut tokens = syntax.raw_tokens(&masked).into_iter();
+        for hole in holes {
+            if !tokens.any(|token| token.range == hole.range) {
+                return Err(RewriteError::Template(
+                    format!(
+                        "template variable at byte {} did not match a whole token",
+                        hole.range.start
+                    )
+                    .into(),
+                ));
+            }
+        }
+    }
+    let sigil = TemplateSigil {
+        open: open.into(),
+        close: sigil.close.clone(),
+    };
+    Ok((probe, sigil, slots))
+}
+
+fn template_slots(
+    syntax: &dyn SyntaxDriver,
+    probe: &str,
+    sigil: &TemplateSigil,
+    slots: &BTreeMap<usize, usize>,
 ) -> Result<(RuleId, BTreeMap<usize, SlotRewriteMeta>), RewriteError> {
     let rules = syntax.rewrite_syntax();
     let mut failure = None;
@@ -267,13 +373,15 @@ fn template_slots(
         .chain([0])
     {
         let rule = RuleId(rule);
-        let mut template = match syntax.parse_template_fragment(rule, body, Some(sigil)) {
-            Ok(template) => template,
-            Err(err) => {
-                failure = Some(err.message);
-                continue;
-            }
-        };
+        let mut template =
+            match syntax.parse_template_fragment(rule, probe, (!slots.is_empty()).then_some(sigil))
+            {
+                Ok(template) => template,
+                Err(err) => {
+                    failure = Some(err.message);
+                    continue;
+                }
+            };
         let root = template.root;
         if root.header().has_error() || root.header().is_incomplete() {
             continue;
@@ -286,13 +394,14 @@ fn template_slots(
             .meta_var_slots
             .iter()
             .map(|s| s.0)
-            .eq(holes.iter().map(|h| h.range.start))
+            .eq(slots.keys().copied())
         {
             failure = Some("fragment did not resolve every template variable exactly once".into());
             continue;
         }
         let mut guards = BTreeMap::new();
-        for &(start, node) in &template.meta_var_slots {
+        for &(position, node) in &template.meta_var_slots {
+            let start = slots[&position];
             // A whole-fragment capture has no enclosing operator.
             if node == root.node {
                 continue;
@@ -331,8 +440,41 @@ pub fn render_native_template(
     if holes.is_empty() {
         return Ok(body.to_owned());
     }
-    let (rule, guards) = template_slots(syntax, body, sigil, &holes)?;
-    let rendered = interpolate(body, &holes, bindings, |left, range, value| {
+    let slots = holes
+        .iter()
+        .map(|h| (h.range.start, h.range.start))
+        .collect();
+    // A placeholder can parse under the wrong entry (e.g. a type instead
+    // of a declaration). Require a complete expansion under the same rule.
+    // Never retry a failed interpolation guard as a different kind of syntax.
+    let failure = match template_slots(syntax, body, sigil, &slots) {
+        Ok((rule, guards)) => {
+            let rendered = interpolate_guarded(syntax, body, &holes, bindings, &guards)?;
+            match complete_fragment(syntax, rule, &rendered) {
+                Ok(()) => return Ok(rendered),
+                Err(error) => error,
+            }
+        }
+        Err(error) => error,
+    };
+    let (probe, probe_sigil, slots) = template_probe(syntax, body, sigil, &holes, bindings)?;
+    if slots.len() == holes.len() {
+        return Err(failure);
+    }
+    let (rule, guards) = template_slots(syntax, &probe, &probe_sigil, &slots)?;
+    let rendered = interpolate_guarded(syntax, body, &holes, bindings, &guards)?;
+    complete_fragment(syntax, rule, &rendered)?;
+    Ok(rendered)
+}
+
+fn interpolate_guarded(
+    syntax: &dyn SyntaxDriver,
+    body: &str,
+    holes: &[TemplateHole<'_>],
+    bindings: &BTreeMap<String, String>,
+    guards: &BTreeMap<usize, SlotRewriteMeta>,
+) -> Result<String, RewriteError> {
+    interpolate(body, holes, bindings, |left, range, value| {
         let line = left.rsplit('\n').next().unwrap_or_default();
         let newline = match check_newline_hazard(syntax, line, value, false) {
             NewlineGuardResult::Safe => false,
@@ -356,21 +498,7 @@ pub fn render_native_template(
         Ok(newline
             || needs_token_separator(syntax, left, value)
             || needs_token_separator(syntax, value, &body[range.end..]))
-    })?;
-    // A valid placeholder can expand to text that is illegal in this position.
-    let expanded = syntax
-        .parse_template_fragment(rule, &rendered, None)
-        .map_err(|e| RewriteError::Template(e.message))?
-        .root;
-    if expanded.header().has_error()
-        || expanded.header().is_incomplete()
-        || expanded.text(|kind| syntax.static_token_text(kind)).trim() != rendered.trim()
-    {
-        return Err(RewriteError::Template(
-            "invalid expanded template fragment".into(),
-        ));
-    }
-    Ok(rendered)
+    })
 }
 
 fn interpolate(
@@ -383,25 +511,13 @@ fn interpolate(
     let mut offset = 0;
     for hole in holes {
         out.push_str(&body[offset..hole.range.start]);
-        let name = hole.name.strip_prefix('?').unwrap_or(hole.name);
-        let val = bindings
-            .get(&format!("?{name}"))
-            .or_else(|| bindings.get(name))
-            .ok_or_else(|| {
-                RewriteError::Template(
-                    format!(
-                        "unbound template variable ?{name} at byte {}",
-                        hole.range.start
-                    )
-                    .into(),
-                )
-            })?;
-        if wrap(&out, &hole.range, val)? {
+        let value = binding(hole, bindings)?;
+        if wrap(&out, &hole.range, value)? {
             out.push('(');
-            out.push_str(val);
+            out.push_str(value);
             out.push(')');
         } else {
-            out.push_str(val);
+            out.push_str(value);
         }
         offset = hole.range.end;
     }
@@ -868,6 +984,21 @@ fn wrap_subtree_in_parens<'s>(
     let inner = sub.text(static_text);
     let hdr = sub.arena.nodes[sub.node.0 as usize];
     build_synthetic_text_node(&format!("({inner})"), hdr.kind, 0x0FE0)
+}
+
+/// The edit inherits the target's outer trivia separately. Including it in
+/// the capture too would duplicate comments when a template wraps that node.
+pub fn capture_text(sub: &GreenSubtree, syntax: &dyn RewriteDriver) -> String {
+    let source = sub.text(|kind| syntax.static_token_text(kind));
+    let (lead, trail) = extract_outer_trivia(sub);
+    let mut body = source.as_str();
+    for (_, trivia) in lead {
+        body = body.strip_prefix(&trivia).unwrap_or(body);
+    }
+    for (_, trivia) in trail.iter().rev() {
+        body = body.strip_suffix(trivia).unwrap_or(body);
+    }
+    body.trim().to_owned()
 }
 
 fn extract_outer_trivia(

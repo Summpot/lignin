@@ -1,6 +1,17 @@
 import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronRight, ChevronDown, Search, X, ListTree, ChevronsDownUp, ChevronsUpDown } from 'lucide-react';
-import { ancestors, type Item } from './tree';
+import {
+  ChevronRight,
+  ChevronDown,
+  Search,
+  X,
+  ListTree,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
+  Check,
+} from 'lucide-react';
+import { ancestors, formatTree, type Item } from './tree';
+import { copyShortcut } from './clipboard';
 import { m } from './paraglide/messages.js';
 
 type Props = {
@@ -10,6 +21,8 @@ type Props = {
   tokens: boolean;
   onTokens: (enabled: boolean) => void;
   onPick: (item: Item) => void;
+  copied: boolean;
+  onCopy?: (text: string) => void;
 };
 type Row = { id: number; depth: number; open: boolean; branch: boolean };
 const ROW_HEIGHT = 28;
@@ -52,7 +65,7 @@ function visibleRows(
   }
   return output;
 }
-export default function TreeView({ items, active, tokens, onTokens, onPick, failed }: Props) {
+export default function TreeView({ items, active, tokens, onTokens, onPick, failed, copied, onCopy }: Props) {
   const [opened, setOpened] = useState(() => new Set<number>());
   const [filter, setFilter] = useState('');
   const [start, setStart] = useState(0);
@@ -74,6 +87,8 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
   const shown = rows.slice(start, start + Math.ceil(height / ROW_HEIGHT) + 3 * OVERSCAN);
   const expanded = rows.length === info.count;
   const toggleLabel = expanded ? m.collapse_all() : m.expand_all();
+  const canCopy = !!onCopy && !failed && items.length > 0;
+  const copyHint = m.copy_subtree({ shortcut: copyShortcut });
 
   useLayoutEffect(() => {
     const el = pane.current!;
@@ -141,6 +156,13 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
   function keys(e: KeyboardEvent<HTMLDivElement>) {
     const i = rows.findIndex((r) => r.id === active);
     const row = rows[i];
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'c') {
+      if (canCopy && row) {
+        e.preventDefault();
+        onCopy(formatTree(items, tokens, active));
+      }
+      return;
+    }
     let dest = -1;
     switch (e.key) {
       case 'ArrowDown':
@@ -199,9 +221,20 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
             <input type="checkbox" checked={tokens} onChange={(e) => onTokens(e.target.checked)} />
             {m.tokens()}
           </label>
-          <button className="icon" title={toggleLabel} aria-label={toggleLabel} onClick={all}>
-            {expanded ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
-          </button>
+          <div className="tree-actions">
+            <button className="icon" title={toggleLabel} aria-label={toggleLabel} onClick={all}>
+              {expanded ? <ChevronsDownUp size={16} /> : <ChevronsUpDown size={16} />}
+            </button>
+            <button
+              className="icon"
+              title={copied ? m.copied() : m.copy_tree() + '\n' + copyHint}
+              aria-label={m.copy_tree()}
+              disabled={!canCopy}
+              onClick={() => onCopy?.(formatTree(items, tokens))}
+            >
+              {copied ? <Check size={16} /> : <Copy size={16} />}
+            </button>
+          </div>
         </div>
       </div>
       <div
@@ -209,6 +242,8 @@ export default function TreeView({ items, active, tokens, onTokens, onPick, fail
         role="tree"
         tabIndex={0}
         aria-label={m.nodes()}
+        aria-description={copyHint}
+        aria-keyshortcuts="Control+C Meta+C"
         ref={pane}
         aria-activedescendant={shown.some((r) => r.id === active) ? 'tree-' + active : undefined}
         onScroll={(e) => setStart(windowStart(e.currentTarget.scrollTop))}
