@@ -3,14 +3,14 @@
 Lignin is a Rust frontend for parsing, querying and rewriting source code. It
 ships with grammars for Go, Python, JavaScript, TypeScript, TSX, Java, C,
 C++, C#, JSON, HTML, CSS, Rust, Bash, Ruby, PHP, Julia, regular expressions,
-JSDoc, embedded templates, CodeQL, CodeQL database schemas and Lignin's
-own grammar language (`.lig`).
+JSDoc, embedded templates, CodeQL, CodeQL database schemas, OCaml, Scala,
+Haskell, Verilog, Agda, Fluent and Lignin's own grammar language (`.lig`).
 The syntax tree retains whitespace and comments, so a rewrite can change an
 expression while preserving the surrounding source.
 
 ## Try the browser playground
 
-The [Lignin Playground](packages/playground/README.md) runs all 23 bundled
+The [Lignin Playground](packages/playground/README.md) runs all 29 bundled
 frontends in a local Web Worker. Click a node to select the corresponding
 source, run a `.ligq` query or preview a rewrite. The page never executes or
 uploads the source.
@@ -143,6 +143,12 @@ uses Lignin's parser generator and can be compiled to Rust or WebAssembly.
 | [Embedded templates](grammars/embedded_template/) | `.erb`, `.ejs`, `.etlua` | ERB, EJS and ETLua content, code, output, comments and trim markers |
 | [CodeQL](grammars/ql/) | `.ql`, `.qll` | Imports, modules, classes, predicates, quantifiers, aggregates and select queries |
 | [CodeQL database schema](grammars/ql_dbscheme/) | `.dbscheme` | Annotated tables, columns, references, unions and discriminated cases |
+| [OCaml](grammars/ocaml/) | `.ml`, `.mli` | Implementations, signatures, functors, patterns and binding operators |
+| [Scala](grammars/scala/) | `.scala`, `.sc`, `.sbt` | Classes, objects, enums, givens, extensions and indented blocks |
+| [Haskell](grammars/haskell/) | `.hs`, `.hs-boot`, `.hsc` | Modules, algebraic data types, type signatures, guards and layout |
+| [Verilog and SystemVerilog](grammars/verilog/) | `.v`, `.vh`, `.sv`, `.svh` | Modules, ports, processes, interfaces, assertions and primitive tables |
+| [Agda](grammars/agda/) | `.agda`, `.lagda` | Dependent types, implicit arguments, records and pattern clauses |
+| [Fluent](grammars/fluent/) | `.ftl` | Localization messages, terms, attributes, placeables and select expressions |
 | [Bootstrap](grammars/lig/) | `.lig` | Grammar modules and embedded standard library sources |
 
 TypeScript, TSX, C, C++ and C# each use a single-file workspace adapter.
@@ -189,8 +195,9 @@ from local files without invoking Cargo. Macro expansion, dependency resolution
 outside the workspace and browser rendering are outside these frontends.
 
 Bash, Ruby, PHP, Julia, regular expressions, JSDoc, embedded templates,
-CodeQL and its database schemas use single-file adapters. They support
-structural queries and rewrites without resolving external packages.
+CodeQL and its database schemas, OCaml, Scala, Haskell, Verilog, Agda
+and Fluent use single-file adapters. They support structural queries and
+rewrites without resolving external packages.
 For PHP, include `<?php` or `<?=` before code. The parser treats text
 outside these tags as HTML. Template directives expose the code between
 delimiters as text. Use a standalone `.jsdoc` file for a single comment
@@ -654,7 +661,9 @@ cargo xtask verify-tree-sitter target/corpora --all-targets
 To run a subset, pass `--language bash,ruby,php`. The identifiers
 `embedded_template` and `ql_dbscheme` map to the hyphenated checkout names
 in the table. PHP uses the tagged dialect and skips cases marked only
-for `php_only`.
+for `php_only`. You can also check local corpora for OCaml, Scala,
+Haskell, Verilog, Agda and Fluent with
+`--language ocaml,scala,haskell,verilog,agda,fluent`.
 
 For a strict comparison with TSX or C#, pass `--language tsx,csharp` and add
 [`tree-sitter-c-sharp`](https://github.com/tree-sitter/tree-sitter-c-sharp/tree/5d0a9d993d8b6d0c531979d3d27158c17a033679/test/corpus).

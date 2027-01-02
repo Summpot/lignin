@@ -60,7 +60,8 @@ fn all_bundled_modes_match_scalar_dfa_including_lookahead() {
             // outgoing edge and replay long runs through each self-loop.
             let alphabet: BTreeSet<_> = (0..128u8)
                 .map(char::from)
-                .chain(['λ', '\u{301}', '🍎'])
+                // Cover every populated general-category and XID intersection.
+                .chain(['Ⅳ', '\u{301}', '🍎', 'Ω', 'λ', '中', 'ำ', '\u{37a}', '٣'])
                 .chain(dfa.unicode_next.keys().map(|&(_, ch)| ch))
                 .collect();
             let mut queue = VecDeque::from([(0usize, String::from("π"))]);

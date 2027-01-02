@@ -17,6 +17,19 @@ for cls in schema.body:
             if isinstance(method, ast.FunctionDef):
                 assert callable(getattr(view, method.name)), (cls.name, method.name)
 
+
+def find(node, kind):
+    if node.kind() == kind:
+        return node
+    for i in range(node.slot_count()):
+        child = node.child(i)
+        if child is not None:
+            result = find(child, kind)
+            if result is not None:
+                return result
+    return None
+
+
 mixed = lignin.Workspace()
 for path, text, view in [
     ("config.json", '{"message": "ok", "items": [true, null]}', lignin.JsonDocument),
@@ -39,6 +52,12 @@ for path, text, view in [
     ("view.erb", "<b><%= name %></b>", lignin.EmbeddedTemplateTemplate),
     ("query.ql", "from File f where f.getName() = \"app.js\" select f", lignin.QlSourceFile),
     ("db.dbscheme", "items(unique int id: @item, varchar(20) label: string ref);", lignin.QlDbschemeSchema),
+    ("types.ml", "type id = int and label = string\nexception Missing\nlet obj = new counter", lignin.OcamlSourceFile),
+    ("Calc.scala", "object Calc { def twice(x: Int): Int = x * 2 }", lignin.ScalaSourceFile),
+    ("Calc.hs", "module Calc where\ntwice x = x + x\n", lignin.HaskellSourceFile),
+    ("gate.v", "primitive gate2(y, a, b); output y; input a, b; table 0 ? : 0; 1 1 : 1; endtable endprimitive", lignin.VerilogSourceFile),
+    ("Types.agda", "A B C : Set\n", lignin.AgdaSourceFile),
+    ("app.ftl", "welcome = Hello, { $name }!\n", lignin.FluentResource),
 ]:
     ident = mixed.add_file(path, text)
     root = view.cast(mixed.snapshot().root(ident))
@@ -60,13 +79,31 @@ for path, text, view in [
         assert output.close() == "%>"
     elif view == lignin.QlDbschemeSchema:
         assert lignin.QlDbschemeTable.cast(root.entries()[0].node()).rest()[0].name() == "label"
+    elif view == lignin.OcamlSourceFile:
+        types = lignin.OcamlTypeItem.cast(root.items()[0].node())
+        assert types.rest()[0].binding().name() == "label"
+        exception = lignin.OcamlExceptionItem.cast(root.items()[1].node())
+        assert exception.field_constructor().name().node().text().strip() == "Missing"
+        creation = lignin.OcamlNewExpr.cast(find(root.node(), "NewExpr"))
+        assert creation.field_class().name() == "counter"
+    elif view == lignin.HaskellSourceFile:
+        assert root.header().name().name() == "Calc"
+        assert len(root.declarations()) == 1
+    elif view == lignin.VerilogSourceFile:
+        row = lignin.VerilogTableEntry.cast(find(root.node(), "TableEntry"))
+        assert [item.symbol() for item in row.inputs()] == ["0", "?"]
+    elif view == lignin.AgdaSourceFile:
+        signature = lignin.AgdaTypeSignature.cast(root.declarations()[0].node())
+        assert [other.name() for other in signature.others()] == ["B", "C"]
+    elif view == lignin.FluentResource:
+        assert lignin.FluentMessage.cast(root.entries()[0].node()).name() == "welcome"
     elif view == lignin.PhpProgram:
         assert root.html().node().text() == "<b>"
         assert root.open() == "<?php"
         assert len(root.statements()) == 1
     elif view in (
         lignin.JavascriptProgram, lignin.TypescriptProgram, lignin.TsxProgram,
-        lignin.BashProgram, lignin.RubyProgram, lignin.JuliaSourceFile,
+        lignin.BashProgram, lignin.RubyProgram, lignin.JuliaSourceFile, lignin.ScalaSourceFile,
     ):
         assert len(root.statements()) == 1
     else:
@@ -126,17 +163,6 @@ assert "done()" in snap.query(
     '(rewrite change (when (match ?n (CallExpr))) (replace ?n "done()"))'
 ).diff()
 
-
-def find(node, kind):
-    if node.kind() == kind:
-        return node
-    for i in range(node.slot_count()):
-        child = node.child(i)
-        if child is not None:
-            result = find(child, kind)
-            if result is not None:
-                return result
-    return None
 
 docs = mixed.add_file("docs.sh", "cat <<A 3<<'B' # inputs\none\nA\ntwo\nB\n")
 doc = lignin.BashHeredoc.cast(find(mixed.snapshot().root(docs), "Heredoc"))

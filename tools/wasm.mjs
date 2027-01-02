@@ -57,6 +57,6 @@ function build(features, folder) {
     { stdio: 'inherit' },
   );
 }
-build(['workspace', ...langs], 'workspace/all');
+build(['workspace', 'all'], 'workspace/all');
 for (const id of langs) build([id], 'syntax/' + id);
 console.log(langs.length + ' syntax modules and 1 analysis module ready.');

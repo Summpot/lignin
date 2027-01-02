@@ -134,6 +134,18 @@ fn dependent_types_and_lambdas_preserve_telescope_order() {
 }
 
 #[test]
+fn grouped_declarations_expose_each_name_and_notation_part() {
+    let file = root("infixr 5 _∷_ _++_\nsyntax bind x f = x >>= f\nA B C : Set\n");
+    let fixity = descendants::<ast::FixityDecl>(&file).next().unwrap();
+    assert_eq!(fixity.names().len(), 2);
+    let syntax = descendants::<ast::SyntaxDecl>(&file).next().unwrap();
+    assert_eq!(fragments::<ast::NotationPart>(&syntax), ["x", ">>=", "f"]);
+    let signature = descendants::<ast::TypeSignature>(&file).next().unwrap();
+    assert_eq!(signature.name().unwrap().text(text), "A");
+    assert_eq!(fragments::<ast::DeclName>(&signature), ["B", "C"]);
+}
+
+#[test]
 fn typed_groups_start_right_associative_arrows() {
     let file = root("f : (x : ℕ) → {y : ℕ} → ⦃ i : T x ⦄ → {{ j : T y }} → ℕ\n");
     let mut ty = descendants::<ast::TypeSignature>(&file)

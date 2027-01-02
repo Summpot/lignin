@@ -735,8 +735,9 @@
     (* (alt PortDecl VarDecl InitialStmt)) "table"
     (with-lex-mode udp (field entries (* TableEntry)) "endtable")
     "endprimitive" (end-label))
-  (node TableEntry (field inputs (+ UDP_SYMBOL)) ":" (field output UDP_SYMBOL)
+  (node TableEntry (field inputs (+ TableInput)) ":" (field output UDP_SYMBOL)
     (? (seq ":" (field next UDP_SYMBOL))) ";")
+  (node TableInput (field symbol UDP_SYMBOL))
 
   ;; Expressions. Keep index ranges out of the infix table so a colon
   ;; can also close the true arm of a nested conditional expression.

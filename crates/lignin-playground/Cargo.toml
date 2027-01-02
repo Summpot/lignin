@@ -18,13 +18,16 @@ lignin-db = { workspace = true, optional = true }
 lignin-ql = { workspace = true, optional = true }
 wasm-bindgen = "=0.2.131"
 serde_json.workspace = true
+lignin-lang-agda = { path = "../../grammars/agda", default-features = false, optional = true }
 lignin-lang-bash = { path = "../../grammars/bash", default-features = false, optional = true }
 lignin-lang-c = { path = "../../grammars/c", default-features = false, optional = true }
 lignin-lang-cpp = { path = "../../grammars/cpp", default-features = false, optional = true }
 lignin-lang-csharp = { path = "../../grammars/csharp", default-features = false, optional = true }
 lignin-lang-css = { path = "../../grammars/css", default-features = false, optional = true }
 lignin-lang-embedded_template = { path = "../../grammars/embedded_template", default-features = false, optional = true }
+lignin-lang-fluent = { path = "../../grammars/fluent", default-features = false, optional = true }
 lignin-lang-go = { path = "../../grammars/go", default-features = false, optional = true }
+lignin-lang-haskell = { path = "../../grammars/haskell", default-features = false, optional = true }
 lignin-lang-html = { path = "../../grammars/html", default-features = false, optional = true }
 lignin-lang-java = { path = "../../grammars/java", default-features = false, optional = true }
 lignin-lang-javascript = { path = "../../grammars/javascript", default-features = false, optional = true }
@@ -32,6 +35,7 @@ lignin-lang-jsdoc = { path = "../../grammars/jsdoc", default-features = false, o
 lignin-lang-json = { path = "../../grammars/json", default-features = false, optional = true }
 lignin-lang-julia = { path = "../../grammars/julia", default-features = false, optional = true }
 lignin-lang-lig = { path = "../../grammars/lig", default-features = false, optional = true }
+lignin-lang-ocaml = { path = "../../grammars/ocaml", default-features = false, optional = true }
 lignin-lang-php = { path = "../../grammars/php", default-features = false, optional = true }
 lignin-lang-python = { path = "../../grammars/python", default-features = false, optional = true }
 lignin-lang-ql = { path = "../../grammars/ql", default-features = false, optional = true }
@@ -39,20 +43,32 @@ lignin-lang-ql_dbscheme = { path = "../../grammars/ql_dbscheme", default-feature
 lignin-lang-regex = { path = "../../grammars/regex", default-features = false, optional = true }
 lignin-lang-ruby = { path = "../../grammars/ruby", default-features = false, optional = true }
 lignin-lang-rust = { path = "../../grammars/rust", default-features = false, optional = true }
+lignin-lang-scala = { path = "../../grammars/scala", default-features = false, optional = true }
 lignin-lang-tsx = { path = "../../grammars/tsx", default-features = false, optional = true }
 lignin-lang-typescript = { path = "../../grammars/typescript", default-features = false, optional = true }
+lignin-lang-verilog = { path = "../../grammars/verilog", default-features = false, optional = true }
 
 [features]
 default = []
+all = [
+    "agda", "bash", "c", "cpp", "csharp", "css", "embedded_template",
+    "fluent", "go", "haskell", "html", "java", "javascript", "jsdoc",
+    "json", "julia", "lig", "ocaml", "php", "python", "ql",
+    "ql_dbscheme", "regex", "ruby", "rust", "scala", "tsx", "typescript",
+    "verilog",
+]
 workspace = [
     "dep:lignin-db", "dep:lignin-ql",
+    "lignin-lang-agda?/workspace",
     "lignin-lang-bash?/workspace",
     "lignin-lang-c?/workspace",
     "lignin-lang-cpp?/workspace",
     "lignin-lang-csharp?/workspace",
     "lignin-lang-css?/workspace",
     "lignin-lang-embedded_template?/workspace",
+    "lignin-lang-fluent?/workspace",
     "lignin-lang-go?/workspace",
+    "lignin-lang-haskell?/workspace",
     "lignin-lang-html?/workspace",
     "lignin-lang-java?/workspace",
     "lignin-lang-javascript?/workspace",
@@ -60,6 +76,7 @@ workspace = [
     "lignin-lang-json?/workspace",
     "lignin-lang-julia?/workspace",
     "lignin-lang-lig?/workspace",
+    "lignin-lang-ocaml?/workspace",
     "lignin-lang-php?/workspace",
     "lignin-lang-python?/workspace",
     "lignin-lang-ql?/workspace",
@@ -67,16 +84,21 @@ workspace = [
     "lignin-lang-regex?/workspace",
     "lignin-lang-ruby?/workspace",
     "lignin-lang-rust?/workspace",
+    "lignin-lang-scala?/workspace",
     "lignin-lang-tsx?/workspace",
     "lignin-lang-typescript?/workspace",
+    "lignin-lang-verilog?/workspace",
 ]
+agda = ["dep:lignin-lang-agda"]
 bash = ["dep:lignin-lang-bash"]
 c = ["dep:lignin-lang-c"]
 cpp = ["dep:lignin-lang-cpp"]
 csharp = ["dep:lignin-lang-csharp"]
 css = ["dep:lignin-lang-css"]
 embedded_template = ["dep:lignin-lang-embedded_template"]
+fluent = ["dep:lignin-lang-fluent"]
 go = ["dep:lignin-lang-go"]
+haskell = ["dep:lignin-lang-haskell"]
 html = ["dep:lignin-lang-html"]
 java = ["dep:lignin-lang-java"]
 javascript = ["dep:lignin-lang-javascript"]
@@ -84,6 +106,7 @@ jsdoc = ["dep:lignin-lang-jsdoc"]
 json = ["dep:lignin-lang-json"]
 julia = ["dep:lignin-lang-julia"]
 lig = ["dep:lignin-lang-lig"]
+ocaml = ["dep:lignin-lang-ocaml"]
 php = ["dep:lignin-lang-php"]
 python = ["dep:lignin-lang-python"]
 ql = ["dep:lignin-lang-ql"]
@@ -91,5 +114,7 @@ ql_dbscheme = ["dep:lignin-lang-ql_dbscheme"]
 regex = ["dep:lignin-lang-regex"]
 ruby = ["dep:lignin-lang-ruby"]
 rust = ["dep:lignin-lang-rust"]
+scala = ["dep:lignin-lang-scala"]
 tsx = ["dep:lignin-lang-tsx"]
 typescript = ["dep:lignin-lang-typescript"]
+verilog = ["dep:lignin-lang-verilog"]

@@ -276,13 +276,13 @@
     (field name (alt IDENT OperatorName)) ":" (field type PolyType) (* ItemAttribute))
   (node ExternalItem (@contributes-interface) "external" (ext-attrs)
     (field name (alt IDENT OperatorName)) ":" (field type PolyType)
-    "=" (field primitives (+ (alt STRING QuotedString))) (* ItemAttribute))
+    "=" (field primitives (+ PrimitiveName)) (* ItemAttribute))
   (node ExceptionItem (@contributes-interface) "exception" (ext-attrs)
     (field constructor ConstructorDecl) (* ItemAttribute))
 
   ;; Type declarations, equations, extensions, constraints and GADT constructors.
   (node TypeItem (@contributes-interface) "type" (ext-attrs) (? "nonrec")
-    (field first TypeBinding) (field rest (* (seq "and" (* Attribute) TypeBinding))))
+    (field first TypeBinding) (field rest (* AndTypeBinding)))
   (node TypeBinding (field params (? TypeParams)) (field name IDENT)
     (? (seq (field equation (alt "=" "+=" ":=")) (? "private") (field value TypeDefinition)
       (? (seq "=" (? "private") (field representation TypeDefinition)))))
@@ -342,7 +342,7 @@
   (node OpenItem "open" (? "!") (ext-attrs) (field path ModuleExpr) (* ItemAttribute))
   (node IncludeItem "include" (ext-attrs) (field path ModuleType) (* ItemAttribute))
   (node ModuleItem (@contributes-interface) "module" (ext-attrs) (? "rec")
-    (field first ModuleBinding) (field rest (* (seq "and" (* Attribute) ModuleBinding))))
+    (field first ModuleBinding) (field rest (* AndModuleBinding)))
   (node ModuleBinding (field name (alt UIDENT "_")) (field params (* ModuleParam))
     (alt (seq ":" (field signature ModuleType) (? (seq "=" (field body ModuleExpr))))
          (seq (alt "=" ":=") (field value ModuleExpr))) (* ItemAttribute))
@@ -422,7 +422,7 @@
     (guard (peek IDENT) NamedParam)
     LabeledParam SimplePattern)
   (node NamedParam (field name IDENT))
-  (node AbstractTypeParam "(" "type" (field names (+ IDENT)) ")")
+  (node AbstractTypeParam "(" "type" (field names (+ LocalTypeName)) ")")
   (node LabeledParam
     (alt (seq (field kind (alt "~" "?")) (alt (field name IDENT) ParamDefault))
       (seq (field label (alt LABEL OPTLABEL))
@@ -451,7 +451,7 @@
   (node PatternBinding (field pattern Pattern) (annotation)
     "=" (field value (Expr :no-sequence false)) (* ItemAttribute))
   (node LetBindings (ext-attrs) (? "rec") (field first Binding)
-    (field rest (* (seq "and" (* Attribute) Binding))))
+    (field rest (* AndBinding)))
   (node LetItem "let" (field bindings LetBindings) (? (seq "in" (field body Expr))))
   (node LetExpr "let" (field bindings LetBindings) "in" (field body Expr))
   (node LetOpExpr (field op LET_OP) (field first OpBinding)
@@ -615,6 +615,13 @@
       (infix   30 TuplePattern ",")
       (infix   20 OrPattern "|")
       (postfix 10 (AliasPattern PatternAlias))))
+
+  ;; Each repeated binding owns its separator and attributes.
+  (node AndTypeBinding "and" (field attributes (* Attribute)) (field binding TypeBinding))
+  (node AndModuleBinding "and" (field attributes (* Attribute)) (field binding ModuleBinding))
+  (node AndBinding "and" (field attributes (* Attribute)) (field binding Binding))
+  (choice PrimitiveName STRING QuotedString)
+  (node LocalTypeName (field name IDENT))
 
   (impl FunctionDecl :for FunctionBinding
     (fn name () :ret Identifier (. self name))

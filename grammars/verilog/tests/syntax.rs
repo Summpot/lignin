@@ -444,7 +444,13 @@ module timing(input clk, a, output y);
     endspecify
 endmodule"#,
     );
-    assert_eq!(nodes::<ast::TableEntry>(&root).len(), 4);
+    let rows = nodes::<ast::TableEntry>(&root);
+    assert_eq!(rows.len(), 4);
+    let inputs = rows[0]
+        .inputs()
+        .map(|input| input.unwrap().symbol().unwrap().text(text).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(inputs, ["0", "?", "0"]);
     assert_eq!(nodes::<ast::PathDecl>(&root).len(), 1);
     assert_eq!(nodes::<ast::TimingCheck>(&root).len(), 1);
 }

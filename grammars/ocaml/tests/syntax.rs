@@ -85,6 +85,32 @@ fn typed_roots_expose_implementation_and_interface_items() {
 }
 
 #[test]
+fn repeated_bindings_keep_attributes_and_primitive_names() {
+    let source = r#"type key = int and [@doc] value = string
+external sqrt : float -> float = "caml_sqrt_float" "sqrt""#;
+    valid(source);
+    let root = parse_ocaml_root(source).unwrap();
+    let mut items = root.items();
+    let ast::Item::TypeItem(types) = items.next().unwrap().unwrap() else {
+        panic!("expected type group");
+    };
+    let second = types.rest().next().unwrap().unwrap();
+    assert_eq!(second.attributes().len(), 1);
+    assert_eq!(
+        second.binding().unwrap().name().unwrap().text(text),
+        "value"
+    );
+    let ast::Item::ExternalItem(ext) = items.next().unwrap().unwrap() else {
+        panic!("expected external");
+    };
+    let names = ext
+        .primitives()
+        .map(|name| name.unwrap().syntax().text(text).trim().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, [r#""caml_sqrt_float""#, r#""sqrt""#]);
+}
+
+#[test]
 fn nested_comments_are_trivia_between_tokens() {
     use ast::SyntaxKind::*;
     let source = "let(* outer (* middle (* inner *) *) *)x'(* a *)(** b *)=(* \"*)\" *)7\n";

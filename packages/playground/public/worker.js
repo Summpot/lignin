@@ -24,6 +24,12 @@ const languages = new Set([
   'embedded_template',
   'ql',
   'ql_dbscheme',
+  'ocaml',
+  'scala',
+  'haskell',
+  'verilog',
+  'agda',
+  'fluent',
 ]);
 let doc = null,
   active = '',

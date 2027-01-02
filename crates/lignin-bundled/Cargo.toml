@@ -30,6 +30,12 @@ lignin-lang-jsdoc = { workspace = true, features = ["workspace"] }
 lignin-lang-embedded_template = { workspace = true, features = ["workspace"] }
 lignin-lang-ql = { workspace = true, features = ["workspace"] }
 lignin-lang-ql_dbscheme = { workspace = true, features = ["workspace"] }
+lignin-lang-ocaml = { workspace = true, features = ["workspace"] }
+lignin-lang-scala = { workspace = true, features = ["workspace"] }
+lignin-lang-haskell = { workspace = true, features = ["workspace"] }
+lignin-lang-verilog = { workspace = true, features = ["workspace"] }
+lignin-lang-agda = { workspace = true, features = ["workspace"] }
+lignin-lang-fluent = { workspace = true, features = ["workspace"] }
 
 [dev-dependencies]
 lignin-std.workspace = true

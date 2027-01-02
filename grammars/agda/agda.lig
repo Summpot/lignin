@@ -23,9 +23,13 @@
     (rule function IDENT (ConstructorDecl name))
     (rule property IDENT (FieldAssignment name))
     (rule property IDENT TypeSignature InlineBlock FieldDecl)
+    (rule property IDENT DeclName TypeSignature InlineBlock FieldDecl)
     (rule property IDENT TypeSignature DeclBlock FieldDecl)
+    (rule property IDENT DeclName TypeSignature DeclBlock FieldDecl)
     (rule property IDENT TypeSignature BracedBlock FieldDecl)
+    (rule property IDENT DeclName TypeSignature BracedBlock FieldDecl)
     (rule function IDENT TypeSignature)
+    (rule function IDENT DeclName TypeSignature)
     (rule function IDENT (FunctionClause name))
     (rule function IDENT (PatternDecl name))
     (rule function IDENT NameExpr (CallExpr lhs))
@@ -203,15 +207,15 @@
     (field body Block))
   (node UnfoldingDecl "unfolding" (field names (+ (guard (not (has-preceding-newline)) NameExpr))) (end))
   (node FixityDecl (field assoc (alt "infix" "infixl" "infixr")) (field precedence NUMBER)
-    (field names (+ (guard (not (has-preceding-newline)) IDENT))) (end))
+    (field names (+ (guard (not (has-preceding-newline)) DeclName))) (end))
   (node SyntaxDecl "syntax" (field name IDENT) (field params (* Pattern)) "="
-    (field notation (+ (guard (not (has-preceding-newline)) (alt IDENT LAMBDA ARROW FORALL PIPE)))) (end))
+    (field notation (+ (guard (not (has-preceding-newline)) NotationPart))) (end))
   (node PatternDecl "pattern" (field name IDENT) (field params (* Pattern)) "=" (field value Expr) (end))
-  (node UnquoteDecl (alt "unquoteDecl" "unquoteDef") (field names (+ IDENT)) "=" (field value Expr) (end))
+  (node UnquoteDecl (alt "unquoteDecl" "unquoteDef") (field names (+ DeclName)) "=" (field value Expr) (end))
 
   (predicate SignatureHead (? (alt "." "..")) IDENT (* (not (has-preceding-newline)) IDENT) ":")
   (node TypeSignature (@contributes-interface)
-    (? (alt "." "..")) (field name IDENT) (field others (* IDENT)) ":" (field type Expr) (end))
+    (? (alt "." "..")) (field name IDENT) (field others (* DeclName)) ":" (field type Expr) (end))
   ;; A module starting the next declaration is not a named where clause.
   (predicate LocalWhere (alt "where" (seq (not (has-preceding-newline)) "module" IDENT "where")))
   (node FunctionClause (field name IDENT) (qualification) (field params ParamList)
@@ -322,6 +326,9 @@
     (prec
       (postfix 80 :when (or multiline (not (has-preceding-newline))) (CallExpr CallArgs))
       (infix 20 :assoc right ArrowExpr ARROW)))
+
+  (node DeclName (field name IDENT))
+  (node NotationPart (field value (alt IDENT LAMBDA ARROW FORALL PIPE)))
 
   (impl ImportDecl :for ImportDecl (fn path () :ret ModuleName (. self path)))
   (impl TypeDecl :for DataDecl (fn name () :ret Identifier (. self name)))

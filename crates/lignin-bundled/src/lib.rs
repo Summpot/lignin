@@ -44,6 +44,12 @@ pub static LANGUAGES: &[Language] = &[
     Language::of::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>(),
     Language::of::<lignin_lang_ql::QlLanguage>(),
     Language::of::<lignin_lang_ql_dbscheme::QlDbschemeLanguage>(),
+    Language::of::<lignin_lang_ocaml::OcamlLanguage>(),
+    Language::of::<lignin_lang_scala::ScalaLanguage>(),
+    Language::of::<lignin_lang_haskell::HaskellLanguage>(),
+    Language::of::<lignin_lang_verilog::VerilogLanguage>(),
+    Language::of::<lignin_lang_agda::AgdaLanguage>(),
+    Language::of::<lignin_lang_fluent::FluentLanguage>(),
 ];
 
 /// Return the registry extension for a source path, including conventional

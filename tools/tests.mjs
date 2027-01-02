@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { sample, names } from '../packages/playground/src/samples.ts';
+import { expectations } from '../packages/playground/tests/expectations.ts';
 import { initialState, reduce, isRunning } from '../packages/playground/src/model.ts';
 import { formatTree, makeTree, marksFor, positions, innermost } from '../packages/playground/src/tree.ts';
 import { runInNewContext } from 'node:vm';
@@ -14,35 +15,12 @@ const load = async (path) => {
   return api;
 };
 const shared = await load('workspace/all');
-const roles = {
-  python: ['increment', 'function'],
-  go: ['Println', 'method'],
-  javascript: ['h2', 'tag'],
-  typescript: ['interface', 'keyword'],
-  tsx: ['Card', 'tag'],
-  rust: ['x', 'property'],
-  java: ['next', 'method'],
-  c: ['a', 'parameter'],
-  cpp: ['T', 'type'],
-  csharp: ['record', 'keyword'],
-  json: ['"message"', 'property'],
-  html: ['id', 'attribute'],
-  css: ['var', 'function'],
-  bash: ['greet', 'function'],
-  ruby: ['class', 'keyword'],
-  php: ['total', 'function'],
-  julia: ['function', 'keyword'],
-  regex: ['year', 'variable'],
-  jsdoc: ['@param', 'keyword'],
-  embedded_template: ['<%=', 'keyword'],
-  ql: ['select', 'keyword'],
-  ql_dbscheme: ['varchar', 'keyword'],
-  lig: ['items', 'property'],
-};
 for (const lang of Object.keys(names))
   test(lang + ' • tree, query, rewrite', async () => {
     const sampleData = sample(lang);
     const { text, query, rewrite, kind } = sampleData;
+    const [expectedKind, token, role, expectedPreview] = expectations[lang];
+    assert.equal(kind, expectedKind);
     const mod = await load('syntax/' + lang);
     const doc = new mod.Document(lang, text),
       full = new shared.Document(lang, text);
@@ -61,6 +39,7 @@ for (const lang of Object.keys(names))
       const rewritten = JSON.parse(full.query(rewrite)).rewritten;
       assert.equal(typeof rewritten, 'string');
       assert.notEqual(rewritten, text);
+      assert.ok(rewritten.includes(expectedPreview), rewritten);
       if (lang === 'rust') assert.equal(rewritten, text.replace(/([xy]: i32)/g, 'pub $1'));
       if (lang === 'typescript') assert.equal(rewritten, text.replace('value: T', 'readonly value: T'));
       if (lang === 'cpp') assert.equal(rewritten, text.replace('T identity', 'constexpr T identity'));
@@ -72,7 +51,6 @@ for (const lang of Object.keys(names))
         preview.free();
       }
       assert.deepEqual(JSON.parse(full.inspect()), raw, 'previews must leave the document untouched');
-      const [token, role] = roles[lang];
       assert.ok(tree.marks.some((m) => text.slice(m.from, m.to) === token && m.kind === role));
       if (lang === 'json') {
         const key = tree.items.find((n) => n.sample === '"message"' && n.token);

@@ -4100,6 +4100,28 @@ fn field_accessor_name(name: &str) -> String {
             | "virtual"
             | "yield"
             | "_"
+            // JavaScript reserves this method for class construction.
+            | "constructor"
+            // Additional Python keywords in generated methods and stubs.
+            | "and"
+            | "assert"
+            | "class"
+            | "def"
+            | "del"
+            | "elif"
+            | "except"
+            | "finally"
+            | "from"
+            | "global"
+            | "import"
+            | "is"
+            | "lambda"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
+            | "with"
     ) {
         name.insert_str(0, "field_");
     }

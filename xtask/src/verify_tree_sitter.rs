@@ -217,6 +217,12 @@ pub fn run(root: &Path, all_targets: bool, languages: Option<&str>) -> bool {
             "embedded_template" => check!(lignin_lang_embedded_template, EmbeddedTemplateLanguage),
             "ql" => check!(lignin_lang_ql, QlLanguage),
             "ql_dbscheme" => check!(lignin_lang_ql_dbscheme, QlDbschemeLanguage),
+            "ocaml" => check!(lignin_lang_ocaml, OcamlLanguage),
+            "scala" => check!(lignin_lang_scala, ScalaLanguage),
+            "haskell" => check!(lignin_lang_haskell, HaskellLanguage),
+            "verilog" => check!(lignin_lang_verilog, VerilogLanguage),
+            "agda" => check!(lignin_lang_agda, AgdaLanguage),
+            "fluent" => check!(lignin_lang_fluent, FluentLanguage),
             _ => {
                 eprintln!("unknown corpus language '{name}'");
                 return false;

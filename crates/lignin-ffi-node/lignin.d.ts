@@ -17003,3 +17003,6718 @@ export class QlDbschemeEntry {
     static cast(node: AstNodeHandle): QlDbschemeEntry;
     node(): AstNodeHandle;
 }
+
+export class OcamlSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlSourceFile;
+    node(): AstNodeHandle;
+    items(): OcamlItem[];
+}
+
+export class OcamlComment {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlComment;
+    node(): AstNodeHandle;
+}
+
+export class OcamlQuotedString {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlQuotedString;
+    node(): AstNodeHandle;
+}
+
+export class OcamlTaggedString {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTaggedString;
+    node(): AstNodeHandle;
+    tag(): string;
+}
+
+export class OcamlUntaggedString {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlUntaggedString;
+    node(): AstNodeHandle;
+}
+
+export class OcamlQuotedExtension {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlQuotedExtension;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlPhraseEnd {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPhraseEnd;
+    node(): AstNodeHandle;
+}
+
+export class OcamlDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlDirective;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlEvalItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlEvalItem;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlAttributeName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAttributeName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAttribute;
+    node(): AstNodeHandle;
+    name(): OcamlAttributeName;
+    payload(): OcamlPayload | null;
+}
+
+export class OcamlItemAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlItemAttribute;
+    node(): AstNodeHandle;
+    name(): OcamlAttributeName;
+    payload(): OcamlPayload | null;
+}
+
+export class OcamlFloatingAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFloatingAttribute;
+    node(): AstNodeHandle;
+    name(): OcamlAttributeName;
+    payload(): OcamlPayload | null;
+}
+
+export class OcamlExtension {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExtension;
+    node(): AstNodeHandle;
+    name(): OcamlAttributeName;
+    payload(): OcamlPayload | null;
+}
+
+export class OcamlItemExtension {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlItemExtension;
+    node(): AstNodeHandle;
+    name(): OcamlAttributeName;
+    payload(): OcamlPayload | null;
+}
+
+export class OcamlTypePayload {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypePayload;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPatternPayload {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPatternPayload;
+    node(): AstNodeHandle;
+    pattern(): OcamlPattern;
+    guard(): OcamlExpr | null;
+}
+
+export class OcamlStructurePayload {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlStructurePayload;
+    node(): AstNodeHandle;
+    items(): OcamlItem[];
+}
+
+export class OcamlModulePath {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModulePath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlModulePrefix {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModulePrefix;
+    node(): AstNodeHandle;
+}
+
+export class OcamlFieldPath {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFieldPath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlTypePath {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypePath;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlTypePrefix {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypePrefix;
+    node(): AstNodeHandle;
+}
+
+export class OcamlTag {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTag;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlOperatorName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOperatorName;
+    node(): AstNodeHandle;
+    op(): string;
+}
+
+export class OcamlValItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlValItem;
+    node(): AstNodeHandle;
+    name(): OcamlValItemName;
+    fieldType(): OcamlPolyType;
+}
+
+export class OcamlExternalItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExternalItem;
+    node(): AstNodeHandle;
+    name(): OcamlExternalItemName;
+    fieldType(): OcamlPolyType;
+    primitives(): OcamlPrimitiveName[];
+}
+
+export class OcamlExceptionItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExceptionItem;
+    node(): AstNodeHandle;
+    fieldConstructor(): OcamlConstructorDecl;
+}
+
+export class OcamlTypeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeItem;
+    node(): AstNodeHandle;
+    first(): OcamlTypeBinding;
+    rest(): OcamlAndTypeBinding[];
+}
+
+export class OcamlTypeBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeBinding;
+    node(): AstNodeHandle;
+    params(): OcamlTypeParams | null;
+    name(): string;
+    equation(): string | null;
+    value(): OcamlTypeDefinition | null;
+    constraints(): OcamlTypeConstraint[];
+}
+
+export class OcamlTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeParams;
+    node(): AstNodeHandle;
+}
+
+export class OcamlTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlTypeConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeConstraint;
+    node(): AstNodeHandle;
+    lhs(): OcamlType;
+    rhs(): OcamlType;
+}
+
+export class OcamlExtensibleType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExtensibleType;
+    node(): AstNodeHandle;
+}
+
+export class OcamlVariantType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlVariantType;
+    node(): AstNodeHandle;
+}
+
+export class OcamlConstructorList {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorList;
+    node(): AstNodeHandle;
+    first(): OcamlConstructorDecl;
+    rest(): OcamlConstructorDecl[];
+}
+
+export class OcamlConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorDecl;
+    node(): AstNodeHandle;
+    name(): OcamlConstructorDeclName;
+}
+
+export class OcamlConstructorSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorSignature;
+    node(): AstNodeHandle;
+}
+
+export class OcamlRecordType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlRecordType;
+    node(): AstNodeHandle;
+    fields(): OcamlFieldDecl[];
+}
+
+export class OcamlFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFieldDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): OcamlPolyType;
+}
+
+export class OcamlTypeQuantifier {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeQuantifier;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPolyType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPolyType;
+    node(): AstNodeHandle;
+    value(): OcamlType;
+}
+
+export class OcamlType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlType;
+    node(): AstNodeHandle;
+    param(): OcamlTypeLabel | null;
+    argument(): OcamlProductType;
+    result(): OcamlType | null;
+    alias(): string | null;
+}
+
+export class OcamlTypeLabel {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeLabel;
+    node(): AstNodeHandle;
+}
+
+export class OcamlProductType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlProductType;
+    node(): AstNodeHandle;
+    first(): OcamlAppliedType;
+    rest(): OcamlAppliedType[];
+}
+
+export class OcamlAppliedType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAppliedType;
+    node(): AstNodeHandle;
+    atom(): OcamlTypeAtom;
+    suffixes(): OcamlTypePath[];
+}
+
+export class OcamlTypeVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeVariable;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlAnyType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAnyType;
+    node(): AstNodeHandle;
+}
+
+export class OcamlParenType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParenType;
+    node(): AstNodeHandle;
+    first(): OcamlType;
+}
+
+export class OcamlPackageType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPackageType;
+    node(): AstNodeHandle;
+    fieldType(): OcamlModuleType;
+}
+
+export class OcamlClassPath {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassPath;
+    node(): AstNodeHandle;
+    path(): OcamlTypePath;
+}
+
+export class OcamlVariantRow {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlVariantRow;
+    node(): AstNodeHandle;
+    bound(): string;
+}
+
+export class OcamlTagType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTagType;
+    node(): AstNodeHandle;
+    tag(): OcamlTag;
+}
+
+export class OcamlObjectType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlObjectType;
+    node(): AstNodeHandle;
+    methods(): OcamlObjectMethod[];
+}
+
+export class OcamlObjectMethod {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlObjectMethod;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): OcamlPolyType;
+}
+
+export class OcamlOpenItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOpenItem;
+    node(): AstNodeHandle;
+    path(): OcamlModuleExpr;
+}
+
+export class OcamlIncludeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlIncludeItem;
+    node(): AstNodeHandle;
+    path(): OcamlModuleType;
+}
+
+export class OcamlModuleItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleItem;
+    node(): AstNodeHandle;
+    first(): OcamlModuleBinding;
+    rest(): OcamlAndModuleBinding[];
+}
+
+export class OcamlModuleBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleBinding;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): OcamlModuleParam[];
+}
+
+export class OcamlModuleTypeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleTypeItem;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): OcamlModuleType | null;
+}
+
+export class OcamlModuleParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleParam;
+    node(): AstNodeHandle;
+    binding(): OcamlModuleParamBinding | null;
+    fieldType(): OcamlModuleType | null;
+}
+
+export class OcamlModuleParamBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleParamBinding;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlModuleType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleType;
+    node(): AstNodeHandle;
+    base(): OcamlModuleExpr;
+    result(): OcamlModuleType | null;
+}
+
+export class OcamlModuleConstraint {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleConstraint;
+    node(): AstNodeHandle;
+}
+
+export class OcamlModuleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleExpr;
+    node(): AstNodeHandle;
+    base(): OcamlModuleAtom;
+    args(): OcamlModuleArgument[];
+}
+
+export class OcamlModuleIdent {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleIdent;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlModuleTypeOf {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleTypeOf;
+    node(): AstNodeHandle;
+    value(): OcamlModuleExpr;
+}
+
+export class OcamlStructure {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlStructure;
+    node(): AstNodeHandle;
+    items(): OcamlItem[];
+}
+
+export class OcamlSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlSignature;
+    node(): AstNodeHandle;
+    items(): OcamlItem[];
+}
+
+export class OcamlModuleArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleArgument;
+    node(): AstNodeHandle;
+    value(): OcamlModuleExpr | null;
+}
+
+export class OcamlFunctorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctorExpr;
+    node(): AstNodeHandle;
+    params(): OcamlModuleParam[];
+    body(): OcamlModuleType;
+}
+
+export class OcamlFunctorType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctorType;
+    node(): AstNodeHandle;
+    param(): OcamlModuleParam;
+    result(): OcamlModuleType;
+}
+
+export class OcamlParenModule {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParenModule;
+    node(): AstNodeHandle;
+    value(): OcamlModuleType;
+    fieldType(): OcamlModuleType | null;
+}
+
+export class OcamlUnpackModule {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlUnpackModule;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlPatternAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPatternAlias;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlExceptionPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExceptionPattern;
+    node(): AstNodeHandle;
+    value(): OcamlPatternTerm;
+}
+
+export class OcamlConstructorPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorPattern;
+    node(): AstNodeHandle;
+    path(): OcamlModulePath;
+    value(): OcamlSimplePattern | null;
+}
+
+export class OcamlTagPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTagPattern;
+    node(): AstNodeHandle;
+    tag(): OcamlTag;
+    value(): OcamlSimplePattern | null;
+}
+
+export class OcamlOpenPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOpenPattern;
+    node(): AstNodeHandle;
+    value(): OcamlSimplePattern;
+}
+
+export class OcamlBindingPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlBindingPattern;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlWildcardPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlWildcardPattern;
+    node(): AstNodeHandle;
+}
+
+export class OcamlLiteralPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLiteralPattern;
+    node(): AstNodeHandle;
+    value(): OcamlLiteralExpr;
+    end(): OcamlLiteralExpr | null;
+}
+
+export class OcamlParenPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParenPattern;
+    node(): AstNodeHandle;
+    value(): OcamlPattern | null;
+}
+
+export class OcamlModulePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModulePattern;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): OcamlModuleType | null;
+}
+
+export class OcamlLazyPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLazyPattern;
+    node(): AstNodeHandle;
+    value(): OcamlSimplePattern;
+}
+
+export class OcamlRecordPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlRecordPattern;
+    node(): AstNodeHandle;
+    fields(): OcamlPatternField[];
+}
+
+export class OcamlPatternField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPatternField;
+    node(): AstNodeHandle;
+}
+
+export class OcamlListPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlListPattern;
+    node(): AstNodeHandle;
+    items(): OcamlPattern[];
+}
+
+export class OcamlArrayPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlArrayPattern;
+    node(): AstNodeHandle;
+    items(): OcamlPattern[];
+}
+
+export class OcamlParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParamList;
+    node(): AstNodeHandle;
+    items(): OcamlParam[];
+}
+
+export class OcamlNamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlNamedParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlAbstractTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAbstractTypeParam;
+    node(): AstNodeHandle;
+    names(): OcamlLocalTypeName[];
+}
+
+export class OcamlLabeledParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLabeledParam;
+    node(): AstNodeHandle;
+}
+
+export class OcamlParamDefault {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParamDefault;
+    node(): AstNodeHandle;
+    value(): OcamlPattern;
+    fieldType(): OcamlType | null;
+    default(): OcamlExpr | null;
+}
+
+export class OcamlFunctionBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctionBinding;
+    node(): AstNodeHandle;
+    name(): OcamlFunctionBindingName;
+    params(): OcamlParamList;
+    result(): OcamlPolyType | null;
+    coercion(): OcamlType | null;
+    body(): OcamlFunctionBody;
+}
+
+export class OcamlFunctionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctionBody;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlValueBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlValueBinding;
+    node(): AstNodeHandle;
+    name(): OcamlValueBindingName;
+    result(): OcamlPolyType | null;
+    coercion(): OcamlType | null;
+    value(): OcamlExpr;
+}
+
+export class OcamlPatternBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPatternBinding;
+    node(): AstNodeHandle;
+    pattern(): OcamlPattern;
+    result(): OcamlPolyType | null;
+    coercion(): OcamlType | null;
+    value(): OcamlExpr;
+}
+
+export class OcamlLetBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetBindings;
+    node(): AstNodeHandle;
+    first(): OcamlBinding;
+    rest(): OcamlAndBinding[];
+}
+
+export class OcamlLetItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetItem;
+    node(): AstNodeHandle;
+    bindings(): OcamlLetBindings;
+    body(): OcamlExpr | null;
+}
+
+export class OcamlLetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetExpr;
+    node(): AstNodeHandle;
+    bindings(): OcamlLetBindings;
+    body(): OcamlExpr;
+}
+
+export class OcamlLetOpExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetOpExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    first(): OcamlOpBinding;
+    rest(): OcamlOpBinding[];
+    body(): OcamlExpr;
+}
+
+export class OcamlOpBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOpBinding;
+    node(): AstNodeHandle;
+    pattern(): OcamlPattern;
+    result(): OcamlPolyType | null;
+    coercion(): OcamlType | null;
+    value(): OcamlExpr;
+}
+
+export class OcamlLetModuleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetModuleExpr;
+    node(): AstNodeHandle;
+    binding(): OcamlModuleBinding;
+    body(): OcamlExpr;
+}
+
+export class OcamlLetOpenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetOpenExpr;
+    node(): AstNodeHandle;
+    open(): OcamlOpenItem;
+    body(): OcamlExpr;
+}
+
+export class OcamlLetExceptionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLetExceptionExpr;
+    node(): AstNodeHandle;
+    exception(): OcamlExceptionItem;
+    body(): OcamlExpr;
+}
+
+export class OcamlClassItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassItem;
+    node(): AstNodeHandle;
+    first(): OcamlClassBinding;
+}
+
+export class OcamlClassTypeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassTypeItem;
+    node(): AstNodeHandle;
+    first(): OcamlClassTypeBinding;
+}
+
+export class OcamlClassBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassBinding;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): OcamlParamList | null;
+}
+
+export class OcamlClassTypeBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassTypeBinding;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): OcamlClassType;
+}
+
+export class OcamlClassArrow {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassArrow;
+    node(): AstNodeHandle;
+    result(): OcamlClassType;
+}
+
+export class OcamlClassName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassName;
+    node(): AstNodeHandle;
+    path(): OcamlTypePath;
+}
+
+export class OcamlClassApply {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassApply;
+    node(): AstNodeHandle;
+    value(): OcamlClassAtom;
+}
+
+export class OcamlClassGroup {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassGroup;
+    node(): AstNodeHandle;
+    value(): OcamlClassExpr;
+}
+
+export class OcamlClassFun {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassFun;
+    node(): AstNodeHandle;
+    body(): OcamlClassExpr;
+}
+
+export class OcamlClassLet {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassLet;
+    node(): AstNodeHandle;
+    body(): OcamlClassExpr;
+}
+
+export class OcamlObjectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlObjectExpr;
+    node(): AstNodeHandle;
+    fieldSelf(): OcamlParenPattern | null;
+    fields(): OcamlClassField[];
+}
+
+export class OcamlMethodField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMethodField;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): OcamlParamList | null;
+}
+
+export class OcamlInstanceField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlInstanceField;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlInheritField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlInheritField;
+    node(): AstNodeHandle;
+    parent(): OcamlClassExpr;
+    alias(): string | null;
+}
+
+export class OcamlInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlInitializer;
+    node(): AstNodeHandle;
+    body(): OcamlExpr;
+}
+
+export class OcamlFunExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunExpr;
+    node(): AstNodeHandle;
+    params(): OcamlParamList;
+    result(): OcamlProductType | null;
+    body(): OcamlExpr;
+}
+
+export class OcamlFunctionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctionExpr;
+    node(): AstNodeHandle;
+    cases(): OcamlCases;
+}
+
+export class OcamlMatchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMatchExpr;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+    cases(): OcamlCases;
+}
+
+export class OcamlCases {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlCases;
+    node(): AstNodeHandle;
+    first(): OcamlMatchCase;
+    rest(): OcamlMatchCase[];
+}
+
+export class OcamlTryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTryExpr;
+    node(): AstNodeHandle;
+    body(): OcamlExpr;
+    first(): OcamlMatchCase;
+    rest(): OcamlMatchCase[];
+}
+
+export class OcamlMatchCase {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMatchCase;
+    node(): AstNodeHandle;
+    pattern(): OcamlMatchCasePattern;
+    guard(): OcamlExpr | null;
+    body(): OcamlMatchCaseBody;
+}
+
+export class OcamlEffectPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlEffectPattern;
+    node(): AstNodeHandle;
+}
+
+export class OcamlIfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlIfExpr;
+    node(): AstNodeHandle;
+    condition(): OcamlExpr;
+    body(): OcamlExpr;
+    alternative(): OcamlExpr | null;
+}
+
+export class OcamlWhileExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlWhileExpr;
+    node(): AstNodeHandle;
+    condition(): OcamlExpr;
+    body(): OcamlLoopBody;
+}
+
+export class OcamlForExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlForExpr;
+    node(): AstNodeHandle;
+    pattern(): OcamlPattern;
+    start(): OcamlExpr;
+    direction(): string;
+    limit(): OcamlExpr;
+    body(): OcamlLoopBody;
+}
+
+export class OcamlLoopBody {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLoopBody;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlBeginExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlBeginExpr;
+    node(): AstNodeHandle;
+    body(): OcamlExpr | null;
+}
+
+export class OcamlAssertExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAssertExpr;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlLazyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLazyExpr;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlNewExpr;
+    node(): AstNodeHandle;
+    fieldClass(): OcamlTypePath;
+}
+
+export class OcamlPackModule {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPackModule;
+    node(): AstNodeHandle;
+    value(): OcamlModuleExpr;
+}
+
+export class OcamlLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class OcamlNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlQualifiedName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlQualifiedName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlLocalOpenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLocalOpenExpr;
+    node(): AstNodeHandle;
+    value(): OcamlLocalOpenExprValue;
+}
+
+export class OcamlConstructorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorExpr;
+    node(): AstNodeHandle;
+    path(): OcamlModulePath;
+}
+
+export class OcamlTagExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTagExpr;
+    node(): AstNodeHandle;
+    tag(): OcamlTag;
+}
+
+export class OcamlParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParenExpr;
+    node(): AstNodeHandle;
+    value(): OcamlExpr | null;
+}
+
+export class OcamlListExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlListExpr;
+    node(): AstNodeHandle;
+    items(): OcamlExpr[];
+}
+
+export class OcamlArrayExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlArrayExpr;
+    node(): AstNodeHandle;
+    items(): OcamlExpr[];
+}
+
+export class OcamlRecordExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlRecordExpr;
+    node(): AstNodeHandle;
+    base(): OcamlRecordBase | null;
+    fields(): OcamlFieldValue[];
+}
+
+export class OcamlRecordBase {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlRecordBase;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlFieldValue {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFieldValue;
+    node(): AstNodeHandle;
+    path(): OcamlFieldPath;
+    result(): OcamlPolyType | null;
+    coercion(): OcamlType | null;
+    value(): OcamlExpr | null;
+}
+
+export class OcamlOverrideExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOverrideExpr;
+    node(): AstNodeHandle;
+    fields(): OcamlFieldValue[];
+}
+
+export class OcamlCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlCallArgs;
+    node(): AstNodeHandle;
+    items(): OcamlArgument[];
+}
+
+export class OcamlArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlArgument;
+    node(): AstNodeHandle;
+    value(): OcamlArgumentValue;
+}
+
+export class OcamlLabeledArg {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLabeledArg;
+    node(): AstNodeHandle;
+}
+
+export class OcamlFieldTail {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFieldTail;
+    node(): AstNodeHandle;
+    path(): OcamlFieldPath;
+}
+
+export class OcamlMethodTail {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMethodTail;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlIndexTail;
+    node(): AstNodeHandle;
+    op(): string;
+    index(): OcamlIndexArgs;
+}
+
+export class OcamlIndexArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlIndexArgs;
+    node(): AstNodeHandle;
+}
+
+export class OcamlCommentedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlCommentedExpr;
+    node(): AstNodeHandle;
+    value(): OcamlExpr;
+}
+
+export class OcamlAndTypeBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAndTypeBinding;
+    node(): AstNodeHandle;
+    attributes(): OcamlAttribute[];
+    binding(): OcamlTypeBinding;
+}
+
+export class OcamlAndModuleBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAndModuleBinding;
+    node(): AstNodeHandle;
+    attributes(): OcamlAttribute[];
+    binding(): OcamlModuleBinding;
+}
+
+export class OcamlAndBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAndBinding;
+    node(): AstNodeHandle;
+    attributes(): OcamlAttribute[];
+    binding(): OcamlBinding;
+}
+
+export class OcamlLocalTypeName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLocalTypeName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class OcamlItem {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlItem;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPayload {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPayload;
+    node(): AstNodeHandle;
+}
+
+export class OcamlTypeDefinition {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeDefinition;
+    node(): AstNodeHandle;
+}
+
+export class OcamlConstructorArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorArgs;
+    node(): AstNodeHandle;
+}
+
+export class OcamlTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class OcamlRowField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlRowField;
+    node(): AstNodeHandle;
+}
+
+export class OcamlModuleAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlModuleAtom;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPatternTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPatternTerm;
+    node(): AstNodeHandle;
+}
+
+export class OcamlSimplePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlSimplePattern;
+    node(): AstNodeHandle;
+}
+
+export class OcamlParam {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlParam;
+    node(): AstNodeHandle;
+}
+
+export class OcamlBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlBinding;
+    node(): AstNodeHandle;
+}
+
+export class OcamlClassType {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassType;
+    node(): AstNodeHandle;
+}
+
+export class OcamlClassAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassAtom;
+    node(): AstNodeHandle;
+}
+
+export class OcamlClassExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassExpr;
+    node(): AstNodeHandle;
+}
+
+export class OcamlClassField {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlClassField;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPrimitiveName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPrimitiveName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlPrefixExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPrefixExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): OcamlIndexTail;
+}
+
+export class OcamlFieldExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFieldExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): OcamlFieldTail;
+}
+
+export class OcamlHashExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlHashExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlMethodExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMethodExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): OcamlMethodTail;
+}
+
+export class OcamlCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlCallExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): OcamlCallArgs;
+}
+
+export class OcamlUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMulExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAddExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlConsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConsExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlConcatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConcatExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAndExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOrExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlTupleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTupleExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlSetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlSetExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlAttributedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAttributedExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): OcamlAttribute;
+}
+
+export class OcamlTrailingSemiExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTrailingSemiExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+}
+
+export class OcamlSequenceExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlSequenceExpr;
+    node(): AstNodeHandle;
+    lhs(): OcamlExpr;
+    op(): string;
+    rhs(): OcamlExpr;
+}
+
+export class OcamlExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExpr;
+    node(): AstNodeHandle;
+}
+
+export class OcamlAttributedPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAttributedPattern;
+    node(): AstNodeHandle;
+    lhs(): OcamlPattern;
+    op(): OcamlAttribute;
+}
+
+export class OcamlConsPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConsPattern;
+    node(): AstNodeHandle;
+    lhs(): OcamlPattern;
+    op(): string;
+    rhs(): OcamlPattern;
+}
+
+export class OcamlTuplePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlTuplePattern;
+    node(): AstNodeHandle;
+    lhs(): OcamlPattern;
+    op(): string;
+    rhs(): OcamlPattern;
+}
+
+export class OcamlOrPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlOrPattern;
+    node(): AstNodeHandle;
+    lhs(): OcamlPattern;
+    op(): string;
+    rhs(): OcamlPattern;
+}
+
+export class OcamlAliasPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlAliasPattern;
+    node(): AstNodeHandle;
+    lhs(): OcamlPattern;
+    op(): OcamlPatternAlias;
+}
+
+export class OcamlPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlPattern;
+    node(): AstNodeHandle;
+}
+
+export class OcamlValItemName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlValItemName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlExternalItemName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlExternalItemName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlConstructorDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlConstructorDeclName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlFunctionBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlFunctionBindingName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlValueBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlValueBindingName;
+    node(): AstNodeHandle;
+}
+
+export class OcamlMatchCasePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMatchCasePattern;
+    node(): AstNodeHandle;
+}
+
+export class OcamlMatchCaseBody {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlMatchCaseBody;
+    node(): AstNodeHandle;
+}
+
+export class OcamlLocalOpenExprValue {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlLocalOpenExprValue;
+    node(): AstNodeHandle;
+}
+
+export class OcamlArgumentValue {
+    private constructor();
+    static cast(node: AstNodeHandle): OcamlArgumentValue;
+    node(): AstNodeHandle;
+}
+
+export class ScalaSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSourceFile;
+    node(): AstNodeHandle;
+    statements(): ScalaStmt[];
+}
+
+export class ScalaEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class ScalaExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExprStmt;
+    node(): AstNodeHandle;
+    expr(): ScalaExpr;
+}
+
+export class ScalaEndMarker {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEndMarker;
+    node(): AstNodeHandle;
+    keyword(): string;
+    name(): string;
+}
+
+export class ScalaPackageDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPackageDecl;
+    node(): AstNodeHandle;
+    name(): ScalaQualifiedName;
+    body(): ScalaTemplateBody | null;
+}
+
+export class ScalaPackageObject {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPackageObject;
+    node(): AstNodeHandle;
+    declaration(): ScalaObjectDecl;
+}
+
+export class ScalaQualifiedName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaQualifiedName;
+    node(): AstNodeHandle;
+}
+
+export class ScalaImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaImportDecl;
+    node(): AstNodeHandle;
+    path(): ScalaImportPath;
+}
+
+export class ScalaExportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExportDecl;
+    node(): AstNodeHandle;
+    path(): ScalaImportPath;
+}
+
+export class ScalaImportPath {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaImportPath;
+    node(): AstNodeHandle;
+}
+
+export class ScalaSelectors {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSelectors;
+    node(): AstNodeHandle;
+    items(): ScalaSelector[];
+}
+
+export class ScalaSelector {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSelector;
+    node(): AstNodeHandle;
+}
+
+export class ScalaRename {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRename;
+    node(): AstNodeHandle;
+    alias(): ScalaRenameAlias;
+}
+
+export class ScalaModifiedDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaModifiedDecl;
+    node(): AstNodeHandle;
+    modifiers(): ScalaModifier[];
+    declaration(): ScalaDecl;
+}
+
+export class ScalaSoftModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSoftModifier;
+    node(): AstNodeHandle;
+    keyword(): string;
+}
+
+export class ScalaAccess {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAccess;
+    node(): AstNodeHandle;
+}
+
+export class ScalaAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAnnotation;
+    node(): AstNodeHandle;
+    name(): ScalaAnnotationName;
+}
+
+export class ScalaAnnotationName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAnnotationName;
+    node(): AstNodeHandle;
+}
+
+export class ScalaClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): ScalaParamList | null;
+    body(): ScalaTemplateBody | null;
+}
+
+export class ScalaTraitDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTraitDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): ScalaParamList | null;
+    body(): ScalaTemplateBody | null;
+}
+
+export class ScalaObjectDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaObjectDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): ScalaTemplateBody | null;
+}
+
+export class ScalaParents {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParents;
+    node(): AstNodeHandle;
+    first(): ScalaParent;
+}
+
+export class ScalaParent {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParent;
+    node(): AstNodeHandle;
+    base(): ScalaSimpleType;
+    args(): ScalaArguments[];
+}
+
+export class ScalaDerives {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDerives;
+    node(): AstNodeHandle;
+}
+
+export class ScalaColonBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaColonBlock;
+    node(): AstNodeHandle;
+    body(): ScalaIndentedBlock;
+}
+
+export class ScalaEnumDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): ScalaParamList | null;
+    body(): ScalaEnumDeclBody;
+}
+
+export class ScalaEnumBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumBlock;
+    node(): AstNodeHandle;
+    members(): ScalaEnumMember[];
+}
+
+export class ScalaEnumColonBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumColonBlock;
+    node(): AstNodeHandle;
+    body(): ScalaIndentedEnum;
+}
+
+export class ScalaIndentedEnum {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIndentedEnum;
+    node(): AstNodeHandle;
+    members(): ScalaEnumMember[];
+}
+
+export class ScalaEnumCase {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumCase;
+    node(): AstNodeHandle;
+    first(): ScalaEnumVariant;
+}
+
+export class ScalaEnumVariant {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumVariant;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): ScalaTemplateBody | null;
+}
+
+export class ScalaGivenDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaGivenDecl;
+    node(): AstNodeHandle;
+    fieldType(): ScalaInfixType;
+}
+
+export class ScalaGivenHead {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaGivenHead;
+    node(): AstNodeHandle;
+    name(): string | null;
+    params(): ScalaParamList | null;
+}
+
+export class ScalaExtensionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExtensionDecl;
+    node(): AstNodeHandle;
+    params(): ScalaParamList;
+    body(): ScalaExtensionBody;
+}
+
+export class ScalaDefDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDefDecl;
+    node(): AstNodeHandle;
+    name(): ScalaDefDeclName;
+    params(): ScalaParamList | null;
+    result(): ScalaType | null;
+    body(): ScalaMethodBody | null;
+}
+
+export class ScalaDefinition {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDefinition;
+    node(): AstNodeHandle;
+    value(): ScalaBody;
+}
+
+export class ScalaValDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaValDecl;
+    node(): AstNodeHandle;
+    bindings(): ScalaBindings;
+}
+
+export class ScalaVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaVarDecl;
+    node(): AstNodeHandle;
+    bindings(): ScalaBindings;
+}
+
+export class ScalaBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBindings;
+    node(): AstNodeHandle;
+    first(): ScalaBinding;
+}
+
+export class ScalaBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBindingName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaTypeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeDecl;
+    node(): AstNodeHandle;
+    name(): ScalaTypeDeclName;
+    value(): ScalaType | null;
+}
+
+export class ScalaTypeParams {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeParams;
+    node(): AstNodeHandle;
+    items(): ScalaTypeParam[];
+}
+
+export class ScalaTypeParam {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaTypeBound {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeBound;
+    node(): AstNodeHandle;
+    kind(): string;
+    fieldType(): ScalaType;
+}
+
+export class ScalaContextBound {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaContextBound;
+    node(): AstNodeHandle;
+}
+
+export class ScalaContextType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaContextType;
+    node(): AstNodeHandle;
+}
+
+export class ScalaParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParamList;
+    node(): AstNodeHandle;
+    clauses(): ScalaParamClause[];
+}
+
+export class ScalaParamClause {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParamClause;
+    node(): AstNodeHandle;
+    items(): ScalaParamItem[];
+}
+
+export class ScalaUsing {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaUsing;
+    node(): AstNodeHandle;
+}
+
+export class ScalaParam {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParam;
+    node(): AstNodeHandle;
+    name(): string;
+    fieldType(): ScalaType;
+    default(): ScalaExpr | null;
+}
+
+export class ScalaUnnamedParam {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaUnnamedParam;
+    node(): AstNodeHandle;
+    fieldType(): ScalaType;
+}
+
+export class ScalaType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaType;
+    node(): AstNodeHandle;
+    base(): ScalaInfixType;
+}
+
+export class ScalaInfixType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInfixType;
+    node(): AstNodeHandle;
+    first(): ScalaSimpleType;
+}
+
+export class ScalaSimpleType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSimpleType;
+    node(): AstNodeHandle;
+    base(): ScalaTypeAtom;
+}
+
+export class ScalaNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNamedType;
+    node(): AstNodeHandle;
+    name(): ScalaNamedTypeName;
+}
+
+export class ScalaWildcardType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaWildcardType;
+    node(): AstNodeHandle;
+}
+
+export class ScalaNegativeType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNegativeType;
+    node(): AstNodeHandle;
+}
+
+export class ScalaTypeArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeArgs;
+    node(): AstNodeHandle;
+    items(): ScalaType[];
+}
+
+export class ScalaTupleType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTupleType;
+    node(): AstNodeHandle;
+    items(): ScalaTypeElement[];
+}
+
+export class ScalaTypeElement {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeElement;
+    node(): AstNodeHandle;
+}
+
+export class ScalaRefinement {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRefinement;
+    node(): AstNodeHandle;
+    members(): ScalaStmt[];
+}
+
+export class ScalaMatchType {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMatchType;
+    node(): AstNodeHandle;
+}
+
+export class ScalaIndentedTypeCases {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIndentedTypeCases;
+    node(): AstNodeHandle;
+    cases(): ScalaTypeCase[];
+}
+
+export class ScalaTypeCase {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeCase;
+    node(): AstNodeHandle;
+    pattern(): ScalaInfixType;
+    result(): ScalaType;
+}
+
+export class ScalaBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBlock;
+    node(): AstNodeHandle;
+    contents(): ScalaBlockContents;
+}
+
+export class ScalaBracedStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBracedStatements;
+    node(): AstNodeHandle;
+    stmts(): ScalaStmt[];
+}
+
+export class ScalaInlineStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInlineStatements;
+    node(): AstNodeHandle;
+    stmts(): ScalaStmt[];
+}
+
+export class ScalaIndentedBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIndentedBlock;
+    node(): AstNodeHandle;
+    stmts(): ScalaStmt[];
+}
+
+export class ScalaPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPattern;
+    node(): AstNodeHandle;
+    first(): ScalaPatternTerm;
+}
+
+export class ScalaPatternTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPatternTerm;
+    node(): AstNodeHandle;
+    head(): ScalaPatternAtom;
+    fieldType(): ScalaInfixType | null;
+}
+
+export class ScalaNegativePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNegativePattern;
+    node(): AstNodeHandle;
+}
+
+export class ScalaWildcardPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaWildcardPattern;
+    node(): AstNodeHandle;
+}
+
+export class ScalaExtractor {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExtractor;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): ScalaPatternArgs | null;
+}
+
+export class ScalaPatternArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPatternArgs;
+    node(): AstNodeHandle;
+    items(): ScalaPattern[];
+}
+
+export class ScalaMatchTail {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMatchTail;
+    node(): AstNodeHandle;
+    cases(): ScalaCases;
+}
+
+export class ScalaCaseBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCaseBlock;
+    node(): AstNodeHandle;
+    cases(): ScalaCaseClause[];
+}
+
+export class ScalaIndentedCases {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIndentedCases;
+    node(): AstNodeHandle;
+    cases(): ScalaCaseClause[];
+}
+
+export class ScalaCaseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCaseClause;
+    node(): AstNodeHandle;
+    pattern(): ScalaPattern;
+    guard(): ScalaExpr | null;
+    body(): ScalaCaseBody;
+}
+
+export class ScalaCaseStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCaseStatements;
+    node(): AstNodeHandle;
+    stmts(): ScalaStmt[];
+}
+
+export class ScalaIfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIfExpr;
+    node(): AstNodeHandle;
+    cond(): ScalaCondition;
+    body(): ScalaBody;
+    alternative(): ScalaElseClause | null;
+}
+
+export class ScalaElseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaElseClause;
+    node(): AstNodeHandle;
+    body(): ScalaBody;
+}
+
+export class ScalaWhileExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaWhileExpr;
+    node(): AstNodeHandle;
+    cond(): ScalaCondition;
+    body(): ScalaBody;
+}
+
+export class ScalaDoWhileExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDoWhileExpr;
+    node(): AstNodeHandle;
+    body(): ScalaBody;
+    cond(): ScalaParenExpr;
+}
+
+export class ScalaForExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaForExpr;
+    node(): AstNodeHandle;
+    enumerators(): ScalaEnumerators;
+    body(): ScalaBody;
+}
+
+export class ScalaParenEnumerators {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParenEnumerators;
+    node(): AstNodeHandle;
+    items(): ScalaEnumeratorList;
+}
+
+export class ScalaBracedEnumerators {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBracedEnumerators;
+    node(): AstNodeHandle;
+    items(): ScalaEnumeratorList;
+}
+
+export class ScalaIndentedEnumerators {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaIndentedEnumerators;
+    node(): AstNodeHandle;
+    items(): ScalaEnumerator[];
+}
+
+export class ScalaEnumeratorList {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumeratorList;
+    node(): AstNodeHandle;
+    items(): ScalaEnumerator[];
+}
+
+export class ScalaEnumerator {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumerator;
+    node(): AstNodeHandle;
+}
+
+export class ScalaFilter {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaFilter;
+    node(): AstNodeHandle;
+    condition(): ScalaExpr;
+}
+
+export class ScalaGenerator {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaGenerator;
+    node(): AstNodeHandle;
+    pattern(): ScalaBinding;
+    value(): ScalaExpr;
+}
+
+export class ScalaTryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTryExpr;
+    node(): AstNodeHandle;
+    body(): ScalaBody;
+    handler(): ScalaCatchClause | null;
+    cleanup(): ScalaFinallyClause | null;
+}
+
+export class ScalaCatchClause {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCatchClause;
+    node(): AstNodeHandle;
+    body(): ScalaCatchClauseBody;
+}
+
+export class ScalaFinallyClause {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaFinallyClause;
+    node(): AstNodeHandle;
+    body(): ScalaBody;
+}
+
+export class ScalaReturnExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaReturnExpr;
+    node(): AstNodeHandle;
+    value(): ScalaExpr | null;
+}
+
+export class ScalaThrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaThrowExpr;
+    node(): AstNodeHandle;
+    value(): ScalaExpr;
+}
+
+export class ScalaNewExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNewExpr;
+    node(): AstNodeHandle;
+}
+
+export class ScalaInlineExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInlineExpr;
+    node(): AstNodeHandle;
+    value(): ScalaExpr;
+}
+
+export class ScalaInterpolatedString {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInterpolatedString;
+    node(): AstNodeHandle;
+}
+
+export class ScalaInterpolation {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInterpolation;
+    node(): AstNodeHandle;
+}
+
+export class ScalaSpliceBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSpliceBlock;
+    node(): AstNodeHandle;
+}
+
+export class ScalaSpliceName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSpliceName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaOperatorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaOperatorExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class ScalaQuoteExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaQuoteExpr;
+    node(): AstNodeHandle;
+}
+
+export class ScalaParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParenExpr;
+    node(): AstNodeHandle;
+    items(): ScalaExpr[];
+}
+
+export class ScalaArguments {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaArguments;
+    node(): AstNodeHandle;
+    items(): ScalaExpr[];
+}
+
+export class ScalaMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMemberTail;
+    node(): AstNodeHandle;
+    member(): ScalaMemberTailMember;
+}
+
+export class ScalaAscriptionTail {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAscriptionTail;
+    node(): AstNodeHandle;
+}
+
+export class ScalaLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaLambdaExpr;
+    node(): AstNodeHandle;
+    params(): ScalaLambdaExprParams;
+    body(): ScalaBody;
+}
+
+export class ScalaLambdaParams {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaLambdaParams;
+    node(): AstNodeHandle;
+    items(): ScalaLambdaParam[];
+}
+
+export class ScalaLambdaParam {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaLambdaParam;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class ScalaStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaStmt;
+    node(): AstNodeHandle;
+}
+
+export class ScalaModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaModifier;
+    node(): AstNodeHandle;
+}
+
+export class ScalaDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDecl;
+    node(): AstNodeHandle;
+}
+
+export class ScalaTemplateBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTemplateBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaEnumMember {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumMember;
+    node(): AstNodeHandle;
+}
+
+export class ScalaGivenBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaGivenBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaExtensionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExtensionBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaMethodBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMethodBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBinding;
+    node(): AstNodeHandle;
+}
+
+export class ScalaParamItem {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaParamItem;
+    node(): AstNodeHandle;
+}
+
+export class ScalaTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class ScalaBlockContents {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBlockContents;
+    node(): AstNodeHandle;
+}
+
+export class ScalaBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaPatternAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPatternAtom;
+    node(): AstNodeHandle;
+}
+
+export class ScalaCases {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCases;
+    node(): AstNodeHandle;
+}
+
+export class ScalaCaseBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCaseBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaCondition {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCondition;
+    node(): AstNodeHandle;
+}
+
+export class ScalaEnumerators {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumerators;
+    node(): AstNodeHandle;
+}
+
+export class ScalaMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaMemberTail;
+}
+
+export class ScalaCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCallExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaArguments;
+}
+
+export class ScalaTypeApplyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeApplyExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaTypeArgs;
+}
+
+export class ScalaPartialApplyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPartialApplyExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaCaseBlock;
+}
+
+export class ScalaBlockApplyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaBlockApplyExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaBlock;
+}
+
+export class ScalaColonApplyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaColonApplyExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaColonBlock;
+}
+
+export class ScalaEtaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEtaExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+}
+
+export class ScalaSpreadExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaSpreadExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+}
+
+export class ScalaUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaOtherExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaOtherExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaRightProductExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRightProductExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMulExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaRightAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRightAddExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAddExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaConsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaConsExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaColonExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaColonExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAndExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaXorExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaOrExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaPostfixExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaPostfixExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+}
+
+export class ScalaInfixExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaInfixExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaAscriptionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAscriptionExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaAscriptionTail;
+}
+
+export class ScalaMatchExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMatchExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): ScalaMatchTail;
+}
+
+export class ScalaAssignmentExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaAssignmentExpr;
+    node(): AstNodeHandle;
+    lhs(): ScalaExpr;
+    op(): string;
+    rhs(): ScalaExpr;
+}
+
+export class ScalaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaExpr;
+    node(): AstNodeHandle;
+}
+
+export class ScalaRenameAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaRenameAlias;
+    node(): AstNodeHandle;
+}
+
+export class ScalaEnumDeclBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaEnumDeclBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaDefDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaDefDeclName;
+    node(): AstNodeHandle;
+}
+
+export class ScalaTypeDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaTypeDeclName;
+    node(): AstNodeHandle;
+}
+
+export class ScalaNamedTypeName {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaNamedTypeName;
+    node(): AstNodeHandle;
+}
+
+export class ScalaCatchClauseBody {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaCatchClauseBody;
+    node(): AstNodeHandle;
+}
+
+export class ScalaMemberTailMember {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaMemberTailMember;
+    node(): AstNodeHandle;
+}
+
+export class ScalaLambdaExprParams {
+    private constructor();
+    static cast(node: AstNodeHandle): ScalaLambdaExprParams;
+    node(): AstNodeHandle;
+}
+
+export class HaskellSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellSourceFile;
+    node(): AstNodeHandle;
+    pragmas(): HaskellPragma[];
+    header(): HaskellModuleHeader | null;
+    declarations(): HaskellTopDecl[];
+}
+
+export class HaskellPragma {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPragma;
+    node(): AstNodeHandle;
+    text(): string;
+}
+
+export class HaskellModuleName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellModuleName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellModuleHeader {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellModuleHeader;
+    node(): AstNodeHandle;
+    name(): HaskellModuleName;
+    exports(): HaskellExportList | null;
+}
+
+export class HaskellExportList {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExportList;
+    node(): AstNodeHandle;
+}
+
+export class HaskellExportItem {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExportItem;
+    node(): AstNodeHandle;
+}
+
+export class HaskellPatternKeyword {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPatternKeyword;
+    node(): AstNodeHandle;
+}
+
+export class HaskellExportMembers {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExportMembers;
+    node(): AstNodeHandle;
+}
+
+export class HaskellExportMember {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExportMember;
+    node(): AstNodeHandle;
+}
+
+export class HaskellImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellImportDecl;
+    node(): AstNodeHandle;
+    package(): string | null;
+    module(): string;
+    alias(): HaskellImportAlias | null;
+    items(): HaskellExportList | null;
+}
+
+export class HaskellImportAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellImportAlias;
+    node(): AstNodeHandle;
+    name(): HaskellModuleName;
+}
+
+export class HaskellOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellOperator;
+    node(): AstNodeHandle;
+    symbol(): string;
+}
+
+export class HaskellBacktickOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBacktickOperator;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellOperatorName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellOperatorName;
+    node(): AstNodeHandle;
+    op(): HaskellOperator;
+}
+
+export class HaskellEmptyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellEmptyDecl;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeSignature;
+    node(): AstNodeHandle;
+    name(): HaskellSignatureName;
+    fieldType(): HaskellType;
+}
+
+export class HaskellSignatureName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellSignatureName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDefaultSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDefaultSignature;
+    node(): AstNodeHandle;
+    signature(): HaskellTypeSignature;
+}
+
+export class HaskellFixityDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFixityDecl;
+    node(): AstNodeHandle;
+    associativity(): string;
+    precedence(): string | null;
+    operator(): HaskellInfixOperator;
+}
+
+export class HaskellForeignDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellForeignDecl;
+    node(): AstNodeHandle;
+    convention(): string;
+    safety(): string | null;
+    external(): string | null;
+    signature(): HaskellTypeSignature;
+}
+
+export class HaskellDefaultDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDefaultDecl;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInfixBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixBinding;
+    node(): AstNodeHandle;
+    left(): HaskellPattern;
+    name(): HaskellInfixBindingName;
+    right(): HaskellPattern;
+    body(): HaskellBindingBody;
+}
+
+export class HaskellFunctionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFunctionDecl;
+    node(): AstNodeHandle;
+    name(): HaskellFunctionDeclName;
+    params(): HaskellParamList;
+    body(): HaskellBindingBody;
+}
+
+export class HaskellParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellParamList;
+    node(): AstNodeHandle;
+    items(): HaskellPatternAtom[];
+}
+
+export class HaskellPatternBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPatternBinding;
+    node(): AstNodeHandle;
+    pattern(): HaskellPattern;
+    body(): HaskellBindingBody;
+}
+
+export class HaskellBindingBody {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBindingBody;
+    node(): AstNodeHandle;
+    rhs(): HaskellBindingBodyRhs;
+    locals(): HaskellWhereClause | null;
+}
+
+export class HaskellEquationRhs {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellEquationRhs;
+    node(): AstNodeHandle;
+    value(): HaskellExpr;
+}
+
+export class HaskellGuardedEquations {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGuardedEquations;
+    node(): AstNodeHandle;
+    guards(): HaskellGuardedRhs[];
+}
+
+export class HaskellGuardedRhs {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGuardedRhs;
+    node(): AstNodeHandle;
+    condition(): HaskellQualifiers;
+    value(): HaskellExpr;
+}
+
+export class HaskellWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellWhereClause;
+    node(): AstNodeHandle;
+    declarations(): HaskellDeclBlock;
+}
+
+export class HaskellPatternDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPatternDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellBracedDecls {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBracedDecls;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLayoutDecls {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLayoutDecls;
+    node(): AstNodeHandle;
+    body(): HaskellDeclLines;
+}
+
+export class HaskellDeclLines {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDeclLines;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInlineDecls {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInlineDecls;
+    node(): AstNodeHandle;
+    first(): HaskellDecl;
+}
+
+export class HaskellType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellType;
+    node(): AstNodeHandle;
+    quantifier(): HaskellForall | null;
+    head(): HaskellTypeApplication;
+    operators(): HaskellTypeInfix[];
+    arrow(): string | null;
+    result(): HaskellType | null;
+}
+
+export class HaskellForall {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellForall;
+    node(): AstNodeHandle;
+    binders(): HaskellTypeBinder[];
+}
+
+export class HaskellTypeBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeBinder;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeApplication {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeApplication;
+    node(): AstNodeHandle;
+    head(): HaskellTypeAtom;
+    args(): HaskellTypeArgument[];
+}
+
+export class HaskellTypeArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeArgument;
+    node(): AstNodeHandle;
+    value(): HaskellTypeAtom;
+}
+
+export class HaskellTypeInfix {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeInfix;
+    node(): AstNodeHandle;
+    operator(): HaskellTypeInfixOperator;
+    rhs(): HaskellTypeApplication;
+}
+
+export class HaskellPromotedOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPromotedOperator;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellTypeVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeVariable;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellWildcardType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellWildcardType;
+    node(): AstNodeHandle;
+}
+
+export class HaskellStarKind {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellStarKind;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeLiteral;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HaskellParenType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellParenType;
+    node(): AstNodeHandle;
+}
+
+export class HaskellListType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellListType;
+    node(): AstNodeHandle;
+}
+
+export class HaskellPromotedType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPromotedType;
+    node(): AstNodeHandle;
+    value(): HaskellTypeAtom;
+}
+
+export class HaskellStrictType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellStrictType;
+    node(): AstNodeHandle;
+    fieldType(): HaskellTypeAtom;
+}
+
+export class HaskellRecordType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRecordType;
+    node(): AstNodeHandle;
+}
+
+export class HaskellFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFieldDecl;
+    node(): AstNodeHandle;
+    name(): HaskellFieldName;
+    fieldType(): HaskellType;
+}
+
+export class HaskellFieldName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFieldName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellContext {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellContext;
+    node(): AstNodeHandle;
+    constraints(): HaskellTypeApplication;
+}
+
+export class HaskellFamilyKeyword {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFamilyKeyword;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeDecl;
+    node(): AstNodeHandle;
+    name(): HaskellTypeDeclName;
+}
+
+export class HaskellTypeInstanceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeInstanceDecl;
+    node(): AstNodeHandle;
+    equation(): HaskellTypeEquation;
+}
+
+export class HaskellTypeFamilyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeFamilyDecl;
+    node(): AstNodeHandle;
+    name(): HaskellTypeFamilyDeclName;
+    equations(): HaskellFamilyBlock | null;
+}
+
+export class HaskellTypeEquation {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeEquation;
+    node(): AstNodeHandle;
+    lhs(): HaskellType;
+    rhs(): HaskellType;
+}
+
+export class HaskellBracedEquations {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBracedEquations;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLayoutEquations {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLayoutEquations;
+    node(): AstNodeHandle;
+    body(): HaskellEquationLines;
+}
+
+export class HaskellEquationLines {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellEquationLines;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDataFamilyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDataFamilyDecl;
+    node(): AstNodeHandle;
+    name(): HaskellDataFamilyDeclName;
+    kind(): HaskellType | null;
+}
+
+export class HaskellDataDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDataDecl;
+    node(): AstNodeHandle;
+    name(): HaskellDataDeclName;
+    kind(): HaskellType | null;
+    constructors(): HaskellConstructors | null;
+    deriving(): HaskellDerivingClause[];
+}
+
+export class HaskellNewtypeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNewtypeDecl;
+    node(): AstNodeHandle;
+    name(): HaskellNewtypeDeclName;
+    kind(): HaskellType | null;
+    constructors(): HaskellConstructors;
+    deriving(): HaskellDerivingClause[];
+}
+
+export class HaskellConstructors {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructors;
+    node(): AstNodeHandle;
+}
+
+export class HaskellConstructor {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructor;
+    node(): AstNodeHandle;
+    declaration(): HaskellConstructorDeclaration;
+}
+
+export class HaskellConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorDecl;
+    node(): AstNodeHandle;
+    name(): HaskellConstructorDeclName;
+    fields(): HaskellTypeAtom[];
+}
+
+export class HaskellInfixConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixConstructorDecl;
+    node(): AstNodeHandle;
+    left(): HaskellTypeAtom;
+    name(): HaskellInfixConstructorDeclName;
+    right(): HaskellTypeAtom;
+}
+
+export class HaskellBracedConstructors {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBracedConstructors;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLayoutConstructors {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLayoutConstructors;
+    node(): AstNodeHandle;
+    body(): HaskellConstructorLines;
+}
+
+export class HaskellConstructorLines {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorLines;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInlineConstructors {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInlineConstructors;
+    node(): AstNodeHandle;
+}
+
+export class HaskellGadtConstructor {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGadtConstructor;
+    node(): AstNodeHandle;
+    name(): HaskellGadtConstructorName;
+    fieldType(): HaskellType;
+}
+
+export class HaskellDerivingStrategy {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDerivingStrategy;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDerivingClause {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDerivingClause;
+    node(): AstNodeHandle;
+    classes(): HaskellDerivingClauseClasses;
+}
+
+export class HaskellDerivingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDerivingDecl;
+    node(): AstNodeHandle;
+    instance(): HaskellInstanceDecl;
+}
+
+export class HaskellClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellClassDecl;
+    node(): AstNodeHandle;
+    name(): HaskellClassDeclName;
+    params(): HaskellTypeBinder[];
+    body(): HaskellWhereClause | null;
+}
+
+export class HaskellDependency {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDependency;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInstanceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInstanceDecl;
+    node(): AstNodeHandle;
+    head(): HaskellType;
+    body(): HaskellWhereClause | null;
+}
+
+export class HaskellPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPattern;
+    node(): AstNodeHandle;
+    head(): HaskellPatternAtom;
+    args(): HaskellPatternAtom[];
+}
+
+export class HaskellVarPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellVarPattern;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellAsPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAsPattern;
+    node(): AstNodeHandle;
+    name(): string;
+    inner(): HaskellPatternAtom;
+}
+
+export class HaskellConstructorPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorPattern;
+    node(): AstNodeHandle;
+    name(): string;
+    fields(): HaskellRecordPattern | null;
+}
+
+export class HaskellRecordPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRecordPattern;
+    node(): AstNodeHandle;
+}
+
+export class HaskellFieldPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFieldPattern;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): HaskellPattern | null;
+}
+
+export class HaskellWildcardPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellWildcardPattern;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLiteralPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLiteralPattern;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HaskellNegativePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNegativePattern;
+    node(): AstNodeHandle;
+}
+
+export class HaskellStrictPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellStrictPattern;
+    node(): AstNodeHandle;
+    inner(): HaskellPatternAtom;
+}
+
+export class HaskellLazyPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLazyPattern;
+    node(): AstNodeHandle;
+    inner(): HaskellPatternAtom;
+}
+
+export class HaskellParenPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellParenPattern;
+    node(): AstNodeHandle;
+}
+
+export class HaskellListPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellListPattern;
+    node(): AstNodeHandle;
+}
+
+export class HaskellNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellConstructorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class HaskellLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class HaskellHoleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellHoleExpr;
+    node(): AstNodeHandle;
+}
+
+export class HaskellCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCallArgs;
+    node(): AstNodeHandle;
+    items(): HaskellCallArgument[];
+}
+
+export class HaskellCallArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCallArgument;
+    node(): AstNodeHandle;
+    value(): HaskellExpr;
+}
+
+export class HaskellNamedInfixTail {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNamedInfixTail;
+    node(): AstNodeHandle;
+    operator(): HaskellBacktickOperator;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellVisibleType {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellVisibleType;
+    node(): AstNodeHandle;
+    fieldType(): HaskellTypeAtom;
+}
+
+export class HaskellAnnotation {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAnnotation;
+    node(): AstNodeHandle;
+    fieldType(): HaskellType;
+}
+
+export class HaskellRecordFields {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRecordFields;
+    node(): AstNodeHandle;
+}
+
+export class HaskellFieldValue {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFieldValue;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): HaskellExpr | null;
+}
+
+export class HaskellParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellParenExpr;
+    node(): AstNodeHandle;
+    inner(): HaskellParenContents | null;
+}
+
+export class HaskellParenContents {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellParenContents;
+    node(): AstNodeHandle;
+}
+
+export class HaskellRightSection {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRightSection;
+    node(): AstNodeHandle;
+    operator(): HaskellInfixOperator;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellLeftSection {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLeftSection;
+    node(): AstNodeHandle;
+    operator(): HaskellInfixOperator;
+}
+
+export class HaskellTupleTail {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTupleTail;
+    node(): AstNodeHandle;
+}
+
+export class HaskellListExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellListExpr;
+    node(): AstNodeHandle;
+    items(): HaskellListContents | null;
+}
+
+export class HaskellListContents {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellListContents;
+    node(): AstNodeHandle;
+    first(): HaskellExpr;
+}
+
+export class HaskellRangeTail {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRangeTail;
+    node(): AstNodeHandle;
+    end(): HaskellExpr | null;
+}
+
+export class HaskellComprehension {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellComprehension;
+    node(): AstNodeHandle;
+}
+
+export class HaskellQualifiers {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellQualifiers;
+    node(): AstNodeHandle;
+    first(): HaskellQualifier;
+}
+
+export class HaskellBindStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBindStmt;
+    node(): AstNodeHandle;
+    pattern(): HaskellPattern;
+    value(): HaskellExpr;
+}
+
+export class HaskellExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExprStmt;
+    node(): AstNodeHandle;
+    value(): HaskellExpr;
+}
+
+export class HaskellLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLambdaExpr;
+    node(): AstNodeHandle;
+    params(): HaskellPatternAtom[];
+    body(): HaskellExpr;
+}
+
+export class HaskellLambdaCaseExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLambdaCaseExpr;
+    node(): AstNodeHandle;
+    alternatives(): HaskellCaseBlock;
+}
+
+export class HaskellIfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellIfExpr;
+    node(): AstNodeHandle;
+    condition(): HaskellExpr;
+    consequence(): HaskellExpr;
+    alternative(): HaskellElseClause;
+}
+
+export class HaskellElseClause {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellElseClause;
+    node(): AstNodeHandle;
+    value(): HaskellExpr;
+}
+
+export class HaskellMultiWayIfExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellMultiWayIfExpr;
+    node(): AstNodeHandle;
+    guards(): HaskellGuardedAlternative[];
+}
+
+export class HaskellGuardedAlternative {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGuardedAlternative;
+    node(): AstNodeHandle;
+    condition(): HaskellQualifiers;
+    value(): HaskellExpr;
+}
+
+export class HaskellCaseExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCaseExpr;
+    node(): AstNodeHandle;
+    subject(): HaskellExpr;
+    alternatives(): HaskellCaseBlock;
+}
+
+export class HaskellBracedAlternatives {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBracedAlternatives;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLayoutAlternatives {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLayoutAlternatives;
+    node(): AstNodeHandle;
+    body(): HaskellAlternativeLines;
+}
+
+export class HaskellAlternativeLines {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAlternativeLines;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInlineAlternatives {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInlineAlternatives;
+    node(): AstNodeHandle;
+    first(): HaskellAlternative;
+}
+
+export class HaskellAlternative {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAlternative;
+    node(): AstNodeHandle;
+    pattern(): HaskellPattern;
+    rhs(): HaskellAlternativeRhsField;
+    locals(): HaskellWhereClause | null;
+}
+
+export class HaskellAlternativeRhs {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAlternativeRhs;
+    node(): AstNodeHandle;
+    value(): HaskellExpr;
+}
+
+export class HaskellGuardedAlternatives {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGuardedAlternatives;
+    node(): AstNodeHandle;
+    guards(): HaskellGuardedAlternative[];
+}
+
+export class HaskellLetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLetExpr;
+    node(): AstNodeHandle;
+    declarations(): HaskellLetBlock;
+    body(): HaskellExpr;
+}
+
+export class HaskellInlineLet {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInlineLet;
+    node(): AstNodeHandle;
+    first(): HaskellDecl;
+}
+
+export class HaskellLetStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLetStmt;
+    node(): AstNodeHandle;
+    declarations(): HaskellLetBlock;
+    body(): HaskellExpr | null;
+}
+
+export class HaskellDoExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDoExpr;
+    node(): AstNodeHandle;
+    keyword(): string;
+    body(): HaskellDoBlock;
+}
+
+export class HaskellBracedStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBracedStatements;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLayoutStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLayoutStatements;
+    node(): AstNodeHandle;
+    body(): HaskellStatementLines;
+}
+
+export class HaskellStatementLines {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellStatementLines;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInlineStatements {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInlineStatements;
+    node(): AstNodeHandle;
+    first(): HaskellStmt;
+}
+
+export class HaskellInfixOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixOperator;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTopDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTopDecl;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDecl;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDeclBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDeclBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeAtom;
+    node(): AstNodeHandle;
+}
+
+export class HaskellFamilyBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFamilyBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellGadtBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGadtBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellPatternAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPatternAtom;
+    node(): AstNodeHandle;
+}
+
+export class HaskellQualifier {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellQualifier;
+    node(): AstNodeHandle;
+}
+
+export class HaskellCaseBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCaseBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellLetBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellLetBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDoBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDoBlock;
+    node(): AstNodeHandle;
+}
+
+export class HaskellStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellStmt;
+    node(): AstNodeHandle;
+}
+
+export class HaskellRecordExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellRecordExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): HaskellRecordFields;
+}
+
+export class HaskellTypeApplyExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeApplyExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): HaskellVisibleType;
+}
+
+export class HaskellCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCallExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): HaskellCallArgs;
+}
+
+export class HaskellComposeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellComposeExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellProductExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellProductExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellNegateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNegateExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellSumExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellSumExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellConsExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConsExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellNamedInfixExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNamedInfixExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): HaskellNamedInfixTail;
+}
+
+export class HaskellInfixExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellCompareExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellCompareExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellApplicativeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellApplicativeExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAndExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellOrExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellBindExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBindExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellDollarExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDollarExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): string;
+    rhs(): HaskellExpr;
+}
+
+export class HaskellAnnotatedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAnnotatedExpr;
+    node(): AstNodeHandle;
+    lhs(): HaskellExpr;
+    op(): HaskellAnnotation;
+}
+
+export class HaskellExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellExpr;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInfixBindingName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixBindingName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellFunctionDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellFunctionDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellBindingBodyRhs {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellBindingBodyRhs;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeInfixOperator {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeInfixOperator;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellTypeFamilyDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellTypeFamilyDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDataFamilyDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDataFamilyDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDataDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDataDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellNewtypeDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellNewtypeDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellConstructorDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class HaskellConstructorDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellConstructorDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellInfixConstructorDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellInfixConstructorDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellGadtConstructorName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellGadtConstructorName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellDerivingClauseClasses {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellDerivingClauseClasses;
+    node(): AstNodeHandle;
+}
+
+export class HaskellClassDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellClassDeclName;
+    node(): AstNodeHandle;
+}
+
+export class HaskellAlternativeRhsField {
+    private constructor();
+    static cast(node: AstNodeHandle): HaskellAlternativeRhsField;
+    node(): AstNodeHandle;
+}
+
+export class VerilogSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSourceFile;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+}
+
+export class VerilogDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDirective;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimeValue {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimeValue;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimeDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimeDecl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogMacroInvocation {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogMacroInvocation;
+    node(): AstNodeHandle;
+    name(): string;
+    args(): VerilogCallArgs | null;
+}
+
+export class VerilogMacroStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogMacroStmt;
+    node(): AstNodeHandle;
+    invocation(): VerilogMacroInvocation;
+}
+
+export class VerilogAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAttribute;
+    node(): AstNodeHandle;
+}
+
+export class VerilogAttributeSpec {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAttributeSpec;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogAttributedItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAttributedItem;
+    node(): AstNodeHandle;
+    item(): VerilogItem;
+}
+
+export class VerilogAttributedStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAttributedStmt;
+    node(): AstNodeHandle;
+    stmt(): VerilogStmt;
+}
+
+export class VerilogModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModuleDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    parameters(): VerilogParameterPortList | null;
+    ports(): VerilogPortList | null;
+    body(): VerilogModuleBody;
+}
+
+export class VerilogModuleBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModuleBody;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogInterfaceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInterfaceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    parameters(): VerilogParameterPortList | null;
+    ports(): VerilogPortList | null;
+    body(): VerilogInterfaceBody;
+}
+
+export class VerilogInterfaceBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInterfaceBody;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogProgramDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogProgramDecl;
+    node(): AstNodeHandle;
+    name(): string | null;
+    parameters(): VerilogParameterPortList | null;
+    ports(): VerilogPortList | null;
+    body(): VerilogProgramBody;
+}
+
+export class VerilogProgramBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogProgramBody;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogPackageDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPackageDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): VerilogPackageBody;
+}
+
+export class VerilogPackageBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPackageBody;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogClassDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClassDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    parameters(): VerilogParameterPortList | null;
+    parent(): VerilogNamedType | null;
+    body(): VerilogClassBody;
+}
+
+export class VerilogClassBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClassBody;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogImportDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    path(): VerilogImportPath;
+}
+
+export class VerilogImportPath {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogImportPath;
+    node(): AstNodeHandle;
+    package(): string;
+    member(): string;
+}
+
+export class VerilogParameterPortList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParameterPortList;
+    node(): AstNodeHandle;
+    items(): VerilogParameter[];
+}
+
+export class VerilogParameter {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParameter;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogPortList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPortList;
+    node(): AstNodeHandle;
+    items(): VerilogPortEntry[];
+}
+
+export class VerilogPort {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPort;
+    node(): AstNodeHandle;
+    direction(): VerilogDirection | null;
+    fieldType(): VerilogDataType | null;
+    name(): string;
+    dimensions(): VerilogDimension[];
+    value(): VerilogExpr | null;
+}
+
+export class VerilogModportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModportDecl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogModport {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModport;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogModportEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModportEntry;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDataType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDataType;
+    node(): AstNodeHandle;
+    base(): VerilogDataTypeBase;
+    dimensions(): VerilogDimension[];
+}
+
+export class VerilogNamedType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNamedType;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogVirtualType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogVirtualType;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTypeReference {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTypeReference;
+    node(): AstNodeHandle;
+    value(): VerilogExpr;
+}
+
+export class VerilogDimension {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDimension;
+    node(): AstNodeHandle;
+}
+
+export class VerilogStructType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogStructType;
+    node(): AstNodeHandle;
+    kind(): string;
+    members(): VerilogDirective[];
+}
+
+export class VerilogFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogFieldDecl;
+    node(): AstNodeHandle;
+    fieldType(): VerilogDataType;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogEnumType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEnumType;
+    node(): AstNodeHandle;
+    base(): VerilogDataType | null;
+    first(): VerilogEnumerator;
+}
+
+export class VerilogEnumerator {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEnumerator;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogTypedefDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTypedefDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogParameterDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParameterDecl;
+    node(): AstNodeHandle;
+    kind(): string;
+    first(): VerilogParameter;
+}
+
+export class VerilogGenvarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenvarDecl;
+    node(): AstNodeHandle;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogPortDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPortDecl;
+    node(): AstNodeHandle;
+    direction(): VerilogDirection;
+    fieldType(): VerilogDataType | null;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogNetDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNetDecl;
+    node(): AstNodeHandle;
+    kind(): VerilogNetKind;
+    fieldType(): VerilogDataType | null;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogStrength {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogStrength;
+    node(): AstNodeHandle;
+}
+
+export class VerilogVarDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogVarDecl;
+    node(): AstNodeHandle;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogDeclarators {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDeclarators;
+    node(): AstNodeHandle;
+    first(): VerilogVariable;
+    rest(): VerilogVariable[];
+}
+
+export class VerilogVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogVariable;
+    node(): AstNodeHandle;
+    name(): string;
+    dimensions(): VerilogDimension[];
+    value(): VerilogExpr | null;
+}
+
+export class VerilogParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParamList;
+    node(): AstNodeHandle;
+    items(): VerilogPort[];
+}
+
+export class VerilogFunctionDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogFunctionDecl;
+    node(): AstNodeHandle;
+    fieldType(): VerilogDataType | null;
+    name(): string;
+    params(): VerilogParamList | null;
+    body(): VerilogFunctionBody;
+}
+
+export class VerilogFunctionBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogFunctionBody;
+    node(): AstNodeHandle;
+    stmts(): VerilogStmt[];
+}
+
+export class VerilogTaskDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTaskDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): VerilogParamList | null;
+    body(): VerilogTaskBody;
+}
+
+export class VerilogTaskBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTaskBody;
+    node(): AstNodeHandle;
+    stmts(): VerilogStmt[];
+    endLabel(): string | null;
+}
+
+export class VerilogFunctionPrototype {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogFunctionPrototype;
+    node(): AstNodeHandle;
+    fieldType(): VerilogDataType | null;
+    name(): string;
+    params(): VerilogParamList | null;
+}
+
+export class VerilogTaskPrototype {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTaskPrototype;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): VerilogParamList | null;
+}
+
+export class VerilogSubroutinePrototype {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSubroutinePrototype;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDpiDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDpiDecl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogModuleInstantiation {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogModuleInstantiation;
+    node(): AstNodeHandle;
+    module(): string;
+    parameters(): VerilogParameterValueList | null;
+    first(): VerilogInstance;
+    rest(): VerilogInstance[];
+}
+
+export class VerilogParameterValueList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParameterValueList;
+    node(): AstNodeHandle;
+    args(): VerilogCallArgs;
+}
+
+export class VerilogInstance {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInstance;
+    node(): AstNodeHandle;
+    name(): string;
+    ports(): VerilogCallArgs;
+}
+
+export class VerilogCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCallArgs;
+    node(): AstNodeHandle;
+    items(): VerilogArgument[];
+}
+
+export class VerilogAttributedArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAttributedArgument;
+    node(): AstNodeHandle;
+    arg(): VerilogArgument;
+}
+
+export class VerilogNamedConnection {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNamedConnection;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogWildcardConnection {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWildcardConnection;
+    node(): AstNodeHandle;
+}
+
+export class VerilogGateInstantiation {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGateInstantiation;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class VerilogGateInstance {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGateInstance;
+    node(): AstNodeHandle;
+    name(): string | null;
+    ports(): VerilogCallArgs;
+}
+
+export class VerilogBindStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBindStmt;
+    node(): AstNodeHandle;
+    target(): VerilogExpr;
+    instance(): VerilogModuleInstantiation;
+}
+
+export class VerilogDefparamStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDefparamStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogAliasStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAliasStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogContinuousAssign {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogContinuousAssign;
+    node(): AstNodeHandle;
+    first(): VerilogAssignment;
+}
+
+export class VerilogGenerateRegion {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateRegion;
+    node(): AstNodeHandle;
+    items(): VerilogItem[];
+}
+
+export class VerilogGenerateBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateBlock;
+    node(): AstNodeHandle;
+    label(): string | null;
+    items(): VerilogItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogGenerateIf {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateIf;
+    node(): AstNodeHandle;
+    cond(): VerilogExpr;
+    body(): VerilogItem;
+    alternative(): VerilogItem | null;
+}
+
+export class VerilogGenerateFor {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateFor;
+    node(): AstNodeHandle;
+    header(): VerilogForHeader;
+    body(): VerilogItem;
+}
+
+export class VerilogGenerateCase {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateCase;
+    node(): AstNodeHandle;
+    kind(): string;
+    cond(): VerilogExpr;
+    cases(): VerilogGenerateCaseEntry[];
+}
+
+export class VerilogGenerateArm {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateArm;
+    node(): AstNodeHandle;
+    body(): VerilogItem;
+}
+
+export class VerilogInitialStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInitialStmt;
+    node(): AstNodeHandle;
+    body(): VerilogStmt;
+}
+
+export class VerilogFinalStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogFinalStmt;
+    node(): AstNodeHandle;
+    body(): VerilogStmt;
+}
+
+export class VerilogAlwaysStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAlwaysStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    body(): VerilogStmt;
+}
+
+export class VerilogEmptyStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEmptyStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogLabeledStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogLabeledStmt;
+    node(): AstNodeHandle;
+    label(): string;
+    stmt(): VerilogStmt;
+}
+
+export class VerilogBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBlock;
+    node(): AstNodeHandle;
+    label(): string | null;
+    stmts(): VerilogStmt[];
+    endLabel(): string | null;
+}
+
+export class VerilogForkStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForkStmt;
+    node(): AstNodeHandle;
+    label(): string | null;
+    stmts(): VerilogStmt[];
+    join(): string;
+    endLabel(): string | null;
+}
+
+export class VerilogIfStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogIfStmt;
+    node(): AstNodeHandle;
+    cond(): VerilogExpr;
+    body(): VerilogStmt;
+    alternative(): VerilogStmt | null;
+}
+
+export class VerilogCaseStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCaseStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    cond(): VerilogExpr;
+    cases(): VerilogCaseEntry[];
+}
+
+export class VerilogCaseItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCaseItem;
+    node(): AstNodeHandle;
+    body(): VerilogStmt;
+}
+
+export class VerilogWhileStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWhileStmt;
+    node(): AstNodeHandle;
+    cond(): VerilogExpr;
+    body(): VerilogStmt;
+}
+
+export class VerilogDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDoStmt;
+    node(): AstNodeHandle;
+    body(): VerilogStmt;
+    cond(): VerilogExpr;
+}
+
+export class VerilogRepeatStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRepeatStmt;
+    node(): AstNodeHandle;
+    count(): VerilogExpr;
+    body(): VerilogStmt;
+}
+
+export class VerilogForeverStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForeverStmt;
+    node(): AstNodeHandle;
+    body(): VerilogStmt;
+}
+
+export class VerilogForStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForStmt;
+    node(): AstNodeHandle;
+    header(): VerilogForHeader;
+    body(): VerilogStmt;
+}
+
+export class VerilogForHeader {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForHeader;
+    node(): AstNodeHandle;
+    init(): VerilogForInit | null;
+    cond(): VerilogExpr | null;
+    step(): VerilogActionList | null;
+}
+
+export class VerilogForDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForDeclaration;
+    node(): AstNodeHandle;
+    variables(): VerilogDeclarators;
+}
+
+export class VerilogActionList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogActionList;
+    node(): AstNodeHandle;
+    first(): VerilogAction;
+}
+
+export class VerilogForeachStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForeachStmt;
+    node(): AstNodeHandle;
+    header(): VerilogForeachHeader;
+    body(): VerilogStmt;
+}
+
+export class VerilogForeachHeader {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForeachHeader;
+    node(): AstNodeHandle;
+    array(): VerilogNameExpr;
+}
+
+export class VerilogLoopVariable {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogLoopVariable;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogReturnStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogReturnStmt;
+    node(): AstNodeHandle;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogJumpStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogJumpStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class VerilogDisableStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDisableStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogWaitStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWaitStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogEventTrigger {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEventTrigger;
+    node(): AstNodeHandle;
+    event(): VerilogExpr;
+}
+
+export class VerilogForceStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForceStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimingStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimingStmt;
+    node(): AstNodeHandle;
+    control(): VerilogTimingControl;
+    body(): VerilogStmt;
+}
+
+export class VerilogDelayControl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDelayControl;
+    node(): AstNodeHandle;
+    delay(): VerilogDelayControlDelay;
+}
+
+export class VerilogDelayValue {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDelayValue;
+    node(): AstNodeHandle;
+    value(): VerilogExpr;
+}
+
+export class VerilogEventControl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEventControl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogEventList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEventList;
+    node(): AstNodeHandle;
+    first(): VerilogEventTerm;
+}
+
+export class VerilogEventTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEventTerm;
+    node(): AstNodeHandle;
+    edge(): string | null;
+    signal(): VerilogExpr;
+    condition(): VerilogExpr | null;
+}
+
+export class VerilogExprStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogExprStmt;
+    node(): AstNodeHandle;
+    value(): VerilogAction;
+}
+
+export class VerilogAssignment {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAssignment;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogConstraintDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogConstraintBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintBlock;
+    node(): AstNodeHandle;
+    items(): VerilogConstraintItem[];
+}
+
+export class VerilogConstraintIf {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintIf;
+    node(): AstNodeHandle;
+    cond(): VerilogExpr;
+    body(): VerilogConstraintSet;
+    alternative(): VerilogConstraintSet | null;
+}
+
+export class VerilogConstraintForeach {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintForeach;
+    node(): AstNodeHandle;
+    header(): VerilogForeachHeader;
+    body(): VerilogConstraintSet;
+}
+
+export class VerilogSolveBefore {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSolveBefore;
+    node(): AstNodeHandle;
+}
+
+export class VerilogConstraintExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintExpr;
+    node(): AstNodeHandle;
+}
+
+export class VerilogRangeList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRangeList;
+    node(): AstNodeHandle;
+}
+
+export class VerilogRangeItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRangeItem;
+    node(): AstNodeHandle;
+    value(): VerilogCaseValue;
+    weight(): VerilogExpr | null;
+}
+
+export class VerilogValueRange {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogValueRange;
+    node(): AstNodeHandle;
+    lower(): VerilogExpr;
+    upper(): VerilogExpr;
+}
+
+export class VerilogAssertionStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAssertionStmt;
+    node(): AstNodeHandle;
+    kind(): string;
+    condition(): VerilogPropertySpec;
+    action(): VerilogAssertionAction;
+}
+
+export class VerilogAssertionAction {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAssertionAction;
+    node(): AstNodeHandle;
+}
+
+export class VerilogPropertyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPropertyDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): VerilogPortList | null;
+    body(): VerilogPropertySpec;
+    endLabel(): string | null;
+}
+
+export class VerilogSequenceDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSequenceDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): VerilogPortList | null;
+    body(): VerilogPropertySpec;
+    endLabel(): string | null;
+}
+
+export class VerilogPropertySpec {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPropertySpec;
+    node(): AstNodeHandle;
+    disable(): VerilogExpr | null;
+    value(): VerilogExpr;
+}
+
+export class VerilogCycleDelay {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCycleDelay;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDelayedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDelayedExpr;
+    node(): AstNodeHandle;
+    delay(): VerilogCycleDelay;
+    value(): VerilogExpr;
+}
+
+export class VerilogSequenceTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSequenceTail;
+    node(): AstNodeHandle;
+    delay(): VerilogCycleDelay;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogRepetitionTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRepetitionTail;
+    node(): AstNodeHandle;
+}
+
+export class VerilogClockingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClockingDecl;
+    node(): AstNodeHandle;
+    name(): string | null;
+}
+
+export class VerilogClockingDefault {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClockingDefault;
+    node(): AstNodeHandle;
+}
+
+export class VerilogSkew {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSkew;
+    node(): AstNodeHandle;
+}
+
+export class VerilogClockingSignal {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClockingSignal;
+    node(): AstNodeHandle;
+}
+
+export class VerilogCovergroupDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCovergroupDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): VerilogPortList | null;
+    items(): VerilogCoverageItem[];
+    endLabel(): string | null;
+}
+
+export class VerilogCoveragePoint {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCoveragePoint;
+    node(): AstNodeHandle;
+    name(): string | null;
+    kind(): string;
+}
+
+export class VerilogCoverageBin {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCoverageBin;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogSpecifyBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSpecifyBlock;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimingCheck {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimingCheck;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimingArg {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimingArg;
+    node(): AstNodeHandle;
+}
+
+export class VerilogPathDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPathDecl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogPrimitiveDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPrimitiveDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    ports(): VerilogPortList;
+    endLabel(): string | null;
+}
+
+export class VerilogTableEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTableEntry;
+    node(): AstNodeHandle;
+    inputs(): VerilogTableInput[];
+    output(): string;
+    next(): string | null;
+}
+
+export class VerilogTableInput {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTableInput;
+    node(): AstNodeHandle;
+    symbol(): string;
+}
+
+export class VerilogExprList {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogExprList;
+    node(): AstNodeHandle;
+    first(): VerilogExpr;
+}
+
+export class VerilogNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogSystemName {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSystemName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class VerilogSpecialName {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSpecialName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class VerilogTypeExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTypeExpr;
+    node(): AstNodeHandle;
+    fieldType(): VerilogTypeExprFieldType;
+}
+
+export class VerilogParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParenExpr;
+    node(): AstNodeHandle;
+    value(): VerilogExpr;
+}
+
+export class VerilogConcatExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConcatExpr;
+    node(): AstNodeHandle;
+    first(): VerilogExpr | null;
+}
+
+export class VerilogStreamingExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogStreamingExpr;
+    node(): AstNodeHandle;
+    direction(): string;
+    slice(): VerilogExpr | null;
+}
+
+export class VerilogPatternExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPatternExpr;
+    node(): AstNodeHandle;
+    pattern(): VerilogAssignmentPattern;
+}
+
+export class VerilogAssignmentPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAssignmentPattern;
+    node(): AstNodeHandle;
+}
+
+export class VerilogPatternEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPatternEntry;
+    node(): AstNodeHandle;
+    value(): VerilogExpr | null;
+}
+
+export class VerilogMemberTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogMemberTail;
+    node(): AstNodeHandle;
+    operator(): string;
+    member(): string;
+}
+
+export class VerilogIndexTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogIndexTail;
+    node(): AstNodeHandle;
+    index(): VerilogExpr;
+    op(): string | null;
+    bound(): VerilogExpr | null;
+}
+
+export class VerilogCastTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCastTail;
+    node(): AstNodeHandle;
+}
+
+export class VerilogConditionalTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConditionalTail;
+    node(): AstNodeHandle;
+    then(): VerilogExpr;
+    other(): VerilogExpr;
+}
+
+export class VerilogInsideTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInsideTail;
+    node(): AstNodeHandle;
+    op(): string;
+    set(): VerilogRangeList;
+}
+
+export class VerilogWithTail {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWithTail;
+    node(): AstNodeHandle;
+    body(): VerilogWithTailBody;
+}
+
+export class VerilogItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogItem;
+    node(): AstNodeHandle;
+}
+
+export class VerilogLifetime {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogLifetime;
+    node(): AstNodeHandle;
+}
+
+export class VerilogPortEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPortEntry;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDirection {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDirection;
+    node(): AstNodeHandle;
+}
+
+export class VerilogNetKind {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNetKind;
+    node(): AstNodeHandle;
+}
+
+export class VerilogBuiltinType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBuiltinType;
+    node(): AstNodeHandle;
+}
+
+export class VerilogSigning {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSigning;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTypeSpecifier {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTypeSpecifier;
+    node(): AstNodeHandle;
+}
+
+export class VerilogQualifier {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogQualifier;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDeclaration {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDeclaration;
+    node(): AstNodeHandle;
+}
+
+export class VerilogArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogArgument;
+    node(): AstNodeHandle;
+}
+
+export class VerilogGenerateCaseEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogGenerateCaseEntry;
+    node(): AstNodeHandle;
+}
+
+export class VerilogStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogStmt;
+    node(): AstNodeHandle;
+}
+
+export class VerilogQualifierKind {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogQualifierKind;
+    node(): AstNodeHandle;
+}
+
+export class VerilogCaseValue {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCaseValue;
+    node(): AstNodeHandle;
+}
+
+export class VerilogCaseEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCaseEntry;
+    node(): AstNodeHandle;
+}
+
+export class VerilogForInit {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogForInit;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTimingControl {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTimingControl;
+    node(): AstNodeHandle;
+}
+
+export class VerilogAction {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAction;
+    node(): AstNodeHandle;
+}
+
+export class VerilogConstraintItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintItem;
+    node(): AstNodeHandle;
+}
+
+export class VerilogConstraintSet {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConstraintSet;
+    node(): AstNodeHandle;
+}
+
+export class VerilogClockingItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogClockingItem;
+    node(): AstNodeHandle;
+}
+
+export class VerilogCoverageItem {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCoverageItem;
+    node(): AstNodeHandle;
+}
+
+export class VerilogCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCallExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogCallArgs;
+}
+
+export class VerilogMemberExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogMemberExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogMemberTail;
+}
+
+export class VerilogRepetitionExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRepetitionExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogRepetitionTail;
+}
+
+export class VerilogIndexExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogIndexExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogIndexTail;
+}
+
+export class VerilogCastExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogCastExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogCastTail;
+}
+
+export class VerilogParameterizedExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogParameterizedExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogParameterValueList;
+}
+
+export class VerilogWithExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWithExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogWithTail;
+}
+
+export class VerilogUpdateExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogUpdateExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+}
+
+export class VerilogUnaryExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogUnaryExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogPowerExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPowerExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogMulExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogMulExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogAddExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAddExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogShiftExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogShiftExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogRelationalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogRelationalExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogInsideExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogInsideExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogInsideTail;
+}
+
+export class VerilogEqualityExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogEqualityExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogBitAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBitAndExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogBitXorExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBitXorExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogBitOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogBitOrExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogAndExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogOrExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogConditionalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogConditionalExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogConditionalTail;
+}
+
+export class VerilogSequenceExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogSequenceExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): VerilogSequenceTail;
+}
+
+export class VerilogNotExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogNotExpr;
+    node(): AstNodeHandle;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogIntersectExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogIntersectExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogPropertyAndExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPropertyAndExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogPropertyOrExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogPropertyOrExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogImplicationExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogImplicationExpr;
+    node(): AstNodeHandle;
+    lhs(): VerilogExpr;
+    op(): string;
+    rhs(): VerilogExpr;
+}
+
+export class VerilogExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogExpr;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDataTypeBase {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDataTypeBase;
+    node(): AstNodeHandle;
+}
+
+export class VerilogDelayControlDelay {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogDelayControlDelay;
+    node(): AstNodeHandle;
+}
+
+export class VerilogTypeExprFieldType {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogTypeExprFieldType;
+    node(): AstNodeHandle;
+}
+
+export class VerilogWithTailBody {
+    private constructor();
+    static cast(node: AstNodeHandle): VerilogWithTailBody;
+    node(): AstNodeHandle;
+}
+
+export class AgdaSourceFile {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaSourceFile;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaDeclBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDeclBlock;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaInlineBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaInlineBlock;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaBracedBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBracedBlock;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaEmptyDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaEmptyDecl;
+    node(): AstNodeHandle;
+}
+
+export class AgdaPragma {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPragma;
+    node(): AstNodeHandle;
+    text(): string;
+}
+
+export class AgdaModuleName {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaModuleName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaModuleDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaModuleDecl;
+    node(): AstNodeHandle;
+    name(): AgdaModuleName;
+    params(): AgdaBinder[];
+}
+
+export class AgdaModuleApplication {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaModuleApplication;
+    node(): AstNodeHandle;
+    path(): AgdaModuleName;
+    args(): AgdaAtom[];
+}
+
+export class AgdaOpenDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaOpenDecl;
+    node(): AstNodeHandle;
+    target(): AgdaModuleApplication;
+    directives(): AgdaImportDirective[];
+}
+
+export class AgdaImportDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImportDecl;
+    node(): AstNodeHandle;
+    path(): AgdaModuleName;
+    alias(): AgdaImportAlias | null;
+    directives(): AgdaImportDirective[];
+}
+
+export class AgdaImportAlias {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImportAlias;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaPublicDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPublicDirective;
+    node(): AstNodeHandle;
+}
+
+export class AgdaUsingDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaUsingDirective;
+    node(): AstNodeHandle;
+    names(): AgdaImportList;
+}
+
+export class AgdaHidingDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaHidingDirective;
+    node(): AstNodeHandle;
+    names(): AgdaImportList;
+}
+
+export class AgdaImportList {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImportList;
+    node(): AstNodeHandle;
+}
+
+export class AgdaImportName {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImportName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaRenamingDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRenamingDirective;
+    node(): AstNodeHandle;
+}
+
+export class AgdaRenaming {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRenaming;
+    node(): AstNodeHandle;
+    original(): AgdaImportName;
+    to(): string;
+    replacement(): AgdaImportName;
+}
+
+export class AgdaIndentedBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaIndentedBlock;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaEmptyBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaEmptyBlock;
+    node(): AstNodeHandle;
+}
+
+export class AgdaDataDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDataDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): AgdaBinder[];
+    fieldType(): AgdaExpr | null;
+    body(): AgdaTypeBody | null;
+}
+
+export class AgdaRecordDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRecordDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): AgdaBinder[];
+    fieldType(): AgdaExpr | null;
+    body(): AgdaTypeBody | null;
+}
+
+export class AgdaFieldDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaFieldDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaConstructorDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaConstructorDecl;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaRecordDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRecordDirective;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class AgdaPostulateDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPostulateDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaPrimitiveDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPrimitiveDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaMutualDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaMutualDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaVariableDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaVariableDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaMacroDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaMacroDecl;
+    node(): AstNodeHandle;
+    body(): AgdaBlock;
+}
+
+export class AgdaModifierDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaModifierDecl;
+    node(): AstNodeHandle;
+    modifier(): string;
+    body(): AgdaBlock;
+}
+
+export class AgdaUnfoldingDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaUnfoldingDecl;
+    node(): AstNodeHandle;
+    names(): AgdaNameExpr[];
+}
+
+export class AgdaFixityDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaFixityDecl;
+    node(): AstNodeHandle;
+    assoc(): string;
+    precedence(): string;
+    names(): AgdaDeclName[];
+}
+
+export class AgdaSyntaxDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaSyntaxDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): AgdaPattern[];
+    notation(): AgdaNotationPart[];
+}
+
+export class AgdaPatternDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPatternDecl;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): AgdaPattern[];
+    value(): AgdaExpr;
+}
+
+export class AgdaUnquoteDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaUnquoteDecl;
+    node(): AstNodeHandle;
+    names(): AgdaDeclName[];
+    value(): AgdaExpr;
+}
+
+export class AgdaTypeSignature {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaTypeSignature;
+    node(): AstNodeHandle;
+    name(): string;
+    others(): AgdaDeclName[];
+    fieldType(): AgdaExpr;
+}
+
+export class AgdaFunctionClause {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaFunctionClause;
+    node(): AstNodeHandle;
+    name(): string;
+    params(): AgdaParamList;
+    body(): AgdaClauseBody;
+    local(): AgdaWhereClause | null;
+}
+
+export class AgdaCopatternClause {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaCopatternClause;
+    node(): AstNodeHandle;
+    head(): AgdaCopatternClauseHead;
+    params(): AgdaParamList;
+    body(): AgdaClauseBody;
+    local(): AgdaWhereClause | null;
+}
+
+export class AgdaWithClause {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaWithClause;
+    node(): AstNodeHandle;
+    ellipsis(): string;
+    params(): AgdaParamList;
+    body(): AgdaClauseBody;
+    local(): AgdaWhereClause | null;
+}
+
+export class AgdaClauseBody {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaClauseBody;
+    node(): AstNodeHandle;
+}
+
+export class AgdaWithExpressions {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaWithExpressions;
+    node(): AstNodeHandle;
+    first(): AgdaWithExpression;
+}
+
+export class AgdaWithExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaWithExpression;
+    node(): AstNodeHandle;
+    value(): AgdaExpr;
+    source(): AgdaExpr | null;
+    proof(): string | null;
+}
+
+export class AgdaRewriteExpressions {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRewriteExpressions;
+    node(): AstNodeHandle;
+    first(): AgdaExpr;
+}
+
+export class AgdaWhereClause {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaWhereClause;
+    node(): AstNodeHandle;
+    name(): string | null;
+    body(): AgdaBlock;
+}
+
+export class AgdaAbsurdClause {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaAbsurdClause;
+    node(): AstNodeHandle;
+    head(): AgdaPattern;
+    params(): AgdaParamList;
+}
+
+export class AgdaParamList {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaParamList;
+    node(): AstNodeHandle;
+    items(): AgdaPattern[];
+}
+
+export class AgdaNamePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaNamePattern;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaAsPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaAsPattern;
+    node(): AstNodeHandle;
+    name(): string;
+    pattern(): AgdaPattern;
+}
+
+export class AgdaAbsurdPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaAbsurdPattern;
+    node(): AstNodeHandle;
+}
+
+export class AgdaDotPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDotPattern;
+    node(): AstNodeHandle;
+    value(): AgdaAtom;
+}
+
+export class AgdaParenPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaParenPattern;
+    node(): AstNodeHandle;
+    items(): AgdaPattern[];
+    fieldType(): AgdaExpr | null;
+}
+
+export class AgdaImplicitPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImplicitPattern;
+    node(): AstNodeHandle;
+    name(): string | null;
+    items(): AgdaPattern[];
+}
+
+export class AgdaInstancePattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaInstancePattern;
+    node(): AstNodeHandle;
+}
+
+export class AgdaWithPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaWithPattern;
+    node(): AstNodeHandle;
+}
+
+export class AgdaEllipsisPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaEllipsisPattern;
+    node(): AstNodeHandle;
+}
+
+export class AgdaParamName {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaParamName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaDottedBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDottedBinder;
+    node(): AstNodeHandle;
+    param(): AgdaBinder;
+}
+
+export class AgdaExplicitBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaExplicitBinder;
+    node(): AstNodeHandle;
+    binding(): AgdaBinding;
+}
+
+export class AgdaImplicitBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImplicitBinder;
+    node(): AstNodeHandle;
+    binding(): AgdaBinding;
+}
+
+export class AgdaInstanceBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaInstanceBinder;
+    node(): AstNodeHandle;
+}
+
+export class AgdaBinding {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBinding;
+    node(): AstNodeHandle;
+    names(): AgdaParamName[];
+    fieldType(): AgdaExpr | null;
+}
+
+export class AgdaNameExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaNameExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaUniverseExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaUniverseExpr;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaLiteralExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaLiteralExpr;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class AgdaHoleExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaHoleExpr;
+    node(): AstNodeHandle;
+    hole(): string;
+}
+
+export class AgdaParenExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaParenExpr;
+    node(): AstNodeHandle;
+    inner(): AgdaExpr | null;
+}
+
+export class AgdaImplicitArg {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImplicitArg;
+    node(): AstNodeHandle;
+    arg(): AgdaArgument;
+}
+
+export class AgdaInstanceArg {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaInstanceArg;
+    node(): AstNodeHandle;
+}
+
+export class AgdaArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaArgument;
+    node(): AstNodeHandle;
+    name(): string | null;
+    value(): AgdaExpr;
+}
+
+export class AgdaForallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaForallExpr;
+    node(): AstNodeHandle;
+    params(): AgdaBinder[];
+    body(): AgdaExpr;
+}
+
+export class AgdaLambdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaLambdaExpr;
+    node(): AstNodeHandle;
+}
+
+export class AgdaCaseBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaCaseBlock;
+    node(): AstNodeHandle;
+    cases(): AgdaLambdaCase[];
+}
+
+export class AgdaBracedCases {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBracedCases;
+    node(): AstNodeHandle;
+    cases(): AgdaLambdaCase[];
+}
+
+export class AgdaLambdaCase {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaLambdaCase;
+    node(): AstNodeHandle;
+    params(): AgdaPattern[];
+    body(): AgdaExpr | null;
+}
+
+export class AgdaLetExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaLetExpr;
+    node(): AstNodeHandle;
+    bindings(): AgdaBindings;
+    body(): AgdaExpr;
+}
+
+export class AgdaInlineBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaInlineBindings;
+    node(): AstNodeHandle;
+    declarations(): AgdaDecl[];
+}
+
+export class AgdaDoExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoExpr;
+    node(): AstNodeHandle;
+    body(): AgdaDoBody;
+}
+
+export class AgdaDoBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoBlock;
+    node(): AstNodeHandle;
+    stmts(): AgdaDoStmt[];
+}
+
+export class AgdaBracedDo {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBracedDo;
+    node(): AstNodeHandle;
+    stmts(): AgdaDoStmt[];
+}
+
+export class AgdaDoLet {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoLet;
+    node(): AstNodeHandle;
+    bindings(): AgdaBlock;
+}
+
+export class AgdaDoAction {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoAction;
+    node(): AstNodeHandle;
+    expr(): AgdaExpr;
+    source(): AgdaExpr | null;
+}
+
+export class AgdaRecordExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRecordExpr;
+    node(): AstNodeHandle;
+    base(): AgdaNameExpr | null;
+    fields(): AgdaRecordMember[];
+}
+
+export class AgdaFieldAssignment {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaFieldAssignment;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): AgdaExpr | null;
+}
+
+export class AgdaModuleField {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaModuleField;
+    node(): AstNodeHandle;
+    target(): AgdaModuleApplication;
+}
+
+export class AgdaQuoteExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaQuoteExpr;
+    node(): AstNodeHandle;
+    kind(): string;
+}
+
+export class AgdaQuoteGoalExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaQuoteGoalExpr;
+    node(): AstNodeHandle;
+    name(): string;
+    body(): AgdaExpr;
+}
+
+export class AgdaCallArgs {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaCallArgs;
+    node(): AstNodeHandle;
+    args(): AgdaAtom[];
+}
+
+export class AgdaDeclName {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDeclName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class AgdaNotationPart {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaNotationPart;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class AgdaBlock {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBlock;
+    node(): AstNodeHandle;
+}
+
+export class AgdaDecl {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDecl;
+    node(): AstNodeHandle;
+}
+
+export class AgdaImportDirective {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaImportDirective;
+    node(): AstNodeHandle;
+}
+
+export class AgdaTypeBody {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaTypeBody;
+    node(): AstNodeHandle;
+}
+
+export class AgdaClauseModifier {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaClauseModifier;
+    node(): AstNodeHandle;
+}
+
+export class AgdaPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaPattern;
+    node(): AstNodeHandle;
+}
+
+export class AgdaBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBinder;
+    node(): AstNodeHandle;
+}
+
+export class AgdaTypedBinder {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaTypedBinder;
+    node(): AstNodeHandle;
+}
+
+export class AgdaLambdaCases {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaLambdaCases;
+    node(): AstNodeHandle;
+}
+
+export class AgdaBindings {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaBindings;
+    node(): AstNodeHandle;
+}
+
+export class AgdaDoBody {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoBody;
+    node(): AstNodeHandle;
+}
+
+export class AgdaDoStmt {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaDoStmt;
+    node(): AstNodeHandle;
+}
+
+export class AgdaRecordMember {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaRecordMember;
+    node(): AstNodeHandle;
+}
+
+export class AgdaAtom {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaAtom;
+    node(): AstNodeHandle;
+}
+
+export class AgdaCallExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaCallExpr;
+    node(): AstNodeHandle;
+    lhs(): AgdaExpr;
+    op(): AgdaCallArgs;
+}
+
+export class AgdaArrowExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaArrowExpr;
+    node(): AstNodeHandle;
+    lhs(): AgdaExpr;
+    op(): string;
+    rhs(): AgdaExpr;
+}
+
+export class AgdaExpr {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaExpr;
+    node(): AstNodeHandle;
+}
+
+export class AgdaCopatternClauseHead {
+    private constructor();
+    static cast(node: AstNodeHandle): AgdaCopatternClauseHead;
+    node(): AstNodeHandle;
+}
+
+export class FluentResource {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentResource;
+    node(): AstNodeHandle;
+    entries(): FluentEntry[];
+}
+
+export class FluentMessage {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentMessage;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): FluentPattern | null;
+    attributes(): FluentAttribute[];
+}
+
+export class FluentTerm {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentTerm;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): FluentPattern;
+    attributes(): FluentAttribute[];
+}
+
+export class FluentAttribute {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentAttribute;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): FluentPattern;
+}
+
+export class FluentPattern {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentPattern;
+    node(): AstNodeHandle;
+    elements(): FluentPatternElement[];
+}
+
+export class FluentTextElement {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentTextElement;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class FluentPlaceable {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentPlaceable;
+    node(): AstNodeHandle;
+    expression(): FluentExpression;
+}
+
+export class FluentStringLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentStringLiteral;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class FluentNumberLiteral {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentNumberLiteral;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class FluentVariableReference {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentVariableReference;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class FluentMessageReference {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentMessageReference;
+    node(): AstNodeHandle;
+    name(): string;
+    attribute(): FluentAttributeAccessor | null;
+}
+
+export class FluentTermReference {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentTermReference;
+    node(): AstNodeHandle;
+    name(): string;
+    attribute(): FluentAttributeAccessor | null;
+}
+
+export class FluentAttributeAccessor {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentAttributeAccessor;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class FluentFunctionReference {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentFunctionReference;
+    node(): AstNodeHandle;
+    callee(): FluentFunctionName;
+    arguments(): FluentCallArguments;
+}
+
+export class FluentFunctionName {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentFunctionName;
+    node(): AstNodeHandle;
+    name(): string;
+}
+
+export class FluentTermCall {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentTermCall;
+    node(): AstNodeHandle;
+    callee(): FluentTermReference;
+    arguments(): FluentCallArguments;
+}
+
+export class FluentCallArguments {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentCallArguments;
+    node(): AstNodeHandle;
+    items(): FluentArgument[];
+}
+
+export class FluentNamedArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentNamedArgument;
+    node(): AstNodeHandle;
+    name(): string;
+    value(): FluentNamedArgumentValue;
+}
+
+export class FluentVariantList {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentVariantList;
+    node(): AstNodeHandle;
+    variants(): FluentVariants;
+}
+
+export class FluentVariants {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentVariants;
+    node(): AstNodeHandle;
+    before(): FluentVariant[];
+    default(): FluentDefaultVariant;
+    after(): FluentVariant[];
+}
+
+export class FluentDefaultVariant {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentDefaultVariant;
+    node(): AstNodeHandle;
+    variant(): FluentVariant;
+}
+
+export class FluentVariant {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentVariant;
+    node(): AstNodeHandle;
+    key(): FluentVariantKey;
+    value(): FluentPattern | null;
+}
+
+export class FluentVariantKey {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentVariantKey;
+    node(): AstNodeHandle;
+    value(): string;
+}
+
+export class FluentEntry {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentEntry;
+    node(): AstNodeHandle;
+}
+
+export class FluentPatternElement {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentPatternElement;
+    node(): AstNodeHandle;
+}
+
+export class FluentInlineExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentInlineExpression;
+    node(): AstNodeHandle;
+}
+
+export class FluentArgument {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentArgument;
+    node(): AstNodeHandle;
+}
+
+export class FluentSelectExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentSelectExpression;
+    node(): AstNodeHandle;
+    lhs(): FluentExpression;
+    op(): FluentVariantList;
+}
+
+export class FluentExpression {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentExpression;
+    node(): AstNodeHandle;
+}
+
+export class FluentNamedArgumentValue {
+    private constructor();
+    static cast(node: AstNodeHandle): FluentNamedArgumentValue;
+    node(): AstNodeHandle;
+}

@@ -356,4 +356,10 @@ fn incremental_declarations_preserve_bodies() {
     check::<lignin_lang_jsdoc::JsdocLanguage>("/**\n", " * @param {number} f$id\n", " */");
     check::<lignin_lang_regex::RegexLanguage>("start", "|f$id[a-z]+", "$");
     check::<lignin_lang_embedded_template::EmbeddedTemplateLanguage>("", "<%= f$id %>\n", "");
+    check::<lignin_lang_ocaml::OcamlLanguage>("", "let f$id x = x + 1\n", "");
+    check::<lignin_lang_scala::ScalaLanguage>("", "def f$id(x: Int) = x + 1\n", "");
+    check::<lignin_lang_haskell::HaskellLanguage>("", "f$id x = x + 1\n", "");
+    check::<lignin_lang_verilog::VerilogLanguage>("", "module f$id; wire x; endmodule\n", "");
+    check::<lignin_lang_agda::AgdaLanguage>("", "f$id x = x\n", "");
+    check::<lignin_lang_fluent::FluentLanguage>("", "f$id = Hello, { $name }!\n", "");
 }

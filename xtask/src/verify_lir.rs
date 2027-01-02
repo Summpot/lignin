@@ -1622,6 +1622,132 @@ pub fn run_verify_lir(grammar_path: &Path) -> bool {
     );
 
     ok &= verify_grammar_3targets(
+        "ocaml",
+        &root.join("grammars/ocaml/ocaml.lig"),
+        lignin_lang_ocaml::parse_ocaml,
+        lignin_lang_ocaml::generated::parser_lir::parse_events,
+        lignin_lang_ocaml::ast::static_token_text,
+        &[
+            (
+                "patterns",
+                "let rec length = function [] -> 0 | _ :: xs -> 1 + length xs",
+            ),
+            (
+                "interface",
+                "(* outer (* inner *) *)\ntype 'a t\nval add : 'a -> 'a t -> 'a t\n",
+            ),
+            (
+                "bindings",
+                "type a = int and b = string\nlet rec even n = n = 0 || odd (n - 1) and odd n = n <> 0 && even (n - 1)",
+            ),
+            ("truncated", "let f = function | Some x ->"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "scala",
+        &root.join("grammars/scala/scala.lig"),
+        lignin_lang_scala::parse_scala,
+        lignin_lang_scala::generated::parser_lir::parse_events,
+        lignin_lang_scala::ast::static_token_text,
+        &[
+            (
+                "enum",
+                "enum Color:\n  case Red, Green, Blue\n  def isRed = this == Red\nend Color\nval color = Color.Red\n",
+            ),
+            (
+                "interpolation",
+                "object Greeting { def greet(name: String) = s\"Hello, ${name.trim}!\" }",
+            ),
+            ("truncated", "object A { def f(x: Int) = "),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "haskell",
+        &root.join("grammars/haskell/haskell.lig"),
+        lignin_lang_haskell::parse_haskell,
+        lignin_lang_haskell::generated::parser_lir::parse_events,
+        lignin_lang_haskell::ast::static_token_text,
+        &[
+            (
+                "layout",
+                "main = do\n  x <- getLine\n  case x of\n    \"\" -> pure ()\n    s -> putStrLn s\nanswer = 42\n",
+            ),
+            (
+                "module",
+                "module Demo (twice) where\ntwice :: Num a => a -> a\ntwice x = x + x\n",
+            ),
+            ("truncated", "f x = case x of\n  Just a ->"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "verilog",
+        &root.join("grammars/verilog/verilog.lig"),
+        lignin_lang_verilog::parse_verilog,
+        lignin_lang_verilog::generated::parser_lir::parse_events,
+        lignin_lang_verilog::ast::static_token_text,
+        &[
+            (
+                "clocked",
+                "module counter(input logic clk, output logic [7:0] count);\n  always_ff @(posedge clk) count <= count + 1'b1;\nendmodule\n",
+            ),
+            (
+                "ports",
+                "module mux(a, b, sel, y); input a, b, sel; output y; assign y = sel ? a : b; endmodule",
+            ),
+            (
+                "primitive",
+                "primitive gate2(y, a, b); output y; input a, b; table 0 ? : 0; 1 1 : 1; endtable endprimitive",
+            ),
+            (
+                "truncated",
+                "module missing; always_ff @(posedge clk) begin if (en) q <=",
+            ),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "agda",
+        &root.join("grammars/agda/agda.lig"),
+        lignin_lang_agda::parse_agda,
+        lignin_lang_agda::generated::parser_lir::parse_events,
+        lignin_lang_agda::ast::static_token_text,
+        &[
+            (
+                "data",
+                "data ℕ : Set where\n  zero : ℕ\n  suc : ℕ → ℕ\none = suc zero\n",
+            ),
+            (
+                "implicit",
+                "module Demo where\nid : ∀ {A : Set} → A → A\nid x = x\n",
+            ),
+            ("names", "infixr 5 _∷_\npostulate\n  A B : Set\n"),
+            ("truncated", "id : ∀ {A : Set} →"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
+        "fluent",
+        &root.join("grammars/fluent/fluent.lig"),
+        lignin_lang_fluent::parse_fluent,
+        lignin_lang_fluent::generated::parser_lir::parse_events,
+        lignin_lang_fluent::ast::static_token_text,
+        &[
+            (
+                "select",
+                "items = { $n ->\n    [one] One item\n   *[other] { NUMBER($n) } items\n}\n",
+            ),
+            (
+                "attribute",
+                "-brand = Lignin\nwelcome = Hello, { $name }!\n    .title = Welcome to { -brand }\n",
+            ),
+            ("truncated", "items = { $n ->\n   *[other] { $n }"),
+        ],
+    );
+
+    ok &= verify_grammar_3targets(
         "java",
         &root.join("grammars/java/java.lig"),
         lignin_lang_java::parse_java,

@@ -35,6 +35,12 @@ const examples = [
     ["embedded_template", "view.erb", "<b><%= name %></b>", api.EmbeddedTemplateTemplate],
     ["ql", "query.ql", "from File f where f.getName() = \"app.js\" select f", api.QlSourceFile],
     ["ql_dbscheme", "db.dbscheme", "items(unique int id: @item, varchar(20) label: string ref);", api.QlDbschemeSchema],
+    ["ocaml", "types.ml", "type id = int and label = string\nexception Missing\nlet obj = new counter", api.OcamlSourceFile],
+    ["scala", "Calc.scala", "object Calc { def twice(x: Int): Int = x * 2 }", api.ScalaSourceFile],
+    ["haskell", "Calc.hs", "module Calc where\ntwice x = x + x\n", api.HaskellSourceFile],
+    ["verilog", "gate.v", "primitive gate2(y, a, b); output y; input a, b; table 0 ? : 0; 1 1 : 1; endtable endprimitive", api.VerilogSourceFile],
+    ["agda", "Types.agda", "A B C : Set\n", api.AgdaSourceFile],
+    ["fluent", "app.ftl", "welcome = Hello, { $name }!\n", api.FluentResource],
 ];
 const mixed = new api.Workspace();
 for (const [, fileName, text, view] of examples) {
@@ -58,13 +64,32 @@ for (const [, fileName, text, view] of examples) {
         assert.equal(output.close(), "%>");
     } else if (view === api.QlDbschemeSchema) {
         assert.equal(api.QlDbschemeTable.cast(root.entries()[0].node()).rest()[0].name(), "label");
+    } else if (view === api.OcamlSourceFile) {
+        const types = api.OcamlTypeItem.cast(root.items()[0].node());
+        assert.equal(types.rest()[0].binding().name(), "label");
+        const exception = api.OcamlExceptionItem.cast(root.items()[1].node());
+        const ctor = wasm ? exception.field_constructor() : exception.fieldConstructor();
+        assert.equal(ctor.name().node().text().trim(), "Missing");
+        const creation = api.OcamlNewExpr.cast(find(root.node(), "NewExpr"));
+        assert.equal((wasm ? creation.field_class() : creation.fieldClass()).name(), "counter");
+    } else if (view === api.HaskellSourceFile) {
+        assert.equal(root.header().name().name(), "Calc");
+        assert.equal(root.declarations().length, 1);
+    } else if (view === api.VerilogSourceFile) {
+        const row = api.VerilogTableEntry.cast(find(root.node(), "TableEntry"));
+        assert.deepEqual(row.inputs().map(input => input.symbol()), ["0", "?"]);
+    } else if (view === api.AgdaSourceFile) {
+        const signature = api.AgdaTypeSignature.cast(root.declarations()[0].node());
+        assert.deepEqual(signature.others().map(other => other.name()), ["B", "C"]);
+    } else if (view === api.FluentResource) {
+        assert.equal(api.FluentMessage.cast(root.entries()[0].node()).name(), "welcome");
     } else if (view === api.PhpProgram) {
         assert.equal(root.html().node().text(), "<b>");
         assert.equal(root.open(), "<?php");
         assert.equal(root.statements().length, 1);
     } else if ([
         api.JavascriptProgram, api.TypescriptProgram, api.TsxProgram,
-        api.BashProgram, api.RubyProgram, api.JuliaSourceFile,
+        api.BashProgram, api.RubyProgram, api.JuliaSourceFile, api.ScalaSourceFile,
     ].includes(view)) {
         assert.equal(root.statements().length, 1);
     } else {
@@ -161,6 +186,12 @@ if (wasm) {
         ["embedded_template", "<b><%= name"],
         ["ql", "from int i where i = select i"],
         ["ql_dbscheme", "items(int id: );"],
+        ["ocaml", "let f = function | Some x ->"],
+        ["scala", "object A { def f(x: Int) = "],
+        ["haskell", "f x = case x of\n  Just a ->"],
+        ["verilog", "module missing; always_ff @(posedge clk) begin if (en) q <="],
+        ["agda", "id : ∀ {A : Set} →"],
+        ["fluent", "items = { $n ->\n   *[other] { $n }"],
     ]) {
         assert.deepEqual(host.parse(language, src), api.parse_summary(language, src));
         assert.equal(host.round_trip(language, src), src);

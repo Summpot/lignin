@@ -230,6 +230,10 @@ impl Document {
     #[wasm_bindgen(constructor)]
     pub fn new(language: &str, source: &str) -> Result<Document, JsValue> {
         match language {
+            #[cfg(feature = "agda")]
+            "agda" => {
+                open::<lignin_lang_agda::AgdaLanguage>(source, lignin_lang_agda::ast::NODE_FIELDS)
+            }
             #[cfg(feature = "bash")]
             "bash" => {
                 open::<lignin_lang_bash::BashLanguage>(source, lignin_lang_bash::ast::NODE_FIELDS)
@@ -254,8 +258,18 @@ impl Document {
                 source,
                 lignin_lang_embedded_template::ast::NODE_FIELDS,
             ),
+            #[cfg(feature = "fluent")]
+            "fluent" => open::<lignin_lang_fluent::FluentLanguage>(
+                source,
+                lignin_lang_fluent::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "go")]
             "go" => open::<lignin_lang_go::GoLanguage>(source, lignin_lang_go::ast::NODE_FIELDS),
+            #[cfg(feature = "haskell")]
+            "haskell" => open::<lignin_lang_haskell::HaskellLanguage>(
+                source,
+                lignin_lang_haskell::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "html")]
             "html" => {
                 open::<lignin_lang_html::HtmlLanguage>(source, lignin_lang_html::ast::NODE_FIELDS)
@@ -287,6 +301,11 @@ impl Document {
             "lig" => {
                 open::<lignin_lang_lig::LigLanguage>(source, lignin_lang_lig::ast::NODE_FIELDS)
             }
+            #[cfg(feature = "ocaml")]
+            "ocaml" => open::<lignin_lang_ocaml::OcamlLanguage>(
+                source,
+                lignin_lang_ocaml::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "php")]
             "php" => {
                 open::<lignin_lang_php::PhpLanguage>(source, lignin_lang_php::ast::NODE_FIELDS)
@@ -316,6 +335,11 @@ impl Document {
             "rust" => {
                 open::<lignin_lang_rust::RustLanguage>(source, lignin_lang_rust::ast::NODE_FIELDS)
             }
+            #[cfg(feature = "scala")]
+            "scala" => open::<lignin_lang_scala::ScalaLanguage>(
+                source,
+                lignin_lang_scala::ast::NODE_FIELDS,
+            ),
             #[cfg(feature = "tsx")]
             "tsx" => {
                 open::<lignin_lang_tsx::TsxLanguage>(source, lignin_lang_tsx::ast::NODE_FIELDS)
@@ -324,6 +348,11 @@ impl Document {
             "typescript" => open::<lignin_lang_typescript::TypescriptLanguage>(
                 source,
                 lignin_lang_typescript::ast::NODE_FIELDS,
+            ),
+            #[cfg(feature = "verilog")]
+            "verilog" => open::<lignin_lang_verilog::VerilogLanguage>(
+                source,
+                lignin_lang_verilog::ast::NODE_FIELDS,
             ),
             _ => Err(JsValue::from("Language missing from this build")),
         }

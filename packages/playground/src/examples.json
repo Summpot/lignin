@@ -173,6 +173,54 @@
     "target": "ql_dbscheme::Table",
     "replacement": "#indexed\n$?node"
   },
+  "ocaml": {
+    "title": "OCaml",
+    "name": "score.ml",
+    "text": "let double x = x + x\n\nlet score points =\n  double points * 3",
+    "kind": "CallExpr",
+    "target": "CallExpr callee: \"double\" args: (?x)",
+    "replacement": "$?x + $?x"
+  },
+  "scala": {
+    "title": "Scala",
+    "name": "Cart.scala",
+    "text": "object Cart {\n  def total(price: Int, count: Int): Int = identity(price * count)\n}",
+    "kind": "DefDecl",
+    "target": "CallExpr callee: \"identity\" args: (?value)",
+    "replacement": "$?value"
+  },
+  "haskell": {
+    "title": "Haskell",
+    "name": "Scores.hs",
+    "text": "module Scores where\n\nadd :: Int -> Int -> Int\nadd x y = x + y\n\nscore points = add points 5",
+    "kind": "CallExpr",
+    "target": "CallExpr callee: \"add\" args: (?x ?y)",
+    "replacement": "$?x + $?y"
+  },
+  "verilog": {
+    "title": "Verilog",
+    "name": "counter.v",
+    "text": "module counter(\n  input wire clk,\n  input wire reset,\n  output reg [7:0] count\n);\n  always @(posedge clk)\n    if (reset) count <= 8'd0;\n    else count <= count + 1'b1;\nendmodule",
+    "kind": "ModuleDecl",
+    "target": "verilog::AddExpr",
+    "replacement": "count + 8'd1"
+  },
+  "agda": {
+    "title": "Agda",
+    "name": "Numbers.agda",
+    "text": "module Numbers where\n\ndata ℕ : Set where\n  zero : ℕ\n  suc : ℕ → ℕ\n\nnext : ℕ → ℕ\nnext n = suc n\n\none : ℕ\none = next zero",
+    "kind": "FunctionClause",
+    "target": "CallExpr callee: \"next\" args: (?n)",
+    "replacement": "suc $?n"
+  },
+  "fluent": {
+    "title": "Fluent",
+    "name": "checkout.ftl",
+    "text": "-brand = Lignin\n\nwelcome = Welcome to { -brand }, { $name }!\nsubtotal = Subtotal: { NUMBER($amount) }",
+    "kind": "Message",
+    "target": "CallExpr callee: \"NUMBER\" args: (?amount)",
+    "replacement": "NUMBER($?amount, minimumFractionDigits: 2)"
+  },
   "lig": {
     "title": "Lignin",
     "name": "names.lig",

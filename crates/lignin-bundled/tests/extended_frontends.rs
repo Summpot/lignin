@@ -2,20 +2,26 @@
 use lignin_base::{TextRange, TextSize};
 use lignin_bundled::{source_extension, workspace};
 use lignin_db::{RootKind, VfsPath};
+use lignin_lang_agda::AgdaLanguage;
 use lignin_lang_bash::{BashLanguage, ast as bash};
 use lignin_lang_c::{CLanguage, ast as c, parse_c_written};
 use lignin_lang_cpp::{CppLanguage, ast as cpp, parse_cpp_written};
 use lignin_lang_csharp::{CsharpLanguage, ast as cs};
 use lignin_lang_embedded_template::{EmbeddedTemplateLanguage, ast as embedded_template};
+use lignin_lang_fluent::FluentLanguage;
+use lignin_lang_haskell::HaskellLanguage;
 use lignin_lang_jsdoc::{JsdocLanguage, ast as jsdoc};
 use lignin_lang_julia::{JuliaLanguage, ast as julia};
+use lignin_lang_ocaml::OcamlLanguage;
 use lignin_lang_php::{PhpLanguage, ast as php};
 use lignin_lang_ql::{QlLanguage, ast as ql};
 use lignin_lang_ql_dbscheme::{QlDbschemeLanguage, ast as ql_dbscheme};
 use lignin_lang_regex::{RegexLanguage, ast as regex};
 use lignin_lang_ruby::{RubyLanguage, ast as ruby};
+use lignin_lang_scala::ScalaLanguage;
 use lignin_lang_tsx::{TsxLanguage, ast as tsx};
 use lignin_lang_typescript::{TypescriptLanguage, ast as ts};
+use lignin_lang_verilog::VerilogLanguage;
 use lignin_std::{
     AstNode, StaticSyntaxLanguage,
     traits::{CallExpr, FunctionDecl, MemberAccess, SymbolDecl},
@@ -108,6 +114,12 @@ fn file_extensions_select_distinct_frontends() {
         ),
         (ws.language::<QlLanguage>(), &["ql", "qll"]),
         (ws.language::<QlDbschemeLanguage>(), &["dbscheme"]),
+        (ws.language::<OcamlLanguage>(), &["ml", "mli"]),
+        (ws.language::<ScalaLanguage>(), &["scala", "sc", "sbt"]),
+        (ws.language::<HaskellLanguage>(), &["hs", "hs-boot", "hsc"]),
+        (ws.language::<VerilogLanguage>(), &["v", "vh", "sv", "svh"]),
+        (ws.language::<AgdaLanguage>(), &["agda", "lagda"]),
+        (ws.language::<FluentLanguage>(), &["ftl"]),
     ] {
         for ext in extensions {
             assert_eq!(ws.languages().by_extension(ext), Some(id.unwrap()), "{ext}");
@@ -646,6 +658,22 @@ fn edits_keep_the_same_tree_as_a_full_parse() {
         "int id",
         "unique int id",
     );
+    check::<OcamlLanguage>("calc.ml", "let double x = x + x\n", "x + x", "2 * x");
+    check::<ScalaLanguage>("Demo.scala", "object Demo { val x = 1 }", "1", "Some(1)");
+    check::<HaskellLanguage>("Main.hs", "main = do\n  print 1\n", "1", "(1 + 2)");
+    check::<VerilogLanguage>(
+        "top.sv",
+        "module top; assign y = a; endmodule",
+        "a;",
+        "a & b;",
+    );
+    check::<AgdaLanguage>(
+        "Demo.agda",
+        "id : Set → Set\nid x = x\n",
+        "Set → Set",
+        "∀ {A : Set} → A → A",
+    );
+    check::<FluentLanguage>("app.ftl", "hello = Hello!\n", "Hello", "Hello, { $name }");
 }
 
 #[test]
@@ -1464,4 +1492,13 @@ fn truncated_scripts_and_fragments_report_diagnostics_losslessly() {
     parse::<EmbeddedTemplateLanguage>("<b><%= name", false);
     parse::<QlLanguage>("from int i where i = select i", false);
     parse::<QlDbschemeLanguage>("items(int id: );", false);
+    parse::<OcamlLanguage>("let f = function | Some x ->", false);
+    parse::<ScalaLanguage>("object A { def f(x: Int) = ", false);
+    parse::<HaskellLanguage>("f x = case x of\n  Just a ->", false);
+    parse::<VerilogLanguage>(
+        "module missing; always_ff @(posedge clk) begin if (en) q <=",
+        false,
+    );
+    parse::<AgdaLanguage>("id : ∀ {A : Set} →", false);
+    parse::<FluentLanguage>("items = { $n ->\n   *[other] { $n }", false);
 }

@@ -518,7 +518,8 @@ fn pratt_operators_can_share_a_trigger_with_a_conditional_suffix() {
 fn list_type_and_accessor_name_are_independent_of_surface_tokens() {
     let source = r#"(grammar demo
         (lexer (mode default (token A "a") (token SEP ",")))
-        (node File (field type Item) (field rest (* (seq SEP Item))))
+        (node File (field type Item) (field rest (* (seq SEP Item)))
+            (field class Item) (field constructor Item))
         (node Item A))"#;
     let output = lignin_codegen::lower_source(source, None).unwrap();
     let fields = &output
@@ -532,6 +533,10 @@ fn list_type_and_accessor_name_are_independent_of_surface_tokens() {
     assert_eq!(fields[0].rust_name, "field_type");
     assert_eq!(fields[1].type_name, "Item");
     assert!(!fields[1].is_token);
+    assert_eq!(fields[2].name, "class");
+    assert_eq!(fields[2].rust_name, "field_class");
+    assert_eq!(fields[3].name, "constructor");
+    assert_eq!(fields[3].rust_name, "field_constructor");
 }
 
 #[test]

@@ -542,7 +542,56 @@ fn verify_fuzzing() -> bool {
             lignin_lang_ql_dbscheme::parse_ql_dbscheme,
             lignin_lang_ql_dbscheme::ast::static_token_text,
         ),
+        (
+            "ocaml",
+            "let rec length = function [] -> 0 | _ :: xs -> 1 + length xs",
+            lignin_lang_ocaml::parse_ocaml,
+            lignin_lang_ocaml::ast::static_token_text,
+        ),
+        (
+            "scala",
+            "enum Color:\n  case Red, Green, Blue\n  def isRed = this == Red\nend Color\nval color = Color.Red\n",
+            lignin_lang_scala::parse_scala,
+            lignin_lang_scala::ast::static_token_text,
+        ),
+        (
+            "haskell",
+            "main = do\n  x <- getLine\n  case x of\n    \"\" -> pure ()\n    s -> putStrLn s\nanswer = 42\n",
+            lignin_lang_haskell::parse_haskell,
+            lignin_lang_haskell::ast::static_token_text,
+        ),
+        (
+            "verilog",
+            "module counter(input logic clk, output logic [7:0] count);\n  always_ff @(posedge clk) count <= count + 1'b1;\nendmodule\n",
+            lignin_lang_verilog::parse_verilog,
+            lignin_lang_verilog::ast::static_token_text,
+        ),
+        (
+            "agda",
+            "data ℕ : Set where\n  zero : ℕ\n  suc : ℕ → ℕ\none = suc zero\n",
+            lignin_lang_agda::parse_agda,
+            lignin_lang_agda::ast::static_token_text,
+        ),
+        (
+            "fluent",
+            "items = { $n ->\n    [one] One item\n   *[other] { NUMBER($n) } items\n}\n",
+            lignin_lang_fluent::parse_fluent,
+            lignin_lang_fluent::ast::static_token_text,
+        ),
     ];
+    // Go, Python and .lig use their own mutations below.
+    let mut languages = vec!["go", "python", "lig"];
+    languages.extend(seeds.iter().map(|seed| seed.0));
+    languages.sort_unstable();
+    let mut bundled: Vec<_> = lignin_bundled::LANGUAGES
+        .iter()
+        .map(|lang| lang.name)
+        .collect();
+    bundled.sort_unstable();
+    assert_eq!(
+        languages, bundled,
+        "fuzz seeds must cover every bundled grammar"
+    );
     let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut next_u64 = || -> u64 {
         state ^= state << 13;
@@ -637,7 +686,8 @@ fn verify_fuzzing() -> bool {
         cases += 1;
     }
     println!(
-        "[Gate 2: Fuzz] {cases} truncation/garbage cases: 100% lossless, 0 panics in {:.2}s",
+        "[Gate 2: Fuzz] {cases} truncation/garbage cases across {} grammars: 100% lossless, 0 panics in {:.2}s",
+        languages.len(),
         t0.elapsed().as_secs_f64()
     );
     verify_sexpr_readers(next_u64)

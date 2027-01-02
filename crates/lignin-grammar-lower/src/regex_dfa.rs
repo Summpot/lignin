@@ -7,6 +7,11 @@ use std::rc::Rc;
 use lignin_base::text::{UnicodeClass, unicode_partition};
 use lignin_grammar_ir::{CompiledDelimited, CompiledDfa};
 
+// Nonempty rows of the general-category × XID product in unicode_partition.
+// Lu and Ll are always XID_Start, and Nd is always XID_Continue only.
+// Interning transitions for the empty intersections creates unreachable states.
+const UNICODE_PARTITIONS: &[usize] = &[0, 1, 2, 3, 6, 9, 10, 11, 13];
+
 #[derive(Debug)]
 enum RegexAst {
     Empty,
@@ -524,12 +529,13 @@ impl DfaBuilder {
                 subsets.intern()
             };
             let mut row = [u16::MAX; 15];
-            for (i, next) in row
-                .iter_mut()
-                .enumerate()
-                .take(if categories { 15 } else { 3 })
-            {
-                *next = transition(i, &[])?;
+            let partitions = if categories {
+                UNICODE_PARTITIONS
+            } else {
+                &[0, 1, 2]
+            };
+            for &i in partitions {
+                row[i] = transition(i, &[])?;
             }
             if categories {
                 dfa.category_next.insert(state, row);
@@ -828,6 +834,16 @@ mod tests {
                 (ch != '\u{301}').then_some((3, len))
             );
         }
+    }
+
+    #[test]
+    fn unicode_partitions_match_the_scalar_alphabet() {
+        let mut seen = [false; 15];
+        for ch in '\u{80}'..=char::MAX {
+            seen[unicode_partition(ch)] = true;
+        }
+        let populated: Vec<_> = (0..seen.len()).filter(|&i| seen[i]).collect();
+        assert_eq!(populated, UNICODE_PARTITIONS);
     }
 
     #[test]

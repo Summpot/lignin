@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { expectations } from './expectations';
 
 const offline = new URL('../../../Lignin-Playground.html', import.meta.url).href;
 
@@ -115,42 +116,39 @@ for (const mode of ['static', 'offline']) {
     else expect(wasm()).toEqual(['/wasm/syntax/python/engine_bg.wasm', '/wasm/workspace/all/engine_bg.wasm']);
   });
 
-  test(mode + ' • declaration rewrites preview the complete captured syntax', async ({ page }) => {
+  test(mode + ' • every sample previews a rewrite without changing the source', async ({ page }) => {
+    test.slow();
     await page.goto(mode === 'offline' ? offline : '/');
     await page.getByRole('button', { name: '改写', exact: true }).click();
-    for (const [language, expected] of [
-      ['typescript', 'readonly value: T;'],
-      ['rust', 'pub x: i32,'],
-      ['cpp', 'constexpr T identity(T x)'],
-      ['ql_dbscheme', '#indexed'],
-    ]) {
-      await page.locator('.language select').selectOption(language);
-      await page.locator('.run').click();
-      await expect(page.locator('.diff .cm-content')).toContainText(expected);
-      await expect(page.locator('.source .cm-content')).not.toContainText(expected);
+    for (const [language, [, , , preview]] of Object.entries(expectations)) {
+      await test.step(language, async () => {
+        await page.locator('.language select').selectOption(language);
+        await page.locator('.run').click();
+        await expect(page.locator('.diff .cm-content')).toContainText(preview);
+        await expect(page.locator('.source .cm-content')).not.toContainText(preview);
+        await expect(page.getByRole('alert')).toHaveCount(0);
+      });
     }
   });
 
-  test(mode + ' • script and data samples run in their own language', async ({ page }) => {
+  test(mode + ' • every sample highlights and queries its selected node kind', async ({ page }) => {
+    test.slow();
     await page.goto(mode === 'offline' ? offline : '/');
     const select = page.locator('.language select');
-    for (const [language, kind] of [
-      ['bash', 'FuncDecl'],
-      ['ruby', 'MethodDecl'],
-      ['php', 'FuncDecl'],
-      ['julia', 'CallExpr'],
-      ['regex', 'NamedGroup'],
-      ['jsdoc', 'ParamTag'],
-      ['embedded_template', 'OutputDirective'],
-      ['ql', 'CallExpr'],
-      ['ql_dbscheme', 'Column'],
-    ]) {
-      await select.selectOption(language);
-      await expect(page.locator('.tree-row.current .kind')).toHaveText(kind);
-      await expect(page.locator('.ligq .cm-content')).toContainText(language + '::' + kind);
-      await page.locator('.run').click();
-      await expect(page.locator('.hit').first()).toBeVisible();
-      await expect(page.getByRole('alert')).toHaveCount(0);
+    const source = page.locator('.source .cm-content');
+    const run = page.locator('.run');
+    await expect(select.locator('option')).toHaveCount(Object.keys(expectations).length);
+    for (const [language, [kind, token, role]] of Object.entries(expectations)) {
+      await test.step(language, async () => {
+        await select.selectOption(language);
+        await expect(page.locator('.tree-row.current .kind')).toHaveText(kind);
+        await expect.poll(() => source.locator('.tok-' + role).allTextContents()).toContain(token);
+        const pattern = language === 'go' || language === 'python' ? kind : language + '::' + kind;
+        await expect(page.locator('.ligq .cm-content')).toContainText(pattern);
+        await run.click();
+        await expect(page.locator('.hit').first()).toBeVisible();
+        await expect(page.getByRole('alert')).toHaveCount(0);
+      });
     }
   });
 
