@@ -255,6 +255,25 @@ fn receiver_binding_follows_the_method_and_closure_scope() {
 }
 
 #[test]
+fn open_transfers_ownership_only_with_the_stream() {
+    let b = body("f = open(x)\nreturn f");
+    let r = b.analyze(&Calls::new());
+    assert!(r.summary.returns_owned);
+    assert!(r.leaks().is_empty());
+
+    let b = body("f = open(x)\nalias = f\nalias.close()");
+    assert!(b.analyze(&Calls::new()).leaks().is_empty());
+
+    let b = body("with ((open(x)) as f):\n    f.read()");
+    assert!(b.analyze(&Calls::new()).leaks().is_empty());
+
+    let b = body("f = open(x)\nreturn f.name");
+    let r = b.analyze(&Calls::new());
+    assert!(!r.summary.returns_owned);
+    assert_eq!(r.leaks(), [call(&b, "open")].into());
+}
+
+#[test]
 fn open_is_a_live_stream_and_rebinding_does_not_change_cleanup() {
     let b = body("with open('in') as stream:\n    stream.read()\n    stream = None\nfinished()");
     let r = b.analyze(&Calls::new());

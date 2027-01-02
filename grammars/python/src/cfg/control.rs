@@ -95,24 +95,32 @@ fn with_stmt(cfg: &mut CfgBuilder<'_>, n: &Node, asynchronous: bool) {
     }
     for item in items {
         let parts = children(&item);
-        let Some(context) = parts.first() else {
+        let Some(mut context) = parts.first().cloned() else {
             continue;
         };
-        let manager = expression(cfg, context);
-        if !asynchronous
-            && kind(context) == K::CallExpr
-            && child(context, K::NameExpr).is_some_and(|x| spelling(&x) == "open")
-            && let Some(id) = cfg.local(&item)
+        while let Some(inner) = expr::grouped(&context) {
+            context = inner;
+        }
+        let manager = expression(cfg, &context);
+        if let Some(open) = cfg
+            .local(&context)
+            .and_then(|id| cfg.intrinsic_calls.get_mut(&id))
+            && open.returns_owned
         {
-            // TextIOBase.__enter__ returns the same open stream.
-            cfg.intrinsic_calls.insert(
-                id,
-                lignin_sem::flow::FunctionSummary {
-                    return_alias: Some(lignin_sem::flow::Target::Receiver),
-                    return_null: lignin_sem::flow::Nullness::NonNull,
-                    ..Default::default()
-                },
-            );
+            // ScopeEnter acquires the stream once entry succeeds and cleanup
+            // can run. Keep its identity through the call to __enter__.
+            open.returns_owned = false;
+            open.fresh_result = true;
+            if !asynchronous && let Some(id) = cfg.local(&item) {
+                cfg.intrinsic_calls.insert(
+                    id,
+                    lignin_sem::flow::FunctionSummary {
+                        return_alias: Some(lignin_sem::flow::Target::Receiver),
+                        return_null: lignin_sem::flow::Nullness::NonNull,
+                        ..Default::default()
+                    },
+                );
+            }
         }
         let enter = if asynchronous {
             "__aenter__"

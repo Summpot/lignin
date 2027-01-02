@@ -286,6 +286,7 @@ impl Project {
             },
             parameters: parameters(slot(decl, if literal { 1 } else { 4 })),
             is_static: receiver.is_none(),
+            nullable_receiver: receiver.as_ref().is_some_and(|p| p.ty.starts_with('*')),
             return_type: result.as_ref().map(spelling).unwrap_or_default(),
             fields: self.globals[&file.package].clone(),
             ..Default::default()

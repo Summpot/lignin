@@ -156,6 +156,27 @@ fn opcode(op: &Op) -> &'static str {
     }
 }
 
+/// Report a directly assigned result at its binding. Keep the allocation
+/// site for temporaries, unbound results and ambiguous uses.
+fn leak_origin(ssa: &SsaBody, allocation: ValueId) -> Option<LocalNodeIndex> {
+    let sole_use = |value| {
+        let [usage] = ssa.uses.get(&value)?.as_slice() else {
+            return None;
+        };
+        Some((usage.result, ssa.instructions.get(&usage.node)?))
+    };
+    if let Some((result, call)) = sole_use(allocation)
+        && call.op == Op::CallResult
+        && let Some((binding, copy)) = sole_use(result)
+        && copy.op == Op::Copy
+        && copy.target.as_ref().is_some_and(|p| p.temporary.is_none())
+        && let Some(origin) = ssa.origin(binding)
+    {
+        return Some(origin);
+    }
+    ssa.origin(allocation)
+}
+
 pub fn project_flow_facts(
     ssa: &SsaBody,
     flow: &FlowResult,
@@ -321,7 +342,7 @@ pub fn project_flow_facts(
         );
         if o.machine == OWNERSHIP
             && let AbstractLoc::Allocation(n) = o.object
-            && let Some(&origin) = ssa.cfg.node_to_local.get(&n)
+            && let Some(origin) = leak_origin(ssa, ssa.results[&n])
         {
             emit!("flow_leak", F::LocalNode(origin), node(o.exit));
         }

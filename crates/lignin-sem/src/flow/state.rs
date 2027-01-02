@@ -251,7 +251,7 @@ impl State {
         for (&id, def) in &body.definitions {
             let value = match def {
                 Definition::Entry(Slot::Global) => super::transfer::global(),
-                Definition::Entry(Slot::Receiver) => super::transfer::receiver(),
+                Definition::Entry(Slot::Receiver) => super::transfer::incoming_receiver(body),
                 Definition::Entry(Slot::Local(p)) => {
                     if let Some(i) = body.parameters.iter().position(|v| *v == id) {
                         let loc = AbstractLoc::Parameter(i);

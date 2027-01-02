@@ -18,7 +18,6 @@ fn variable(name: String, local_only: bool) -> Capture {
 // naked-return reads as lexical environments, just like literal captures.
 // These keys cannot collide with Go identifiers.
 pub(super) const RECEIVER: &str = "$receiver";
-pub(super) const POINTER_RECEIVER: &str = "$pointer_receiver";
 pub(super) const PARAMS: &str = "$parameters";
 pub(super) const RECOVERY: &str = "$recovery";
 pub(super) fn results(cfg: &CfgBuilder<'_>) -> Vec<(String, String)> {
@@ -58,14 +57,7 @@ pub(super) fn context(
     let mut outer = BTreeSet::new();
     for (key, params) in [
         (PARAMS, sig.parameters.as_slice()),
-        (
-            if receiver.is_some_and(|p| p.ty.starts_with('*')) {
-                POINTER_RECEIVER
-            } else {
-                RECEIVER
-            },
-            receiver.map_or(&[][..], std::slice::from_ref),
-        ),
+        (RECEIVER, receiver.map_or(&[][..], std::slice::from_ref)),
     ] {
         let captures: Vec<_> = params
             .iter()

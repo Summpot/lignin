@@ -3,7 +3,7 @@ use lignin_base::FileId;
 use lignin_lang_go::{GoDeclaration, executable_bodies, parse_go};
 use lignin_sem::{
     CfgBranchKind, CfgEdgeKind, CfgNodeId, Opcode,
-    flow::{Calls, Nullness, analyze_null_diagnostics},
+    flow::{Calls, FlowConfig, Nullness, analyze, analyze_null_diagnostics},
     ssa::SsaBody,
 };
 
@@ -278,4 +278,22 @@ fn nil_pointer_receivers_can_enter_methods() {
         r.dereferences.values().copied().collect::<Vec<_>>(),
         [Nullness::NonNull]
     );
+}
+
+#[test]
+fn storing_an_open_file_on_the_receiver_transfers_ownership() {
+    let b = body(
+        "func (r *Reader) Open() {
+            f, err := os.Open(path)
+            if err != nil { return }
+            alias := r
+            alias.handle = f
+        }",
+    );
+    assert!(b.analyze(&Calls::new()).leaks().is_empty());
+    let strict = FlowConfig {
+        transfer_on_store: false,
+        ..Default::default()
+    };
+    assert_eq!(analyze(&b, &Calls::new(), &strict).leaks().len(), 1);
 }

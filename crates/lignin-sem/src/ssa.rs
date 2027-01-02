@@ -34,6 +34,8 @@ pub struct FunctionSignature {
     pub return_type: String,
     pub constructor: bool,
     pub is_static: bool,
+    /// Dispatch can enter this body with a null receiver.
+    pub nullable_receiver: bool,
     /// Signature lookup alone cannot select a concrete body for this method.
     pub overridable: bool,
     /// A call is emitted if any one of these symbols is defined by the caller.

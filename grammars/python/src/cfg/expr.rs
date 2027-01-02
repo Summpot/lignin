@@ -1,4 +1,5 @@
 use super::*;
+use lignin_sem::flow::{FunctionSummary, Nullness, Target};
 
 pub(super) fn constant(s: &str) -> Constant {
     match s {
@@ -35,7 +36,7 @@ fn binary(s: &str) -> Binary {
     }
 }
 
-fn grouped(n: &Node) -> Option<Node> {
+pub(super) fn grouped(n: &Node) -> Option<Node> {
     let parts = children(n);
     match kind(n) {
         K::ParenExpr | K::ParenInner | K::ListInner => parts.into_iter().next(),
@@ -345,20 +346,25 @@ fn call(cfg: &mut CfgBuilder<'_>, n: &Node, callee: &Node, args: &Node) -> V {
             Some(value)
         }
     };
-    if name == "open"
-        && receiver.is_none()
-        && callback.is_none()
-        && let Some(id) = site
-    {
-        cfg.intrinsic_calls.insert(
-            id,
-            lignin_sem::flow::FunctionSummary {
-                return_null: lignin_sem::flow::Nullness::NonNull,
-                fresh_result: true,
-                is_static: true,
+    if let Some(id) = site {
+        let summary = match (kind(callee), name.as_str()) {
+            (K::NameExpr, "open") if receiver.is_none() && callback.is_none() => {
+                Some(FunctionSummary {
+                    return_null: Nullness::NonNull,
+                    returns_owned: true,
+                    is_static: true,
+                    ..Default::default()
+                })
+            }
+            (K::AttrExpr, "close") if receiver.is_some() => Some(FunctionSummary {
+                releases: [Target::Receiver].into(),
                 ..Default::default()
-            },
-        );
+            }),
+            _ => None,
+        };
+        if let Some(summary) = summary {
+            cfg.intrinsic_calls.insert(id, summary);
+        }
     }
     let args = arguments(cfg, args);
     cfg.invoke_with_callback(n, receiver, name, args, callback, delegate)

@@ -16,13 +16,21 @@ pub(super) fn global() -> Value {
     }
 }
 
-pub(super) fn receiver() -> Value {
+fn receiver() -> Value {
     Value {
         nullness: Nullness::NonNull,
         points_to: BTreeSet::from([AbstractLoc::Receiver]),
         dependencies: BTreeSet::from([Target::Receiver]),
         ..Value::default()
     }
+}
+
+pub(super) fn incoming_receiver(body: &SsaBody) -> Value {
+    let mut value = receiver();
+    if body.signature.nullable_receiver {
+        value.nullness = Nullness::Maybe;
+    }
+    value
 }
 
 fn actual(inst: &Instruction<ValueId>, target: Target) -> Option<ValueId> {
@@ -784,7 +792,7 @@ impl<'a> Engine<'a> {
         let mut predicate = None;
         let mut v = match &inst.op {
             Op::Const(c) => Value::constant(c.clone()),
-            Op::Receiver => receiver(),
+            Op::Receiver => incoming_receiver(self.body),
             Op::TypeReference(_) => global(),
             Op::CaughtException | Op::Interpolate => {
                 let mut v = derive(&inputs);

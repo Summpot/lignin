@@ -47,28 +47,10 @@ pub(crate) fn lower(cfg: &mut CfgBuilder<'_>, root: &Node) {
     let mut locals: BTreeSet<_> = capture::bindings(cfg, capture::PARAMS)
         .into_iter()
         .collect();
-    for key in [capture::RECEIVER, capture::POINTER_RECEIVER] {
-        for receiver in capture::bindings(cfg, key) {
-            locals.insert(receiver.clone());
-            let target = cfg.declare(root, receiver);
-            let value = cfg.value(root, Op::Receiver, []);
-            // Go permits dispatch on a nil pointer receiver. Preserve its
-            // receiver identity while including the nil case at entry.
-            if key == capture::POINTER_RECEIVER {
-                let join = cfg.node(None);
-                let present = cfg.node(None);
-                let absent = cfg.node(None);
-                cfg.branch_on(root, V::Unknown, present, absent);
-                cfg.resume(present);
-                cfg.assign(root, target.clone(), value);
-                cfg.jump(join);
-                cfg.resume(absent);
-                cfg.emit(root, Inst::new(Op::Const(Constant::Null), []).bind(target));
-                cfg.join(join);
-            } else {
-                cfg.assign(root, target, value);
-            }
-        }
+    for receiver in capture::bindings(cfg, capture::RECEIVER) {
+        locals.insert(receiver.clone());
+        let target = cfg.declare(root, receiver);
+        cfg.emit(root, Inst::new(Op::Receiver, []).bind(target));
     }
     let mut named = vec![];
     for (name, ty) in capture::results(cfg) {
