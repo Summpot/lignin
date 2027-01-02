@@ -2,6 +2,16 @@
 
 pub mod generated;
 pub use generated::{ast, sem_tables};
+mod bodies;
+mod declaration;
+pub use bodies::{Body as CBody, executable_bodies};
+pub use declaration::Declaration as CDeclaration;
+#[cfg(feature = "sem")]
+mod cfg;
+#[cfg(feature = "sem")]
+use CLanguage as Language;
+#[cfg(feature = "sem")]
+impl cfg::Dialect for CLanguage {}
 
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
@@ -30,6 +40,9 @@ impl lignin_sem::StaticSemanticLanguage for CLanguage {
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
         use ast::SyntaxKind::*;
         lignin_sem::CfgSyntaxKinds {
+            lower_body: Some(cfg::lower),
+            signatures: Some(cfg::signatures),
+            source_index: Some(cfg::source_index),
             case_kinds: vec![CaseClause as u16],
             else_token_kinds: vec![KwElse as u16],
             default_token_kinds: vec![KwDefault as u16],

@@ -2,6 +2,18 @@
 
 pub mod generated;
 pub use generated::{ast, sem_tables};
+#[path = "../../c/src/bodies.rs"]
+mod bodies;
+mod declaration;
+pub use bodies::{Body as CppBody, executable_bodies};
+pub use declaration::Declaration as CppDeclaration;
+#[cfg(feature = "sem")]
+#[path = "../../c/src/cfg/mod.rs"]
+mod cfg;
+#[cfg(feature = "sem")]
+mod dialect;
+#[cfg(feature = "sem")]
+use CppLanguage as Language;
 
 use lignin_std::{GeneratedParser, RewriteSyntax, StaticSyntaxLanguage};
 use lignin_syntax::LigninFileTree;
@@ -32,6 +44,9 @@ impl lignin_sem::StaticSemanticLanguage for CppLanguage {
     fn cfg_kinds() -> lignin_sem::CfgSyntaxKinds {
         use ast::SyntaxKind::*;
         lignin_sem::CfgSyntaxKinds {
+            lower_body: Some(cfg::lower),
+            signatures: Some(cfg::signatures),
+            source_index: Some(cfg::source_index),
             case_kinds: vec![CaseClause as u16],
             else_token_kinds: vec![KwElse as u16],
             default_token_kinds: vec![KwDefault as u16],

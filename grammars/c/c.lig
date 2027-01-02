@@ -266,10 +266,13 @@
     ExtendedDecl StaticAssert VarDecl)
   (node AttributedDecl Attribute (field declaration (alt Declaration EmptyStmt)))
   (predicate GroupedFunctionHead (+ BuiltinHead) "(" (* QUALIFIER) IDENT ")" Parens "{")
-  (node GroupedFunction (@symbol-scope) Type GroupedDeclarator ParamList (field body Block))
+  (node GroupedFunction (@symbol-scope) (@contributes-interface)
+    (@boundary :mode erased :target body :anchor (declarator params))
+    Type (field declarator GroupedDeclarator) (field params ParamList) (field body Block))
   ;; In int (*get(int n))(int), only the inner parameters are in scope in
   ;; the body. The trailing suffix describes the type of the returned object.
   (node IndirectFuncDecl (@symbol-scope) (@contributes-interface)
+    (@boundary :mode erased :target body :anchor (name params))
     (field result Type) (* Pointer) "(" (* QUALIFIER) (+ Pointer)
     (field name (bind IDENT 0)) (field params ParamList) ")"
     (field suffixes (+ Suffix)) (attributes) (field body (alt Block ";")))
@@ -366,6 +369,7 @@
   (node TypedefDecl (? EXTENSION) "typedef" (field type Type)
     (? (seq (field first AliasDeclarator) (* (seq "," AliasDeclarator)))) ";")
   (node FuncDecl (@symbol-scope) (@contributes-interface)
+    (@boundary :mode erased :target body :anchor (name params))
     (field result Type) (* Pointer)
     (? (guard (matches Convention) IDENT)) (field name (bind IDENT 0)) (attributes) (field params ParamList)
     (* (alt GnuAttribute (guard (peek "[" "[") Attribute) AsmExpr MacroAttribute))
