@@ -6,6 +6,10 @@ use lignin_sem::{
 pub(super) fn cfg_kinds() -> CfgSyntaxKinds {
     use SyntaxKind::*;
     CfgSyntaxKinds {
+        lower_body: Some(crate::cfg::lower),
+        signatures: Some(crate::cfg::signatures),
+        source_index: Some(crate::cfg::source_index),
+        scoped_cleanup_kinds: vec![UsingDecl as u16],
         case_kinds: vec![CaseClause as u16],
         else_token_kinds: vec![KwElse as u16],
         default_token_kinds: vec![KwDefault as u16],
@@ -85,13 +89,29 @@ fn parse_import(site: ImportSite<'_>) -> Option<ParsedImport> {
                 continue;
             }
             SyntaxKind::ImportName => {
-                let alias = slots.get(1).and_then(|slot| match slot.decode() {
-                    DecodedSlot::LocalNode(id) => site.text(NodeId(id), 1),
-                    _ => None,
-                });
-                import
-                    .bindings
-                    .push((node, alias.or_else(|| site.text(node, 0))?));
+                // The TS type prefix and the JS alias group use different
+                // slots. Read the final token, ignoring trivia around "as".
+                let mut current = node;
+                let binding = loop {
+                    let (i, slot) = site
+                        .arena
+                        .node_slots(current)
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(_, s)| {
+                            matches!(
+                                s.decode(),
+                                DecodedSlot::LocalNode(_) | DecodedSlot::LocalToken(_)
+                            )
+                        })?;
+                    match slot.decode() {
+                        DecodedSlot::LocalNode(id) => current = NodeId(id),
+                        DecodedSlot::LocalToken(_) => break site.text(current, i)?,
+                        _ => return None,
+                    }
+                };
+                import.bindings.push((node, binding));
                 continue;
             }
             _ => {}

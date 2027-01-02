@@ -234,6 +234,7 @@
     (field name (alt IDENT "await" "yield")) (? TypeParams) (field params ParamList)
     (? (field result TypeAnnotation)) (field body FunctionBody))
   (node FunctionExpr
+    (@boundary :mode erased :target body :anchor params)
     (? (tok IDENT "async")) "function" (? "*") (? (field name IDENT))
     (? TypeParams) (field params ParamList) (? (field result TypeAnnotation))
     (field body FunctionBody))
@@ -249,17 +250,17 @@
     (? (seq "extends" (field base Expr) (* (seq "," Expr)))) (? (seq (tok IDENT "implements") TypeList))
     (field body ClassBody))
   (node MemberDecl (* Decorator) (modifiers)
-    (alt Block (guard (matches IndexHead) (seq IndexSignature (member-end))) ClassMember))
+    (alt MemberBody (guard (matches IndexHead) (seq IndexSignature (member-end))) ClassMember))
   (node ClassMember
     (? "*") (field name PropertyKey) (? (alt "?" "!"))
     (alt (seq (? TypeParams) (field params ParamList) (? (field result TypeAnnotation))
-              (alt (field body Block) ";" "," (virtual END :anchor before-trivia
+              (alt MemberBody ";" "," (virtual END :anchor before-trivia
                 :when (or (has-preceding-newline) (at-eof) (peek RBRACE)))))
-         (seq (? TypeAnnotation) (? (seq "=" (field value Expr))) (member-end))))
+         (seq (? TypeAnnotation) (? FieldInitializer) (member-end))))
   (node Property
     (modifier) (? "*") (field key PropertyKey)
     (? (alt (seq (alt ":" "=") (field value Expr))
-            (seq (? TypeParams) (field params ParamList) (? TypeAnnotation) (field body Block)))))
+            (seq (? TypeParams) (field params ParamList) (? TypeAnnotation) MemberBody))))
 
   ;; A typed head leaves the arrow for the ordinary right-hand side rule.
   ;; The TSX dialect replaces just the opening-angle alternative.

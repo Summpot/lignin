@@ -326,6 +326,7 @@
     (? (tok IDENT "async")) "function" (? "*")
     (field name (alt IDENT "await" "yield")) (field params ParamList) (field body Block))
   (node FunctionExpr
+    (@boundary :mode erased :target body :anchor params)
     (? (tok IDENT "async")) "function" (? "*") (? (field name IDENT))
     (field params ParamList) (field body Block))
   (template separator ()
@@ -345,11 +346,15 @@
   (node MemberDecl (* Decorator)
     (? (guard (and (peek "static") (not (or (peek "static" "(") (peek "static" ";")
         (peek "static" "=") (peek "static" "}")))) (tok IDENT "static")))
-    (alt Block ClassMember))
+    (alt MemberBody ClassMember))
+  ;; Boundary hooks belong to a direct field. Keep the name, modifiers and
+  ;; parameters outside the erased section, including for object methods.
+  (node MemberBody (@boundary :mode erased :target body) (field body Block))
+  (node FieldInitializer (@boundary :mode erased :target value) "=" (field value Expr))
   (node ClassMember
     (modifier) (? "*") (field name PropertyKey)
-    (alt (seq (field params ParamList) (field body Block))
-         (seq (? (seq "=" (field value Expr))) (end))))
+    (alt (seq (field params ParamList) MemberBody)
+         (seq (? FieldInitializer) (end))))
   (template modifier ()
     (? (guard (and (or (peek "async") (peek "get") (peek "set") (peek "accessor"))
         (not (or (peek _ "(") (peek _ ":") (peek _ "=") (peek _ ";")
@@ -374,7 +379,7 @@
   (node Property
     (modifier) (? "*") (field key PropertyKey)
     (? (alt (seq (alt ":" "=") (field value Expr))
-            (seq (field params ParamList) (field body Block)))))
+            (seq (field params ParamList) MemberBody))))
   (node RegExpLiteral (alt "/" "/=") (with-lex-mode regexp REGEXP_TAIL))
   (node TemplateLiteral TICK
     (with-lex-mode template (* TemplatePart) TEMPLATE_END))
@@ -443,7 +448,8 @@
   (node IndexTail "[" (field index (ExprList :no-in false)) "]")
   (node OptionalTail "?" "." (alt CallArgs IndexTail (field member PropertyName)))
   (node ConditionalTail "?" (field then Expr) ":" (field other Expr))
-  (node ArrowTail "=>" (field body (alt (guard (peek "{") Block) Expr)))
+  (node ArrowTail (@boundary :mode erased :target body)
+    "=>" (field body (alt (guard (peek "{") Block) Expr)))
 
   ;; JSX text is lexed independently of the embedded ECMAScript expressions.
   (node JsxElement "<" JsxBody)

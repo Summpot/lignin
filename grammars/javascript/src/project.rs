@@ -1,8 +1,9 @@
 //! Resolve workspace-local ECMAScript modules relative to the importing file.
-use crate::JavascriptLanguage;
+use crate::Language;
 use lignin_db::{CanonicalUnitKey, CompilationUnit, ProjectLanguage, UnresolvedReason};
+use lignin_std::StaticSyntaxLanguage;
 
-impl ProjectLanguage for JavascriptLanguage {
+impl ProjectLanguage for Language {
     fn ignores(&self) -> &'static [&'static str] {
         &["node_modules"]
     }
@@ -32,7 +33,8 @@ impl ProjectLanguage for JavascriptLanguage {
         }
         let mut module = path.join("/");
         if path.last().is_some_and(|s| !s.contains('.')) {
-            module.push_str(".js");
+            module.push('.');
+            module.push_str(Self::EXTENSIONS[0]);
         }
         Ok(CanonicalUnitKey(module.into()))
     }

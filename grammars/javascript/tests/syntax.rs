@@ -242,14 +242,14 @@ fn covers_classify_only_the_immediate_parentheses() {
     let tree = parse_javascript(source);
     assert!(tree.diagnostics.is_empty(), "{:?}", tree.diagnostics);
     assert_eq!(tree.live_root.text(ast::static_token_text), source);
-    let count = |k| {
-        tree.live_root
-            .arena
-            .nodes
-            .iter()
-            .filter(|n| n.kind == k as u16)
-            .count()
-    };
+    // The parenthesized arrow inside g now lives in a separate body arena.
+    let mut nodes = vec![lignin_syntax::SyntaxNode::new_root(tree.live_root.clone())];
+    let mut kinds = Vec::new();
+    while let Some(node) = nodes.pop() {
+        kinds.push(node.kind());
+        nodes.extend(node.children(ast::static_token_text));
+    }
+    let count = |k| kinds.iter().filter(|&&kind| kind == k as u16).count();
     assert_eq!(count(ArrowParameters), 3);
     assert_eq!(count(ParenExpr), 2);
     assert_eq!(count(ParenCover), 0);

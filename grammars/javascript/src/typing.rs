@@ -1,10 +1,10 @@
 //! Named functions, classes and module bindings. Unannotated values stay dynamic.
-use crate::JavascriptLanguage;
+use crate::Language;
 use lignin_base::NodeId;
 use lignin_db::signature::{Signature, SignatureImport, Tree};
 use lignin_db::typing::{ExpressionSyntax, TypeLanguage, TypeSyntax};
 
-impl TypeLanguage for JavascriptLanguage {
+impl TypeLanguage for Language {
     fn parse_type<'a>(&self, text: &'a str) -> TypeSyntax<'a> {
         TypeSyntax::Named(text.trim(), Vec::new())
     }
@@ -33,12 +33,29 @@ impl TypeLanguage for JavascriptLanguage {
             match tree.kind(node) {
                 "ImportDecl" => {
                     let path = tree.text(node, "path").trim_matches(['\'', '"']).to_owned();
+                    for clause in tree.matching(node, "ImportClause") {
+                        if let Some(id) = tree.ids.local_of(clause)
+                            && let Some(&name) = tree.tokens(clause).first()
+                            && !matches!(name, "{" | "*")
+                        {
+                            rows.push(Signature {
+                                local: id.0,
+                                name: name.into(),
+                                import: Some(SignatureImport {
+                                    module: path.clone(),
+                                    relative_level: 0,
+                                    item: Some("default".into()),
+                                }),
+                                ..Default::default()
+                            });
+                        }
+                    }
                     for name in tree.matching(node, "ImportName") {
                         let Some(id) = tree.ids.local_of(name) else {
                             continue;
                         };
                         let words = tree.tokens(name);
-                        let (Some(original), Some(binding)) = (words.first(), words.last()) else {
+                        let Some(binding) = words.last() else {
                             continue;
                         };
                         rows.push(Signature {
@@ -47,7 +64,7 @@ impl TypeLanguage for JavascriptLanguage {
                             import: Some(SignatureImport {
                                 module: path.clone(),
                                 relative_level: 0,
-                                item: Some(original.to_string()),
+                                item: Some(tree.text(name, "name")),
                             }),
                             ..Default::default()
                         });

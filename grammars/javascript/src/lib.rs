@@ -1,5 +1,12 @@
 //! JavaScript frontend for Lignin.
 
+mod bodies;
+#[cfg(feature = "sem")]
+mod cfg;
+#[cfg(feature = "workspace")]
+use JavascriptLanguage as Language;
+pub use bodies::{Body as JavascriptBody, Declaration as JavascriptDeclaration, executable_bodies};
+
 #[cfg(feature = "workspace")]
 mod project;
 #[cfg(feature = "sem")]
