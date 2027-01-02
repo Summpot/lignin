@@ -1,5 +1,20 @@
 ;; CSS style rules, nested selectors, component values and at-rules.
 (grammar css
+  (highlight
+    (default operator)
+    (tokens punctuation LBRACE RBRACE LPAREN RPAREN LBRACK RBRACK SEMI COLON COMMA DOT)
+    (tokens keyword IMPORTANT AT_IMPORT AT_NAME)
+    (tokens string STRING URL)
+    (tokens number NUMBER)
+    (tokens property HASH)
+    (tokens variable IDENT)
+    (rule tag IDENT TypeSelector)
+    (rule property IDENT ClassSelector)
+    (rule property IDENT PseudoSelector)
+    (rule property IDENT Declaration)
+    (rule function IDENT (FunctionCall name))
+    (rule number HASH HashValue))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

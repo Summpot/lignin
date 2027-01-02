@@ -38,6 +38,7 @@ pub trait StaticSyntaxLanguage: Copy + Eq + Hash + Send + Sync + 'static {
     type RootNode: AstNode<Lang = Self>;
     const EXTENSIONS: &'static [&'static str];
     const PARSER: &'static GeneratedParser;
+    const HIGHLIGHT: &'static crate::highlight::HighlightTable;
     const REWRITE_SYNTAX: RewriteSyntax<'static>;
     const INTERFACE: Option<BoundaryTermination> = None;
 

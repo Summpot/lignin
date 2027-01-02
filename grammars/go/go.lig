@@ -1,5 +1,26 @@
 ;; Lignin grammar for Go 1.22 and later
 (grammar go
+  (highlight
+    (default operator)
+    (tokens keyword KW_BREAK KW_CASE KW_CHAN KW_CONST KW_CONTINUE KW_DEFAULT KW_DEFER KW_ELSE
+      KW_FALLTHROUGH KW_FOR KW_FUNC KW_GO KW_GOTO KW_IF KW_IMPORT KW_INTERFACE KW_MAP KW_PACKAGE
+      KW_RANGE KW_RETURN KW_SELECT KW_STRUCT KW_SWITCH KW_TYPE KW_VAR)
+    (tokens string RAW_STRING STRING RUNE)
+    (tokens number FLOAT INT)
+    (tokens punctuation LPAREN RPAREN LBRACK RBRACK LBRACE RBRACE COMMA DOT SEMI COLON)
+    (tokens variable IDENT)
+    (rule namespace IDENT PackageClause)
+    (rule function IDENT (FuncDecl name))
+    (rule method IDENT (MethodElem name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT SelectorOrTypeAssert * (CallExpr lhs))
+    (rule property IDENT SelectorOrTypeAssert)
+    (rule property IDENT FieldDecl)
+    (rule parameter IDENT ParamName)
+    (rule type IDENT TypeSpec)
+    (rule type IDENT TypeParamItem)
+    (rule type IDENT QualifiedType))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (asi :mode lexical
        :token SEMI

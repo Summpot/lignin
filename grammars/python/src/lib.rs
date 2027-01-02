@@ -30,6 +30,7 @@ impl StaticSyntaxLanguage for PythonLanguage {
     type RootNode = ast::Module;
     const EXTENSIONS: &'static [&'static str] = &["py", "pyi"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
     const INTERFACE: Option<lignin_syntax::BoundaryTermination> =
         Some(lignin_syntax::BoundaryTermination::LayoutDedent { body_min_col: 0 });

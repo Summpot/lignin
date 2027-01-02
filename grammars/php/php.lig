@@ -1,6 +1,37 @@
 ;; PHP with inline HTML. Keywords are ASCII case insensitive. In member
 ;; names, named arguments and qualified paths they can also name symbols.
 (grammar php
+  (highlight
+    (default operator)
+    (tokens comment COMMENT_CLOSE)
+    (tokens keyword KW_ABSTRACT KW_AND KW_AS KW_BREAK KW_CALLABLE KW_CASE KW_CATCH KW_CLASS KW_CLONE
+      KW_CONST KW_CONTINUE KW_DECLARE KW_DEFAULT KW_DO KW_ECHO KW_ELSE KW_ELSEIF KW_ENUM
+      KW_ENDDECLARE KW_ENDFOR KW_ENDFOREACH KW_ENDIF KW_ENDSWITCH KW_ENDWHILE KW_EXTENDS KW_FINAL
+      KW_FINALLY KW_FN KW_FOR KW_FOREACH KW_FUNCTION KW_GLOBAL KW_GOTO KW_IF KW_IMPLEMENTS
+      KW_INCLUDE KW_INCLUDE_ONCE KW_INSTANCEOF KW_INSTEADOF KW_INTERFACE KW_MATCH KW_NAMESPACE
+      KW_NEW KW_OR KW_PRINT KW_PRIVATE KW_PROTECTED KW_PUBLIC KW_READONLY KW_REQUIRE KW_REQUIRE_ONCE
+      KW_RETURN KW_STATIC KW_SWITCH KW_THROW KW_TRAIT KW_TRY KW_USE KW_VAR KW_WHILE KW_XOR KW_YIELD
+      CLOSE_TAG OPEN_TAG)
+    (tokens null KW_NULL)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (tokens variable IDENT VARIABLE STRING_VAR)
+    (tokens number NUMBER)
+    (tokens string SSTRING TICK NORMAL_OPEN END_STRING STRING_TEXT DOC_NAME DOC_TEXT)
+    (tokens method METHOD_NAME)
+    (tokens none HTML_TEXT)
+    (rule parameter VARIABLE Parameter)
+    (rule property VARIABLE Variable PropertyDecl)
+    (rule function IDENT (FuncDecl name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT MemberTailMember MemberTail * (CallExpr lhs))
+    (rule property IDENT MemberTailMember)
+    (rule namespace IDENT QualifiedName)
+    (rule type IDENT NamedType)
+    (rule type IDENT (ClassDecl name))
+    (rule type IDENT (InterfaceDecl name))
+    (rule type IDENT (EnumDecl name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

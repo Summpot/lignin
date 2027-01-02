@@ -1,6 +1,35 @@
 ;; Julia source files. A line break ends the Pratt loop, but an operator
 ;; at the end of a line still requires an operand on the following line.
 (grammar julia
+  (highlight
+    (default operator)
+    (tokens keyword KW_MODULE KW_BAREMODULE KW_END KW_STRUCT KW_MUTABLE KW_ABSTRACT KW_PRIMITIVE
+      KW_TYPE KW_MACRO KW_FUNCTION KW_WHERE KW_IF KW_ELSEIF KW_ELSE KW_TRY KW_CATCH KW_FINALLY
+      KW_FOR KW_WHILE KW_DO KW_LET KW_BEGIN KW_QUOTE KW_RETURN KW_BREAK KW_CONTINUE KW_EXPORT
+      KW_PUBLIC KW_IMPORT KW_USING KW_AS KW_LOCAL KW_GLOBAL KW_CONST KW_IN INDEX_LIMIT)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (tokens variable IDENT)
+    (tokens number NUMBER)
+    (tokens string CHAR NORMAL_OPEN TRIPLE_OPEN TICK END_STRING STRING_TEXT TRIPLE_END TRIPLE_TEXT)
+    (tokens function BANG_NAME)
+    (rule string * StringMacroTail)
+    (rule string * MacroLiteral)
+    (rule function IDENT FuncDeclName)
+    (rule function IDENT ShortFuncDeclName)
+    (rule function IDENT (MacroDecl name))
+    (rule function IDENT MacroName)
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT MemberTailMember MemberTail * (CallExpr lhs))
+    (rule property IDENT MemberTailMember)
+    (rule parameter IDENT NamedParamName)
+    (rule parameter IDENT NamedParam)
+    (rule parameter IDENT Parameter)
+    (rule namespace IDENT (ModuleDecl name))
+    (rule type IDENT StructDeclName)
+    (rule type IDENT (AbstractType name))
+    (rule type IDENT (PrimitiveType name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

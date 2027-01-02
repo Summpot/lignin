@@ -1,6 +1,53 @@
 ;; Keep contextual keywords as identifiers. Their role depends on whether
 ;; the parser is reading a declaration, a query, a pattern or an expression.
 (grammar csharp
+  (highlight
+    (default operator)
+    (tokens keyword PP_FALSE PP_IF PP_ELIF PP_ELSE PP_ENDIF DIRECTIVE KW_ABSTRACT KW_AS KW_BASE
+      KW_BREAK KW_CASE KW_CATCH KW_CHECKED KW_CLASS KW_CONST KW_CONTINUE KW_DEFAULT KW_DELEGATE
+      KW_DO KW_ELSE KW_ENUM KW_EVENT KW_EXPLICIT KW_EXTERN KW_FINALLY KW_FIXED KW_FOR KW_FOREACH
+      KW_GOTO KW_IF KW_IMPLICIT KW_IN KW_INTERFACE KW_INTERNAL KW_IS KW_LOCK KW_NAMESPACE KW_NEW
+      KW_OPERATOR KW_OUT KW_OVERRIDE KW_PARAMS KW_PRIVATE KW_PROTECTED KW_PUBLIC KW_READONLY KW_REF
+      KW_RETURN KW_SEALED KW_SIZEOF KW_STACKALLOC KW_STATIC KW_STRUCT KW_SWITCH KW_THIS KW_THROW
+      KW_TRY KW_TYPEOF KW_UNCHECKED KW_UNSAFE KW_USING KW_VIRTUAL KW_VOLATILE KW_WHILE KW_MAKEREF
+      KW_REFTYPE KW_REFVALUE SKIPPED_IF SKIPPED_ALT SKIPPED_END)
+    (tokens boolean KW_FALSE KW_TRUE)
+    (tokens null KW_NULL)
+    (tokens type KW_VOID BUILTIN)
+    (tokens variable IDENT)
+    (tokens number NUMBER)
+    (tokens string STRING VERBATIM CHARACTER VERBATIM_START RAW_START RAW_OPEN NORMAL_OPEN
+      STRING_TEXT END_STRING VERBATIM_TEXT V_ESCAPE V_END FORMAT_TEXT RAW_QUOTES RAW_TEXT)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (tokens none SKIPPED_LINE)
+    (tokens comment CROSSING_COMMENT)
+    (rule method IDENT (ConstructorDecl name))
+    (rule method IDENT (MethodDecl name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT MemberTail * (CallExpr lhs))
+    (rule method IDENT MemberTail ConditionalAccessTail * (CallExpr lhs))
+    (rule property IDENT MemberTail)
+    (rule property IDENT FieldVariable)
+    (rule property IDENT EnumMember)
+    (rule property IDENT (PropertyDecl name))
+    (rule parameter IDENT Parameter)
+    (rule parameter IDENT LambdaParam)
+    (rule namespace IDENT NamedType NamespaceDecl)
+    (rule type IDENT NamedType)
+    (rule type IDENT TypeParam)
+    (rule type IDENT (ClassDecl name))
+    (rule type IDENT (StructDecl name))
+    (rule type IDENT (InterfaceDecl name))
+    (rule type IDENT (RecordDecl name))
+    (rule type IDENT (EnumDecl name))
+    (rule type IDENT (WhereClause name))
+    (rule type IDENT (UnionDecl name))
+    (rule keyword IDENT RecordDecl)
+    (rule keyword IDENT WhereClause)
+    (rule keyword IDENT UnionDecl)
+    (rule keyword IDENT WhenClause)
+    (rule keyword IDENT AwaitExpr))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

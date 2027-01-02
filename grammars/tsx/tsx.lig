@@ -2,6 +2,14 @@
 ;; Otherwise <T> opens an element. A type assertion uses 'as' in this dialect.
 (grammar tsx
   (extends "../typescript/typescript.lig")
+  (highlight
+    (tokens punctuation ATTR_LT)
+    (rule attribute * PropertyName JsxName JsxNamedAttribute)
+    (rule punctuation GT JsxFragment)
+    (rule punctuation GT JsxTag)
+    (rule punctuation GT JsxContent)
+    (rule punctuation SLASH JsxTag))
+
   (lexer
     (mode jsx (token JSX_TEXT #rx"[^<>{}]+"))
     (mode jsx_attribute (token ATTR_LT "<")))

@@ -264,6 +264,9 @@ fn extend_grammar(
     dialect: SurfaceGrammarIr,
     omit_tokens: &[String],
 ) -> Result<SurfaceGrammarIr, String> {
+    // Resolve against the final schema, with local rules ahead of inherited
+    // ones at each level of precedence (context, token, default).
+    base.highlights.splice(..0, dialect.highlights);
     base.name = dialect.name;
     base.imports = dialect.imports;
     base.asi = dialect.asi.or(base.asi);

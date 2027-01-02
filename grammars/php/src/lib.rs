@@ -16,6 +16,7 @@ impl StaticSyntaxLanguage for PhpLanguage {
         "php", "phtml", "php3", "php4", "php5", "php7", "php8", "phps",
     ];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

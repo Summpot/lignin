@@ -1,5 +1,32 @@
 ;; Ruby expression and statement grammar.
 (grammar ruby
+  (highlight
+    (default operator)
+    (tokens keyword KW_ALIAS KW_AND KW_BEGIN KW_BREAK KW_CASE KW_CLASS KW_DEF KW_DEFINED KW_DO
+      KW_ELSE KW_ELSIF KW_END KW_ENSURE KW_FOR KW_IF KW_IN KW_MODULE KW_NEXT KW_NIL KW_NOT KW_OR
+      KW_REDO KW_RESCUE KW_RETRY KW_RETURN KW_SELF KW_SUPER KW_THEN KW_UNDEF KW_UNLESS KW_UNTIL
+      KW_WHEN KW_WHILE KW_YIELD KW_PRE KW_POST)
+    (tokens boolean KW_FALSE KW_TRUE)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (tokens variable IDENT IVAR GLOBAL)
+    (tokens number NUMBER)
+    (tokens string SSTRING TICK NORMAL_OPEN END_STRING STRING_TEXT COMMAND_END COMMAND_TEXT CHAR
+      LITERAL_CHAR ROUND_START ROUND_END ROUND_TEXT SQUARE_START SQUARE_END SQUARE_TEXT BRACE_START
+      BRACE_END BRACE_TEXT ANGLE_START ANGLE_END ANGLE_TEXT DOC_NAME DOC_QUOTE DOC_LABEL DOC_LINE)
+    (tokens method DEF_NAME)
+    (tokens regexp REGEXP_TAIL)
+    (rule regexp * RegExpLiteral)
+    (rule method * MethodName MemberTail * (CallExpr lhs))
+    (rule method * MethodName MemberTail * (CommandCall lhs))
+    (rule property * MethodName MemberTail)
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule function IDENT NameExpr (CommandCall lhs))
+    (rule type IDENT (ClassDecl name))
+    (rule namespace IDENT (ModuleDecl name))
+    (rule parameter IDENT NamedParam)
+    (rule parameter IDENT RestParam)
+    (rule parameter IDENT Parameter))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

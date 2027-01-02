@@ -24,10 +24,17 @@ pub struct CompiledGrammarIr {
     /// Restartable list kind to number of direct slots per iteration.
     pub reparse_lists: BTreeMap<u16, u8>,
     pub rewrite_entries: Vec<u16>,
+    pub highlights: CompiledHighlights,
     pub sem_tables: CompiledSemTables,
     pub nullable_rules: BTreeSet<String>,
     pub first_sets: BTreeMap<String, BTreeSet<u16>>,
     pub follow_sets: BTreeMap<String, BTreeSet<u16>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledHighlights {
+    pub tokens: Vec<Option<crate::HighlightKind>>,
+    pub rules: Vec<crate::HighlightRule<Vec<crate::HighlightStep>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,5 +1,25 @@
 ;; HTML fragments and documents. Only tag and attribute modes skip whitespace.
 (grammar html
+  (highlight
+    (default operator)
+    (tokens comment COMMENT)
+    (tokens keyword DOCTYPE PROCESSING)
+    (tokens string ENTITY QUOTED UNQUOTED)
+    (tokens punctuation LT END_LT GT SLASH_GT)
+    (tokens none SPACE SCRIPT_TEXT STYLE_TEXT TITLE_TEXT TEXTAREA_TEXT)
+    (tokens attribute ATTR_NAME)
+    (tokens tag SCRIPT_END STYLE_END TITLE_END TEXTAREA_END)
+    (rule tag * (StartTag name))
+    (rule tag * (EndTag name))
+    (rule tag * (VoidTag name))
+    (rule tag * (SelfClosingElement name))
+    (rule attribute * (Attribute name))
+    (rule none * Text)
+    (rule none * ScriptContent)
+    (rule none * StyleContent)
+    (rule none * TitleContent)
+    (rule none * TextareaContent))
+
   (lexer
     (mode default
       (token COMMENT #rx"<!--([^-]|-+[^->])*-+>")

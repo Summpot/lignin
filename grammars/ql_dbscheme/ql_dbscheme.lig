@@ -1,5 +1,16 @@
 ;; CodeQL database schema declarations.
 (grammar ql_dbscheme
+  (highlight
+    (default operator)
+    (tokens keyword KW_UNIQUE KW_REF KW_CASE KW_OF KW_VARCHAR)
+    (tokens punctuation LPAREN RPAREN LBRACK RBRACK SEMI COMMA COLON DOT)
+    (tokens type BUILTIN DBTYPE)
+    (tokens number INTEGER)
+    (tokens variable IDENT)
+    (rule property * (Column name))
+    (rule type IDENT (Table name))
+    (rule type IDENT (UnionDecl name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK))
   (lexer
     (mode default

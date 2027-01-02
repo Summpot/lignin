@@ -1,5 +1,40 @@
 ;; Rust items, statements, patterns, types and expressions.
 (grammar rust
+  (highlight
+    (default operator)
+    (tokens string RAW_STRING RAW_BYTES RAW_C_STRING STRING CHAR)
+    (tokens parameter LIFETIME)
+    (tokens number INTEGER FLOAT)
+    (tokens keyword KW_AS KW_ASYNC KW_AWAIT KW_BREAK KW_CONST KW_CONTINUE KW_DYN KW_ELSE KW_ENUM
+      KW_EXTERN KW_FN KW_FOR KW_IF KW_IMPL KW_IN KW_LET KW_LOOP KW_MATCH KW_MOD KW_MOVE KW_MUT
+      KW_PUB KW_REF KW_RETURN KW_STATIC KW_STRUCT KW_TRAIT KW_TYPE KW_UNSAFE KW_USE KW_WHERE
+      KW_WHILE KW_YIELD)
+    (tokens boolean KW_FALSE KW_TRUE)
+    (tokens variable IDENT)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI COLON COMMA DOT)
+    (rule function IDENT (FunctionItem name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule function IDENT NameExpr (MacroCall lhs))
+    (rule function IDENT PathTail PathExpr (CallExpr lhs))
+    (rule function IDENT PathTail PathExpr (MacroCall lhs))
+    (rule method IDENT FieldTail * (CallExpr lhs))
+    (rule property IDENT FieldTail)
+    (rule property IDENT (StructField name))
+    (rule property IDENT FieldValue)
+    (rule namespace IDENT ModuleItem)
+    (rule namespace IDENT NameExpr PathExpr)
+    (rule namespace IDENT PathTail PathExpr PathExpr)
+    (rule type IDENT PathTail PathExpr StructExpr)
+    (rule type IDENT NameExpr StructExpr)
+    (rule type IDENT TypeSegment)
+    (rule type IDENT GenericParam)
+    (rule type IDENT (StructItem name))
+    (rule type IDENT (TraitItem name))
+    (rule type IDENT (TypeItem name))
+    (rule type IDENT (EnumItem name))
+    (rule type IDENT (Variant name))
+    (rule parameter IDENT NamedParam))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)
@@ -9,7 +44,7 @@
       (trivia LINE_COMMENT #rx"//[^\r\n]*" :kind line-comment)
       (trivia BLOCK_COMMENT (delimited :open #rx"/*" :close #rx"*/" :nested true) :kind block-comment
         :newline-if-contains "\n")
-      (trivia SHEBANG #rx"#!([ \t/][^\n\r]*)?(\r?\n)" :kind shebang :newline true)
+      (trivia SHEBANG #rx"#![ \t/][^\n\r]*|#!\r?\n" :kind shebang :newline-if-contains "\n")
       (token RAW_STRING (delimited :open #rx#"r(#*)""# :close #rx#""$1"#))
       (token RAW_BYTES (delimited :open #rx#"br(#*)""# :close #rx#""$1"#))
       (token RAW_C_STRING (delimited :open #rx#"cr(#*)""# :close #rx#""$1"#))

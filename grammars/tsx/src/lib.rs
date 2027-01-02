@@ -14,6 +14,7 @@ impl StaticSyntaxLanguage for TsxLanguage {
     type RootNode = ast::Program;
     const EXTENSIONS: &'static [&'static str] = &["tsx"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

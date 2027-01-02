@@ -14,6 +14,7 @@ impl StaticSyntaxLanguage for CLanguage {
     type RootNode = ast::TranslationUnit;
     const EXTENSIONS: &'static [&'static str] = &["c", "h"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 lignin-base.workspace = true
 lignin-syntax = { workspace = true, optional = true }
-lignin-std = { workspace = true, optional = true }
+lignin-std.workspace = true
 thiserror.workspace = true
 
 rkyv = {workspace=true,optional=true}
@@ -15,4 +15,4 @@ serde = {workspace=true,optional=true,features=["derive"]}
 
 [features]
 parser-cache = ["dep:serde", "lignin-base/serde", "runtime-tables"]
-runtime-tables = ["dep:rkyv", "lignin-base/rkyv", "dep:lignin-std", "dep:lignin-syntax"]
+runtime-tables = ["dep:rkyv", "lignin-base/rkyv", "dep:lignin-syntax"]

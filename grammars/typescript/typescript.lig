@@ -2,6 +2,24 @@
 ;; argument consumes one '>' at a time, including in 'T<U<V>>=value'.
 (grammar typescript
   (extends "../javascript/javascript.lig" :omit-tokens (GE SHR USHR SHR_EQ USHR_EQ))
+  (highlight
+    (rule method * PropertyName PropertyKeyKey PropertyKey (PropertySignature :has MethodSignature))
+    (rule property * EnumMemberName)
+    (rule type IDENT TypeParam)
+    (rule type IDENT NamedType)
+    (rule type IDENT (InferType name))
+    (rule type IDENT (TypeAliasDecl name))
+    (rule type IDENT (InterfaceDecl name))
+    (rule type IDENT (EnumDecl name))
+    (rule namespace IDENT NamespaceDecl)
+    (rule keyword IDENT InterfaceDecl)
+    (rule keyword IDENT TypeAliasDecl)
+    (rule keyword IDENT EnumDecl)
+    (rule keyword IDENT InferType)
+    (rule keyword IDENT AmbientDecl)
+    (rule keyword IDENT (AsTail operator))
+    (rule keyword IDENT ExportList))
+
   (rewrite-entry Type)
 
   ;; Probe the delimiter before parsing a type argument list or typed arrow.

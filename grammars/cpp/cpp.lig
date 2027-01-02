@@ -3,6 +3,24 @@
 (grammar cpp
   (recovery-delimiters (RAW_OPEN RAW_CLOSE))
   (extends "../c/c.lig" :omit-tokens (SHR))
+  (highlight
+    (tokens keyword KW_AND KW_AND_EQ KW_BITAND KW_BITOR KW_CATCH KW_CLASS KW_COMPL KW_CONCEPT
+      KW_CONSTEVAL KW_CONSTINIT KW_CONST_CAST KW_CO_AWAIT KW_CO_RETURN KW_CO_YIELD KW_DECLTYPE
+      KW_DELETE KW_DYNAMIC_CAST KW_EXPLICIT KW_EXPORT KW_FRIEND KW_MUTABLE KW_NAMESPACE KW_NEW
+      KW_NOEXCEPT KW_NOT KW_NOT_EQ KW_OPERATOR KW_OR KW_OR_EQ KW_PRIVATE KW_PROTECTED KW_PUBLIC
+      KW_REINTERPRET_CAST KW_REQUIRES KW_STATIC_CAST KW_TEMPLATE KW_THIS KW_THROW KW_TRY KW_TYPEID
+      KW_TYPENAME KW_USING KW_VIRTUAL KW_WCHAR_T KW_CHAR8_T KW_CHAR16_T KW_CHAR32_T KW_XOR
+      KW_XOR_EQ)
+    (tokens string RAW_START RAW_DELIMITER RAW_OPEN RAW_CLOSE RAW_QUOTE RAW_TEXT)
+    (rule method IDENT MemberTailMember MemberTail * (CallExpr lhs))
+    (rule property IDENT MemberTailMember)
+    (rule method IDENT (ConstructorDecl name))
+    (rule type IDENT TemplateType)
+    (rule type IDENT TypeParam)
+    (rule namespace IDENT NamespaceDecl)
+    (rule namespace IDENT ModuleName)
+    (rule keyword IDENT (ModuleDecl keyword)))
+
   (lexer
     (mode default
       (token KW_AND "and")

@@ -995,3 +995,78 @@ fn template_depth_is_reported_as_recursion() {
     let err = lignin_codegen::lower_source(&grammar, None).err().unwrap();
     assert!(err.contains("template recursion"), "{err}");
 }
+
+#[test]
+fn highlights_reject_unknown_roles_tokens_nodes_and_fields() {
+    for (form, message) in [
+        ("(default vivid)", "unknown highlight role 'vivid'"),
+        ("(tokens type Missing)", "unknown token 'Missing'"),
+        ("(rule none Missing File)", "unknown token 'Missing'"),
+        ("(rule keyword A File Missing)", "unknown node 'Missing'"),
+        (
+            "(rule keyword * (File :has Missing))",
+            "unknown node 'Missing'",
+        ),
+        (
+            "(rule keyword A (File missing))",
+            "unknown field 'File.missing'",
+        ),
+        ("(rule type A)", "expected (default ROLE)"),
+    ] {
+        check(
+            &format!("(highlight {form}) (node File (field item A))"),
+            Some(message),
+        );
+    }
+}
+
+#[test]
+fn highlight_inheritance_resolves_final_kinds_and_nested_slots() {
+    use lignin_grammar_ir::{HighlightKind::*, HighlightStep::*};
+    use std::fs;
+
+    let dir = std::env::temp_dir().join(format!("lignin-highlight-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("child.lig");
+    fs::write(
+        dir.join("base.lig"),
+        r#"(grammar base
+        (highlight (default operator) (tokens variable QuxLeaf) (rule type QuxLeaf (ZzzHead key)))
+        (lexer (mode default (token QuxLeaf "x") (token BlorbOp "+")))
+        (node ZzzHead (field key QuxLeaf)))"#,
+    )
+    .unwrap();
+    let src = r#"(grammar child (extends "base")
+        (highlight (tokens none QuxLeaf) (rule method QuxLeaf (ZzzHead key)))
+        (lexer (mode default (token EXTRA "!")))
+        (node ZzzHead EXTRA (? (seq BlorbOp (field key QuxLeaf)))))"#;
+    fs::write(&path, src).unwrap();
+    let compiled = lignin_codegen::lower_source(src, Some(&path))
+        .unwrap()
+        .compiled;
+    let table = &compiled.highlights;
+    let leaf = compiled.token_kind_by_name["QuxLeaf"];
+    assert_eq!(table.tokens[leaf as usize], None);
+    assert_eq!(
+        table.tokens[compiled.token_kind_by_name["EXTRA"] as usize],
+        Some(Operator)
+    );
+    assert_eq!(table.rules.len(), 2);
+    assert_eq!(table.rules[0].role, Some(Method));
+    assert_eq!(table.rules[1].role, Some(Type));
+    for rule in &table.rules {
+        assert_eq!(rule.token, Some(leaf));
+        assert_eq!(
+            rule.path,
+            [Field(compiled.node_schemas[0].syntax_kind, 1, Some(1))]
+        );
+    }
+    let invalid = src
+        .replace("(field key QuxLeaf)", "(field other QuxLeaf)")
+        .replace("(rule method QuxLeaf (ZzzHead key))", "");
+    let err = lignin_codegen::lower_source(&invalid, Some(&path))
+        .err()
+        .unwrap();
+    assert!(err.contains("unknown field 'ZzzHead.key'"), "{err}");
+    fs::remove_dir_all(dir).unwrap();
+}

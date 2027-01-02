@@ -9,6 +9,43 @@ use lignin_grammar_ir::{
     CompiledTypingAction, FieldCardinality,
 };
 
+fn emit_highlight(out: &mut String, compiled: &CompiledGrammarIr) {
+    let mut nodes: Vec<_> = compiled
+        .node_schemas
+        .iter()
+        .map(|s| s.syntax_kind)
+        .collect();
+    nodes.sort_unstable();
+    let _ = writeln!(
+        out,
+        "pub static HIGHLIGHT_TABLE: lignin_std::highlight::HighlightTable = {{"
+    );
+    let _ = writeln!(
+        out,
+        "    use lignin_std::highlight::{{HighlightTable, HighlightRule, HighlightStep::*, HighlightKind::*}};"
+    );
+    let _ = writeln!(out, "    HighlightTable {{");
+    let _ = writeln!(out, "        nodes: &{nodes:?},");
+    let _ = writeln!(out, "        tokens: &[");
+    for chunk in compiled.highlights.tokens.chunks(8) {
+        let _ = write!(out, "            ");
+        for role in chunk {
+            let _ = write!(out, "{role:?},");
+        }
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(out, "        ],");
+    let _ = writeln!(out, "        rules: &[");
+    for rule in &compiled.highlights.rules {
+        let _ = writeln!(
+            out,
+            "            HighlightRule {{ token: {:?}, path: &{:?}, role: {:?} }},",
+            rule.token, rule.path, rule.role
+        );
+    }
+    let _ = writeln!(out, "        ],\n    }}\n}};");
+}
+
 pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
     let mut out = String::with_capacity(4096);
     let _ = writeln!(
@@ -67,6 +104,7 @@ pub fn emit_ast(compiled: &CompiledGrammarIr) -> String {
         );
     }
     let _ = writeln!(out, "];");
+    emit_highlight(&mut out, compiled);
     let rewrite = compiled.rewrite_syntax();
     let _ = writeln!(
         out,

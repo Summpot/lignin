@@ -1,5 +1,12 @@
 ;; ERB, EJS and ETLua. Host text and embedded code remain separate slices.
 (grammar embedded_template
+  (highlight
+    (default keyword)
+    (tokens none TEXT)
+    (tokens string CODE)
+    (rule comment CODE Comment)
+    (rule comment CODE Code Comment))
+
   (lexer
     (mode default
       (token COMMENT_OPEN "<%#")

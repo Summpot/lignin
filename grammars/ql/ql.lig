@@ -1,5 +1,34 @@
 ;; CodeQL queries and libraries.
 (grammar ql
+  (highlight
+    (default operator)
+    (tokens keyword KW_FROM KW_WHERE KW_SELECT KW_ORDER KW_BY KW_ASC KW_DESC KW_AS KW_IMPORT
+      KW_CLASS KW_EXTENDS KW_INSTANCEOF KW_IMPLEMENTS KW_PREDICATE KW_MODULE KW_NEWTYPE KW_IF
+      KW_THEN KW_ELSE KW_NOT KW_AND KW_OR KW_IMPLIES KW_IN KW_THIS KW_RESULT KW_SUPER MODIFIER
+      DIRECTIVE QUANTIFIER)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA)
+    (tokens variable AGGREGATE IDENT)
+    (tokens number NUMBER)
+    (tokens string STRING)
+    (tokens type DBTYPE)
+    (rule function AGGREGATE AggregateExpr)
+    (rule function IDENT (PredicateDecl name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule function IDENT PathTail PathExpr (CallExpr lhs))
+    (rule namespace IDENT PathTail PathExpr PathExpr)
+    (rule namespace IDENT NameExpr PathExpr)
+    (rule namespace IDENT ModuleDecl)
+    (rule method IDENT (ConstructorDecl name))
+    (rule method IDENT MemberTailMember MemberTail * (CallExpr lhs))
+    (rule property IDENT MemberTailMember)
+    (rule property IDENT (FieldDecl name))
+    (rule parameter IDENT Parameter)
+    (rule type IDENT Type)
+    (rule type IDENT (ClassDecl name))
+    (rule type IDENT (NewtypeDecl name))
+    (rule type IDENT (Variant name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

@@ -11,6 +11,7 @@ pub struct SurfaceGrammarIr {
     pub lexers: Vec<LexerForm>,
     pub asi: Option<AsiForm>,
     pub recovery_delimiters: Vec<(String, String)>,
+    pub highlights: Vec<HighlightForm>,
     pub predicates: Vec<PredicateForm>,
     pub nodes: Vec<NodeForm>,
     pub choices: Vec<ChoiceForm>,
@@ -20,6 +21,29 @@ pub struct SurfaceGrammarIr {
     pub trait_impls: Vec<TraitImplForm>,
     pub scopes: Vec<SemanticForm>,
     pub typings: Vec<SemanticForm>,
+}
+
+/// (highlight (default ROLE) (tokens ROLE TOKEN ...)
+///            (rule ROLE TOKEN STEP ...))
+/// A role of `none` suppresses a span. Context rules match inside out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HighlightForm {
+    Default(Option<crate::HighlightKind>),
+    Tokens(Option<crate::HighlightKind>, Vec<String>),
+    Rule {
+        role: Option<crate::HighlightKind>,
+        token: Option<String>,
+        path: Vec<HighlightSelector>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HighlightSelector {
+    Any,
+    Node(String),
+    Field(String, String),
+    First(String),
+    Has(String, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

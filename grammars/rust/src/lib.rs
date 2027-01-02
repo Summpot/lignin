@@ -23,6 +23,7 @@ impl StaticSyntaxLanguage for RustLanguage {
         Some(lignin_syntax::BoundaryTermination::ExplicitDelimiter);
     const EXTENSIONS: &'static [&'static str] = &["rs"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

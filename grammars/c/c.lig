@@ -1,6 +1,36 @@
 ;; The declaration and expression grammars share an ordinary identifier
 ;; namespace. Class 1 is a typedef, class 0 is a shadowing value.
 (grammar c
+  (highlight
+    (default operator)
+    (tokens keyword PP_OFF DIRECTIVE KW_AUTO KW_BREAK KW_CASE KW_CONST KW_CONTINUE KW_DEFAULT KW_DO
+      KW_ELSE KW_ENUM KW_EXTERN KW_FOR KW_GOTO KW_IF KW_INLINE KW_REGISTER KW_RESTRICT KW_RETURN
+      KW_SIGNED KW_SIZEOF KW_STATIC KW_STRUCT KW_SWITCH KW_TYPEDEF KW_UNION KW_UNSIGNED KW_VOLATILE
+      KW_WHILE KW_C_ALIGNAS KW_C_ALIGNOF KW_C_ATOMIC KW_C_BOOL KW_C_COMPLEX KW_C_GENERIC
+      KW_C_IMAGINARY KW_C_NORETURN KW_C_STATIC_ASSERT KW_C_THREAD_LOCAL KW_C_BITINT KW_CONSTEXPR
+      KW_ALIGNAS KW_ALIGNOF KW_STATIC_ASSERT KW_THREAD_LOCAL KW_TYPEOF KW_TYPEOF_UNQUAL EXTENSION
+      ATTRIBUTE_KEYWORD QUALIFIER ASM IGNORED_IF IGNORED_ELSE IGNORED_END)
+    (tokens type KW_CHAR KW_DOUBLE KW_FLOAT KW_INT KW_LONG KW_SHORT KW_VOID KW_BOOL BUILTIN)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens null KW_NULLPTR)
+    (tokens variable IDENT UPPER_NAME)
+    (tokens number NUMBER)
+    (tokens string STRING CHARACTER)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (tokens none IGNORED_LINE)
+    (rule function IDENT (FuncDecl name))
+    (rule function IDENT (IndirectFuncDecl name))
+    (rule function IDENT (MacroItem name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT MemberTail * (CallExpr lhs))
+    (rule property IDENT MemberTail)
+    (rule property IDENT Variable Declarator Field)
+    (rule parameter IDENT Parameter)
+    (rule type IDENT NamedType)
+    (rule type IDENT TypedefName)
+    (rule type IDENT (RecordDecl name))
+    (rule type IDENT (EnumDecl name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

@@ -1,5 +1,14 @@
 ;; JSON values, comments and newline-separated documents.
 (grammar json
+  (highlight
+    (default operator)
+    (tokens punctuation LBRACE RBRACE LBRACK RBRACK COLON COMMA)
+    (tokens boolean TRUE FALSE)
+    (tokens null NULL)
+    (tokens number NUMBER)
+    (tokens string STRING)
+    (rule property * (Pair key)))
+
   (recovery-delimiters (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (mode default

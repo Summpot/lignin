@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lignin_highlight::{HighlightSpan, Highlighter, NodeFields, highlight_query};
+use lignin_highlight::{HighlightSpan, Highlighter, highlight_query};
 use lignin_std::RawSyntaxKind;
 use lignin_syntax::{LigninFileTree, SyntaxElement, SyntaxNode};
 use serde::Serialize;
@@ -11,6 +11,8 @@ use serde::Serialize;
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
+type Fields = &'static [(&'static str, usize)];
+type NodeFields = &'static [(u16, &'static str, Fields)];
 type Text = fn(u16) -> Option<&'static str>;
 
 /// Resolve query AST IDs to the same preorder rows as flatten(). The start
@@ -120,12 +122,9 @@ fn flatten<'a>(tree: &'a LigninFileTree, document: &Document) -> Inspection<'a> 
                 )
             }
             SyntaxElement::Token(t) => {
-                let name = kinds
-                    .entry(t.kind())
-                    .or_insert_with(|| (document.name)(t.kind()));
                 document
                     .highlighter
-                    .highlight_token(&t, name, |span| highlights.push(mark(span)));
+                    .highlight_token(&t, |span| highlights.push(mark(span)));
                 (
                     t.kind(),
                     t.token_text_range(text),
@@ -136,8 +135,13 @@ fn flatten<'a>(tree: &'a LigninFileTree, document: &Document) -> Inspection<'a> 
             }
         };
         kinds.entry(kind).or_insert_with(|| (document.name)(kind));
-        let field =
-            slot.and_then(|index| document.highlighter.field(rows[parent as usize].1, index));
+        let field = slot.and_then(|index| {
+            document
+                .fields
+                .get(&rows[parent as usize].1)?
+                .iter()
+                .find_map(|&(label, i)| (i == index).then_some(label))
+        });
         rows.push((parent, kind, span.start.0, span.end.0, token, error, field));
     }
     let diagnostics = tree
@@ -168,6 +172,7 @@ pub struct Document {
     text: Text,
     name: fn(u16) -> String,
     highlighter: Highlighter,
+    fields: BTreeMap<u16, Fields>,
     #[cfg(not(feature = "workspace"))]
     tree: LigninFileTree,
     #[cfg(feature = "workspace")]
@@ -203,7 +208,11 @@ fn open<L: Language>(source: &str, fields: NodeFields) -> Result<Document, JsVal
     Ok(Document {
         text: L::static_token_text,
         name: |k| format!("{:?}", L::SyntaxKind::from_raw(k)),
-        highlighter: Highlighter::new::<L>(fields),
+        highlighter: Highlighter::new::<L>(),
+        fields: fields
+            .iter()
+            .map(|&(kind, _, labels)| (kind, labels))
+            .collect(),
         #[cfg(not(feature = "workspace"))]
         tree: L::parse_file(source, None),
         #[cfg(feature = "workspace")]

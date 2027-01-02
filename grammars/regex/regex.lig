@@ -1,6 +1,14 @@
 ;; Regular expression patterns, without host-language slash delimiters.
 ;; Whitespace is part of the pattern. A class has its own set of metacharacters.
 (grammar regex
+  (highlight
+    (default operator)
+    (tokens punctuation LPAREN RPAREN LBRACK RBRACK)
+    (tokens number COUNT)
+    (tokens regexp BACKREF BOUNDARY PROPERTY CLASS_ESCAPE ESCAPE POSIX ESCAPED_CHAR)
+    (tokens string CHARACTER CLASS_LITERAL)
+    (tokens variable IDENT))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK))
   (lexer
     (mode default

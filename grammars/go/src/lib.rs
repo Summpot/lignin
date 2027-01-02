@@ -28,6 +28,7 @@ impl StaticSyntaxLanguage for GoLanguage {
     type RootNode = ast::SourceFile;
     const EXTENSIONS: &'static [&'static str] = &["go"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
     const INTERFACE: Option<lignin_syntax::BoundaryTermination> =
         Some(lignin_syntax::BoundaryTermination::ExplicitDelimiter);

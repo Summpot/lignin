@@ -1,5 +1,33 @@
 ;; Lignin grammar for Python 3.12 through 3.14
 (grammar python
+  (highlight
+    (default operator)
+    (tokens keyword KW_ASYNC KW_AWAIT KW_DEF KW_CLASS KW_IF KW_ELIF KW_ELSE KW_FOR KW_WHILE KW_WITH
+      KW_TRY KW_EXCEPT KW_FINALLY KW_RETURN KW_YIELD KW_RAISE KW_IMPORT KW_FROM KW_AS KW_PASS
+      KW_BREAK KW_CONTINUE KW_DEL KW_GLOBAL KW_NONLOCAL KW_ASSERT KW_LAMBDA KW_AND KW_OR KW_NOT
+      KW_IN KW_IS)
+    (tokens null KW_NONE)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens string TSTRING TSSTRING STRING SSTRING FSTR_TD_OPEN FSTR_TS_OPEN FSTR_D_OPEN FSTR_S_OPEN
+      FSTR_D_CLOSE FSTR_D_TEXT FSTR_S_CLOSE FSTR_S_TEXT FSTR_TD_CLOSE FSTR_TD_Q2 FSTR_TD_Q1
+      FSTR_TD_TEXT FSTR_TS_CLOSE FSTR_TS_Q2 FSTR_TS_Q1 FSTR_TS_TEXT FSTR_SPEC_TEXT)
+    (tokens number NUMBER)
+    (tokens punctuation LPAREN RPAREN LBRACK RBRACK LBRACE RBRACE COLON COMMA DOT SEMI FSTR_D_LBRACE
+      FSTR_S_LBRACE FSTR_TD_LBRACE FSTR_TS_LBRACE FSTR_SPEC_RBRACE FSTR_SPEC_LBRACE)
+    (tokens variable IDENT)
+    (rule type IDENT (ClassDef name))
+    (rule type IDENT TypeParamInner)
+    (rule type IDENT (TypeAliasStmt name))
+    (rule function IDENT (FuncDef name))
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT AttrTail * (CallExpr lhs))
+    (rule property IDENT AttrTail)
+    (rule parameter IDENT ParamName)
+    (rule parameter IDENT LambdaParam)
+    (rule keyword IDENT MatchStmt)
+    (rule keyword IDENT CaseBlock)
+    (rule keyword IDENT TypeAliasStmt))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     ;; Zero-width virtual tokens have no entries in the Stage 1 DFA transition tables.

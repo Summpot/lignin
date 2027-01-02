@@ -2,6 +2,23 @@
 ;; concatenate only across a joint token boundary. Quoted and unquoted
 ;; expansions share the same tree rules but resume their own lexer mode.
 (grammar bash
+  (highlight
+    (default operator)
+    (tokens keyword KW_FUNCTION KW_IF KW_THEN KW_ELIF KW_ELSE KW_FI KW_WHILE KW_UNTIL KW_DO KW_DONE
+      KW_FOR KW_SELECT KW_IN KW_CASE KW_ESAC)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE SEMI A_LPAREN A_RPAREN A_LBRACK A_RBRACK A_COLON
+      A_COMMA A_SEMI)
+    (tokens comment HASH COMMENT_TEXT)
+    (tokens variable IDENT VAR Q_VAR PARAM_NAME P_VAR A_NAME A_VAR)
+    (tokens string WORD ESCAPED SSTRING TICK NORMAL_OPEN END_STRING STRING_TEXT STRING_TICK P_QUOTE
+      P_SINGLE PARAM_TEXT A_QUOTE DOC_LINE)
+    (tokens number NUMBER)
+    (rule function IDENT CommandName)
+    (rule function IDENT Fragment CommandName)
+    (rule function WORD CommandName)
+    (rule function WORD Fragment CommandName)
+    (rule function IDENT (FuncDecl name)))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACE RBRACE))
   (lexer
     (virtual-token END)

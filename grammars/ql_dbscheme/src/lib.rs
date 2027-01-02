@@ -14,6 +14,7 @@ impl StaticSyntaxLanguage for QlDbschemeLanguage {
     type RootNode = ast::Schema;
     const EXTENSIONS: &'static [&'static str] = &["dbscheme"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

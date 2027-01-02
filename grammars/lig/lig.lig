@@ -1,5 +1,32 @@
 ;; Lignin's bootstrap grammar (language 0) defines the .lig DSL using S-expressions.
 (grammar lig
+  (highlight
+    (default operator)
+    (tokens punctuation LPAREN RPAREN)
+    (tokens keyword KEYWORD)
+    (tokens regexp RAW_REGEX REGEX)
+    (tokens string STRING)
+    (tokens boolean BOOL_TRUE BOOL_FALSE)
+    (tokens number INT)
+    (tokens variable SYMBOL)
+    (rule property SYMBOL (FieldRule name))
+    (rule function SYMBOL RuleRef (RuleCall callee))
+    (rule type SYMBOL (RuleDecl name))
+    (rule type SYMBOL (TokenDecl name))
+    (rule type SYMBOL (TemplateDecl name))
+    (rule type SYMBOL (RuleRef name))
+    (rule parameter SYMBOL ParamName)
+    (rule parameter SYMBOL RuleParam)
+    (rule parameter SYMBOL TemplateParam)
+    (rule keyword SYMBOL (RuleDecl kind))
+    (rule keyword SYMBOL (TokenDecl kind))
+    (rule keyword SYMBOL FieldRule)
+    (rule keyword SYMBOL RuleGroup)
+    (rule keyword SYMBOL RuleDirective)
+    (rule keyword SYMBOL TemplateDecl)
+    (rule keyword SYMBOL VirtualRule)
+    (rule keyword SYMBOL Atom (List :first)))
+
   (recovery-delimiters (LPAREN RPAREN))
   (lexer
     (mode default

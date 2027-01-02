@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod fields;
+mod highlight;
 mod peg;
 use lignin_base::peg::Action;
 mod semantics;
@@ -32,6 +33,8 @@ pub enum LowerError {
     Validation(Vec<ValidationError>),
     #[error("invalid semantic rule: {0}")]
     Semantic(String),
+    #[error("invalid highlight: {0}")]
+    Highlight(String),
     #[error("invalid :min-bp for rule `{0}`")]
     BindingPower(String),
     #[error("invalid cover grammar: {0}")]
@@ -968,6 +971,7 @@ pub fn lower_grammar(
         &rule_kind_by_name,
     )?;
     let compiled = CompiledGrammarIr {
+        highlights: highlight::lower(&ir.highlights, &token_kind_by_name, &node_schemas)?,
         predicates,
         language_name: language_name.clone(),
         grammar_hash_hex,

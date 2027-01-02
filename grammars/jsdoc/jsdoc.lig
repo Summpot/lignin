@@ -1,5 +1,15 @@
 ;; JSDoc comments with typed tags, inline links and fenced examples.
 (grammar jsdoc
+  (highlight
+    (default comment)
+    (tokens keyword PARAM_TAG_NAME NAMED_TAG_NAME TYPE_TAG_NAME AT_NAME INLINE_OPEN)
+    (tokens number NUMBER)
+    (tokens string STRING CODE_TEXT)
+    (tokens type TYPE_TEXT)
+    (rule parameter IDENT Name)
+    (rule property IDENT Property)
+    (rule property IDENT PathSegment))
+
   (recovery-delimiters (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (mode default

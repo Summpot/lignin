@@ -21,6 +21,7 @@ impl StaticSyntaxLanguage for JavascriptLanguage {
     type RootNode = ast::Program;
     const EXTENSIONS: &'static [&'static str] = &["js", "mjs", "cjs", "jsx"];
     const PARSER: &'static GeneratedParser = &generated::parser_lir::PARSER;
+    const HIGHLIGHT: &'static lignin_std::highlight::HighlightTable = &ast::HIGHLIGHT_TABLE;
     const REWRITE_SYNTAX: RewriteSyntax<'static> = ast::REWRITE_SYNTAX;
 }
 

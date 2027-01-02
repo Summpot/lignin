@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod driver;
 pub mod error;
+pub mod highlight;
 pub mod layout;
 pub mod sem_table;
 pub mod traits;

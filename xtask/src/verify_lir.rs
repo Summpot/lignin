@@ -1048,14 +1048,14 @@ fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
     );
     check(
         "peg_typedef",
-        include_str!("../fixtures/typedef.lig"),
+        include_str!("../../examples/peg/typedef.lig"),
         "typedef int T; T *p; { int T; T *x; } T *y; t *z;",
         &[("Pointer", 2), ("Product", 2)],
         0,
     );
     check(
         "peg_generics",
-        include_str!("../fixtures/generic-call.lig"),
+        include_str!("../../examples/peg/generic-call.lig"),
         "f<A.B<C.D<E>,F>>(x); a < b > c;",
         &[("GenericCall", 1), ("Comparison", 1)],
         0,
@@ -1124,7 +1124,7 @@ fn verify_predicates(cases: &mut crate::aot_cases::Cases) {
         (node File (+ (guard (matches Head) Pair)) A)
         (node Pair A B))"#;
     check("peg_required_guard", mandatory, "a", &[("Pair", 0)], 1);
-    let tsx = include_str!("../fixtures/tsx.lig");
+    let tsx = include_str!("../../examples/peg/tsx.lig");
     check(
         "peg_jsx",
         tsx,

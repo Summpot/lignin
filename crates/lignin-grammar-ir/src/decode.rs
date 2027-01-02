@@ -37,6 +37,11 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
                 decode_top_form(item, ir)?;
             }
         }
+        "highlight" => {
+            for entry in rest {
+                ir.highlights.push(decode_highlight(entry)?);
+            }
+        }
         "recovery-delimiters" => {
             for pair in rest {
                 let invalid = || DecodeError::new(pair.span(), "expected (OPEN CLOSE) token names");
@@ -137,6 +142,64 @@ fn decode_top_form<V: SExprView>(form: &V, ir: &mut SurfaceGrammarIr) -> Result<
         }
     }
     Ok(())
+}
+
+fn decode_highlight<V: SExprView>(entry: &V) -> Result<HighlightForm, DecodeError> {
+    let invalid = || {
+        DecodeError::new(
+            entry.span(),
+            "expected (default ROLE), (tokens ROLE TOKEN ...), or (rule ROLE TOKEN STEP ...)",
+        )
+    };
+    let [head, role, args @ ..] = entry.as_list().ok_or_else(invalid)? else {
+        return Err(invalid());
+    };
+    let role = match role.as_symbol().ok_or_else(invalid)? {
+        "none" => None,
+        name => Some(crate::HighlightKind::from_name(name).ok_or_else(|| {
+            DecodeError::new(role.span(), format!("unknown highlight role '{name}'"))
+        })?),
+    };
+    let symbol = |v: &V| {
+        v.as_symbol()
+            .map(str::to_owned)
+            .ok_or_else(|| DecodeError::new(v.span(), "expected highlight name"))
+    };
+    match (head.as_symbol(), args) {
+        (Some("default"), []) => Ok(HighlightForm::Default(role)),
+        (Some("tokens"), [_, ..]) => Ok(HighlightForm::Tokens(
+            role,
+            args.iter().map(symbol).collect::<Result<_, _>>()?,
+        )),
+        (Some("rule"), [token, steps @ ..]) if !steps.is_empty() => {
+            let token = symbol(token)?;
+            let mut path = Vec::new();
+            for step in steps {
+                use HighlightSelector::*;
+                path.push(match step.as_list() {
+                    None if step.as_symbol() == Some("*") => Any,
+                    None => Node(symbol(step)?),
+                    Some([node, key]) if key.as_keyword() == Some(":first") => First(symbol(node)?),
+                    Some([node, field]) => Field(symbol(node)?, symbol(field)?),
+                    Some([node, key, child]) if key.as_keyword() == Some(":has") => {
+                        Has(symbol(node)?, symbol(child)?)
+                    }
+                    _ => {
+                        return Err(DecodeError::new(
+                            step.span(),
+                            "expected NODE, *, (NODE FIELD), (NODE :first) or (NODE :has CHILD)",
+                        ));
+                    }
+                });
+            }
+            Ok(HighlightForm::Rule {
+                role,
+                token: (token != "*").then_some(token),
+                path,
+            })
+        }
+        _ => Err(invalid()),
+    }
 }
 
 fn decode_lexer<V: SExprView>(forms: &[V]) -> Result<LexerForm, DecodeError> {

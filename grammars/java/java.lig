@@ -1,5 +1,36 @@
 ;; Java compilation units and statement fragments.
 (grammar java
+  (highlight
+    (default operator)
+    (tokens keyword KW_ABSTRACT KW_ASSERT KW_BREAK KW_CASE KW_CATCH KW_CLASS KW_CONST KW_CONTINUE
+      KW_DEFAULT KW_DO KW_ELSE KW_ENUM KW_EXTENDS KW_FINAL KW_FINALLY KW_FOR KW_GOTO KW_IF
+      KW_IMPLEMENTS KW_IMPORT KW_INSTANCEOF KW_INTERFACE KW_NATIVE KW_NEW KW_PACKAGE KW_PRIVATE
+      KW_PROTECTED KW_PUBLIC KW_RETURN KW_STATIC KW_STRICTFP KW_SUPER KW_SWITCH KW_SYNCHRONIZED
+      KW_THIS KW_THROW KW_THROWS KW_TRANSIENT KW_TRY KW_VOLATILE KW_WHILE NON_SEALED)
+    (tokens type KW_BOOLEAN KW_BYTE KW_CHAR KW_DOUBLE KW_FLOAT KW_INT KW_LONG KW_SHORT KW_VOID)
+    (tokens boolean KW_TRUE KW_FALSE)
+    (tokens null KW_NULL)
+    (tokens variable IDENT)
+    (tokens number FLOATING INTEGER)
+    (tokens string STRING CHARACTER TEXT_BLOCK)
+    (tokens punctuation LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK SEMI DOT COMMA COLON)
+    (rule namespace IDENT QualifiedName)
+    (rule keyword IDENT ModuleDecl)
+    (rule type IDENT NamedType)
+    (rule type IDENT TypeParam)
+    (rule type IDENT (ClassDecl name))
+    (rule type IDENT (InterfaceDecl name))
+    (rule type IDENT (RecordDecl name))
+    (rule type IDENT (EnumDecl name))
+    (rule method IDENT (ConstructorDecl name))
+    (rule method IDENT (MethodDecl name))
+    (rule parameter IDENT ParamName)
+    (rule function IDENT NameExpr (CallExpr lhs))
+    (rule method IDENT MemberTail * (CallExpr lhs))
+    (rule method IDENT MethodRefTail)
+    (rule property IDENT MemberTail)
+    (rule property IDENT Variable Declarators FieldDecl))
+
   (recovery-delimiters (LPAREN RPAREN) (LBRACK RBRACK) (LBRACE RBRACE))
   (lexer
     (virtual-token END_LIST)

@@ -15,6 +15,7 @@ pub use compiled::{
     FieldCardinality, PrattFixity,
 };
 pub use decode::decode_grammar;
+pub use lignin_std::highlight::{HighlightKind, HighlightRule, HighlightStep};
 pub use lir::{
     AluOp, BoundaryHookOp, CmpOp, LexModeAction, LirExpr, LirFunction, LirLayoutMetric,
     LirLayoutRule, LirMisalignPolicy, LirModule, LirStmt, LirType, LirVerifyError, PeekQuery,
