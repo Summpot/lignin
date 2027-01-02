@@ -9,13 +9,17 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 
 use crate::{ExpectIo, read_source};
 
 pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
+    go_corpus(root).1
+}
+
+fn go_corpus(root: &Path) -> (PathBuf, Vec<PathBuf>) {
     let goroot_out = Command::new("go")
         .args(["env", "GOROOT"])
         .output()
@@ -50,11 +54,12 @@ pub(crate) fn discover_valid_go_files(root: &Path) -> Vec<PathBuf> {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    stdout
+    let files = stdout
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(PathBuf::from)
-        .collect()
+        .collect();
+    (src_dir, files)
 }
 
 pub(crate) fn discover_valid_python_files(_root: &Path) -> Vec<PathBuf> {
@@ -99,7 +104,31 @@ fn snippet_at(src: &str, byte_off: usize) -> (usize, String) {
 }
 
 fn verify_go_corpus(root: &Path) -> bool {
-    let files = discover_valid_go_files(root);
+    let (src_dir, files) = go_corpus(root);
+    // valid_go.go only emits accepted paths. Count the files it omits separately.
+    let mut pending = vec![(src_dir, false)];
+    let mut excluded = 0usize;
+    let mut candidates = 0usize;
+    while let Some((dir, skip)) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect_io(dir.display()) {
+            let entry = entry.expect_io(dir.display());
+            let path = entry.path();
+            if entry.file_type().expect_io(path.display()).is_dir() {
+                let name = entry.file_name();
+                pending.push((path, skip || name == "vendor" || name == "testdata"));
+            } else if path.extension().is_some_and(|ext| ext == "go") {
+                if skip {
+                    excluded += 1;
+                } else {
+                    candidates += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "[Gate 2: Go] excluded={excluded} (vendor/testdata), skipped by go/parser={} of {candidates} candidates",
+        candidates - files.len()
+    );
     let t0 = Instant::now();
     let total_bytes = AtomicUsize::new(0);
     let lossless_fail = AtomicUsize::new(0);
@@ -248,13 +277,14 @@ fn verify_python_corpus(root: &Path) -> bool {
     };
     let mb_s = (bytes as f64 / (1024.0 * 1024.0)) / elapsed.max(1e-6);
     println!(
-        "[Gate 2: Python] {passed}/{total} files passed ({rate:.3}%), round-trip failures={}, {:.2} MiB in {:.2}s ({:.1} MiB/s parallel)",
+        "[Gate 2: Python] {passed}/{total} files passed ({rate:.3}%), failed files={}, round-trip failures={}, {:.2} MiB in {:.2}s ({:.1} MiB/s parallel)",
+        failures.len(),
         lossless_fail.load(Ordering::Relaxed),
         bytes as f64 / (1024.0 * 1024.0),
         elapsed,
         mb_s
     );
-    for (p, cnt, msg, line_no, txt) in failures.iter().take(25) {
+    for (p, cnt, msg, line_no, txt) in &failures {
         eprintln!(
             "  Python check failed at {}:{} (diagnostics={cnt}): {msg} => `{txt}`",
             p.display(),
@@ -308,6 +338,76 @@ fn verify_rust_corpus(root: &Path) -> bool {
         files.len()
     );
     !files.is_empty() && passed == files.len()
+}
+
+fn verify_sexpr_readers(mut random: impl FnMut() -> u64) -> bool {
+    let mut inputs = vec![
+        ")".to_owned(),
+        "())".to_owned(),
+        ") (".to_owned(),
+        "(\"未閉じ".to_owned(),
+        "\"escape\\".to_owned(),
+        "#rx\"[α-ω".to_owned(),
+        "#rx##\"unterminated\"#".to_owned(),
+        "(; )\n \"\\🍎\" λ)".to_owned(),
+        "(".repeat(512),
+        format!("{}字{}", "(".repeat(512), ")".repeat(512)),
+    ];
+    let alphabet = [
+        '(', ')', '"', '\\', ';', '\n', ' ', '#', 'r', 'x', ':', '?', '\0', 'λ', '字', '🍎',
+    ];
+    for seed in [
+        r#"(grammar g (lexer (mode default (token ID #rx"[a-z]+"))))"#,
+        r#"(query (match ?n (go::FuncDecl)) (emit-diagnostic :kind "λ" :node ?n))"#,
+    ] {
+        for (at, ch) in seed.char_indices() {
+            inputs.push(seed[..at].to_owned());
+            let mut mutated = seed.to_owned();
+            let replacement = alphabet[random() as usize % alphabet.len()];
+            mutated.replace_range(at..at + ch.len_utf8(), &replacement.to_string());
+            inputs.push(mutated);
+        }
+        inputs.push(seed.to_owned());
+    }
+    for _ in 0..600 {
+        let len = random() % 128;
+        inputs.push(
+            (0..len)
+                .map(|_| alphabet[random() as usize % alphabet.len()])
+                .collect(),
+        );
+    }
+
+    // Both Ok and Err are valid for mutations. A panic disconnects the channel;
+    // a reader that stops making progress must fail the gate instead of hanging it.
+    let inputs = std::sync::Arc::new(inputs);
+    let cases = inputs.clone();
+    let (done, progress) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            for input in cases.iter() {
+                let _ = lignin_bootstrap_stage0::read_sexprs(input);
+                done.send(()).unwrap();
+                let _ = lignin_ql::parse_ligq(input);
+                done.send(()).unwrap();
+            }
+        })
+        .expect("start S-expression fuzz worker");
+    for (index, input) in inputs.iter().enumerate() {
+        for reader in ["read_sexprs", "parse_ligq"] {
+            if let Err(error) = progress.recv_timeout(Duration::from_secs(5)) {
+                eprintln!("FUZZ FAIL {reader} case {index}: {error}, input={input:?}");
+                return false;
+            }
+        }
+    }
+    worker.join().unwrap();
+    println!(
+        "[Gate 2: Fuzz] read_sexprs and parse_ligq each completed {} inputs",
+        inputs.len()
+    );
+    true
 }
 
 fn verify_fuzzing() -> bool {
@@ -540,22 +640,36 @@ fn verify_fuzzing() -> bool {
         "[Gate 2: Fuzz] {cases} truncation/garbage cases: 100% lossless, 0 panics in {:.2}s",
         t0.elapsed().as_secs_f64()
     );
-    true
+    verify_sexpr_readers(next_u64)
 }
 
 pub fn run_verify_corpus(root: &Path, filter: Option<&str>) -> bool {
-    let mut ok = true;
-    match filter {
-        Some("--go") => ok &= verify_go_corpus(root),
-        Some("--python") => ok &= verify_python_corpus(root),
-        Some("--rust") => ok &= verify_rust_corpus(root),
-        Some("--fuzz") => ok &= verify_fuzzing(),
-        _ => {
-            ok &= verify_go_corpus(root);
-            ok &= verify_python_corpus(root);
-            ok &= verify_rust_corpus(root);
-            ok &= verify_fuzzing();
+    // The command dispatcher passes only the first filter. Honor additional
+    // selections too, so a combined Rust and fuzz run actually checks both.
+    let args: Vec<_> = std::env::args().skip(3).collect();
+    let filters: Vec<_> = filter
+        .into_iter()
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    for flag in &filters {
+        if !matches!(*flag, "--go" | "--python" | "--rust" | "--fuzz") {
+            eprintln!("unknown verify-corpus filter {flag}");
+            return false;
         }
+    }
+    let selected = |flag| filters.is_empty() || filters.contains(&flag);
+    let mut ok = true;
+    if selected("--go") {
+        ok &= verify_go_corpus(root);
+    }
+    if selected("--python") {
+        ok &= verify_python_corpus(root);
+    }
+    if selected("--rust") {
+        ok &= verify_rust_corpus(root);
+    }
+    if selected("--fuzz") {
+        ok &= verify_fuzzing();
     }
     if ok {
         println!("verify-corpus PASSED (Gate 2 satisfied).");

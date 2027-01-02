@@ -126,13 +126,22 @@ fn verify<L: StaticSyntaxLanguage>(
     let name = L::PARSER.name;
     let cases = cases(&corpus_dir(root, name), name);
     let mut passed = 0;
+    let mut unexpected_errors = 0;
+    let mut missed_errors = 0;
+    let mut lossless_failures = 0;
     for case in &cases {
-        let tree = L::parse_file(&case.source, None);
+        // Compare the same generated parser as the cross-backend check below.
+        // In particular, C# must not select a configured preprocessor view.
+        let tree = (L::PARSER.parse_file)(&case.source);
         let clean = tree.diagnostics.is_empty() && !tree.is_incomplete();
         let lossless = tree.live_root.text(L::static_token_text) == case.source;
-        if clean != case.error && lossless {
+        let expected_clean = !case.error;
+        if clean == expected_clean && lossless {
             passed += 1;
         } else {
+            unexpected_errors += usize::from(expected_clean && !clean);
+            missed_errors += usize::from(case.error && clean);
+            lossless_failures += usize::from(!lossless);
             eprintln!(
                 "{name}/{}: expected error={}, incomplete={}, lossless={}, first diagnostic={:?}",
                 case.name,
@@ -144,9 +153,10 @@ fn verify<L: StaticSyntaxLanguage>(
         }
     }
     println!(
-        "{name}: {passed}/{} passed ({} expected errors)",
+        "{name}: {passed}/{} passed ({} expected errors), mismatches={}, unexpected errors={unexpected_errors}, missed errors={missed_errors}, round-trip failures={lossless_failures}",
         cases.len(),
-        cases.iter().filter(|c| c.error).count()
+        cases.iter().filter(|c| c.error).count(),
+        cases.len() - passed,
     );
     let mut ok = passed == cases.len();
     if all_targets {

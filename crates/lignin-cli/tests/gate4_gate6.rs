@@ -1283,7 +1283,7 @@ fn dynamic_grammars_keep_their_project_rules_under_custom_extensions() {
 fn dynamic_grammar_uses_declared_pratt_guards_and_line_continuation() {
     let source = r#"(grammar custom
         (lexer (mode default
-            (trivia NL #rx"\r?\n" :newline true)
+            (trivia NL #rx"\r?\n" :kind newline :newline true)
             (token A "a") (token IN "in") (token PLUS "+") (token COMMA ",")))
         (node File
             (Expr :no-in true) ","
