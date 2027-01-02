@@ -1268,7 +1268,7 @@ fn imported_literal_and_member_typing_reach_query_results() {
     let grammar = r#"(grammar sample
         (import "semantics" *)
         (lexer (mode default
-            (trivia WS #rx"[ \t\r\n]+")
+            (trivia WS #rx"[ \t\r\n]+" :kind space)
             (token ID #rx"[a-z]+")
             (token N #rx"[0-9]+")
             (token DOT ".")))
