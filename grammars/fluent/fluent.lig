@@ -1,0 +1,168 @@
+;; Mozilla Fluent 1.0, https://github.com/projectfluent/fluent/blob/master/spec/fluent.ebnf
+(grammar fluent
+  (highlight
+    (default none)
+    (tokens comment COMMENT GROUP_COMMENT RESOURCE_COMMENT)
+    (tokens property IDENT)
+    (tokens variable TERM_ID VARIABLE)
+    (tokens string TEXT STRING)
+    (tokens number NUMBER)
+    (tokens operator EQUAL ARROW STAR)
+    (tokens punctuation LBRACE RBRACE LBRACK RBRACK LPAREN RPAREN DOT COLON COMMA)
+    (rule attribute IDENT (Attribute name))
+    (rule attribute IDENT (AttributeAccessor name))
+    (rule function IDENT FunctionName)
+    (rule parameter IDENT (NamedArgument name))
+    (rule keyword IDENT VariantKey))
+
+  (recovery-delimiters (LBRACE RBRACE) (LBRACK RBRACK) (LPAREN RPAREN))
+  (lexer
+    (virtual-token END)
+    ;; Reject malformed comments and indented entry headers. Keep other
+    ;; spaces separate when the rewrite engine scans a fragment in this mode.
+    (mode default :extends inline
+      (trivia COMMENT #rx"#( [^\r\n]*)?" :kind line-comment)
+      (trivia GROUP_COMMENT #rx"##( [^\r\n]*)?" :kind line-comment)
+      (trivia RESOURCE_COMMENT #rx"###( [^\r\n]*)?" :kind line-comment)
+      (token JUNK #rx"( *#| +-?[a-zA-Z][a-zA-Z0-9_-]* *=)[^\r\n]*"))
+    (mode identifier
+      (token IDENT #rx"[a-zA-Z][a-zA-Z0-9_-]*"))
+    (mode header :extends identifier
+      (trivia WS #rx" +" :kind space)
+      (token EQUAL "="))
+    (mode inline :extends header
+      (trivia NEWLINE #rx"\r?\n" :kind newline :newline true)
+      (token TERM_ID #rx"-[a-zA-Z][a-zA-Z0-9_-]*")
+      (token VARIABLE #rx"\$[a-zA-Z][a-zA-Z0-9_-]*")
+      (token STRING #rx"\"([^\"\\\r\n]|\\([\"\\]|u[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|U[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]))*\"")
+      (token NUMBER #rx"-?[0-9]+(\.[0-9]+)?")
+      (token LBRACE "{")
+      (token RBRACE "}")
+      (token LBRACK "[")
+      (token RBRACK "]")
+      (token LPAREN "(")
+      (token RPAREN ")")
+      (token DOT ".")
+      (token COLON ":")
+      (token COMMA ",")
+      (token ARROW "->")
+      (token STAR "*"))
+    (mode expression :extends inline
+      ;; Lookahead only. A dot at column one cannot introduce an attribute.
+      ;; Leave a new entry's name intact after an unfinished placeable or call.
+      (token ENTRY_BREAK #rx"\r?\n(\.|-?[a-zA-Z][a-zA-Z0-9_-]* *=)"))
+    (mode pattern
+      (trivia WS #rx" +" :kind space)
+      (trivia NEWLINE #rx"\r?\n" :kind newline :newline true)
+      ;; Lookahead only. An unindented line can continue a pattern with
+      ;; a placeable. Indented '.', '[' and '*' belong to the enclosing rule.
+      (token PATTERN_END #rx"\r?\n([^ \r\n{]| +[.\[*])")
+      (token TEXT #rx"[^ {}\r\n][^{}\r\n]*")
+      (token LBRACE "{"))
+    ;; A select whose first key follows the arrow on the same line also
+    ;; accepts inline keys. Leave their delimiters for expression mode.
+    (mode compact :extends pattern
+      (token NEXT_KEY #rx"\*?\[ *([a-zA-Z][a-zA-Z0-9_-]*|-?[0-9]+(\.[0-9]+)?) *\]")
+      (token TEXT #rx"[^ {}\r\n\[*][^{}\r\n\[*]*|\[|\*")))
+
+  (node Resource (@reparse-list entries) (@recover :consume true)
+    (field entries (* Entry)))
+  (rewrite-entry Entry)
+  (rewrite-entry Attribute)
+  (choice Entry Message Term)
+  (node Message
+    (field name IDENT) (with-lex-mode header "=")
+    (field value (with-lex-mode pattern (? Pattern)))
+    (field attributes (with-lex-mode expression (* Attribute)))
+    ;; A message may omit its value only when an attribute followed '='.
+    (virtual END :anchor before-trivia :when (not (after EQUAL))))
+  (node Term
+    (field name TERM_ID) (with-lex-mode header "=")
+    (field value (with-lex-mode pattern Pattern))
+    (field attributes (with-lex-mode expression (* Attribute))))
+  (node Attribute "." (field name (with-lex-mode identifier IDENT))
+    (with-lex-mode header "=")
+    (field value (with-lex-mode pattern Pattern)))
+
+  (node Pattern (field elements (+ PatternElement)))
+  (choice PatternElement TextElement Placeable)
+  (node TextElement (field value TEXT))
+  (node Placeable
+    (@recover :until (RBRACE) :consume false)
+    "{" (field expression (with-lex-mode expression Expression))
+    (with-lex-mode expression "}"))
+
+  ;; Parse the selector just once, including nested calls and placeables.
+  (pratt Expression
+    (atom InlineExpression)
+    (prec (postfix 10 (SelectExpression VariantList))))
+  (choice InlineExpression
+    (guard (peek IDENT LPAREN) FunctionReference)
+    (guard (or (peek TERM_ID LPAREN) (peek TERM_ID DOT IDENT LPAREN)) TermCall)
+    MessageReference TermReference VariableReference StringLiteral NumberLiteral Placeable)
+  (node StringLiteral (field value STRING))
+  (node NumberLiteral (field value NUMBER))
+  (node VariableReference (field name VARIABLE))
+  (node MessageReference (field name IDENT)
+    (field attribute (? (guard (is-joint-with-prev) AttributeAccessor))))
+  (node TermReference (field name TERM_ID)
+    (field attribute (? (guard (is-joint-with-prev) AttributeAccessor))))
+  (node AttributeAccessor "." (field name (with-lex-mode identifier IDENT)))
+  (node FunctionReference (field callee FunctionName) (field arguments CallArguments))
+  (node FunctionName (field name IDENT))
+  (node TermCall (field callee TermReference) (field arguments CallArguments))
+  (node CallArguments
+    (@recover :until (RPAREN) :consume false)
+    "(" (field items (* (seq Argument
+      (alt "," (virtual END :anchor before-trivia :when (peek RPAREN)))))) ")")
+  (choice Argument (guard (peek IDENT COLON) NamedArgument) InlineExpression)
+  (node NamedArgument (field name IDENT) ":" (field value (alt StringLiteral NumberLiteral)))
+
+  (node VariantList "->"
+    (field variants (alt (guard (has-preceding-newline) (Variants :compact false))
+                         (Variants :compact true))))
+  (node Variants (:ctx (compact bool false))
+    (field before (* Variant))
+    (field default DefaultVariant)
+    (field after (* Variant)))
+  (node DefaultVariant "*" (field variant Variant))
+  (node Variant (field key VariantKey)
+    (field value (with-lex-mode pattern
+      (alt (guard compact (with-lex-mode compact Pattern)) Pattern))))
+  (node VariantKey
+    (@recover :until (RBRACK) :consume false)
+    "[" (field value (alt IDENT NUMBER)) "]")
+
+  (impl Block :for Resource (fn items () :ret (List Entry) (. self entries)))
+  (impl SymbolDecl :for Message (fn name () :ret Identifier (. self name)))
+  (impl SymbolDecl :for Term (fn name () :ret Identifier (. self name)))
+  (impl SymbolDecl :for Attribute (fn name () :ret Identifier (. self name)))
+  (impl IdentifierRef :for MessageReference (fn name () :ret Identifier (. self name)))
+  (impl IdentifierRef :for TermReference (fn name () :ret Identifier (. self name)))
+  (impl IdentifierRef :for VariableReference (fn name () :ret Identifier (. self name)))
+  (impl IdentifierRef :for FunctionName (fn name () :ret Identifier (. self name)))
+  (impl Literal :for StringLiteral (fn value () :ret Token (. self value)))
+  (impl Literal :for NumberLiteral (fn value () :ret Token (. self value)))
+  (impl Literal :for TextElement (fn value () :ret Token (. self value)))
+  (impl CallExpr :for FunctionReference
+    (fn callee () :ret FunctionName (. self callee))
+    (fn args () :ret CallArguments (. self arguments)))
+  (impl CallExpr :for TermCall
+    (fn callee () :ret TermReference (. self callee))
+    (fn args () :ret CallArguments (. self arguments)))
+  (impl Branch :for SelectExpression
+    (fn condition () :ret Expression (. self lhs))
+    (fn cases () :ret VariantList (. self op)))
+  (scope fluent
+    (declare Message name)
+    (open-scope Message block)
+    (declare Term name :vis private)
+    (open-scope Term block)
+    (declare Attribute name)
+    (reference MessageReference name)
+    (reference TermReference name)
+    (reference VariableReference name)
+    (reference FunctionName name))
+  (typing fluent
+    (call-return FunctionReference callee)
+    (call-return TermCall callee)))
