@@ -352,7 +352,15 @@ func condDefer(cond bool) {
         &GoLanguage::cfg_kinds(),
     );
     assert!(big_cfg.node_count >= 550);
-    assert_eq!(big_cfg.dom_intervals.len(), big_cfg.node_count);
+    let unreachable_exc = usize::from(
+        big_cfg
+            .exception_exit
+            .is_some_and(|exc| !big_cfg.dom_intervals.contains_key(&exc)),
+    );
+    assert_eq!(
+        big_cfg.dom_intervals.len() + unreachable_exc,
+        big_cfg.node_count
+    );
 }
 
 #[test]

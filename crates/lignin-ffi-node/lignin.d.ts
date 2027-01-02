@@ -2905,6 +2905,13 @@ export class JavaClassBody {
     members(): JavaMember[];
 }
 
+export class JavaInstanceInitializer {
+    private constructor();
+    static cast(node: AstNodeHandle): JavaInstanceInitializer;
+    node(): AstNodeHandle;
+    body(): JavaBlock;
+}
+
 export class JavaStaticInitializer {
     private constructor();
     static cast(node: AstNodeHandle): JavaStaticInitializer;
